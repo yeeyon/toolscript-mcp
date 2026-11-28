@@ -246,6 +246,8 @@ type Link =
       readonly lists: Lists
       /** The protocol of the link, and the cause in fixed words when it ended on the old protocol after a probe (#154, PR 10). */
       readonly protocol: 'modern' | 'legacy'
+      /** True when this link probed, or ended on the old protocol after a probe: only then do `doctor` and `tools` name its protocol. */
+      readonly probed: boolean
       readonly fell?: ProbeCause
       /** The time after which a modern list is stale (its `ttlMs`, at least 5 s), or undefined for none. */
       readonly staleAt?: () => number | undefined
@@ -822,6 +824,7 @@ export const connectAll = (
         hide,
         lists,
         protocol: modern ? 'modern' : 'legacy',
+        probed: probing || fell !== undefined,
         ...(fell !== undefined && { fell }),
         ...(modern && { staleAt: () => staleAt, ensureStream }),
         ...(lazily && { touch }),
@@ -973,7 +976,7 @@ export const connectAll = (
         key,
         status: 'connected',
         tools: link.lists.tools(),
-        protocol: link.protocol,
+        ...(link.probed && { protocol: link.protocol }),
         ...(link.fell !== undefined && { fell: link.fell }),
       }
     if (link.status === 'asleep') return { key, status: 'asleep', tools: link.tools }

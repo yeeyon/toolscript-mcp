@@ -37,6 +37,15 @@ export type ServerState =
   | { readonly key: ServerKey; readonly status: 'asleep'; readonly tools: readonly DownstreamTool[] }
 
 /** A server that connected or failed: the states of a host with no lazy server, as `toolscript-mcp tools` and `doctor` read. */
+/**
+ * The words after "connected" in `doctor` and `tools` for a link that probed: the protocol, and for a link that ended on the old
+ * protocol after a probe error the cause, in fixed words. Empty for a link that never probed, so a `legacy` setup prints what 1.0.5 does.
+ */
+export const protocolWords = (state: Extract<ServerState, { readonly status: 'connected' }>): string =>
+  state.protocol === undefined
+    ? ''
+    : `, ${state.protocol === 'modern' ? '2026-07-28' : 'the old protocol'}${state.fell === undefined ? '' : ` (the probe ended: ${state.fell})`}`
+
 export type SettledState = Exclude<ServerState, { readonly status: 'connecting' | 'asleep' }>
 
 export type CatalogEntry = ToolEntry & {

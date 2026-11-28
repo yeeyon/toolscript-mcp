@@ -22,6 +22,8 @@ export const PROBE_MS = 3_000
  */
 export const newClient = (info: { name: string; version: string }, probe = false): HostClient =>
   new Client(info, {
+    // The host declares no capability and gives no input: a result that asks for some ends the call, it is not answered.
+    inputRequired: { autoFulfill: false },
     versionNegotiation: probe ? { mode: 'auto', probe: { timeoutMs: PROBE_MS, maxRetries: 0 } } : { mode: 'legacy' },
   })
 
@@ -70,7 +72,12 @@ export const callClientTool = (
   tool?: DownstreamTool,
 ) =>
   target instanceof Client
-    ? target.callTool(params, { ...options, ...(tool !== undefined && { toolDefinition: toolOf(tool) }) })
+    ? target.callTool(params, {
+        ...options,
+        // A result that asks for input comes back as it is, and the host refuses it (see `isInputRequired`).
+        allowInputRequired: true,
+        ...(tool !== undefined && { toolDefinition: toolOf(tool) }),
+      })
     : target.callTool(params, undefined, options)
 
 /**

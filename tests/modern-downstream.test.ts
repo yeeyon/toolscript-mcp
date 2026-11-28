@@ -8,13 +8,19 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { Protocol, ServerConfig, ServerKey } from '../src/core/config.ts'
+import { protocolWords } from '../src/core/catalog.ts'
 import type { CachedList } from '../src/core/lazy.ts'
 import { ChildTransport } from '../src/host/childtransport.ts'
 import { connectAll, type ConnectOptions, type Downstream, type ToolsStore } from '../src/host/downstream.ts'
+import type { Config } from '../src/core/config.ts'
+import { runLogFile } from '../src/core/paths.ts'
+import { INPUT_REQUIRED_TEXT, newKept } from '../src/core/protocol.ts'
+import { runCode, type RunContext } from '../src/host/run.ts'
 import { storeFile } from '../src/host/oauth.ts'
 import { signRequest } from '../src/host/sigv4.ts'
 import { startHttp } from './modern-http.mjs'
 import { HTTP_KINDS, STDIO_KINDS, stdioArgs } from './modern-core.mjs'
+import { McpServer, StreamableHTTPServerTransport } from './sdk.mjs'
 
 const SERVER = path.join(import.meta.dirname, 'modern-server.mjs')
 const GOLDEN = JSON.parse(
@@ -303,4 +309,192 @@ describe('the HTTP link with OAuth and with SigV4', () => {
       })
     }
   }
+})
+
+describe('servers that answer the probe with -32601, on auto', () => {
+  for (const [name, file] of [
+    ['the bench fake server', path.join(import.meta.dirname, '..', 'bench', 'fake-server.mjs')],
+    ['the demo server', path.join(import.meta.dirname, '..', 'demo', 'server.mjs')],
+  ] as const) {
+    test(`${name} connects on the old protocol with one child and lists its tools`, async () => {
+      const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [file], env: {} }
+      const { downstream } = await open(new Map([[KEY, server]]), 'auto')
+      const state = stateOf(downstream)
+      assert.equal(state.status, 'connected', JSON.stringify(state))
+      assert.equal(state.status === 'connected' && state.protocol, 'legacy')
+      assert.ok(state.status === 'connected' && state.tools.length > 0)
+      assert.equal(starts.length, 1)
+      goldenInitialize(0)
+    })
+  }
+
+  test('a server of the first SDK (McpServer over Streamable HTTP) connects on the old protocol and serves a call', async () => {
+    const hit: string[] = []
+    const http = await import('node:http')
+    const web = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk as Buffer)
+      const message = JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null') as { method?: string } | null
+      if (message?.method) hit.push(message.method)
+      const mcp = new McpServer({ name: 'v1-peer', version: '1' })
+      mcp.registerTool('ping', { description: 'Ping.' }, async () => ({ content: [{ type: 'text', text: 'pong' }] }))
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
+      res.on('close', () => void transport.close())
+      await mcp.connect(transport)
+      await transport.handleRequest(req, res, message)
+    })
+    await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve))
+    closers.push(() => void web.close())
+    const { port } = web.address() as { port: number }
+    const server: ServerConfig = { kind: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: {} }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto')
+    const state = stateOf(downstream)
+    assert.equal(state.status, 'connected', JSON.stringify(state))
+    assert.equal(state.status === 'connected' && state.protocol, 'legacy')
+    assert.equal(hit[0], 'server/discover')
+    assert.ok(hit.includes('initialize'))
+    const link = await downstream.client(KEY)
+    assert.ok(link.ok)
+    const result = await link.client.callTool({ name: 'ping', arguments: {} })
+    assert.deepEqual(result.content, [{ type: 'text', text: 'pong' }])
+  })
+})
+
+describe('a modern link', () => {
+  const modernHttp = async (extra: ConnectOptions = {}) => {
+    const peer = await startHttp('modern')
+    closers.push(() => void peer.close())
+    const server: ServerConfig = { kind: 'http', url: peer.url, headers: {} }
+    const opened = await open(new Map([[KEY, server]]), 'auto', extra)
+    assert.equal(
+      stateOf(opened.downstream).status === 'connected' &&
+        (stateOf(opened.downstream) as { protocol?: string }).protocol,
+      'modern',
+    )
+    return { peer, ...opened }
+  }
+  type Recorded = { headers: Record<string, string>; json?: { method?: string } }
+
+  test('it sends no session id, the Mcp- headers, no discover result text to the model, and declares no capability', async () => {
+    const { peer, downstream } = await modernHttp()
+    await serves(downstream)
+    const requests = peer.requests as Recorded[]
+    assert.ok(requests.length >= 3)
+    for (const request of requests) {
+      assert.equal(request.headers['mcp-session-id'], undefined)
+      assert.ok(request.headers['mcp-protocol-version'], 'a modern request names its version')
+    }
+    const call = requests.find(r => r.json?.method === 'tools/call')!
+    assert.equal(call.headers['mcp-method'], 'tools/call')
+    assert.equal(call.headers['mcp-name'], 'echo')
+    const link = await downstream.client(KEY)
+    assert.ok(link.ok)
+    const echoed = (await link.client.callTool({ name: 'echo', arguments: {} })).content as { text: string }[]
+    const capabilities = (JSON.parse(echoed[0]!.text) as { clientCapabilities: Record<string, unknown> | null })
+      .clientCapabilities
+    for (const name of ['roots', 'sampling', 'elicitation']) assert.ok(!(name in (capabilities ?? {})), name)
+    // Nothing of the discover result (its instructions, its server info) is in the tools.
+    assert.ok(!JSON.stringify(link.tools).includes('modern-fake'))
+    assert.ok(!JSON.stringify(link.tools).includes('A fake server of the 2026-07-28'))
+  })
+
+  test('a change of the tool list comes on one subscriptions/listen stream and the host lists again', async () => {
+    const { peer, downstream } = await modernHttp({ listFloorMs: 50 })
+    await peer.waitFor((r: Recorded) => r.json?.method === 'subscriptions/listen', 5_000)
+    await peer.control('add-tool', 'extra')
+    const end = Date.now() + 8_000
+    for (;;) {
+      const state = stateOf(downstream)
+      if (state.status === 'connected' && state.tools.some(t => t.name === 'extra')) break
+      assert.ok(Date.now() < end, 'the new tool was not listed')
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    const streams = (peer.requests as Recorded[]).filter(r => r.json?.method === 'subscriptions/listen')
+    assert.equal(streams.length, 1, 'one stream')
+  })
+
+  test('a list that passed its ttlMs (at least 5 s) is listed again at the next use, and not before', async () => {
+    let clock = 1_000_000
+    const { peer, downstream } = await modernHttp({ now: () => clock })
+    const lists = () => (peer.requests as Recorded[]).filter(r => r.json?.method === 'tools/list').length
+    const before = lists()
+    clock += 4_000
+    await downstream.client(KEY)
+    assert.equal(lists(), before, 'a ttlMs of 1 s counts as 5 s: no list at 4 s')
+    clock += 2_000
+    const link = await downstream.client(KEY)
+    assert.ok(link.ok)
+    assert.equal(lists(), before + 1, 'one list after the ttl')
+  })
+})
+
+describe('a call that a modern server answers with a request for input', () => {
+  test('fails with one fixed reason and the run-log code input-refused', async () => {
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: [path.join(import.meta.dirname, 'input-required-server.mjs')],
+      env: {},
+    }
+    const servers = new Map<ServerKey, ServerConfig>([[KEY, server]])
+    const { downstream } = await open(servers, 'auto')
+    const state = stateOf(downstream)
+    assert.equal(state.status === 'connected' && state.protocol, 'modern')
+    const home = fs.mkdtempSync(path.join(HOME, 'run-'))
+    const config: Config = {
+      servers,
+      bridges: new Set(),
+      guards: { bridges: new Set(), workspace: false },
+      sandbox: { node: process.execPath, timeoutSeconds: 30, callTimeoutSeconds: 30 },
+      policy: [{ match: 'mcp__*', action: 'allow', index: 0 }],
+      log: true,
+    }
+    const ctx: RunContext = {
+      downstream,
+      config,
+      kept: newKept(),
+      written: new Map(),
+      untrustedFiles: new Set(),
+      shapes: new Map(),
+      filesDir: path.join(home, 'files'),
+      policyNote: '',
+      ask: async () => 'accept',
+      canAsk: () => true,
+      signal: new AbortController().signal,
+      log: () => {},
+      home,
+    }
+    const result = await runCode(
+      ctx,
+      `try { return await call("mcp__m__ask", {}) } catch (e) { return "ERR:" + e.message }`,
+    )
+    assert.ok(result.text.includes(INPUT_REQUIRED_TEXT), result.text)
+    const lines = fs
+      .readFileSync(runLogFile(home), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map(l => JSON.parse(l) as { calls: { error?: string }[] })
+    assert.equal(lines[0]?.calls[0]?.error, 'input-refused')
+  })
+})
+
+describe('doctor and tools name the protocol of a link that probed', () => {
+  const wordsOf = async (kind: string, flag: Protocol): Promise<string> => {
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: [SERVER, ...stdioArgs(kind)],
+      env: {},
+    }
+    const { downstream } = await open(new Map([[KEY, server]]), flag)
+    const state = stateOf(downstream)
+    assert.equal(state.status, 'connected')
+    return state.status === 'connected' ? protocolWords(state) : ''
+  }
+  test('2026-07-28, the old protocol, the cause of a fallback, and nothing at all on legacy', async () => {
+    assert.equal(await wordsOf('modern', 'auto'), ', 2026-07-28')
+    assert.equal(await wordsOf('e32601', 'auto'), ', the old protocol')
+    assert.equal(await wordsOf('exits', 'auto'), ', the old protocol (the probe ended: the server closed or exited)')
+    assert.equal(await wordsOf('e32601', 'legacy'), '', 'a legacy setup prints what 1.0.5 prints')
+  })
 })
