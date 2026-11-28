@@ -159,6 +159,36 @@ export const open = async (root: string, options: RigOptions = {}): Promise<Open
 export const codeOf = (message: string): string => message.split(':')[0]!
 
 /** A symlink, or undefined when this system refuses to make one (Windows without the right). */
+/** Swaps `root/b` between a real folder (in) and a link to the folder outside (out). */
+export const swapper = (root: string, outside: string): { set: (want: boolean) => void; reset: () => void } => {
+  const b = path.join(root, 'b')
+  let out = false
+  const exists = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false }) !== undefined
+  // Each step is repeated from what is on disk: Windows can refuse one step (a file is open), and a half swap, with
+  // the link gone and the real folder not yet back, would otherwise make the next step and the reset fail with ENOENT.
+  const unlink = () => {
+    if (fs.lstatSync(b, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      if (process.platform === 'win32') fs.rmdirSync(b)
+      else fs.unlinkSync(b)
+    }
+    if (exists(`${b}.real`) && !exists(b)) fs.renameSync(`${b}.real`, b)
+  }
+  return {
+    set: (want: boolean) => {
+      if (want === out) return
+      if (want) {
+        if (!exists(`${b}.real`)) fs.renameSync(b, `${b}.real`)
+        fs.symlinkSync(outside, b, process.platform === 'win32' ? 'junction' : 'dir')
+      } else unlink()
+      out = want
+    },
+    reset: () => {
+      unlink()
+      out = false
+    },
+  }
+}
+
 export const trySymlink = (target: string, link: string, type: 'file' | 'dir' | 'junction'): boolean => {
   try {
     fs.symlinkSync(target, link, type)
