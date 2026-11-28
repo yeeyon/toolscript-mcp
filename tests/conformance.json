@@ -8,8 +8,9 @@
       "flag": "legacy",
       "expect": "error: -32022 unsupported protocol version (an initialize has no envelope)",
       "source": "client 2.4.0 dist/src-CeKsbNLO.mjs:4614-4624 (era classification: a request with no envelope on a modern-only endpoint is -32022 with data.supported); tests/modern-core.mjs handleModern",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -19,9 +20,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (classifyResult: a discover result with an overlapping version is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)"
+      "status": "covered",
+      "note": "cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -30,9 +32,10 @@
       "flag": "legacy",
       "expect": "error: -32022 unsupported protocol version (an initialize has no envelope)",
       "source": "client 2.4.0 dist/src-CeKsbNLO.mjs:4614-4624 (era classification: a request with no envelope on a modern-only endpoint is -32022 with data.supported); tests/modern-core.mjs handleModern",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -42,9 +45,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (classifyResult: a discover result with an overlapping version is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server; cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server; cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -75,8 +79,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-core.mjs: a dual server serves an initialize first message as 2025",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -86,9 +91,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (the discover is answered first, so the connection is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)"
+      "status": "covered",
+      "note": "cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -97,9 +103,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-core.mjs: a dual server serves an initialize first message as 2025",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -109,9 +116,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (the discover is answered first, so the connection is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server; cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server; cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -142,8 +150,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -153,8 +162,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -163,9 +173,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -175,9 +186,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -207,8 +219,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -218,8 +231,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -228,9 +242,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -240,9 +255,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -272,8 +288,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -283,8 +300,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -293,9 +311,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -305,9 +324,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -337,8 +357,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -348,8 +369,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2020-2030, 2086-2105 (-32000 is not probe-recognized: the conservative default is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -358,9 +380,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -370,9 +393,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2020-2030, 2086-2105 (-32000 is not probe-recognized: the conservative default is legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -402,8 +426,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -413,9 +438,10 @@
       "expect": "legacy session",
       "asRead": "as read: error: EraNegotiationFailed (EraNegotiationFailed on close)",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2469-2472, 2492-2500 (a close during the probe is EraNegotiationFailed on a transport that probes in place)",
-      "status": "pending",
-      "owner": "10",
-      "note": "host must fall back"
+      "status": "covered",
+      "note": "host must fall back; the host closes the child and connects once on the old protocol: a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -424,9 +450,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -436,9 +463,10 @@
       "expect": "legacy session",
       "asRead": "as read: error: EraNegotiationFailed (EraNegotiationFailed on close)",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2469-2472, 2492-2500 (a close during the probe is EraNegotiationFailed on a transport that probes in place)",
-      "status": "pending",
-      "owner": "10",
-      "note": "host must fall back; the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "host must fall back; the probe runs at the wake of the server; the host closes the child and connects once on the old protocol: a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -469,9 +497,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe)"
+      "status": "covered",
+      "note": "the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -481,9 +510,10 @@
       "expect": "legacy session",
       "asRead": "as read: error: EraNegotiationFailed",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2469-2472, 2492-2500 (a close during the probe is EraNegotiationFailed on a transport that probes in place)",
-      "status": "pending",
-      "owner": "10",
-      "note": "host must fall back; the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe)"
+      "status": "covered",
+      "note": "host must fall back; the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe); the host closes the child and connects once on the old protocol: a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -492,9 +522,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe); the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe); the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -504,9 +535,10 @@
       "expect": "legacy session",
       "asRead": "as read: error: EraNegotiationFailed",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2469-2472, 2492-2500 (a close during the probe is EraNegotiationFailed on a transport that probes in place)",
-      "status": "pending",
-      "owner": "10",
-      "note": "host must fall back; the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe); the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "host must fall back; the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe); the probe runs at the wake of the server; the host closes the child and connects once on the old protocol: a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -538,8 +570,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -549,9 +582,10 @@
       "expect": "legacy session",
       "asRead": "as read: legacy after the probe limit when the transport has stderr and pid, else error: RequestTimeout",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2217-2218 (a stdio transport is told by its stderr and pid: a probe timeout on it is legacy), 2051-2056, 2434, 3024 (the probe limit is the request timeout)",
-      "status": "pending",
-      "owner": "10",
-      "note": "host must fall back; PR 10 sets the time cap; whether our ChildTransport has stderr and pid decides which of the two it is"
+      "status": "covered",
+      "note": "host must fall back; PR 10 sets the time cap; whether our ChildTransport has stderr and pid decides which of the two it is; the host closes the child and connects once on the old protocol: a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -560,9 +594,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -572,9 +607,10 @@
       "expect": "legacy session",
       "asRead": "as read: legacy after the probe limit when the transport has stderr and pid, else error: RequestTimeout",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2217-2218 (a stdio transport is told by its stderr and pid: a probe timeout on it is legacy), 2051-2056, 2434, 3024 (the probe limit is the request timeout)",
-      "status": "pending",
-      "owner": "10",
-      "note": "host must fall back; PR 10 sets the time cap; whether our ChildTransport has stderr and pid decides which of the two it is; the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "host must fall back; PR 10 sets the time cap; whether our ChildTransport has stderr and pid decides which of the two it is; the probe runs at the wake of the server; the host closes the child and connects once on the old protocol: a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -605,8 +641,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -616,8 +653,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2064 (classifyResult: a result that does not parse as a discover result is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -626,9 +664,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -638,9 +677,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2064 (classifyResult: a result that does not parse as a discover result is legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -670,8 +710,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -681,8 +722,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with no modern version in data.supported is legacy when a fallback is available)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -691,9 +733,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -703,9 +746,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with no modern version in data.supported is legacy when a fallback is available)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -735,19 +779,21 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
       "kind": "e32022-modern",
       "link": "direct",
       "flag": "auto",
-      "expect": "error: UnsupportedProtocolVersion",
-      "asRead": "as read",
+      "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with a modern version that is not mutual is an UnsupportedProtocolVersionError)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto",
+      "note": "the SDK errors with UnsupportedProtocolVersion; the host closes that child and connects once on the old protocol (rule 2), so the link is a legacy session on a second child"
     },
     {
       "side": "downstream",
@@ -756,21 +802,22 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
       "kind": "e32022-modern",
       "link": "lazy",
       "flag": "auto",
-      "expect": "error: UnsupportedProtocolVersion",
-      "asRead": "as read",
+      "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with a modern version that is not mutual is an UnsupportedProtocolVersionError)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the SDK errors with UnsupportedProtocolVersion; the host closes that child and connects once on the old protocol (rule 2), so the link is a legacy session on a second child",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -800,9 +847,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the answer comes before the probe time limit; above it the kind is silent"
+      "status": "covered",
+      "note": "the answer comes before the probe time limit; above it the kind is silent",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -812,9 +860,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (an answer of -32601 inside the probe time limit is legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the answer comes before the probe time limit; above it the kind is silent; above the probe limit the kind is silent: the cell of silent applies (cls:2217-2218)"
+      "status": "covered",
+      "note": "the answer comes before the probe time limit; above it the kind is silent; above the probe limit the kind is silent: the cell of silent applies (cls:2217-2218)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the direct link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -823,9 +872,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the answer comes before the probe time limit; above it the kind is silent; the probe runs at the wake of the server"
+      "status": "covered",
+      "note": "the answer comes before the probe time limit; above it the kind is silent; the probe runs at the wake of the server",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -835,9 +885,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (an answer of -32601 inside the probe time limit is legacy)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the answer comes before the probe time limit; above it the kind is silent; the probe runs at the wake of the server; above the probe limit the kind is silent: the cell of silent applies (cls:2217-2218)"
+      "status": "covered",
+      "note": "the answer comes before the probe time limit; above it the kind is silent; the probe runs at the wake of the server; above the probe limit the kind is silent: the cell of silent applies (cls:2217-2218)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the lazy link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -869,8 +920,9 @@
       "flag": "legacy",
       "expect": "error: HTTP 400, -32022 (an initialize has no envelope)",
       "source": "client 2.4.0 dist/src-CeKsbNLO.mjs:4614-4624 (era classification: a request with no envelope on a modern-only endpoint is -32022 with data.supported), 4626-4632 (-32602 only when the protocol-version header names a modern revision, which a 2025 initialize does not send); tests/modern-core.mjs handleModern",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -880,9 +932,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075; client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "cancel: HTTP = the close of the request, no notification (the peer records it in state.closedEarly, and stops a slow call)"
+      "status": "covered",
+      "note": "cancel: HTTP = the close of the request, no notification (the peer records it in state.closedEarly, and stops a slow call)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -891,8 +944,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-http.mjs: a 2025 server serves a legacy session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -902,8 +956,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2128-2135 (a 400 with a JSON-RPC error body is classified by its code: -32000 is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -912,8 +967,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-http.mjs: a 2025 server serves a legacy session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -923,8 +979,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2128-2135 (a status below 500 with no JSON-RPC body is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -933,8 +990,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-http.mjs: a 2025 server serves a legacy session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -944,8 +1002,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2128-2135 (a status below 500 with no JSON-RPC body is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -954,8 +1013,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-http.mjs: a 2025 server serves a legacy session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -965,8 +1025,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2128-2135 (a status below 500 with no JSON-RPC body is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -975,8 +1036,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-http.mjs: a 2025 server serves a legacy session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -986,8 +1048,9 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2128-2135, 2086-2105 (a JSON-RPC error body other than -32022 is legacy)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -996,8 +1059,9 @@
       "flag": "legacy",
       "expect": "error: HTTP 401 (needs authorization)",
       "source": "tests/modern-http.mjs: every request without a bearer gets 401",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1007,8 +1071,9 @@
       "expect": "error: HTTP 401 (needs authorization)",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2103-2135 (401 is an error, never a fallback)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1017,8 +1082,9 @@
       "flag": "legacy",
       "expect": "error: HTTP 403 (denied)",
       "source": "tests/modern-http.mjs: every request gets 403",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1028,8 +1094,9 @@
       "expect": "error: HTTP 403 (denied)",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2103-2135 (403 is an error, never a fallback)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1038,8 +1105,9 @@
       "flag": "legacy",
       "expect": "error: HTTP 500",
       "source": "tests/modern-http.mjs: every request gets 500",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1049,8 +1117,9 @@
       "expect": "error: HTTP 5xx (EraNegotiationFailed)",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2103-2135 (a 5xx is an error, never a fallback)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1059,8 +1128,9 @@
       "flag": "legacy",
       "expect": "error: HTTP 503",
       "source": "tests/modern-http.mjs: every request gets 503",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1070,8 +1140,9 @@
       "expect": "error: HTTP 5xx (EraNegotiationFailed)",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2103-2135 (a 5xx is an error, never a fallback)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1080,8 +1151,9 @@
       "flag": "legacy",
       "expect": "error: redirect not followed (HTTP 307)",
       "source": "client dist/index.mjs:1073-1078 and 1775-1780 (the initialize gets the 307, which fetchWithinOrigin leaves unfollowed: ClientHttpNotImplemented); tests/modern-http.mjs: every request gets the 307",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1091,8 +1163,9 @@
       "expect": "error: redirect not followed (HTTP 307)",
       "asRead": "as read: the probe reads the 307 as legacy, then the initialize gets the same 307 and fails",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2121-2127, 2386-2424 (a 307 is an http-error status below 500 with no JSON-RPC body: legacy), then client dist/index.mjs:1073-1078 and 1775-1780 (fetchWithinOrigin leaves a cross-origin 307 unfollowed; the POST throws ClientHttpNotImplemented)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1101,8 +1174,9 @@
       "flag": "legacy",
       "expect": "error: RequestTimeout",
       "source": "tests/modern-http.mjs: every request gets headers and a body that never ends",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1112,8 +1186,9 @@
       "expect": "error: RequestTimeout",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2051-2056, 2434, 3024 (no answer inside the request timeout)",
-      "status": "pending",
-      "owner": "10"
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link: every kind of the peer on legacy and auto"
     },
     {
       "side": "downstream",
@@ -1122,9 +1197,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "the flag sends initialize first, as 1.0.5 does",
-      "status": "pending",
-      "owner": "10",
-      "note": "the host logs in (the stored token) and sends the bearer; the record shows the Authorization header on the request after the 401"
+      "status": "covered",
+      "note": "the host logs in (the stored token) and sends the bearer; the record shows the Authorization header on the request after the 401",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1134,9 +1210,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2135 (the probe classification; auth is the host's)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the host logs in (the stored token) and sends the bearer; the record shows the Authorization header on the request after the 401"
+      "status": "covered",
+      "note": "the host logs in (the stored token) and sends the bearer; the record shows the Authorization header on the request after the 401",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1145,9 +1222,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "the flag sends initialize first, as 1.0.5 does",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows the bearer on every request"
+      "status": "covered",
+      "note": "the record shows the bearer on every request",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1157,9 +1235,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2135 (the probe classification; auth is the host's)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows the bearer on every request"
+      "status": "covered",
+      "note": "the record shows the bearer on every request",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1168,9 +1247,10 @@
       "flag": "legacy",
       "expect": "error: HTTP 400, -32022 (an initialize has no envelope)",
       "source": "client 2.4.0 dist/src-CeKsbNLO.mjs:4614-4624 (era classification: a request with no envelope on a modern-only endpoint is -32022 with data.supported), 4626-4632 (-32602 only when the protocol-version header names a modern revision, which a 2025 initialize does not send); tests/modern-core.mjs handleModern",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows the bearer on every request"
+      "status": "covered",
+      "note": "the record shows the bearer on every request",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1180,9 +1260,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2135 (the probe classification; auth is the host's); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows the bearer on every request; cancel: HTTP = the close of the request, no notification (the peer records it in state.closedEarly, and stops a slow call)"
+      "status": "covered",
+      "note": "the record shows the bearer on every request; cancel: HTTP = the close of the request, no notification (the peer records it in state.closedEarly, and stops a slow call)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1191,9 +1272,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "the flag sends initialize first, as 1.0.5 does",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request"
+      "status": "covered",
+      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1203,9 +1285,10 @@
       "expect": "legacy session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2135 (the probe classification; auth is the host's)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request"
+      "status": "covered",
+      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1214,9 +1297,10 @@
       "flag": "legacy",
       "expect": "error: HTTP 400, -32022 (an initialize has no envelope)",
       "source": "client 2.4.0 dist/src-CeKsbNLO.mjs:4614-4624 (era classification: a request with no envelope on a modern-only endpoint is -32022 with data.supported), 4626-4632 (-32602 only when the protocol-version header names a modern revision, which a 2025 initialize does not send); tests/modern-core.mjs handleModern",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request, signed over the mcp-* headers"
+      "status": "covered",
+      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request, signed over the mcp-* headers",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1226,9 +1310,10 @@
       "expect": "modern session",
       "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2135 (the probe classification; auth is the host's); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "10",
-      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request, signed over the mcp-* headers; cancel: HTTP = the close of the request, no notification (the peer records it in state.closedEarly, and stops a slow call)"
+      "status": "covered",
+      "note": "the record shows an Authorization header that starts with AWS4-HMAC-SHA256 on every request, signed over the mcp-* headers; cancel: HTTP = the close of the request, no notification (the peer records it in state.closedEarly, and stops a slow call)",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "the HTTP link with OAuth and with SigV4"
     },
     {
       "side": "downstream",
@@ -1249,10 +1334,10 @@
       "flag": "auto",
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (the bridge is a 2025 stdio server: it answers the probe with an error, which is legacy); tests/bridge.e2e.mjs runs the real bridge by hand",
-      "status": "pending",
+      "status": "manual",
       "note": "Claude Code 2.1.332 bridge; the era under auto is read by hand in PR 10",
-      "owner": "10",
-      "asRead": "as read"
+      "asRead": "as read",
+      "file": "tests/bridge.e2e.mjs"
     },
     {
       "side": "upstream",

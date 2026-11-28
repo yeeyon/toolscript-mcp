@@ -107,8 +107,12 @@ const goldenInitialize = (child: number): void => {
   if (index === 0) assert.equal(JSON.stringify(own[0]!.message), GOLDEN.stdio)
 }
 
+const STDIO_TITLES = {
+  direct: 'the direct link: every kind of the peer on legacy and auto',
+  lazy: 'the lazy link: every kind of the peer on legacy and auto',
+}
 for (const link of ['direct', 'lazy'] as const) {
-  describe(`the ${link} link: every kind of the peer on legacy and auto`, () => {
+  describe(STDIO_TITLES[link], () => {
     for (const flag of ['legacy', 'auto'] as const) {
       for (const kind of STDIO_KINDS as string[]) {
         test(`${link} ${kind} on ${flag}`, async () => {
