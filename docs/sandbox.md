@@ -35,14 +35,17 @@ code. Read [SECURITY.md](../SECURITY.md).
   `roots/list`, `elicitation/create` or `sampling/createMessage` during a call, it gets the error -32601 (method not
   found). This holds for a direct server and for a shared server. The call of the program goes on or fails with the text
   of the server.
-- With the environment variable `TOOLSCRIPT_PROTOCOL=auto`, toolscript-mcp asks each direct or lazy stdio server and each HTTP server
-  `server/discover` first, waits 3 s for the answer at most, and speaks the 2026-07-28 protocol to a server that answers it. A server
-  that does not answer it (an old server, one that answers an error, one that exits or closes its output, an HTTP refusal) gets the old
-  protocol, with the bytes and the texts of 1.0.5, on a new child or a new request, once. A stdio server that needed that is not asked
-  again until toolscript-mcp restarts. A server that never answers the probe starts 3 s later. Shared servers, the built-in Workspace and
-  the servers named in `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys) are never asked. `toolscript-mcp doctor` and
-  `tools <server>` name the protocol of each link that was asked, `2026-07-28` or `the old protocol`, and after a fallback its cause. A
-  server of the new protocol that answers a call with a request for input fails that call: toolscript-mcp gives no input to a server.
+- With `TOOLSCRIPT_PROTOCOL=auto`, toolscript-mcp first sends `server/discover` to each direct or lazy stdio server and each HTTP server.
+  It waits 3 s for the answer at most. A server that answers gets the 2026-07-28 protocol.
+- Any other server gets the old protocol, with the bytes and the texts of 1.0.5. That covers an old server, an error answer, an
+  exit, a closed output and an HTTP refusal. It costs one new child or one new request.
+- A stdio server that needed the old protocol is not asked again until toolscript-mcp restarts. A server that never answers
+  starts 3 s later.
+- Shared servers, the built-in Workspace and the servers in `TOOLSCRIPT_LEGACY_SERVERS` are never asked. That variable is a comma list
+  of server keys.
+- `toolscript-mcp doctor` and `tools <server>` name the protocol of each link that was asked: `2026-07-28` or `the old protocol`.
+  After a fallback they name the cause.
+- A server of the new protocol can answer a call with a request for input. That call fails, because toolscript-mcp gives no input to a server.
 - Programs cannot read MCP resources. `resources()` and `readResource()` answer that they are not available.
 - A program gets each image, audio or binary resource of a result as a file, not as data. A `run_code` result shows
   at most 4 images. See [Non-text results](configuration.md#non-text-results).
