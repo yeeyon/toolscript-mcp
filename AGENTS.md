@@ -173,6 +173,11 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   value of one link. It changes no wire yet: only an `auto` link writes `protocol` in its broker entry frame and share key, so a
   `legacy` and an `auto` link never share a child. `legacy` has the bytes of 1.0.5. `doctor` prints a `protocol` line only when a
   variable is set. Tests: `tests/protocol-flag.test.ts` and `tests/protocol-flag.e2e.mjs` (it needs `tests/first-message-server.mjs`).
+- The modern downstream (#154, PR 10): with `TOOLSCRIPT_PROTOCOL=auto`, `connect` in `src/host/downstream.ts` makes a probing client (`newClient(info, true)`,
+  `PROBE_MS` 3,000) for a direct or lazy stdio link and an HTTP link, and on any end of the probe that is not a modern session it closes the attempt and
+  connects once with `legacy` (`legacyOnly` remembers a stdio server for the process). Shared links and the Workspace never probe. `protocolWords` in
+  `src/core/catalog.ts` is the text of `doctor` and `tools`. Tests: `tests/modern-downstream.test.ts`, `tests/modern-downstream.e2e.mjs`,
+  `tests/input-required-server.mjs`.
 - `tests/modern-server.mjs`, `modern-http.mjs`, `modern-client.mjs` and `modern-core.mjs` are the raw JSON-RPC peers of the 2026-07-28 revision (issue #154, C0), plain `.mjs`
   with no SDK: a stdio fake (kinds `modern`, `dual` and the old-server kinds, by argument), an HTTP fake (`startHttp(kind)`, with a record of every
   request), a raw client with the openings as data (`OPENINGS`, `replay`, Claude Code's two among them), and the engine they share.

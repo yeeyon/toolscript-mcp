@@ -99,6 +99,12 @@
       "box": 2
     },
     {
+      "target": "tests/modern-downstream.e2e.mjs",
+      "count": 3,
+      "box": 2,
+      "note": "the modern downstream: auto against a modern, an old, an exiting, a lazy and an HTTP server (PR 10)"
+    },
+    {
       "target": "tests/protocol-flag.e2e.mjs",
       "count": 3,
       "box": 2,
