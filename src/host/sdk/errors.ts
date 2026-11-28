@@ -53,6 +53,20 @@ const RESULT_PREFIX = /^Invalid result for [^:\s]+: /u
 /** The HTTP status that an answer of the server gave to a request, or undefined for any other error. */
 export const httpStatus = (err: unknown): number | undefined => (err instanceof SdkHttpError ? err.status : undefined)
 
+/** Why a probe with `server/discover` ended in an error, in fixed words: the host logs these, never the text of the server. */
+export type ProbeCause = 'the server closed or exited' | 'no answer in time' | 'an HTTP refusal' | 'an error'
+
+export const probeCause = (err: unknown): ProbeCause => {
+  if (err instanceof SdkHttpError) return 'an HTTP refusal'
+  if (err instanceof SdkError)
+    return err.code === SdkErrorCode.RequestTimeout
+      ? 'no answer in time'
+      : err.code === SdkErrorCode.EraNegotiationFailed
+        ? 'the server closed or exited'
+        : 'an error'
+  return 'an error'
+}
+
 /** True when the stored client belongs to another authorization server and only a new login can register one. */
 export const isBoundElsewhere = (err: unknown): boolean => err instanceof AuthorizationServerMismatchError
 

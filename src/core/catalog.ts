@@ -21,7 +21,14 @@ export type DownstreamTool = {
  */
 export type ServerState =
   | { readonly key: ServerKey; readonly status: 'connecting'; readonly elapsedMs?: number }
-  | { readonly key: ServerKey; readonly status: 'connected'; readonly tools: readonly DownstreamTool[] }
+  | {
+      readonly key: ServerKey
+      readonly status: 'connected'
+      readonly tools: readonly DownstreamTool[]
+      /** The protocol of the link and, for a link that fell back after a probe, the cause in fixed words (#154, PR 10). */
+      readonly protocol?: 'modern' | 'legacy'
+      readonly fell?: string
+    }
   | { readonly key: ServerKey; readonly status: 'failed'; readonly reason: string }
   /**
    * A lazy server with no process (issue #63, slice 5): it starts on a nested call. `tools` is the cached list of its
