@@ -487,7 +487,6 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
 9. The flag: `TOOLSCRIPT_PROTOCOL` and `TOOLSCRIPT_LEGACY_SERVERS` (environment only, no config key), default `legacy`, in the entry
    frame and the share key when `auto` (a `legacy` link has the bytes of 1.0.5, so a `legacy` and an `auto` link never share a child),
    with the documented list of unsupported methods (#93 part 1, `docs/sandbox.md`). `auto` changes no byte of a message yet.
-<<<<<<< HEAD
 10. Modern downstream for direct and lazy links (`auto`, `listen`, `ttlMs`), with the conformance tests. Done, with the HTTP link
     in the same PR (the bar of PR 10). Findings, read in client 2.4.0 and tested (`tests/modern-downstream.test.ts`):
     - The client of a probing link is `{ mode: 'auto', probe: { timeoutMs: 3000, maxRetries: 0 } }`; a shared link, the Workspace and a
@@ -511,9 +510,6 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
     - The conformance matrix: every downstream row of the direct, lazy, HTTP, OAuth and SigV4 links is `covered` (the shared rows stay `pending` for
       PR 12, the bridge row is `manual`: `tests/bridge.e2e.mjs` on `auto`, by the lead). The check of `tests/conformance.test.ts` now lets a row of `auto` be covered by the PR
       that owns its link. `tests/modern-downstream.e2e.mjs` runs the built host (in `tests/stress.json`).
-=======
-10. Modern downstream for direct and lazy links (`auto`, `listen`, `ttlMs`), with the conformance tests.
->>>>>>> origin/main
 11. The era-aware router in `src/core/mux.ts` (pure) with its table and property tests. No host change.
 12. The broker on the modern era: the `ready` rule, the router wired in, share e2e with a modern child, the memory bench.
 13. Modern upstream (`serveStdio`), with the ask refusal of section 8.
