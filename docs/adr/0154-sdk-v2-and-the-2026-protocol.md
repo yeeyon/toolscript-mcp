@@ -97,8 +97,9 @@ answers `ping`, and fans out `tools/list_changed`. That stays, byte for byte, as
   inside `LINKS_MAX`. Finding of PR 1: the child stamps each stream notification, the first `notifications/subscriptions/acknowledged`
   too, with `_meta["io.modelcontextprotocol/subscriptionId"]`, the JSON-RPC id of the listen request, verbatim. The child sees the
   router id, so PR 11 must map the stamp back to the id that the link sent before it forwards the notification.
-- MRTR: an `input_required` result goes back by id to the link that asked. The router records a hash of its `requestState` for that
-  link (bounded: 64 for each link, 10 minutes). A retry with `inputResponses` whose `requestState` belongs to another link gets
+- MRTR: an `input_required` result goes back by id to the link that asked. The router keeps the `requestState` string itself for that
+  link (bounded: 64 for each link, the oldest goes, each at most 8,192 characters; a longer one is not kept). Changed in PR 11: no 10-minute
+  expiry and no hash, because the router has no clock and no crypto; the child signs and expires its own state. A retry with `inputResponses` whose `requestState` belongs to another link gets
   -32602 and reaches no child. The router never changes `requestState` or `inputResponses`. Phase 4 adds the same rule for a `taskId`.
   Finding of PR 1: `requestState` is a string at the top of the `input_required` result (`{ resultType, inputRequests?, requestState? }`), and
   a retry is a new request that carries `inputResponses` and `requestState` in its params. The progress token stays in
@@ -486,6 +487,7 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
 9. The flag: `TOOLSCRIPT_PROTOCOL` and `TOOLSCRIPT_LEGACY_SERVERS` (environment only, no config key), default `legacy`, in the entry
    frame and the share key when `auto` (a `legacy` link has the bytes of 1.0.5, so a `legacy` and an `auto` link never share a child),
    with the documented list of unsupported methods (#93 part 1, `docs/sandbox.md`). `auto` changes no byte of a message yet.
+<<<<<<< HEAD
 10. Modern downstream for direct and lazy links (`auto`, `listen`, `ttlMs`), with the conformance tests. Done, with the HTTP link
     in the same PR (the bar of PR 10). Findings, read in client 2.4.0 and tested (`tests/modern-downstream.test.ts`):
     - The client of a probing link is `{ mode: 'auto', probe: { timeoutMs: 3000, maxRetries: 0 } }`; a shared link, the Workspace and a
@@ -509,6 +511,9 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
     - The conformance matrix: every downstream row of the direct, lazy, HTTP, OAuth and SigV4 links is `covered` (the shared rows stay `pending` for
       PR 12, the bridge row is `manual`: `tests/bridge.e2e.mjs` on `auto`, by the lead). The check of `tests/conformance.test.ts` now lets a row of `auto` be covered by the PR
       that owns its link. `tests/modern-downstream.e2e.mjs` runs the built host (in `tests/stress.json`).
+=======
+10. Modern downstream for direct and lazy links (`auto`, `listen`, `ttlMs`), with the conformance tests.
+>>>>>>> origin/main
 11. The era-aware router in `src/core/mux.ts` (pure) with its table and property tests. No host change.
 12. The broker on the modern era: the `ready` rule, the router wired in, share e2e with a modern child, the memory bench.
 13. Modern upstream (`serveStdio`), with the ask refusal of section 8.
