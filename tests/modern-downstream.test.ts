@@ -140,7 +140,8 @@ for (const link of ['direct', 'lazy'] as const) {
             assert.equal(state.status, 'failed')
           } else {
             assert.equal(state.status, 'connected', JSON.stringify(state))
-            assert.equal(state.status === 'connected' && state.protocol, want.protocol)
+            // A link that never probed (the flag `legacy`) names no protocol: `doctor` prints what 1.0.5 prints.
+            assert.equal(state.status === 'connected' && state.protocol, flag === 'legacy' ? undefined : want.protocol)
             await serves(downstream)
             if (want.protocol === 'legacy') goldenInitialize(starts.length - 1)
           }
@@ -206,7 +207,7 @@ describe('the HTTP link: every kind of the peer on legacy and auto', () => {
             assert.equal(got.reason, (await reasonOf(kind, 'legacy')).reason)
         } else {
           assert.equal(got.status, 'connected', JSON.stringify(got))
-          assert.equal(got.protocol, 'legacy')
+          assert.equal(got.protocol, flag === 'legacy' ? undefined : 'legacy')
         }
       })
     }
@@ -233,7 +234,10 @@ describe('the HTTP link with OAuth and with SigV4', () => {
         const state = stateOf(downstream)
         if (kind === 'modern' && flag === 'legacy') return assert.equal(state.status, 'failed')
         assert.equal(state.status, 'connected', JSON.stringify(state))
-        assert.equal(state.status === 'connected' && state.protocol, kind === 'modern' ? 'modern' : 'legacy')
+        assert.equal(
+          state.status === 'connected' && state.protocol,
+          flag === 'legacy' ? undefined : kind === 'modern' ? 'modern' : 'legacy',
+        )
         await serves(downstream)
         // The probe is an HTTP request like any other: it carries the token.
         for (const request of peer.requests as { headers: Record<string, string> }[])
