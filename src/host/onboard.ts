@@ -21,6 +21,7 @@ import {
   parseCheckpoint,
   planOnboard,
   readyLine,
+  UNVERIFIED_LINE,
   verifyRuns,
   type Checkpoint,
   type Found,
@@ -75,7 +76,16 @@ const readCheckpoint = async (home: string): Promise<Read> => {
 const writeCheckpoint = async (home: string, cp: Checkpoint, replace: boolean): Promise<void> => {
   const file = onboardFile(home)
   await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  await writeConfig(file, checkpointText(cp), replace)
+  // Windows refuses a rename onto a file that another process has open for a moment: a replace tries again a few times.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await writeConfig(file, checkpointText(cp), replace)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (!replace || attempt >= 20 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw err
+      await new Promise(resolve => setTimeout(resolve, 20 + attempt * 10))
+    }
+  }
 }
 
 /** What Claude Code, the clients and the config say. It reads files and starts nothing. */
@@ -290,9 +300,7 @@ const verify = async (io: CheckIo, cp: Checkpoint | undefined, note: readonly st
     if (verdict.miss.kind === 'none') {
       const loaded = loadConfig(cp.config, io.env, io.platform)
       if (loaded.ok && !loaded.config.log) {
-        io.print(
-          'unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, restart Claude Code and run the task again.',
-        )
+        io.print(UNVERIFIED_LINE)
         return 1
       }
     }

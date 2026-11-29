@@ -358,5 +358,9 @@ export const planOnboard = ({ found, cp, asked, start, configFile, platform, dem
   }
 }
 
+/** What `onboard verify` prints when the config turns the run log off, so no run can prove the restart. */
+export const UNVERIFIED_LINE =
+  'unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, restart Claude Code and run the task again.'
+
 export const readyLine = (cp: Checkpoint): string =>
   'ready: "' + (cp.server ?? '') + '" ran through toolscript-mcp in a new session of Claude Code.'
