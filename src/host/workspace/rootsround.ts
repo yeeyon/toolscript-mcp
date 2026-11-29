@@ -76,6 +76,15 @@ export const createRootsRound = ({
   return {
     round: (tool, args, presented) => {
       if (presented.requestState !== undefined) {
+        // A whole state of another kind (the approval) is not ours and is never used up here. Once the roots are settled the call
+        // goes on to its own round, which opens it (the retry after a roots round). While they are not, it is refused and settles
+        // nothing: no state of another kind can answer a roots request.
+        const kind = state.kindOf(presented.requestState)
+        if (kind !== undefined && kind !== 'roots') {
+          if (roots.isSettled()) return { kind: 'go' }
+          log('Workspace: a roots state was refused (kind)')
+          return { kind: 'refused' }
+        }
         const outcome = state.take(presented.requestState, tool, args)
         if (outcome !== 'ok') {
           log(`Workspace: a roots state was refused (${outcome})`)

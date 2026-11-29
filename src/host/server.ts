@@ -14,9 +14,11 @@ import {
   inputRequired,
   onCallTool,
   onListTools,
+  type CallExtra,
   type CallToolResult,
+  type InputRequiredResult,
 } from './sdk/server.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,6 +37,17 @@ import {
   type Policy,
 } from '../core/policy.ts'
 import { errorText, newKept, serverInstructions, type Written } from '../core/protocol.ts'
+import {
+  MAX_ROUNDS,
+  answerOf,
+  argsHash,
+  nextRound,
+  parseFields,
+  policyHash,
+  toolsHash,
+  type StateKind,
+  type StatePayload,
+} from '../core/state.ts'
 import { SEARCH_LIMIT, SERVED, parseInput, registration, type ServedName } from '../core/tools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
@@ -42,13 +55,69 @@ import { runCode, type Approval, type RunContext } from './run.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
 import type { Roots } from './workspace/roots.ts'
 import { createRootsRound } from './workspace/rootsround.ts'
+import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], isError })
 
 // A person can take a while to read the program in the prompt.
 const ASK_TIMEOUT_MS = 10 * 60_000
 
-type Extra = { readonly signal: AbortSignal; readonly requestId: string | number }
+/**
+ * What a call reads of its request. `round` is the state of an approval that this request carries (opened, and used up), and
+ * the flags of the stages that read it: a policy stage and a tools stage, in that order, share one request.
+ */
+type Extra = CallExtra & { readonly round: Round }
+
+type Round = {
+  /** The hash of this call's tool name and arguments. */
+  readonly args: string
+  /** The opened payload of the approval state that the client echoed, if any. */
+  readonly payload: StatePayload | undefined
+  /** The round that a new prompt of this call gets, when no approval state was presented: 2 after a roots round, else 1. */
+  readonly base: number
+  /** True once a stage took the payload as its answer. */
+  used: boolean
+  /** True once the stage of the looser policy was reached in this request. */
+  policySeen: boolean
+}
+
+/** The kind of the states of the approval in the sealer of the process, which the roots round shares. */
+const APPROVAL = 'approval'
+
+/** The answer that a bad state gets, the same for every reason (the text and data of the SDK). */
+const invalidState = (): ProtocolError =>
+  new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid or expired requestState', {
+    reason: 'invalid_request_state',
+  })
+
+/** The answer that asks the person: one elicitation `approve` with an empty form, and the sealed state of the round. */
+const approvalRequest = (message: string, requestState: string): InputRequiredResult =>
+  inputRequired({
+    inputRequests: { approve: inputRequired.elicit({ message, requestedSchema: { type: 'object', properties: {} } }) },
+    requestState,
+  })
+
+/** Thrown by a stage of the approval when the person must be asked on a 2026-07-28 connection: the handler turns it into `input_required`. */
+class NeedsInput extends Error {
+  readonly kind: StateKind
+  readonly prompt: string
+  readonly round: number
+  readonly tools: string
+  readonly policy: string
+  constructor(kind: StateKind, prompt: string, round: number, tools: string, policy: string) {
+    super('the person must be asked')
+    this.kind = kind
+    this.prompt = prompt
+    this.round = round
+    this.tools = tools
+    this.policy = policy
+  }
+}
+
+/** What a stage of the approval is about: the looser policy that the file proposes, or the tools that a plan asks for. */
+type Subject =
+  | { readonly kind: 'policy'; readonly policy: Policy }
+  | { readonly kind: 'tools'; readonly tools: readonly string[]; readonly policy: Policy }
 
 type Context = {
   readonly downstream: Downstream
@@ -57,6 +126,20 @@ type Context = {
   readonly canAsk: () => boolean
   readonly run: (code: string, extra: Extra) => Promise<CallToolResult>
   readonly extra: Extra
+}
+
+const sha = (text: string): string => createHash('sha256').update(text).digest('base64url')
+
+/**
+ * True when the client capabilities of a request declare the form mode of elicitation: `form`, or an empty `elicitation` object (form is
+ * the default mode in 2025-11-25 and 2026-07-28). `{ url: {} }` alone is not form, and nothing here asks in url mode.
+ */
+const formCapability = (capabilities: unknown): boolean => {
+  if (typeof capabilities !== 'object' || capabilities === null) return false
+  const elicitation = (capabilities as { elicitation?: unknown }).elicitation
+  if (typeof elicitation !== 'object' || elicitation === null || Array.isArray(elicitation)) return false
+  const modes = elicitation as { form?: unknown }
+  return modes.form !== undefined || Object.keys(elicitation).length === 0
 }
 
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult>
@@ -96,6 +179,8 @@ export type HostHooks = {
    * (`input_required`) and the Workspace follows the answer. Without them, a modern connection has no Workspace.
    */
   readonly roots?: Pick<Roots, 'isSettled' | 'answer' | 'modern'>
+  /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
+  readonly sealer?: Sealer
 }
 
 export type Served = {
@@ -143,7 +228,7 @@ export const createHost = (
   // A policy that the person declined is not asked again until the file holds another one.
   let policy = config.policy
   let declined: Policy | undefined
-  type Prompter = (extra: Extra, message: string) => Promise<Approval | 'unanswered'>
+  type Prompter = (extra: Extra, message: string, subject: Subject) => Promise<Approval | 'unanswered'>
   const reload = async (extra: Extra, prompt: Prompter): Promise<{ policy: Policy; note: string }> => {
     const read = await fs.promises.readFile(configFile, 'utf8').then(policyOf, err => ({
       ok: false as const,
@@ -163,6 +248,7 @@ export const createHost = (
       const answer = await prompt(
         extra,
         loosenText(configFile, policyChange(policy, read.policy, 'prompt'), read.policy),
+        { kind: 'policy', policy: read.policy },
       )
       if (answer !== 'accept') {
         // Only an explicit decline stops the next prompts. A prompt with no answer is asked again at the next run.
@@ -191,10 +277,13 @@ export const createHost = (
     return fresh
   }
 
+  // The states of the roots round and of the approval share one sealer: one key, made at process start and never written or logged
+  // (a restart ends every open state), and one used-once table. The kinds differ by the kind in the sealed payload.
+  const sealer = hooks.sealer ?? processSealer
   // The roots round of a modern connection: only when the config has the Workspace and the caller gave its roots.
   const rootsRound =
     config.workspace !== undefined && hooks.roots !== undefined
-      ? createRootsRound({ roots: hooks.roots, log })
+      ? createRootsRound({ roots: hooks.roots, log, state: createRootsState(sealer) })
       : undefined
 
   const make = (era: Era): HostServer => {
@@ -209,17 +298,24 @@ export const createHost = (
         // listChanged: as the capabilities that McpServer of the first SDK declared for its tools, and clients saw.
         capabilities: { tools: { listChanged: true } },
         instructions: serverInstructions([...config.servers.keys()], config.bridges, workspaceDown || noWorkspace),
+        // The legacy shim of the SDK never serves a request: the push prompt of a legacy connection is the one of today.
+        inputRequired: { legacyShim: false },
       },
     )
     const view: Downstream = noWorkspace
       ? { ...downstream, states: () => downstream.states().filter(s => s.key !== WORKSPACE_KEY) }
       : downstream
-    // A modern request cannot be asked a question in this change: the SDK throws on `elicitInput` in that era. So an `ask`
-    // decision gets the refusal for a client that cannot ask, and never an allow.
-    const canAsk = () => era === 'legacy' && mcp.getClientCapabilities()?.elicitation?.form !== undefined
+    // A legacy connection can be asked when its client declared the form capability at `initialize`. A modern request can be asked
+    // when ITS OWN envelope declares it: a value of another request is never used, and the SDK throws on `elicitInput` in that
+    // era, so the person is asked by `input_required` (below).
+    const canAsk = (extra: Extra): boolean =>
+      era === 'legacy'
+        ? mcp.getClientCapabilities()?.elicitation?.form !== undefined
+        : formCapability(extra.capabilities)
     // 'unanswered': the person dismissed the prompt, or it failed, timed out or was cancelled.
-    const prompt: Prompter = async (extra, message) => {
-      if (!canAsk()) return 'unsupported'
+    const prompt: Prompter = async (extra, message, subject) => {
+      if (!canAsk(extra)) return 'unsupported'
+      if (era === 'modern') return modernStage(extra, message, subject)
       try {
         const r = await mcp.elicitInput(
           { mode: 'form', message, requestedSchema: { type: 'object', properties: {} } },
@@ -231,9 +327,29 @@ export const createHost = (
         return 'unanswered'
       }
     }
-    const elicit = async (extra: Extra, message: string): Promise<Approval> => {
-      const answer = await prompt(extra, message)
+    const elicit = async (extra: Extra, message: string, subject: Subject): Promise<Approval> => {
+      const answer = await prompt(extra, message, subject)
       return answer === 'unanswered' ? 'decline' : answer
+    }
+    // One stage of the approval on a modern connection: it uses the state of this request when that state is for this stage and
+    // this subject, and else it asks the person (a `NeedsInput` that the handler turns into `input_required`). A plan that is
+    // not the one of the state, or a policy that is not, gets a new round: nothing runs on an old answer.
+    const modernStage = (extra: Extra, message: string, subject: Subject): Approval | 'unanswered' => {
+      const { round } = extra
+      const payload = round.payload
+      const tools = toolsHash(sha, subject.kind === 'tools' ? subject.tools : [])
+      const policyH = policyHash(sha, subject.policy)
+      if (subject.kind === 'policy') round.policySeen = true
+      if (payload !== undefined && payload.k === subject.kind && payload.t === tools && payload.p === policyH) {
+        round.used = true
+        const answer = answerOf(extra.inputResponses)
+        return answer === 'accept' ? 'accept' : answer === 'decline' ? 'decline' : 'unanswered'
+      }
+      // A state of the looser policy that no stage of this request used is not for this call.
+      if (payload?.k === 'policy' && !round.used && subject.kind === 'tools' && !round.policySeen) throw invalidState()
+      const number = payload === undefined ? round.base : nextRound(payload)
+      if (number > MAX_ROUNDS) return 'unanswered'
+      throw new NeedsInput(subject.kind, message, number, tools, policyH)
     }
 
     const run = async (code: string, extra: Extra): Promise<CallToolResult> => {
@@ -259,8 +375,9 @@ export const createHost = (
               ...(workspaceRoot !== undefined && { root: workspaceRoot }),
               ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
             }),
+            { kind: 'tools', tools: [...needed.ask, ...needed.interactive], policy: fresh.policy },
           ),
-        canAsk,
+        canAsk: () => canAsk(extra),
         signal: AbortSignal.any([extra.signal, stopping.signal]),
         log,
         home,
@@ -278,21 +395,67 @@ export const createHost = (
     }
 
     onListTools(mcp, () => ({ tools: SERVED.map(registration) }))
-    onCallTool(mcp, (req, extra) => {
+    onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult> => {
       const { name, arguments: args = {} } = req.params
-      // The roots round comes before everything else of the call: no plan, no prompt, no sandbox, no run-log line.
+      const hash = argsHash(sha, name, args)
+      // The state that a 2026-07-28 retry carries, and its kind in the sealer (a peek: nothing is used up yet). A state that is not a
+      // whole sealed state of this process is refused whatever the call is: the same -32602 for every reason, one fixed word in the log.
+      const presented = call.requestState
+      const seen = presented === undefined ? undefined : sealer.peek(presented)
+      if (era === 'modern' && presented !== undefined && seen === undefined) {
+        log('a request state was refused: invalid')
+        throw invalidState()
+      }
+      // The roots round comes before everything else of the call: no plan, no prompt, no sandbox, no run-log line. It uses a state of
+      // its own kind. A state of the approval is not its own: it goes on once the roots are settled (the retry that comes after a
+      // roots round), and it is refused, not used up, while they are not.
       if (era === 'modern' && rootsRound !== undefined && isServed(name)) {
-        const step = rootsRound.round(name, args, extra)
-        if (step.kind === 'refused')
-          throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Invalid or expired requestState', {
-            reason: 'invalid_request_state',
-          })
+        const step = rootsRound.round(name, args, call)
+        if (step.kind === 'refused') throw invalidState()
         if (step.kind === 'ask')
           return inputRequired({ inputRequests: { roots: inputRequired.listRoots() }, requestState: step.state })
+      } else if (era === 'modern' && seen !== undefined && seen.kind !== APPROVAL) {
+        // A state of the roots round on a connection that has no roots round.
+        log('a request state was refused: kind')
+        throw invalidState()
       }
-      return isServed(name)
-        ? HANDLERS[name](args, { downstream: view, shapes: shownNow, canAsk, run, extra })
-        : text(`Unknown tool: ${name}`, true)
+      // The approval state: opened here, one time, and bound to this call to the byte (its tool name and its arguments). A state of
+      // the approval is for `run_code` only.
+      let payload: StatePayload | undefined
+      if (era === 'modern' && seen?.kind === APPROVAL) {
+        const opened = sealer.open(APPROVAL, presented!)
+        payload = opened.ok ? parseFields(opened.fields) : undefined
+        if (!opened.ok || payload === undefined || payload.a !== hash || name !== 'run_code') {
+          log(
+            `an approval state was refused: ${opened.ok ? (payload === undefined ? 'malformed' : 'program') : opened.reason}`,
+          )
+          throw invalidState()
+        }
+      }
+      const round: Round = {
+        args: hash,
+        payload,
+        base: seen !== undefined && seen.kind !== APPROVAL ? 2 : 1,
+        used: false,
+        policySeen: false,
+      }
+      const extra: Extra = { ...call, round }
+      try {
+        return isServed(name)
+          ? await HANDLERS[name](args, {
+              downstream: view,
+              shapes: shownNow,
+              canAsk: () => canAsk(extra),
+              run,
+              extra,
+            })
+          : text(`Unknown tool: ${name}`, true)
+      } catch (err) {
+        if (!(err instanceof NeedsInput)) throw err
+        // Nothing ran: no sandbox, no nested call and no run-log line came from this round.
+        const fields = { s: err.kind, r: err.round, a: hash, t: err.tools, p: err.policy }
+        return approvalRequest(err.prompt, sealer.seal(APPROVAL, fields))
+      }
     })
     return mcp
   }
