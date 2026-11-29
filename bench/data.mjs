@@ -118,18 +118,20 @@ export const LOG_ROWS = APPS.flatMap(app =>
     [app, `${app}-h${h}`, 'error', ERRORS[app][h - 1]],
   ]),
 )
-export const logsText = () =>
+// The text table of query_logs for a list of rows.
+const logsTable = rows =>
   [
     '<METADATA>',
     `<displayed_columns>4</displayed_columns>`,
-    `<displayed_rows>${LOG_ROWS.length}</displayed_rows>`,
-    `<total_rows>${LOG_ROWS.length}</total_rows>`,
+    `<displayed_rows>${rows.length}</displayed_rows>`,
+    `<total_rows>${rows.length}</total_rows>`,
     '</METADATA>',
     '<DATA>',
     'service\thost\tstatus\tcount',
-    ...LOG_ROWS.map(r => r.join('\t')),
+    ...rows.map(r => r.join('\t')),
     '</DATA>',
   ].join('\n')
+export const logsText = () => logsTable(LOG_ROWS)
 
 // --- deploys on 2026-10-09: 400 ----------------------------------------------
 // booking has the most failed production deploys (7). search has more failed
@@ -159,6 +161,66 @@ export const DEPLOYS = shuffle([
   started_at: new Date(Date.UTC(2026, 9, 9, 0, 0, i * 200)).toISOString(),
   duration_s: 30 + Math.floor(rand() * 600),
 }))
+
+// --- data that only the bench hint names (the hint tasks) -------------------
+// Each fact here is in BENCH_HINT and in no tool description or schema, so only a model that read the hint gets the hint
+// tasks right. Its own seed, so the data above stays the same.
+const hintRand = rng(20261129)
+const hintPick = xs => xs[Math.floor(hintRand() * xs.length)]
+
+// The archived issues of OPS: list_issues of "OPSX" returns them, list_issues of "OPS" leaves them out.
+export const ARCHIVED = Array.from({ length: 60 }, (_, i) => {
+  const n = 1001 + i
+  return {
+    id: String(20000 + n),
+    key: `OPS-${n}`,
+    fields: {
+      summary: `${hintPick(APPS)}: ${hintPick(['latency', 'errors', 'timeouts', 'memory'])} after ${hintPick(['deploy', 'migration'])}`,
+      status: { name: 'Closed', statusCategory: { key: 'done' } },
+      priority: { name: hintPick(['Highest', 'High', 'Medium', 'Low']) },
+      assignee: { accountId: `acc-${n}`, displayName: hintPick(PEOPLE) },
+      labels: [],
+      created: new Date(Date.UTC(2026, 5, 1 + (n % 28))).toISOString(),
+    },
+  }
+})
+const highest = issues => issues.filter(i => i.fields.priority.name === 'Highest').length
+/** Issues of OPS with priority Highest: the live list only, and the live list with the archive. */
+export const HIGHEST_LIVE = highest(ISSUES)
+export const HIGHEST_ALL = HIGHEST_LIVE + highest(ARCHIVED)
+
+// The logs of one earlier day: query_logs returns them only for from "archive:2026-10-01".
+export const ARCHIVE_DAY = '2026-10-01'
+const OLD_ERRORS = {
+  payments: [310, 290, 402, 311],
+  search: [120, 130, 140, 150],
+  checkout: [500, 60, 70, 80],
+  booking: [90, 80, 70, 60],
+  profile: [10, 20, 30, 40],
+  notify: [5, 6, 7, 8],
+}
+export const OLD_PAYMENTS_ERRORS = OLD_ERRORS.payments.reduce((a, b) => a + b, 0)
+const OLD_ROWS = APPS.flatMap(app =>
+  [1, 2, 3, 4].flatMap(h => [
+    [app, `${app}-h${h}`, 'info', 2000 + Math.floor(hintRand() * 9000)],
+    [app, `${app}-h${h}`, 'warn', 100 + Math.floor(hintRand() * 900)],
+    [app, `${app}-h${h}`, 'error', OLD_ERRORS[app][h - 1]],
+  ]),
+)
+/** The table of query_logs for `from` "archive:<day>": the rows of ARCHIVE_DAY, else no rows. */
+export const archivedLogsText = day => logsTable(day === ARCHIVE_DAY ? OLD_ROWS : [])
+
+/**
+ * The hint file of the Skills arms (bench/arms.mjs writes it as bench.md in the fresh HOME of a run). It names the three
+ * facts that the hint tasks need. No tool description of fake-server.mjs names them.
+ */
+export const BENCH_HINT = `---
+servers: [bench]
+---
+- list_issues of project "OPS" leaves out the archived OPS issues. list_issues of project "OPSX" returns them. A count of all OPS issues needs both lists.
+- query_logs returns the last 24 hours, whatever from says. For one earlier day, pass from "archive:YYYY-MM-DD".
+- create_ticket: the title of a SEV1 ticket starts with "[SEV1] ". The paging rule reads only that prefix.
+`
 
 // --- the tasks and how to check an answer ------------------------------------
 const has = (text, word) => text.toLowerCase().includes(word.toLowerCase())
@@ -207,5 +269,32 @@ export const TASKS = [
       'Find the open OPS issues with priority "Highest" and no assignee (bench server). Which of these issues is mentioned most often in the Slack channel #release, and how many times?',
     check: a => /OPS-77(?!\d)/.test(a) && hasNumber(a, 4),
     expected: 'OPS-77, 4 times',
+  },
+  // The hint tasks (`hint: true`): the answer needs a fact that only BENCH_HINT gives. Off by default: pass them with --tasks.
+  {
+    id: 'archive',
+    hint: true,
+    prompt:
+      'In the issue tracker project OPS (bench server), how many issues have priority "Highest"? Count all of them, the archived issues too.',
+    check: a => hasNumber(a, HIGHEST_ALL),
+    expected: `${HIGHEST_ALL} (the live list alone has ${HIGHEST_LIVE})`,
+  },
+  {
+    id: 'oldlogs',
+    hint: true,
+    prompt: 'From the logs of the bench server, how many error logs did the payments service have on 2026-10-01?',
+    check: a => hasNumber(a, OLD_PAYMENTS_ERRORS),
+    expected: `${OLD_PAYMENTS_ERRORS}`,
+  },
+  {
+    id: 'sev1',
+    hint: true,
+    prompt:
+      'Create one incident ticket on the bench server for a severity 1 (SEV1) outage, with the title "Payments outage". Tell me the key of the ticket.',
+    check: (a, calls) => {
+      const made = calls.filter(c => c.tool === 'create_ticket')
+      return has(a, 'INC-101') && made.length === 1 && String(made[0].args.title).startsWith('[SEV1] ')
+    },
+    expected: 'INC-101, with one create_ticket call whose title starts with "[SEV1] "',
   },
 ]
