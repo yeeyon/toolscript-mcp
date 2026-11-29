@@ -136,8 +136,7 @@
     {
       "target": "tests/broker.integration.ts",
       "count": 3,
-      "box": 1,
-      "note": "about 12 s a run (see flakes): box 1 gives a minute to tests/onboard.e2e.mjs (#216)"
+      "box": 2
     }
   ],
   "cpu1": [
