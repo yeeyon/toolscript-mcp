@@ -1252,10 +1252,13 @@ describe('a swap of a folder while a file is read, a folder is listed or a path 
           assert.fail(why('a read shows more than the documented Windows family'))
       } else if (probe.tool === 'list') {
         // Windows and macOS: a swap that alternates can show an outside entry, which is the same name with the size of the outside file, or the file that is named by the secret.
+        // macOS also spells the folder with a handle (see the stat case below): a swap that renames `b` to `b.real` between the open
+        // and the kernel's path gives the inside file at its new, inside path, with the inside size and no outside byte.
         const family = [
           JSON.stringify(inside),
           JSON.stringify({ path: 'b/id.txt', type: 'file', size: `outside ${secret}`.length }),
           JSON.stringify({ path: `b/${secret}.txt`, type: 'file', size: 777 }),
+          ...(mac ? [JSON.stringify({ ...inside, path: 'b.real/id.txt' })] : []),
         ]
         const ok = win || mac ? sc.entries.every((e: unknown) => family.includes(JSON.stringify(e))) : probe.safe(sc)
         if (!(ok && (win || mac || !shown.includes(secret))))
