@@ -443,6 +443,8 @@ const data = (idle: object, round: object = {}, mode = 'fixture') => ({
 describe('the baseline budgets', () => {
   const same = {
     startMs: 400,
+    skillsOffMs: 400,
+    skillsOnMs: 400,
     hostMb: 80,
     sharedSavingMb: 20,
     listBytes: 3000,
@@ -488,6 +490,36 @@ describe('the baseline budgets', () => {
     assert.equal(verdict({ packBytes: 250_000 }, 'npm pack'), true)
     assert.equal(verdict({ packBytes: 250_001 }, 'npm pack'), false)
     assert.equal(verdict({ mainBytes: 1_750_001 }, 'dist/host'), false)
+  })
+
+  test('the Skills start row: head with Skills on against off, +10% or +50 ms, on the paired median when there is one', () => {
+    const skills = (head: object, base: object = {}) =>
+      judge({ ...same, ...base }, { ...same, ...head }).find(r => r.metric.startsWith('skills start'))!
+    // Without a paired difference, the two medians are compared.
+    assert.equal(skills({ skillsOnMs: 450 }).ok, true)
+    assert.equal(skills({ skillsOnMs: 450.5 }).ok, false)
+    assert.equal(skills({ skillsOffMs: 1000, skillsOnMs: 1100 }).ok, true)
+    assert.equal(skills({ skillsOffMs: 1000, skillsOnMs: 1101 }).ok, false)
+    // With one, the verdict is on it and the columns are the medians: a slow stretch that moves both does not fail the row.
+    assert.equal(skills({ skillsOnMs: 900, skillsDiffMs: 30, skillsPairs: 20 }).ok, true)
+    assert.equal(skills({ skillsOnMs: 400, skillsDiffMs: 50.5, skillsPairs: 20 }).ok, false)
+    assert.match(String(skills({ skillsDiffMs: 12.34, skillsPairs: 20 }).note), /paired \+12\.3 ms/)
+    // A row that was not measured fails; it never passes silently.
+    const missing = skills({ skillsOnMs: null })
+    assert.equal(missing.ok, false)
+    assert.equal(missing.na, true)
+    assert.equal(judge(same, { ...same, skillsOffMs: null }).filter(r => !r.ok).length, 1)
+  })
+
+  test('the Skills start rounds go through pairedStart: fewer than 10 good rounds are not measured', () => {
+    const rounds = Array.from({ length: 20 }, (_, i) => [400 + i, 410 + i] as [number, number])
+    const got = pairedStart(rounds)
+    assert.equal(got.startDiffMs, 10)
+    assert.equal(got.startPairs, 20)
+    assert.equal(pairedStart(rounds.slice(0, 9)).startDiffMs, null)
+    // A failed start (null: no reply, or no Skills with them on) drops its round.
+    const holes = [...rounds.slice(0, 12), [null, 420], [400, null]] as unknown as [number, number][]
+    assert.equal(pairedStart(holes).startPairs, 12)
   })
 
   test('each system of the baseline plan can produce every row that it judges', async () => {

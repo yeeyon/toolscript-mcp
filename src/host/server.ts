@@ -8,6 +8,7 @@
 // connection (issue #154, PR 13), so an instance holds no state of its own: it builds a `HostServer` and sets its two handlers.
 
 import { HostServer, onCallTool, onListTools, type CallToolResult } from './sdk/server.ts'
+import type { SkillsServing } from './sdk/skills.ts'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -83,6 +84,9 @@ export type Host = {
 export type HostHooks = {
   /** Called one time, when a modern instance gets a request other than `server/discover`: the connection is in use. */
   readonly modernInUse?: () => void
+  /** Skills for a modern instance (S2): attached to each one before it connects. Never to a legacy instance. Read at each `make`, so
+   *  the start scan of the process has to be settled before a modern instance is made (`serveBoth`, `modernReady`). */
+  readonly skills?: () => SkillsServing | undefined
 }
 
 export type Served = {
@@ -265,6 +269,8 @@ export const createHost = (
         modernUsed = true
         hooks.modernInUse?.()
       }
+    // Skills (S2) are for a modern connection only: a legacy instance has no `resources` and no extension, as 1.0.5.
+    if (era === 'modern') hooks.skills?.()?.attach(mcp)
     onListTools(mcp, () => ({ tools: SERVED.map(registration) }))
     onCallTool(mcp, (req, extra) => {
       const { name, arguments: args = {} } = req.params

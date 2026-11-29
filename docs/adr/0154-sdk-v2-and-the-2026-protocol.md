@@ -592,6 +592,22 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
 13. Modern upstream (`serveStdio`), with the ask refusal of section 8.
 14. Release 1.1.0: budgets measured with `legacy` and with `auto`, README, FAQ, the fragments folded.
 
+### Skills S2 (issue #92): serving the skills of S1
+
+A modern (2026-07-28) instance of the `serveStdio` factory, and only that, declares `resources` and
+`extensions["io.modelcontextprotocol/skills"]` and answers `skills/list`, `skills/get`, `resources/list` and `resources/read`
+for `skill://toolscript/<name>/SKILL.md`. A legacy instance, `TOOLSCRIPT_PROTOCOL=legacy`, a list with no skill at the start and
+`TOOLSCRIPT_SKILLS=0` (environment only, no config key) have the bytes of a server with no Skills.
+- The SDK's `SkillsExtension.attach` takes an `McpServer`, and the host builds a `Server` (`HostServer`). So `src/host/sdk/skills.ts`
+  sets the handlers on the `Server` itself, with the wire of the SDK's: the entry of each skill is the SDK's `skillEntry`, so its
+  digest and size are of the bytes that `resources/read` gives. `resources` is declared as `{}`: nothing sends a list-change notice.
+- The list is loaded one time before `serveStdio` starts (it decides the capability), and again at each request, so a hint that
+  the person approved shows with no restart. A URI is looked up in a map made from that list and never parsed into a path. A URI
+  that is not in the map is the SDK's not-found error, cut to 200 characters.
+- Claude Code on a Team plan does not list MCP skills, but it calls `resources/list` on connect and the model reads a resource through
+  `resources/read` (probe S0): the resources are how those users reach the hints.
+- `tests/code.check.mjs` allows `@modelcontextprotocol/server/ext/skills` in `src/host/sdk/skills.ts` only.
+
 ## 13. Decided by the owner
 
 1.1.0 is SDK v2 always, modern opt-in in both directions and through the broker, legacy the default. A later 1.1.x flips to `auto`

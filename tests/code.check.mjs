@@ -128,9 +128,11 @@ const sourcesIn = (root, dir) =>
 const PACKAGE = /@modelcontextprotocol\/([\w.-]*)(\/[\w-]+(?:[./][\w-]+)*)?/g
 // The packages that each place may name. The first SDK (`sdk`) is gone from src/, runtime/ and demo/ since PR 7.
 const FOLDER_PACKAGES = ['client', 'core', 'server']
-// The exact specifiers that the folder imports: no other subpath (`server/ext/skills` waits for S2, `server/_shims` and
-// `server/validators/*` are internals).
+// The exact specifiers that the folder imports: no other subpath (`server/_shims` and `server/validators/*` are internals).
+// `server/ext/skills` (the Skills extension, S2) is imported by one file only.
 const FOLDER_SPECIFIERS = ['client', 'core', 'server', 'server/stdio']
+const SKILLS_FILE = 'src/host/sdk/skills.ts'
+const SKILLS_SPECIFIER = 'server/ext/skills'
 const HELPER_PACKAGES = ['client', 'server']
 const HELPER_V1_PACKAGES = ['sdk']
 const lineOf = (text, index) => text.slice(0, index).split('\n').length
@@ -155,8 +157,13 @@ const sdkProblems = root =>
             : HELPER_PACKAGES
         if (m[1] === 'sdk' && rel.startsWith(SDK_DIR))
           return [`${at}names ${m[0]}: the first SDK is gone from src/, use the server or client package`]
-        if (rel.startsWith(SDK_DIR) && places.includes(m[1]) && !FOLDER_SPECIFIERS.includes(m[1] + (m[2] ?? '')))
-          return [`${at}names ${m[0]}: the folder imports only ${FOLDER_SPECIFIERS.join(', ')}`]
+        const specifier = m[1] + (m[2] ?? '')
+        if (rel.startsWith(SDK_DIR) && places.includes(m[1]) && !FOLDER_SPECIFIERS.includes(specifier)) {
+          if (specifier === SKILLS_SPECIFIER && rel === SKILLS_FILE) return []
+          return [
+            `${at}names ${m[0]}: the folder imports only ${FOLDER_SPECIFIERS.join(', ')}, and ${SKILLS_SPECIFIER} in ${SKILLS_FILE}`,
+          ]
+        }
         return places.includes(m[1])
           ? []
           : [`${at}names ${m[0]}: this place names only the ${places.join(', ')} packages`]
@@ -329,6 +336,12 @@ const tests = {
       // The folder itself may name the client, core and server packages, and no other.
       put('src/host/sdk/client.ts', "import { X } from '@modelcontextprotocol/client'\n")
       assert.deepEqual(sdkProblems(root), [], 'the sdk folder names the client package')
+      // `server/ext/skills` only in src/host/sdk/skills.ts, and not its node adapter anywhere.
+      put('src/host/sdk/skills.ts', "import { X } from '@modelcontextprotocol/server/ext/skills'\n")
+      assert.deepEqual(sdkProblems(root), [], 'the skills file takes server/ext/skills')
+      put('src/host/sdk/skills.ts', "import { X } from '@modelcontextprotocol/server/ext/skills/node'\n")
+      assert.equal(sdkProblems(root).length, 1, 'the skills file refuses server/ext/skills/node')
+      drop('src/host/sdk/skills.ts')
       for (const bad of [
         '@modelcontextprotocol/server/ext/skills',
         '@modelcontextprotocol/server/ext/skills/node',

@@ -9,6 +9,8 @@ import type { Host } from './server.ts'
 export type ServeOptions = {
   /** Called for the instance of a legacy connection, before it connects: the roots of the client are asked there. */
   readonly attachRoots?: (server: HostServer) => void
+  /** The start scan of Skills: a modern instance is made after it settles, a legacy one never waits for it. It never rejects. */
+  readonly modernReady?: Promise<unknown>
   /** A line for the log: out-of-band errors of the SDK entry, one bounded line each (`sdkLine`). */
   readonly log: (line: string) => void
   /** Tests only: a transport in place of the stdio of the process. */
@@ -18,10 +20,11 @@ export type ServeOptions = {
 /** Serves the connection on stdio with both eras. Gives the handle that ends it. */
 export const serveBoth = (
   host: Pick<Host, 'make'>,
-  { attachRoots, log, transport }: ServeOptions,
+  { attachRoots, log, transport, modernReady }: ServeOptions,
 ): { close: () => Promise<void> } =>
   serveStdio(
     ({ era }) => {
+      if (era === 'modern' && modernReady !== undefined) return modernReady.then(() => host.make(era))
       const instance = host.make(era)
       if (era === 'legacy') attachRoots?.(instance)
       return instance
