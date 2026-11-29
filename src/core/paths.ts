@@ -45,6 +45,9 @@ export const functionsFolder = (home: string): string => appPath(home, FUNCTIONS
 export const runLogFile = (home: string): string => appPath(home, 'runs.jsonl')
 export const oldRunLogFile = (home: string): string => appPath(home, 'runs.1.jsonl')
 
+/** The checkpoint of `toolscript-mcp onboard` under HOME (issue #216). */
+export const onboardFile = (home: string): string => appPath(home, 'onboard.json')
+
 /** The folder of the OAuth stores under HOME. */
 export const oauthFolder = (home: string): string => appPath(home, OAUTH)
 
