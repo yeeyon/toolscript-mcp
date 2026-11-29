@@ -21,13 +21,29 @@ export type DownstreamTool = {
  */
 export type ServerState =
   | { readonly key: ServerKey; readonly status: 'connecting'; readonly elapsedMs?: number }
-  | { readonly key: ServerKey; readonly status: 'connected'; readonly tools: readonly DownstreamTool[] }
+  | {
+      readonly key: ServerKey
+      readonly status: 'connected'
+      readonly tools: readonly DownstreamTool[]
+      /** The protocol of the link and, for a link that fell back after a probe, the cause in fixed words (#154, PR 10). */
+      readonly protocol?: 'modern' | 'legacy'
+      readonly fell?: string
+    }
   | { readonly key: ServerKey; readonly status: 'failed'; readonly reason: string }
   /**
    * A lazy server with no process (issue #63, slice 5): it starts on a nested call. `tools` is the cached list of its
    * last connect. It is for display only: no policy check, approval or argument check reads it, and `catalogOf` skips it.
    */
   | { readonly key: ServerKey; readonly status: 'asleep'; readonly tools: readonly DownstreamTool[] }
+
+/**
+ * The words after "connected" in `doctor` and `tools` for a link that probed: the protocol, and for a link that ended on the old
+ * protocol after a probe error the cause, in fixed words. Empty for a link that never probed, so a `legacy` setup prints what 1.0.5 does.
+ */
+export const protocolWords = (state: Extract<ServerState, { readonly status: 'connected' }>): string =>
+  state.protocol === undefined
+    ? ''
+    : `, ${state.protocol === 'modern' ? '2026-07-28' : 'the old protocol'}${state.fell === undefined ? '' : ` (the probe ended: ${state.fell})`}`
 
 /** A server that connected or failed: the states of a host with no lazy server, as `toolscript-mcp tools` and `doctor` read. */
 export type SettledState = Exclude<ServerState, { readonly status: 'connecting' | 'asleep' }>

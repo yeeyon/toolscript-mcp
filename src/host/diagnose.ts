@@ -7,15 +7,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { toolLines, toolLineText, type SettledState } from '../core/catalog.ts'
+import { protocolWords, toolLines, toolLineText, type SettledState } from '../core/catalog.ts'
 import { allowCommands, commandStart } from '../core/commands.ts'
 import {
   configPath,
   loginReason,
+  protocolOf,
   serverKey,
   toolsCommand,
   type Env,
   type Launch,
+  type ProtocolSwitch,
   type ServerEntry,
   type ServerKey,
 } from '../core/config.ts'
@@ -58,12 +60,15 @@ export const connectStates = async (
   file: string,
   command: string,
   workspace?: WorkspaceLink,
+  protocol?: ProtocolSwitch,
 ): Promise<readonly SettledState[]> => {
   const downstream = connectAll(servers, io.version, () => {}, {
     home: io.home,
     login: loginFor(io.launch, file, io.env, io.platform, io.home),
     childStderr: () => {},
     unshown: unshown(command),
+    // `doctor` and `tools` connect as the server does: on `auto` they probe, and name the protocol of each link.
+    ...(protocol !== undefined && { protocol: key => protocolOf(protocol, key) }),
     ...(workspace !== undefined && { workspace }),
   })
   try {
@@ -118,9 +123,14 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   // The built-in Workspace binds its root here as the running server does: from the folder where this command runs.
   const binding = entry.kind === 'workspace' ? await bindFromConfig(config, file, io) : undefined
   const state = (
-    await connectStates(new Map([[key, entry]]), io, file, 'tools', binding && linkOf(binding)).finally(
-      () => binding?.ok && binding.bound.provider.close(),
-    )
+    await connectStates(
+      new Map([[key, entry]]),
+      io,
+      file,
+      'tools',
+      binding && linkOf(binding),
+      config.protocol,
+    ).finally(() => binding?.ok && binding.bound.provider.close())
   )[0]!
   if (state.status === 'failed') {
     const command = loginFor(io.launch, file, io.env, io.platform, io.home)(key)
@@ -135,7 +145,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   const start = commandStart(path.resolve(file), io.platform, io.launch, 'tools')
   io.print(
     [
-      `${key}: connected, ${lines.length} tools`,
+      `${key}: connected, ${lines.length} tools${protocolWords(state)}`,
       ...lines.map(toolLineText),
       ...allowCommands(lines, config.policy, config.guards, start),
     ].join('\n'),

@@ -2,8 +2,7 @@
 //
 //   node tests/protocol-flag.e2e.mjs
 //
-// Case 1: `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto` (also with a server in `TOOLSCRIPT_LEGACY_SERVERS`) give the same bytes,
-//   except the first message of a shared child of an `auto` link, which is the discover of the broker (PR 12):
+// Case 1: `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto` (also with a server in `TOOLSCRIPT_LEGACY_SERVERS`) give the same bytes:
 //   one direct, one lazy, one shared and one HTTP link get the same first message, and `initialize` (version masked),
 //   `tools/list`, the instructions and the empty `search_tools` result have the same SHA-256.
 // Case 2: what a downstream server may not ask (#93). During a call, a direct and a shared stdio server send `roots/list`,
@@ -220,10 +219,6 @@ const PINNED_STDIO =
 // A shared child gets the initialize of the broker, not the one of the host.
 const PINNED_SHARED =
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"toolscript-mcp-broker","version":"1"}}}'
-const DISCOVER_SHARED =
-  '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"toolscript-mcp-broker","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
-// The modes in which the shared server is on `auto`: the others keep it on legacy (`TOOLSCRIPT_LEGACY_SERVERS`) or off auto.
-const SHARED_AUTO = ['auto', 'auto, http in the list']
 const PINNED_FIRSTS = {
   direct: PINNED_STDIO,
   lazy: PINNED_STDIO,
@@ -231,12 +226,23 @@ const PINNED_FIRSTS = {
   web: '{"method":"POST","url":"/mcp","accept":"application/json, text/event-stream","type":"application/json","body":"{\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2025-11-25\\",\\"capabilities\\":{},\\"clientInfo\\":{\\"name\\":\\"toolscript-mcp\\",\\"version\\":\\"<version>\\"}},\\"jsonrpc\\":\\"2.0\\",\\"id\\":0}"}',
 }
 
+// The third item: the links whose child first gets server/discover. The host probes a direct and a lazy server and an HTTP one (PR 10);
+// the broker probes a shared one (PR 12), the host never does. A link in the list and any link on unset or legacy never
+// probe, and send the first message of 1.0.5.
 const MODES = [
-  ['unset', {}],
-  ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }],
-  ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }],
-  ['auto, shared and lazy in the list', { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'shared,lazy' }],
-  ['auto, http in the list', { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'web' }],
+  ['unset', {}, []],
+  ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }, []],
+  ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }, ['direct', 'lazy', 'web', 'shared']],
+  [
+    'auto, shared and lazy in the list',
+    { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'shared,lazy' },
+    ['direct', 'web'],
+  ],
+  [
+    'auto, http in the list',
+    { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'web' },
+    ['direct', 'lazy', 'shared'],
+  ],
 ]
 const ASK = 'return await call("mcp__KEY__ask", {})'
 
@@ -244,7 +250,7 @@ const bytesCase = async () => {
   const web = await startHttp()
   try {
     const out = []
-    for (const [mode, extra] of MODES) {
+    for (const [mode, extra, probes] of MODES) {
       web.seen.first = undefined
       const dir = tempDir('logs')
       const log = name => path.join(dir, name + '.log')
@@ -286,6 +292,7 @@ const bytesCase = async () => {
         firsts.web = web.seen.first
         out.push({
           mode,
+          probes,
           firsts,
           answers,
           hashes: [
@@ -312,10 +319,14 @@ const bytesCase = async () => {
         `${row.mode}: initialize, tools/list, instructions or search_tools differ from unset`,
       )
       for (const key of Object.keys(base.firsts)) {
-        // PR 12: the broker opens the shared child of an auto link with a discover (the child here is an old server, which
-        // answers it with an error, and then gets the initialize of the legacy link). Every other first message is unchanged.
-        const expected = key === 'shared' && SHARED_AUTO.includes(row.mode) ? DISCOVER_SHARED : base.firsts[key]
-        assert.equal(row.firsts[key], expected, `${row.mode}: the first message of ${key} differs from unset`)
+        if (row.probes.includes(key)) {
+          // A probing link opens with server/discover, in the envelope of the new protocol, and no initialize before it.
+          const first = JSON.parse(
+            row.firsts[key].startsWith('{"method":"POST"') ? JSON.parse(row.firsts[key]).body : row.firsts[key],
+          )
+          assert.equal(first.method, 'server/discover', `${row.mode}: the first message of ${key} is not the probe`)
+        } else
+          assert.equal(row.firsts[key], base.firsts[key], `${row.mode}: the first message of ${key} differs from unset`)
       }
     }
     // Case 2 (#93): the three requests of a downstream server get an error, and the program sees the server's own result.

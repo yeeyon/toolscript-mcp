@@ -105,11 +105,15 @@ describe('the matrix', () => {
   })
 
   test('the legacy rows that a test of today proves are covered, and the others of the modern work are pending', () => {
-    // The flag `legacy` is the behavior of 1.0.x, which today's tests prove. A row of `auto` is covered only where a raw test of
-    // the broker proves it (PR 12: the shared link, tests/broker-modern.test.ts); the rows of the host client wait for PR 10 to 13.
-    for (const r of matrix.rows.filter(r => r.status === 'covered' && r.flag !== 'legacy'))
-      assert.deepEqual([r.link, r.file], ['shared', 'tests/broker-modern.test.ts'], key(r))
-    for (const r of matrix.rows.filter(r => r.flag === 'auto' && r.link !== 'shared'))
-      assert.notEqual(r.status, 'covered', key(r))
+    // The flag `legacy` is the behavior of 1.0.x, which today's tests prove. A row of `auto` is covered only by the PR that owns its
+    // link: PR 10 owns the downstream rows of the direct, lazy and HTTP links (the shared links wait for PR 12, upstream for PR 13).
+    const PR10_LINKS = ['direct', 'lazy', 'http', 'http-oauth', 'http-sigv4']
+    for (const r of matrix.rows.filter(r => r.status === 'covered' && r.flag === 'auto'))
+      assert.ok(
+        r.side === 'downstream' && PR10_LINKS.includes(r.link),
+        `${key(r)} is covered, but no PR has built its link yet`,
+      )
+    for (const r of matrix.rows.filter(r => r.flag === 'auto' && r.status === 'pending' && r.side === 'downstream'))
+      assert.ok(!PR10_LINKS.includes(r.link), `${key(r)} is a row of PR 10, which has built its link`)
   })
 })
