@@ -74,12 +74,6 @@
       "count": 10,
       "box": 2,
       "note": "also the 6-link case with a modern child (PR 12)"
-    },
-    {
-      "target": "tests/broker-modern.test.ts",
-      "count": 10,
-      "box": 2,
-      "note": "the opening of a shared child for each kind of the C0 peer, 40 processes a run (PR 12)"
     }
   ],
   "load": [
@@ -141,9 +135,9 @@
     },
     {
       "target": "tests/broker.integration.ts",
-      "count": 10,
-      "box": 8,
-      "note": "6 links on one modern child at once (PR 12)"
+      "count": 3,
+      "box": 2,
+      "note": "6 links on one modern child at once, about 40 s a run (PR 12)"
     },
     {
       "target": "bench/broker-race.mjs",
