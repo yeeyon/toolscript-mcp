@@ -81,6 +81,28 @@ It records 18 runs each for direct MCP calls, native Code Mode, and toolscript-m
 
 You need Node 22.13 or later and npm.
 
+### Let Claude Code set it up
+
+Paste this prompt into Claude Code. The agent runs [onboard](docs/cli.md#onboard) and asks you before each change.
+
+```text
+Set up toolscript-mcp for me in Claude Code.
+1. Run `npx -y toolscript-mcp@latest --version`. If it prints a version below 1.1.0, stop and tell me.
+2. Run `npx -y toolscript-mcp@latest onboard`. It prints one next step. Do that step, then run onboard again.
+3. Do one printed step at a time. Ask me before each step that writes a file, installs a package or changes Claude Code.
+4. Run each command that onboard prints exactly as printed.
+5. Never read or print the toolscript-mcp config file.
+6. When onboard asks for a restart of Claude Code, stop and tell me.
+```
+
+After the restart, paste this line into the new session:
+
+```text
+Continue the toolscript-mcp setup: run `npx -y toolscript-mcp@latest onboard`, run the task that it prints with its marker line as the first line of the run_code program, then run `npx -y toolscript-mcp@latest onboard verify` and show me its last line.
+```
+
+The setup ends with `ready` only after the restarted server ran a task. See [Set up with one prompt](docs/install.md#set-up-with-one-prompt).
+
 ### Install with the plugin
 
 ```text
@@ -124,8 +146,8 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 
 | Page | Sections |
 | --- | --- |
-| [Install](docs/install.md) | [From npm](docs/install.md#from-npm), [Move an existing clone setup to npm](docs/install.md#move-an-existing-clone-setup-to-npm), [With the Claude Code plugin](docs/install.md#with-the-claude-code-plugin), [Client setup](docs/install.md#client-setup), [Configure downstream servers](docs/install.md#configure-downstream-servers), [From source](docs/install.md#from-source), [Demo server](docs/install.md#demo-server) |
-| [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run) |
+| [Install](docs/install.md) | [From npm](docs/install.md#from-npm), [Move an existing clone setup to npm](docs/install.md#move-an-existing-clone-setup-to-npm), [With the Claude Code plugin](docs/install.md#with-the-claude-code-plugin), [Set up with one prompt](docs/install.md#set-up-with-one-prompt), [Client setup](docs/install.md#client-setup), [Configure downstream servers](docs/install.md#configure-downstream-servers), [From source](docs/install.md#from-source), [Demo server](docs/install.md#demo-server) |
+| [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run), [onboard](docs/cli.md#onboard) |
 | [Configuration](docs/configuration.md) | [The policy](docs/configuration.md#the-policy), [Tools that require a person](docs/configuration.md#tools-that-require-a-person), [With Claude Code auto mode](docs/configuration.md#with-claude-code-auto-mode), [Files of a program](docs/configuration.md#files-of-a-program), [Non-text results](docs/configuration.md#non-text-results), [Untrusted text](docs/configuration.md#untrusted-text), [The config file](docs/configuration.md#the-config-file), [Run log](docs/configuration.md#run-log), [Learned result shapes](docs/configuration.md#learned-result-shapes), [Guarded folders](docs/configuration.md#guarded-folders) |
 | [Protocol](docs/protocol.md) | [Go back to 1.0.5](docs/protocol.md#go-back-to-105), [The default and the two variables](docs/protocol.md#the-default-and-the-two-variables), [What a link ends on](docs/protocol.md#what-a-link-ends-on), [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection), [Roots and the Workspace on a 2026-07-28 connection](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection), [What auto does not do yet](docs/protocol.md#what-auto-does-not-do-yet) |
 | [Skills](docs/skills.md) | [What toolscript-mcp serves](docs/skills.md#what-toolscript-mcp-serves), [Which skills a session gets](docs/skills.md#which-skills-a-session-gets), [See them](docs/skills.md#see-them), [Turn Skills off](docs/skills.md#turn-skills-off), [Claude Code](docs/skills.md#claude-code), [Permission](docs/skills.md#permission) |
