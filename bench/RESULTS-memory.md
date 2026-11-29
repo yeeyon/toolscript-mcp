@@ -319,3 +319,21 @@ The guard program is one process for each session: 15.6 MB private bytes (15.6 t
 The modern child saves 0.6 MB less than the legacy one at N = 6 (spread of runs 0.6 MB), inside the 1 MB of the bar. The broker costs about 18 MB once (the break-even
 is the second session). The run through real hosts waits for PR 10: an SDK v1 host sends `initialize`, which the router refuses on a modern child (-32601,
 `tests/broker-modern.test.ts`), so the fixture of `bench/memory.mjs` cannot use a modern child before that.
+
+### Through real hosts (gate G11)
+
+`TOOLSCRIPT_SHARE=1 [TOOLSCRIPT_PROTOCOL=legacy|auto BENCH_MODERN=1] node bench/memory.mjs --counts 1,6 --idle 5 --after-run 3 --closed 5`, fixture mode, 1 run for each
+arm (the default), Windows 11, other agents were loading the laptop. `BENCH_MODERN=1` makes the 4 fixture servers (not the bridge) serve only 2026-07-28, so the
+`auto` arm shares modern children through the broker. Saving = N x (1-session total) - (N-session total), phase idle, so the 3 shared servers are counted
+and the lazy ones are not yet started.
+
+| Arm | Fixture | 1 session (MB) | 6 sessions (MB) | Saving at N = 6 (MB) | Shared children | Broker (MB) | Host each, N = 6 (MB) |
+|---|---|---|---|---|---|---|---|
+| unset | legacy | 158.6 | 578.7 | 372.9 | 1 per key | 21.9 | 82.2 |
+| legacy | legacy | 158.3 | 575.9 | 373.9 | 1 per key | 21.9 | 81.8 |
+| auto | modern | 159.2 | 583.8 | 371.4 | 1 per key | 21.7 | 83.2 |
+
+The two legacy arms send the same bytes and differ by 1.0 MB, which is the noise of one run. The `auto` saving is 2.5 MB under `legacy`. The broker (21.7 against 21.9)
+and each shared child (17.4 or 17.5 against 17.5) cost the same, so the difference is in the host: an `auto` host is 1.4 MB larger (83.2 against 81.8, the v2 client that
+negotiates), and that cost is the same for a direct server. Processes: 19 in every arm at N = 6 (6 hosts, the broker, 3 shared servers, and their console hosts).
+The count of children is 1 for each key in every arm and N. After the run, the lazy servers of each session add the same copies in every arm.
