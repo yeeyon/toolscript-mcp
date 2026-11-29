@@ -11,7 +11,13 @@ import fs from 'node:fs'
 import readline from 'node:readline'
 
 const [log, mode] = process.argv.slice(2)
-const send = msg => process.stdout.write(`${JSON.stringify(msg)}\n`)
+// The mode `modern` is a server of the 2026-07-28 revision that gives the same tools and the same answers (modern-errors-golden):
+// it answers `server/discover`, takes a request only with a version in its envelope, and stamps each result `resultType: complete`.
+const MODERN = '2026-07-28'
+const VERSION_KEY = 'io.modelcontextprotocol/protocolVersion'
+const write = msg => process.stdout.write(`${JSON.stringify(msg)}\n`)
+const send = msg =>
+  write(mode === 'modern' && msg.result ? { ...msg, result: { resultType: 'complete', ...msg.result } } : msg)
 const OBJECT = { type: 'object', properties: {} }
 const TOOLS = [
   { name: 'ok', inputSchema: OBJECT },
@@ -43,7 +49,25 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       log,
       `${JSON.stringify({ method: msg.method, ...(msg.method === 'initialize' && { params: msg.params }) })}\n`,
     )
-  if (msg.method === 'initialize')
+  if (mode === 'modern' && msg.id !== undefined) {
+    if (msg.params?._meta?.[VERSION_KEY] !== MODERN)
+      return fail(msg.id, -32022, 'Unsupported protocol version', { supported: [MODERN] })
+    if (msg.method === 'server/discover')
+      return send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          supportedVersions: [MODERN],
+          ttlMs: 60000,
+          cacheScope: 'private',
+          capabilities: { tools: {} },
+          _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'golden', version: '1' } },
+        },
+      })
+    if (msg.method === 'tools/list')
+      return send({ jsonrpc: '2.0', id: msg.id, result: { tools: TOOLS, ttlMs: 60000, cacheScope: 'private' } })
+  }
+  if (msg.method === 'initialize' && mode !== 'modern')
     return send({
       jsonrpc: '2.0',
       id: msg.id,
