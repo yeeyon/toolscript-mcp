@@ -7,6 +7,9 @@ import fs from 'node:fs'
 import readline from 'node:readline'
 import { ARCHIVED, DEPLOYS, ISSUES, MESSAGES, archivedLogsText, logsText } from './data.mjs'
 
+// --modern: a server of the 2026-07-28 revision only (the memory bench, #154 PR 12): it answers `server/discover`, serves the
+// requests that carry the version in `params._meta` with `resultType: "complete"`, and has no `initialize`.
+const MODERN = process.argv.includes('--modern')
 const LOG = process.env.BENCH_LOG
 let tickets = 0
 let firstSeen = false
@@ -113,7 +116,22 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     fs.writeFileSync(`${LOG}.first`, `${JSON.stringify({ method: msg.method })}\n`)
   }
   if (msg.id === undefined) return // a notification
-  const reply = result => send({ jsonrpc: '2.0', id: msg.id, result })
+  const reply = result =>
+    send({ jsonrpc: '2.0', id: msg.id, result: MODERN ? { resultType: 'complete', ...result } : result })
+  if (MODERN && msg.method === 'server/discover')
+    return reply({
+      supportedVersions: ['2026-07-28'],
+      ttlMs: 1000,
+      cacheScope: 'private',
+      capabilities: { tools: {} },
+      _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'bench', version: '1.0.0' } },
+    })
+  if (MODERN && msg.method === 'initialize')
+    return send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'] } },
+    })
   if (msg.method === 'initialize') {
     return reply({
       protocolVersion: msg.params?.protocolVersion ?? '2025-06-18',
@@ -122,7 +140,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     })
   }
   if (msg.method === 'ping') return reply({})
-  if (msg.method === 'tools/list') return reply({ tools: TOOLS })
+  if (msg.method === 'tools/list')
+    return reply(MODERN ? { tools: TOOLS, ttlMs: 1000, cacheScope: 'private' } : { tools: TOOLS })
   if (msg.method === 'tools/call') {
     const { name, arguments: args = {} } = msg.params ?? {}
     const handler = handlers[name]

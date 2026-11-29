@@ -226,18 +226,23 @@ const PINNED_FIRSTS = {
   web: '{"method":"POST","url":"/mcp","accept":"application/json, text/event-stream","type":"application/json","body":"{\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2025-11-25\\",\\"capabilities\\":{},\\"clientInfo\\":{\\"name\\":\\"toolscript-mcp\\",\\"version\\":\\"<version>\\"}},\\"jsonrpc\\":\\"2.0\\",\\"id\\":0}"}',
 }
 
-// The third item: the links that probe with server/discover (PR 10). A shared link, a link in the list and any link on
-// unset or legacy never probe, and send the first message of 1.0.5.
+// The third item: the links whose child first gets server/discover. The host probes a direct and a lazy server and an HTTP one (PR 10);
+// the broker probes a shared one (PR 12), the host never does. A link in the list and any link on unset or legacy never
+// probe, and send the first message of 1.0.5.
 const MODES = [
   ['unset', {}, []],
   ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }, []],
-  ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }, ['direct', 'lazy', 'web']],
+  ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }, ['direct', 'lazy', 'web', 'shared']],
   [
     'auto, shared and lazy in the list',
     { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'shared,lazy' },
     ['direct', 'web'],
   ],
-  ['auto, http in the list', { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'web' }, ['direct', 'lazy']],
+  [
+    'auto, http in the list',
+    { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'web' },
+    ['direct', 'lazy', 'shared'],
+  ],
 ]
 const ASK = 'return await call("mcp__KEY__ask", {})'
 

@@ -16,6 +16,8 @@ export const PROOF_CONNECTIONS = 16
 /** The time that a host gives a broker to start and listen, and one that listens to give the child. */
 export const BROKER_START_MS = 10_000
 export const CHILD_INIT_MS = 30_000
+/** The time that the broker gives a child to answer its `server/discover` before it sends the `initialize` on the same child. */
+export const DISCOVER_MS = 3_000
 /** A child with no link stops after this time, and a broker with nothing to hold leaves a little later. */
 export const CHILD_IDLE_MS = 600_000
 /** After the end of stdin, the wait before the tree is ended. */
@@ -52,6 +54,21 @@ export const endpointOf = (platform: string, home: string, mac: string, uid: num
   const near = `${brokerFolder(home)}/${name}`
   return utf8Length(near) <= SOCKET_MAX_BYTES ? near : `${shortSocketFolder(uid)}/${name}`
 }
+
+/** The first revision of the era that the broker probes for, and the `server/discover` it sends to a child of an `auto` entry. */
+export const MODERN_VERSION = '2026-07-28'
+export const discoverMessage = (id: number): unknown => ({
+  jsonrpc: '2.0',
+  id,
+  method: 'server/discover',
+  params: {
+    _meta: {
+      'io.modelcontextprotocol/protocolVersion': MODERN_VERSION,
+      'io.modelcontextprotocol/clientInfo': { name: 'toolscript-mcp-broker', version: '1' },
+      'io.modelcontextprotocol/clientCapabilities': {},
+    },
+  },
+})
 
 /** What the host sends after the proof: the server entry as resolved, with the folder in place of any rule. */
 export type Entry = {
@@ -194,7 +211,11 @@ export const entryFrame = (entry: Entry): string => frame({ t: 'entry', ...entry
  */
 export const MARK = '\u0001'
 const marked = (value: unknown): string => `${MARK}${JSON.stringify(value)}\n`
+/** The era of a shared child, which the broker tells a host that sent `auto`: the host makes its client for it. */
+export type Era = 'legacy' | 'modern'
 export const attachedFrame = marked({ t: 'attached' })
+/** The answer to an `auto` entry. A `legacy` entry gets `attachedFrame`, the bytes of 1.0.5. */
+export const attachedAs = (era: Era): string => marked({ t: 'attached', era })
 export const refusedFrame = (reason: string): string => marked({ t: 'refused', reason })
 
 /** The most bytes of child stderr in one frame (8 KB once encoded). */
@@ -237,9 +258,12 @@ export const parseStderrFrame = (
 }
 
 /** The answer to an entry: attached, or the reason that the broker gives. Any other frame is no answer. */
-export const parseAnswer = (line: string): { readonly ok: true } | { readonly ok: false; readonly reason: string } => {
+export const parseAnswer = (
+  line: string,
+): { readonly ok: true; readonly era?: Era } | { readonly ok: false; readonly reason: string } => {
   const msg = parseBrokerFrame(line)
-  if (msg !== undefined && msg.t === 'attached') return { ok: true }
+  if (msg !== undefined && msg.t === 'attached')
+    return msg.era === 'legacy' || msg.era === 'modern' ? { ok: true, era: msg.era } : { ok: true }
   if (msg !== undefined && msg.t === 'refused' && typeof msg.reason === 'string')
     return { ok: false, reason: msg.reason.slice(0, 300) }
   return { ok: false, reason: 'the broker gave no valid answer to the entry' }

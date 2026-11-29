@@ -962,7 +962,8 @@ export const render = data => {
  */
 const serverCommand = k => {
   const note = `--note=${MARKER}`
-  const extra = fakeFlags()
+  // BENCH_MODERN=1: the fixture servers (not the bridge) serve only the 2026-07-28 revision, for the `auto` arm of #154 PR 12.
+  const extra = [...fakeFlags(), ...(process.env.BENCH_MODERN === '1' ? ['--modern'] : [])]
   if (process.env.BENCH_WRAP !== '1' || k !== 'bench4')
     return { command: process.execPath, args: [FAKE_SERVER, k, note, ...extra] }
   return process.platform === 'win32'

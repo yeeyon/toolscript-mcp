@@ -46,6 +46,14 @@ Sharing does not keep apart the state inside one copy of a server, or its stderr
 
 A run from source has no broker, so each shared server fails with that reason. Run the built package to share servers. A server that ignores the end of its input can stay after a broker crash or a session crash, unless the [child guard](#child-guard) is on.
 
+## Shared servers on the 2026-07-28 protocol
+
+With `TOOLSCRIPT_PROTOCOL=auto`, the broker opens the shared child of a server itself, before any session is attached. It sends `server/discover` and waits 3 seconds. A server that answers with a 2026-07-28 version is shared as it is: one child for many sessions, each session with its own answers and its own tool-list stream. Any other answer, or none, gives the `initialize` that the broker sent before, on the same child. A session never starts a child of its own in place of a shared one.
+
+- A `legacy` session and an `auto` session never share a child, also not across hosts. A server that `TOOLSCRIPT_LEGACY_SERVERS` names counts as `legacy`.
+- A server that exits or closes its output on the probe is started a second time, for the session, with the `initialize`. The broker then keeps that server on `legacy` until it ends. Put such a server in `TOOLSCRIPT_LEGACY_SERVERS` and it is started once.
+- With `legacy`, the default, the broker sends what it sent in 1.0.5.
+
 ## Lazy start
 
 The `claude mcp serve` bridge costs about 315 MB of private memory in each session. toolscript-mcp starts it on the first call that a program makes to it, and stops it after 10 minutes with no call. A session that never calls it holds no bridge process.

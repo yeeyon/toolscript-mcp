@@ -300,3 +300,39 @@ On Windows the guard is off unless that variable is `1`. With it on, each host s
 | 6 | after-run | 146.6 | 161.1 | +14.5 | 72 | 78 |
 
 The guard program is one process for each session: 15.6 MB private bytes (15.6 to 15.7) and 2.4 MB private working set, with 1 conhost less than a console program because it has no console. Both runs ended with no leftover after the end of stdin. The host and its servers are the same in both runs (host 69 MB, 16.6 MB for each fake server). Outside Windows the watchdog is one `/bin/sh` of about 1.7 MB resident for each session.
+
+## Modern shared child, raw links (PR 12, gate G11)
+
+`node --experimental-strip-types bench/memory-raw.ts`: no host, no model. N raw links on the built broker with one child of `tests/modern-server.mjs`
+(`legacy` arm: legacy entry, dual kind, 2025 session; `auto` arm: auto entry, modern kind), against N direct children. Windows 11, commit charge,
+3 runs, other agents were loading the laptop. A host process costs the same in both arms and is not counted.
+
+| Arm | N | Processes | Children | Broker + children (MB, median, runs) | Saving vs N direct children (MB) |
+|---|---|---|---|---|---|
+| direct | 1 | 1 | 1 | 15.9 (15.9 to 16.0) | 0 |
+| legacy | 1 | 2 | 1 | 34.2 (34.0 to 34.4) | -18.3 |
+| auto | 1 | 2 | 1 | 34.7 (34.5 to 35.0) | -18.8 |
+| direct | 6 | 6 | 6 | 94.6 | 0 |
+| legacy | 6 | 2 | 1 | 34.7 (34.6 to 35.2) | 59.9 |
+| auto | 6 | 2 | 1 | 35.3 (35.0 to 35.5) | 59.3 |
+
+The modern child saves 0.6 MB less than the legacy one at N = 6 (spread of runs 0.6 MB), inside the 1 MB of the bar. The broker costs about 18 MB once (the break-even
+is the second session). The run through real hosts waits for PR 10: an SDK v1 host sends `initialize`, which the router refuses on a modern child (-32601,
+`tests/broker-modern.test.ts`), so the fixture of `bench/memory.mjs` cannot use a modern child before that.
+
+### Through real hosts (gate G11)
+
+`TOOLSCRIPT_SHARE=1 [TOOLSCRIPT_PROTOCOL=legacy|auto BENCH_MODERN=1] node bench/memory.mjs --counts 1,6 --idle 5 --after-run 3 --closed 5`, fixture mode, idle phase,
+Windows 11, other agents were loading the laptop. `BENCH_MODERN=1` makes the 4 fixture servers (not the bridge) serve only 2026-07-28, so the `auto` arm shares modern
+children through the broker. 3 runs for each arm, one at a time, the order of the arms turned each round (unset, legacy, auto; then legacy, auto, unset; then auto, unset, legacy).
+Saving = 6 x (1-session total) - (6-session total), in MB. Children: 1 for each shared key in every run; 9 processes at N = 1 and 19 at N = 6 in every run.
+
+| Arm | Run 1 (1 / 6 sessions, saving) | Run 2 | Run 3 | Median saving | Spread of the saving |
+|---|---|---|---|---|---|
+| unset | 159.3 / 571.2, 384.6 | 158.3 / 578.2, 371.6 | 159.4 / 577.0, 379.4 | 379.4 | 371.6 to 384.6 |
+| legacy | 158.8 / 570.6, 382.2 | 158.3 / 578.7, 371.1 | 157.8 / 578.7, 368.1 | 371.1 | 368.1 to 382.2 |
+| auto, modern fixture | 159.0 / 576.5, 377.5 | 159.7 / 582.1, 376.1 | 159.2 / 581.5, 373.7 | 376.1 | 373.7 to 377.5 |
+
+The median saving of `auto` (376.1) is inside the spread of `legacy` (368.1 to 382.2), and the two legacy arms, which send the same bytes, differ by 8.3 MB in their medians, so
+the run-to-run noise (13 to 14 MB) is larger than any difference between arms. Cost of a session at N = 6 (6-session total / 6): unset 95.2 to 96.4, legacy 95.1 to 96.4, auto 96.1 to 97.0, so an `auto`
+session is under 1 MB dearer, which is a fixed cost of the host and cancels in the saving. A first single run had put the `auto` saving 2.5 MB under `legacy`: that was per-host jitter, not a cost of sharing.

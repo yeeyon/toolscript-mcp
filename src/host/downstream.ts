@@ -644,8 +644,8 @@ export const connectAll = (
     fell?: ProbeCause,
   ): Promise<void> => {
     const began = performance.now()
-    const client = newClient({ name: 'toolscript-mcp', version }, probing, probeMs)
-    opened.add(client)
+    // Made after the transport: a shared link learns the era of its child from the attach, and its client is made for it.
+    let client!: HostClient
     let secrets = (): readonly string[] => []
     // The built-in Workspace holds no secret of a config, and its reasons are our own text.
     const hide: Hide = text => (server.kind === 'workspace' ? text : redact(text, server, secrets()))
@@ -716,7 +716,8 @@ export const connectAll = (
     // A change before the lists start, in the connect or in its list, lists once more after it.
     let lists: Lists | undefined
     let early = false
-    onToolListChanged(client, () => (lists === undefined ? void (early = true) : lists.changed()))
+    const watchChanges = (): void =>
+      onToolListChanged(client, () => (lists === undefined ? void (early = true) : lists.changed()))
     let lastError = () => ''
     let started: ChildTransport | undefined
     let connected = false
@@ -747,6 +748,23 @@ export const connectAll = (
             })
           : transportOf(key, server, sessionEnded, auth, childStderr, share, guard)
       lastError = made.lastError
+      // A shared link on `auto` (#154, PR 12): the broker probed the child, and its answer to the attach is the era. A legacy
+      // child gets a client of the legacy mode (no host ever probes a shared child), a modern child one that negotiates. The
+      // host never guesses the era and never starts a direct child in place of the shared one (decision 024). A `legacy`
+      // host has no era and makes the client of 1.0.5.
+      let era: 'legacy' | 'modern' | undefined
+      if (made.transport instanceof BrokerTransport && protocol?.(key) === 'auto') {
+        await made.transport.attach()
+        // A shutdown during the attach: no client holds this transport yet, so close() cannot reach it. Close its socket here.
+        if (closing) {
+          await made.transport.close()
+          throw new OwnError('toolscript-mcp is shutting down')
+        }
+        era = made.transport.era
+      }
+      client = newClient({ name: 'toolscript-mcp', version }, probing || era === 'modern', probeMs)
+      opened.add(client)
+      watchChanges()
       if (made.transport instanceof HttpTransport && !auth) secrets = made.transport.secrets
       if (made.child !== undefined) {
         children.add(made.child)
@@ -829,7 +847,7 @@ export const connectAll = (
         hide,
         lists,
         protocol: modern ? 'modern' : 'legacy',
-        probed: probing || fell !== undefined,
+        probed: probing || era !== undefined || fell !== undefined,
         ...(fell !== undefined && { fell }),
         ...(modern && { staleAt: () => staleAt, ensureStream }),
         ...(lazily && { touch }),
@@ -848,8 +866,8 @@ export const connectAll = (
       // A child that exits gives only "Connection closed": its stderr says why.
       const stderr = lastError()
       // After an await: a failure that comes at once must not come before `attempt` marks the link connecting.
-      await client.close().catch(() => {})
-      opened.delete(client)
+      await client?.close().catch(() => {})
+      if (client !== undefined) opened.delete(client)
       // A closed transport of a failed connect is no child to hurry at the shutdown.
       if (started !== undefined) children.delete(started)
       // A command that could not start: the error of the spawn comes before the close of the child, so it is known here.
