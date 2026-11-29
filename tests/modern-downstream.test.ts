@@ -459,6 +459,75 @@ describe('a modern link', () => {
   })
 })
 
+describe('a call that ends early on a modern link tells the server', () => {
+  const abortedCall = async (downstream: Downstream, ms: number): Promise<unknown> => {
+    const link = await downstream.client(KEY)
+    assert.ok(link.ok, link.ok ? '' : link.reason)
+    const controller = new AbortController()
+    const call = link.client.callTool({ name: 'slow', arguments: { ms } }, { signal: controller.signal })
+    return { controller, call, link }
+  }
+
+  test('HTTP: the request is closed before its answer (the stream close is the cancel)', async () => {
+    const peer = await startHttp('modern')
+    closers.push(() => void peer.close())
+    const { downstream } = await open(new Map([[KEY, { kind: 'http', url: peer.url, headers: {} }]]), 'auto')
+    assert.equal(
+      stateOf(downstream).status === 'connected' && (stateOf(downstream) as { protocol?: string }).protocol,
+      'modern',
+    )
+    const { controller, call } = (await abortedCall(downstream, 30_000)) as {
+      controller: AbortController
+      call: Promise<unknown>
+    }
+    await peer.waitFor((r: { json?: { method?: string } }) => r.json?.method === 'tools/call', 5_000)
+    controller.abort()
+    await assert.rejects(call)
+    const closed = (await peer.waitClosedEarly((r: { method: string }) => r.method === 'tools/call', 5_000)) as {
+      method: string
+    }
+    assert.equal(closed.method, 'tools/call')
+    // The link is still good for the next call.
+    await serves(downstream)
+  })
+
+  test('stdio: the child gets notifications/cancelled with the id of the call, and the link serves the next call', async () => {
+    const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [SERVER, 'modern'], env: {} }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto')
+    assert.equal(
+      stateOf(downstream).status === 'connected' && (stateOf(downstream) as { protocol?: string }).protocol,
+      'modern',
+    )
+    const { controller, call } = (await abortedCall(downstream, 30_000)) as {
+      controller: AbortController
+      call: Promise<unknown>
+    }
+    const callId = (): number | undefined =>
+      (sent.find(s => s.message.method === 'tools/call') as { message: { id?: number } } | undefined)?.message.id
+    const end = Date.now() + 5_000
+    while (callId() === undefined) {
+      assert.ok(Date.now() < end, 'the call did not leave')
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    controller.abort()
+    await assert.rejects(call)
+    const cancel = (): { params?: { requestId?: number } } | undefined =>
+      sent.find(s => s.message.method === 'notifications/cancelled')?.message as
+        | { params?: { requestId?: number } }
+        | undefined
+    while (cancel() === undefined) {
+      assert.ok(Date.now() < end + 5_000, 'no notifications/cancelled was sent')
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.equal(cancel()?.params?.requestId, callId())
+    // The server saw it: its echo lists the cancelled id.
+    const link = await downstream.client(KEY)
+    assert.ok(link.ok)
+    const echoed = (await link.client.callTool({ name: 'echo', arguments: {} })).content as { text: string }[]
+    assert.deepEqual((JSON.parse(echoed[0]!.text) as { cancelled: unknown[] }).cancelled, [callId()])
+  })
+})
+
 describe('a call that a modern server answers with a request for input', () => {
   test('fails with one fixed reason and the run-log code input-refused', async () => {
     const server: ServerConfig = {
