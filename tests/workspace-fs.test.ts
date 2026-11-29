@@ -24,7 +24,18 @@ import {
   type Opened,
 } from '../src/host/workspace/confined.ts'
 import { createProvider } from '../src/host/workspace/provider.ts'
-import { codeOf, marker, open, rm, tempDir, trySymlink, write, type Rig, type RigOptions } from './workspace-rig.ts'
+import {
+  codeOf,
+  marker,
+  open,
+  rm,
+  swapper,
+  tempDir,
+  trySymlink,
+  write,
+  type Rig,
+  type RigOptions,
+} from './workspace-rig.ts'
 
 const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
@@ -973,36 +984,24 @@ describe('content', () => {
 })
 
 describe('a swap of a folder while a file is read, a folder is listed or a path is looked at', () => {
-  /** Swaps `root/b` between a real folder (in) and a link to the folder outside (out). */
-  const swapper = (root: string, outside: string) => {
-    const b = path.join(root, 'b')
-    let out = false
-    return {
-      set: (want: boolean) => {
-        if (want === out) return
-        if (want) {
-          fs.renameSync(b, `${b}.real`)
-          fs.symlinkSync(outside, b, win ? 'junction' : 'dir')
-        } else {
-          if (win) fs.rmdirSync(b)
-          else fs.unlinkSync(b)
-          fs.renameSync(`${b}.real`, b)
-        }
-        out = want
-      },
-      reset: () => {
-        try {
-          if (out) {
-            if (win) fs.rmdirSync(b)
-            else fs.unlinkSync(b)
-            fs.renameSync(`${b}.real`, b)
-          }
-        } finally {
-          out = false
-        }
-      },
+  // Windows refuses the rename of a folder that holds an open file, so a swap back can stop half way: the link is gone and
+  // `b.real` is not yet back. The reset must still put the real folder back (a CI run on main failed in reset with ENOENT).
+  test('the swapper puts the folder back after a swap back that Windows refused half way', { skip: !win }, t => {
+    const dirs = folders(t)
+    const root = dirs()
+    write(root, { 'b/f.txt': 'inside' })
+    const swap = swapper(root, dirs())
+    swap.set(true)
+    const fd = fs.openSync(path.join(root, 'b.real', 'f.txt'), 'r')
+    try {
+      assert.throws(() => swap.set(false), { code: 'EPERM' })
+    } finally {
+      fs.closeSync(fd)
     }
-  }
+    swap.reset()
+    assert.equal(fs.lstatSync(path.join(root, 'b')).isSymbolicLink(), false)
+    assert.equal(fs.readFileSync(path.join(root, 'b', 'f.txt'), 'utf8'), 'inside')
+  })
 
   const setup = (t: TestContext, nested = false) => {
     const dirs = folders(t)

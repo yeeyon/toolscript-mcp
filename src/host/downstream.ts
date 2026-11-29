@@ -9,8 +9,9 @@
 
 import fs from 'node:fs'
 import os from 'node:os'
-import { Client, onToolListChanged } from './sdk/client.ts'
-import { StreamableHTTPClientTransport, StreamableHTTPError } from './sdk/transport.ts'
+import { IssuerMismatchError } from './sdk/auth.ts'
+import { listToolsPage, newClient, onToolListChanged, type HostClient } from './sdk/client.ts'
+import { StreamableHTTPClientTransport } from './sdk/transport.ts'
 import type { FetchLike, Transport } from './sdk/transport.ts'
 import { notConnected, type DownstreamTool, type ServerState } from '../core/catalog.ts'
 import { cachedTools, isLazy, sameTools, type ToolsCache } from '../core/lazy.ts'
@@ -31,11 +32,21 @@ import {
 } from '../core/config.ts'
 import type { Bridges } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
+import { httpStatus, isBoundElsewhere, sdkErrorText } from './sdk/errors.ts'
+import { metadataIssuerText } from '../core/issuer.ts'
 import { classify } from '../core/share.ts'
 import { BrokerError, BrokerTransport, entryOf } from './brokerlink.ts'
 import type { Guard } from './childguard.ts'
 import { ChildTransport } from './childtransport.ts'
-import { LoginNeeded, oauthProvider, REFRESH_TIMEOUT_MS, RefreshFailed, storeFile, type Provider } from './oauth.ts'
+import {
+  IssuerRefused,
+  LoginNeeded,
+  oauthProvider,
+  REFRESH_TIMEOUT_MS,
+  RefreshFailed,
+  storeFile,
+  type Provider,
+} from './oauth.ts'
 import { AwsCredentialsError, sigv4Fetch, stopCredentialReads } from './sigv4.ts'
 import type { WorkspaceLink } from './workspace/bind.ts'
 
@@ -185,7 +196,7 @@ export const startLists = (
         endList()
       }
     } catch (err) {
-      halt(`could not list the tools again: ${errorText(err)}`, 'could not list the tools again')
+      halt(`could not list the tools again: ${sdkErrorText(err)}`, 'could not list the tools again')
     } finally {
       running = false
       endList()
@@ -217,7 +228,7 @@ type Link =
   | { readonly status: 'connecting'; readonly done: Promise<void>; readonly since: number }
   | {
       readonly status: 'connected'
-      readonly client: Client
+      readonly client: HostClient
       readonly hide: Hide
       readonly lists: Lists
       /** Sets the idle clock of a lazy server back: a call that reaches the link is activity. */
@@ -230,7 +241,7 @@ type Link =
 
 /** `tools`: the list after the last change of the server. */
 export type Linked =
-  | { readonly ok: true; readonly client: Client; readonly hide: Hide; readonly tools: readonly DownstreamTool[] }
+  | { readonly ok: true; readonly client: HostClient; readonly hide: Hide; readonly tools: readonly DownstreamTool[] }
   | { readonly ok: false; readonly reason: string }
 
 export type Downstream = {
@@ -293,20 +304,19 @@ const UNKNOWN_SESSION =
 const endsSession = (err: unknown, hadSession: boolean): err is Error =>
   isOAuthStop(err) ||
   (err instanceof TypeError && err.message === 'fetch failed') ||
-  (err instanceof StreamableHTTPError &&
-    ((err.code === 404 && hadSession) || (err.code === 400 && UNKNOWN_SESSION.test(err.message))))
+  (httpStatus(err) === 404 && hadSession) ||
+  (httpStatus(err) === 400 && err instanceof Error && UNKNOWN_SESSION.test(err.message))
 
 /**
  * True for an error of the SDK's OAuth flow that only a new login fixes. With OAuth, the SDK answers a 401 itself:
  * it refreshes the token and sends again, so a 401 that comes through is a server that still refuses the token. A
  * stored client of another authorization server needs a new registration, and only login registers.
  */
-const needsLogin = (err: unknown): boolean =>
-  (err instanceof StreamableHTTPError && err.code === 401) ||
-  (err instanceof Error && err.message.startsWith('OAuth client information is bound to authorization server'))
+const needsLogin = (err: unknown): boolean => httpStatus(err) === 401 || isBoundElsewhere(err)
 
-/** An error of the provider whose message is the reason to show: a login is needed, or a refresh failed. */
-const isOAuthStop = (err: unknown): err is Error => err instanceof LoginNeeded || err instanceof RefreshFailed
+/** An error of the provider whose message is the reason to show: a login is needed, a refresh failed, or an issuer is refused. */
+const isOAuthStop = (err: unknown): err is Error =>
+  err instanceof LoginNeeded || err instanceof RefreshFailed || err instanceof IssuerRefused
 
 /** The OAuth provider of an HTTP server, and the reason that its link shows when a person must log in. */
 type Auth = { readonly provider: Provider; readonly reason: string }
@@ -344,7 +354,13 @@ class HttpTransport extends StreamableHTTPClientTransport {
     try {
       await super.send(...args)
     } catch (raw) {
-      const err = this.#loginReason !== undefined && needsLogin(raw) ? new LoginNeeded(this.#loginReason) : raw
+      // The metadata of an authorization server that names another issuer: the SDK sends it no login and no token.
+      const err =
+        raw instanceof IssuerMismatchError && raw.kind === 'metadata'
+          ? new IssuerRefused(metadataIssuerText(raw.expected ?? '', raw.received))
+          : this.#loginReason !== undefined && needsLogin(raw)
+            ? new LoginNeeded(this.#loginReason)
+            : raw
       if (endsSession(err, hadSession)) this.#onSessionEnd(err)
       throw err
     }
@@ -444,13 +460,13 @@ const workspaceTransport = async (
 }
 
 /** `cut` runs when the list has more than MAX_PAGES pages. The whole list has CONNECT_TIMEOUT_MS. */
-export const listAll = async (client: Client, cut = () => {}): Promise<DownstreamTool[]> => {
+export const listAll = async (client: HostClient, cut = () => {}): Promise<DownstreamTool[]> => {
   const tools: DownstreamTool[] = []
   const end = performance.now() + CONNECT_TIMEOUT_MS
   let cursor: string | undefined
   for (let page = 0; page < MAX_PAGES; page++) {
     const timeout = Math.max(0, end - performance.now())
-    const result = await client.listTools(cursor === undefined ? {} : { cursor }, { timeout })
+    const result = await listToolsPage(client, cursor, { timeout })
     tools.push(...result.tools)
     cursor = result.nextCursor
     if (!cursor) break
@@ -547,7 +563,7 @@ export const connectAll = (
   const links = new Map<ServerKey, Link>()
   // The start times of the attempts of each server in the last window.
   const attempts = new Map<ServerKey, number[]>()
-  const opened = new Set<Client>()
+  const opened = new Set<HostClient>()
   // The time of the last list of each server for a name that its list lacked.
   const missed = new Map<ServerKey, number>()
 
@@ -565,7 +581,7 @@ export const connectAll = (
 
   const connect = async (key: ServerKey, server: Live, woke = false): Promise<void> => {
     const began = performance.now()
-    const client = new Client({ name: 'toolscript-mcp', version })
+    const client = newClient({ name: 'toolscript-mcp', version })
     opened.add(client)
     let secrets = (): readonly string[] => []
     // The built-in Workspace holds no secret of a config, and its reasons are our own text.
@@ -604,7 +620,7 @@ export const connectAll = (
     const sessionEnded = (err: Error) => {
       const ended = isOAuthStop(err)
         ? lost(err.message)
-        : lost(`the HTTP session ended: ${errorText(err)}`, 'the HTTP session ended')
+        : lost(`the HTTP session ended: ${sdkErrorText(err)}`, 'the HTTP session ended')
       if (!ended) return
       // Later, so the failed request rejects with its own error first: close()
       // rejects each open request with "Connection closed".
@@ -750,8 +766,12 @@ export const connectAll = (
         err instanceof BrokerError ||
         err instanceof AwsCredentialsError
       )
-        fail(stderr === '' ? errorText(err) : `${errorText(err)}. ${STDERR_UNSHOWN}`, undefined, unbound || undefined)
-      else fail(stderr === '' ? errorText(err) : `${errorText(err)}. ${STDERR_UNSHOWN}`, 'the connect failed')
+        fail(
+          stderr === '' ? sdkErrorText(err) : `${sdkErrorText(err)}. ${STDERR_UNSHOWN}`,
+          undefined,
+          unbound || undefined,
+        )
+      else fail(stderr === '' ? sdkErrorText(err) : `${sdkErrorText(err)}. ${STDERR_UNSHOWN}`, 'the connect failed')
     }
   }
 
