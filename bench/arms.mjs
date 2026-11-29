@@ -18,6 +18,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { BENCH_HINT } from './data.mjs'
 import { estimate } from './spend.mjs'
 
 /**
@@ -50,6 +51,11 @@ export const TOOLSCRIPT_ARMS = {
     client: { MCP_PROTOCOL_NEGOTIATION: 'auto' },
     hint: true,
   },
+  // The playbook POC (decision 050): the head build, no protocol variable, three arms that differ in one thing each.
+  // `toolscript` has neither hint file nor skill, `toolscript-hint` has the bench hint file, `toolscript-playbook` has the
+  // skill folders of bench/playbooks/ in its cwd and no hint file.
+  'toolscript-hint': { build: 'head', env: {}, hint: true },
+  'toolscript-playbook': { build: 'head', env: {}, playbook: true },
   // The budgets of ADR 0154 section 9 on `auto` (the evidence of section 8): the head on 2026-07-28, no hint file, so no skill.
   'toolscript-auto': {
     build: 'head',
@@ -66,6 +72,47 @@ export const clientEnvOf = arm => TOOLSCRIPT_ARMS[arm]?.client ?? {}
 /** Where the bench hint file goes in the fresh home of a run, or undefined for an arm with no hint file. */
 export const hintFileOf = (arm, home) =>
   TOOLSCRIPT_ARMS[arm]?.hint === true ? path.join(home, '.toolscript-mcp', 'hints', 'bench.md') : undefined
+
+/** The playbook POC: the skill of each fit task (bench/playbooks/<name>/SKILL.md) and the marker line of its program. */
+export const PLAYBOOK_OF = {
+  archive: 'ops-highest-count',
+  oldlogs: 'logs-errors-on-day',
+  sev1: 'sev1-ticket',
+  triage: 'release-triage',
+}
+export const PLAYBOOK_NAMES = Object.values(PLAYBOOK_OF)
+/** The folder of the skills in the cwd of a run, for an arm that has playbooks, else undefined. */
+export const skillsFolderOf = (arm, cwd) =>
+  TOOLSCRIPT_ARMS[arm]?.playbook === true ? path.join(cwd, '.claude', 'skills') : undefined
+
+/** The first sentence of each bullet of the bench hint: the text that shows the model read the hint. */
+const HINT_SENTENCES = BENCH_HINT.split('\n')
+  .filter(l => l.startsWith('- '))
+  .map(l => l.slice(2).split(/(?<=\.)\s/)[0])
+/**
+ * Three columns of a row, from the outer tool calls of the run (`uses`: name and input) and the text of each tool result:
+ * `skillLoaded` (a Skill call that names a playbook), `programRan` (a run_code input that holds the marker line of a
+ * playbook) and `hintShown` (a sentence of the bench hint is in a tool result).
+ */
+export const playbookFields = (uses, results) => {
+  const skillLoaded = uses.some(
+    u => u.name === 'Skill' && PLAYBOOK_NAMES.some(n => JSON.stringify(u.input ?? {}).includes(n)),
+  )
+  const programRan = uses.some(
+    u =>
+      /run_code$/.test(u.name) &&
+      PLAYBOOK_NAMES.some(n =>
+        String(u.input?.code ?? '')
+          .split('\n')
+          .some(l => l.trim() === `// playbook ${n}`),
+      ),
+  )
+  const hintShown = results.some(t => {
+    const plain = t.replace(/\\"/g, '"')
+    return HINT_SENTENCES.some(s => plain.includes(s))
+  })
+  return { skillLoaded, programRan, hintShown }
+}
 
 const sha256Of = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
