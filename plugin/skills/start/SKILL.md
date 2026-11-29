@@ -126,8 +126,8 @@ the second choice.
 
 ## 6. Run and check
 
-Run `npx -y toolscript-mcp --version`. With 1.1.0 or later, use the `onboard` check. With an older package, use the `runs`
-check below.
+Run `npx -y toolscript-mcp --version`. With 1.1.0 or later, use the `onboard` check, and `verify` runs `onboard verify`,
+never `runs`. With an older package, use the `runs` check below.
 
 The `onboard` check proves the restart. Run `npx -y toolscript-mcp onboard --config "<config>"`, and do the one step that it
 prints, a ready command with approval. When it says to restart, it prints a marker line, `// toolscript-onboard <id>`. Tell the
