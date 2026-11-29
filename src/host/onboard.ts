@@ -115,6 +115,7 @@ const detect = async (io: CheckIo, file: string): Promise<Found> => {
   const problems: string[] = []
   const entries = new Set<OnboardScope>()
   const names = new Set<string>()
+  const scopedNames = new Set<string>()
   for (const f of files) {
     const where = f.file.client + (f.file.scope === undefined ? '' : ' (' + f.file.scope + ' scope)')
     if (f.problem !== undefined && f.problem !== NO_FILE)
@@ -126,7 +127,9 @@ const detect = async (io: CheckIo, file: string): Promise<Found> => {
     for (const c of f.candidates) {
       if (c.name === 'toolscript') {
         if (f.file.client === 'claude-code' && f.file.scope !== undefined) entries.add(f.file.scope)
-      } else names.add(c.name)
+      } else if (f.file.client === 'claude-code' && (f.file.scope === 'local' || f.file.scope === 'project'))
+        scopedNames.add(c.name)
+      else names.add(c.name)
     }
   }
   if (entries.has('project'))
@@ -141,7 +144,8 @@ const detect = async (io: CheckIo, file: string): Promise<Found> => {
     )
   const known = new Set<string>(servers)
   const importable = [...names].filter(n => !known.has(n)).length
-  return { config, servers, entries: [...entries], importable, problems }
+  const scoped = [...scopedNames].filter(n => !known.has(n) && !names.has(n)).length
+  return { config, servers, entries: [...entries], importable, scoped, problems }
 }
 
 const demoPath = (platform: string): string | undefined => {

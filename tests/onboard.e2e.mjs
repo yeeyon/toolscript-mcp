@@ -406,6 +406,37 @@ const badCheckpointCase = async () => {
   assert.equal(new Set(runs.map(r => MARKER.exec(r.text)?.[1])).size, 1, 'one attempt over a bad checkpoint')
 }
 
+const scopedCase = async () => {
+  const entry = { command: 'node', args: ['server.js'] }
+  // Servers only in the project scope (.mcp.json) or only in the local scope of Claude Code: a plain init imports nothing from them.
+  for (const [name, write] of [
+    [
+      'project',
+      home => fs.writeFileSync(path.join(home, 'proj', '.mcp.json'), JSON.stringify({ mcpServers: { other: entry } })),
+    ],
+    [
+      'local',
+      home => {
+        const proj = path.join(home, 'proj')
+        const projects = {
+          [proj]: { mcpServers: { other: entry } },
+          [proj.replaceAll('\\', '/')]: { mcpServers: { other: entry } },
+        }
+        fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ projects }))
+      },
+    ],
+  ]) {
+    const home = newHome()
+    write(home)
+    const cfg = path.join(tempDir('cfg'), 'config.json')
+    const r = cli(home, ['onboard', '--config', cfg])
+    assert.equal(r.code, 0, name + ': ' + r.text)
+    assert.match(r.text, / init --list --config /u, name + ': ' + r.text)
+    assert.ok(!/ init --config /u.test(r.text), name + ': a plain init cannot import this server')
+    assert.equal(checkpoint(home).state, 'discovered')
+  }
+}
+
 const pathCase = async () => {
   const home = newHome()
   const spaced = writeConfigFile(path.join(tempDir('cfg'), 'with space'))
@@ -453,6 +484,7 @@ const cases = [
   ['5: only a server that started after the attempt stamps, and only a stamped run is ready', stampCase],
   ['6a: a --server that differs from the attempt is refused, and a reset gives a new attempt', serverCase],
   ['6b: concurrent onboard runs over a bad checkpoint share one attempt', badCheckpointCase],
+  ['6c: servers only in a local or project scope get init --list, not a plain init', scopedCase],
   ['6: a path with a space is quoted, a path that a shell changes gets no command', pathCase],
   ['7: a broken client file and a project entry stop onboarding with one line', brokenCase],
 ]

@@ -234,8 +234,10 @@ export type Found = {
   readonly config: 'missing' | 'invalid' | 'ok'
   readonly servers: readonly string[]
   readonly entries: readonly OnboardScope[]
-  /** The Claude Code servers that are not in the config yet, and the count of all direct servers. */
+  /** The servers that a plain `init` imports (user scope of Claude Code and the other clients) and that the config lacks. */
   readonly importable: number
+  /** The servers only of a local or project scope of Claude Code that the config lacks: `init` imports them only through `--list` and `--add`. */
+  readonly scoped: number
   /** One line for each case that stops onboarding: a client file that does not parse, an entry in the project scope. */
   readonly problems: readonly string[]
 }
@@ -296,6 +298,21 @@ export const planOnboard = ({ found, cp, asked, start, configFile, platform, dem
           'Step: write the config. init writes only the config and keeps every client entry:',
           init,
           'Then run onboard again.',
+        ],
+      }
+    if (found.scoped > 0)
+      return {
+        state: 'discovered',
+        exit: 0,
+        lines: [
+          'toolscript-mcp onboard: the config ' +
+            configFile +
+            ' does not exist. Claude Code has ' +
+            found.scoped +
+            ' servers in a local or project scope. A plain init imports only user-scope servers.',
+          'Step 1 of 2: list the servers and the command that adds one to the config:',
+          '    ' + start.run + ' init --list --config ' + start.config,
+          'Step 2 of 2: run the command that init prints under "Commands that add a server:" for the server to use. Then run onboard again.',
         ],
       }
     if (demo === undefined)

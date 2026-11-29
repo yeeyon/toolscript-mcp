@@ -237,6 +237,7 @@ const found = (over: Partial<Found> = {}): Found => ({
   servers: ['demo'],
   entries: ['user'],
   importable: 0,
+  scoped: 0,
   problems: [],
   ...over,
 })
@@ -277,6 +278,15 @@ describe('the next step of each state', () => {
     const p = plan(found({ config: 'missing', servers: [], entries: [], importable: 3 }))
     assert.equal(p.state, 'discovered')
     assert.ok(p.lines.some(l => l === '    npx -y toolscript-mcp init --config "/home/u/c.json"'))
+  })
+
+  test('no config and servers only in a local or project scope: init --list, never a plain init that imports nothing', () => {
+    const p = plan(found({ config: 'missing', servers: [], entries: [], importable: 0, scoped: 2 }))
+    assert.equal(p.state, 'discovered')
+    assert.equal(p.exit, 0)
+    const commands = p.lines.filter(l => l.startsWith('    '))
+    assert.deepEqual(commands, ['    npx -y toolscript-mcp init --list --config "/home/u/c.json"'])
+    assert.ok(!p.lines.some(l => l.includes(' init --config ')))
   })
 
   test('no config and no server anywhere: the demo server, two commands in order', () => {
