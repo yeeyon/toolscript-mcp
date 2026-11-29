@@ -50,6 +50,7 @@ jobs:
       - run: node tests/modern-downstream.e2e.mjs
       - run: node tests/modern-upstream.e2e.mjs
       - run: node tests/modern-approval.e2e.mjs
+      - run: node tests/skills-serve.e2e.mjs
       - run: node scripts/pack-check.mjs
 
   sandbox:
