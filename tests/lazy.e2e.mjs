@@ -318,12 +318,23 @@ describe('a hard kill of the host while a lazy child starts', () => {
       )
       await new Promise(r => setTimeout(r, 50))
       process.kill(second.transport.pid, 'SIGKILL')
-      await until(
-        'the end of the host, the child and its wrapper',
-        async () => !(await readTable()).some(p => ids.has(idOf(p))),
-        10_000,
-        250,
-      )
+      // The rows that are still there, so a failure names the process that did not end (a run on a slow runner once left one for
+      // 10 s, and the job then hung on it with no word of which).
+      let left = []
+      try {
+        await until(
+          'the end of the host, the child and its wrapper',
+          async () => {
+            left = (await readTable()).filter(p => ids.has(idOf(p)))
+            return left.length === 0
+          },
+          10_000,
+          250,
+        )
+      } catch (err) {
+        const named = left.map(p => ({ pid: p.pid, ppid: p.ppid, name: p.name, cmd: String(p.cmd).slice(0, 160) }))
+        throw new Error(`${err.message}; still running: ${JSON.stringify(named)}`)
+      }
     } finally {
       // Only a row that still has a recorded pid and creation time: a pid that was reused is not ours.
       for (const p of (await readTable().catch(() => [])).filter(p => ids.has(idOf(p)))) {
@@ -331,6 +342,8 @@ describe('a hard kill of the host while a lazy child starts', () => {
           process.kill(p.pid, 'SIGKILL')
         } catch {}
       }
+      // The killed host's pipes can stay open when a process still holds them: close our end, so the test process can exit.
+      await Promise.race([second.transport.close().catch(() => {}), new Promise(r => setTimeout(r, 2000))])
     }
   })
 })
