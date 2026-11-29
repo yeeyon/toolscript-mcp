@@ -14,6 +14,7 @@ import {
   listenToolsChanged,
   listToolsPage,
   newClient,
+  PROBE_MS,
   onToolListChanged,
   protocolOfClient,
   type HostClient,
@@ -520,6 +521,8 @@ export type ConnectOptions = {
   readonly firstWaitMs?: number
   /** The longest time in ms of the whole connect of one server: CONNECT_TIMEOUT_MS unless a test sets it. */
   readonly connectTimeoutMs?: number
+  /** The longest wait in ms for the answer to `server/discover`: PROBE_MS unless a test sets it. */
+  readonly probeMs?: number
   /** The longest wait in ms of a caller for a connect that is not a wake: RETRY_WAIT_MS unless a test sets it. */
   readonly retryWaitMs?: number
   /**
@@ -585,6 +588,7 @@ export const connectAll = (
     listFloorMs = LIST_FLOOR_MS,
     firstWaitMs = FIRST_WAIT_MS,
     connectTimeoutMs = CONNECT_TIMEOUT_MS,
+    probeMs = PROBE_MS,
     retryWaitMs = RETRY_WAIT_MS,
     childStderr = chunk => void process.stderr.write(chunk),
     unshown = UNSHOWN,
@@ -640,7 +644,7 @@ export const connectAll = (
     fell?: ProbeCause,
   ): Promise<void> => {
     const began = performance.now()
-    const client = newClient({ name: 'toolscript-mcp', version }, probing)
+    const client = newClient({ name: 'toolscript-mcp', version }, probing, probeMs)
     opened.add(client)
     let secrets = (): readonly string[] => []
     // The built-in Workspace holds no secret of a config, and its reasons are our own text.
@@ -758,7 +762,7 @@ export const connectAll = (
         arm = () => {
           timer = setTimeout(
             () => reject(new OwnError(`the connect did not finish within ${connectTimeoutMs / 1000} s`)),
-            connectTimeoutMs,
+            budget,
           )
         }
       })
@@ -807,8 +811,9 @@ export const connectAll = (
       // opened again at the next use, once a minute at most.
       let streamAt = -Infinity
       let streaming = false
+      // A lazy link opens none: an open request keeps its idle clock from ending, and it lists again at each wake.
       const ensureStream = () => {
-        if (!modern || streaming || closing || now() - streamAt < STREAM_RETRY_MS) return
+        if (!modern || lazily || streaming || closing || now() - streamAt < STREAM_RETRY_MS) return
         streamAt = now()
         streaming = true
         listenToolsChanged(client).then(
@@ -861,8 +866,10 @@ export const connectAll = (
       ) {
         const cause = probeCause(err)
         log(`${key}: the probe with server/discover ended (${cause}), so it connects again with the old protocol`)
-        if (server.kind === 'stdio') legacyOnly.add(key)
-        return connect(key, server, woke, false, Math.max(1, budget - (performance.now() - began)), cause)
+        await connect(key, server, woke, false, Math.max(1, budget - (performance.now() - began)), cause)
+        // Only a server that the old protocol served is remembered: one that failed twice may be a modern one that exited once.
+        if (server.kind === 'stdio' && links.get(key)?.status === 'connected') legacyOnly.add(key)
+        return
       }
       // An error of the connect or the list can hold the text of the server: an HTTP body or a JSON-RPC message.
       // An AwsCredentialsError holds the text of the AWS CLI, not of the server, so an untrusted entry shows it too.

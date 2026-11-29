@@ -129,11 +129,12 @@ for (const link of ['direct', 'lazy'] as const) {
             env: {},
             ...(link === 'lazy' && { lazy: true }),
           }
-          const { downstream } = await open(
-            new Map([[KEY, server]]),
-            flag,
-            link === 'lazy' ? { lazy: { bridges: new Set(), idleMs: 60_000, cache: memoryStore() } } : {},
-          )
+          const { downstream } = await open(new Map([[KEY, server]]), flag, {
+            ...(link === 'lazy' && { lazy: { bridges: new Set(), idleMs: 60_000, cache: memoryStore() } }),
+            // `slow` answers the probe after 1.5 s, and the probe clock includes the start of the child: under load 3 s is not
+            // enough. The cap of the probe is a connect option, and production keeps PROBE_MS.
+            ...(kind === 'slow' && { probeMs: 15_000 }),
+          })
           const want = stdioOutcome(kind, flag)
           const state = stateOf(downstream)
           if (want.protocol === 'failed') {
@@ -168,6 +169,50 @@ describe('a server that needed the old protocol skips the probe later', () => {
     await serves(downstream)
     assert.equal(starts.length, 3, 'one child for the reconnect')
     assert.equal(probes(), 1, 'no probe at the reconnect')
+  })
+})
+
+describe('a modern lazy link', () => {
+  test('opens no listen stream, so its idle clock ends: it sleeps after idleMs and the wake serves on the modern protocol', async () => {
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: [SERVER, 'modern'],
+      env: {},
+      lazy: true,
+    }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto', {
+      lazy: { bridges: new Set(), idleMs: 1_000, cache: memoryStore() },
+    })
+    const first = stateOf(downstream)
+    assert.equal(first.status === 'connected' && first.protocol, 'modern')
+    assert.ok(!sent.some(s => s.message.method === 'subscriptions/listen'), 'a lazy link opened a listen stream')
+    const end = Date.now() + 10_000
+    while (stateOf(downstream).status !== 'asleep') {
+      assert.ok(Date.now() < end, 'the modern lazy link never went asleep')
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    await serves(downstream)
+    const woke = stateOf(downstream)
+    assert.equal(woke.status === 'connected' && woke.protocol, 'modern')
+    assert.equal(starts.length, 2, 'one child at the first start, one at the wake')
+  })
+})
+
+describe('a server that fails both attempts is not remembered as an old one', () => {
+  test('a command that exits at once is probed again at its retry', async () => {
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: ['-e', 'process.exit(1)'],
+      env: {},
+    }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto')
+    assert.equal(stateOf(downstream).status, 'failed')
+    const probes = () => sent.filter(s => s.message.method === 'server/discover').length
+    assert.equal(probes(), 1)
+    await downstream.retry([KEY])
+    assert.equal(probes(), 2, 'the retry probed again: the server was not taken for an old one')
   })
 })
 

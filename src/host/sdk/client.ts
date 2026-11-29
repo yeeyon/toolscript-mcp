@@ -20,11 +20,11 @@ export const PROBE_MS = 3_000
  * asks it once (no retry) and speaks 2026-07-28 to a server that answers. The SDK default for the probe is the whole request
  * timeout, so the limit is always given.
  */
-export const newClient = (info: { name: string; version: string }, probe = false): HostClient =>
+export const newClient = (info: { name: string; version: string }, probe = false, probeMs = PROBE_MS): HostClient =>
   new Client(info, {
     // The host declares no capability and gives no input: a result that asks for some ends the call, it is not answered.
     inputRequired: { autoFulfill: false },
-    versionNegotiation: probe ? { mode: 'auto', probe: { timeoutMs: PROBE_MS, maxRetries: 0 } } : { mode: 'legacy' },
+    versionNegotiation: probe ? { mode: 'auto', probe: { timeoutMs: probeMs, maxRetries: 0 } } : { mode: 'legacy' },
   })
 
 /** The protocol that a connected client speaks: `modern` is 2026-07-28, `legacy` is the 2025 protocol. */
