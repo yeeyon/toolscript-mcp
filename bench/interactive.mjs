@@ -336,21 +336,28 @@ const projectDir = cwd => path.join(PROJECTS, cwd.replace(/[^a-zA-Z0-9]/g, '-'))
 // node-pty 1.1.0 forgets a pseudoconsole when its shell exits (remove_pty_baton in src/win/conpty.cc), so a later kill() or
 // destroy() never calls ClosePseudoConsole. The conhost.exe of each run then stays until this script ends: 90 of them after
 // a full run. Runs are one at a time, so each conhost that this process gained during a run belongs to that run.
-const conhosts = () =>
-  new Set(
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} and Name='conhost.exe'").ProcessId`,
-      ],
-      { encoding: 'utf8' },
+// Other systems have no conhost; a failed query (no PowerShell on PATH, as in the fake-PTY tests) lists none.
+const conhosts = () => {
+  if (process.platform !== 'win32') return new Set()
+  try {
+    return new Set(
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} and Name='conhost.exe'").ProcessId`,
+        ],
+        { encoding: 'utf8', windowsHide: true },
+      )
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(Number),
     )
-      .split(/\s+/)
-      .filter(Boolean)
-      .map(Number),
-  )
+  } catch {
+    return new Set()
+  }
+}
 const endConsoles = before => {
   for (const pid of conhosts())
     if (!before.has(pid))
