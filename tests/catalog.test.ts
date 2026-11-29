@@ -692,13 +692,28 @@ describe('the known names in an unknown-argument refusal', () => {
     for (const line of lines)
       for (const bad of [...hostile, 'bad\nrequired', 'r'.repeat(65)])
         assert.ok(!line.includes(bad), `${bad} in ${line}`)
+    // Two hidden required names give one fixed line for the call.
     assert.deepEqual(lines, [
       `${TOOL}: unknown argument "abcd" (known: ok)`,
       `${TOOL}: a required argument is missing. Find its arguments with search_tools`,
-      `${TOOL}: a required argument is missing. Find its arguments with search_tools`,
       `${TOOL}: unknown argument "zzzz"`,
       `${TOOL}: a required argument is missing. Find its arguments with search_tools`,
-      `${TOOL}: a required argument is missing. Find its arguments with search_tools`,
+    ])
+  })
+
+  test('dotted names keep their near-name text as before, and show in the tail', () => {
+    const spec = closed(['filter.status', 'page.size', 'query'])
+    assert.deepEqual(check(spec, ['filter.stat'], ['page_size']), [
+      `${TOOL}: unknown argument "filter.stat" (did you mean "filter.status"?)`,
+      `${TOOL}: unknown argument "page_size" (did you mean "page.size"?)`,
+    ])
+    assert.deepEqual(check(spec, ['wwwwwwww']), [
+      `${TOOL}: unknown argument "wwwwwwww" (known: filter.status, page.size, query)`,
+    ])
+    assert.deepEqual(check(closed(['a.b'], ['a.b']), []), [`${TOOL}: missing required argument "a.b"`])
+    // A leading digit and a dot are plain for a server, and `$` for an argument: neither is dropped.
+    assert.deepEqual(check(closed(['2fa.code', '$top']), ['wwwwwwww']), [
+      `${TOOL}: unknown argument "wwwwwwww" (known: 2fa.code, $top)`,
     ])
   })
 

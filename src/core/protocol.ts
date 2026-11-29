@@ -1096,6 +1096,10 @@ export type ArgNames = Record<string, string[]>
 const MAX_ARG_TOOLS = 500
 const MAX_ARG_NAMES = 40
 const ARG_NAME = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/
+/** A plain name of a server: letters, digits, `_`, `.` and `-`, 64 characters at most (a tool name, a dotted argument name). */
+const SERVER_NAME = /^[A-Za-z0-9_.-]{1,64}$/
+/** A name of a server that may reach a refusal line: plain by either pattern, so `$top` and `filter.status` both pass. */
+const plainName = (name: string): boolean => ARG_NAME.test(name) || SERVER_NAME.test(name)
 
 /** The names of a call's arguments that can be argument names: never values. */
 export const argNamesOf = (args: Record<string, unknown>): string[] => Object.keys(args).filter(k => ARG_NAME.test(k))
@@ -1370,7 +1374,7 @@ export const INPUT_REQUIRED_TEXT =
 /** The error of a tool that its connected server does not list, with the nearest name of `names`. */
 export const notListedText = (tool: string, server: string, all: readonly string[]): string => {
   // A name that a server lists is data: only a plain short one may reach the text, and it is dropped before any work.
-  const names = all.filter(n => n.length <= NAME_CAP && /^[A-Za-z0-9_.-]{1,64}$/.test(splitToolName(n)?.name ?? ''))
+  const names = all.filter(n => n.length <= NAME_CAP && SERVER_NAME.test(splitToolName(n)?.name ?? ''))
   const near = nearest(tool, names, 3)
   const likely = near === undefined ? likelyNames(tool, server, names) : []
   const help =
@@ -1459,7 +1463,7 @@ export const checkCalls = (
   const plainOf = (tool: string, spec: ArgSpec) => {
     let known = plain.get(tool)
     if (known === undefined) {
-      known = { names: spec.names.filter(n => ARG_NAME.test(n)), required: spec.required.filter(n => ARG_NAME.test(n)) }
+      known = { names: spec.names.filter(plainName), required: spec.required.filter(plainName) }
       plain.set(tool, known)
     }
     return known
@@ -1501,14 +1505,19 @@ export const checkCalls = (
           isGuess: false,
         })
       }
+      // A required name that is not plain is never printed: one fixed line for the call, however many fail.
+      let hidden = false
       for (const name of spec.required.filter(n => !c.keys!.includes(n))) {
-        problems.push({
-          line: c.line,
-          text: ARG_NAME.test(name)
-            ? `${c.tool}: missing required argument "${name}"`
-            : `${c.tool}: a required argument is missing. Find its arguments with search_tools`,
-          isGuess: false,
-        })
+        if (plainName(name)) {
+          problems.push({ line: c.line, text: `${c.tool}: missing required argument "${name}"`, isGuess: false })
+        } else if (!hidden) {
+          hidden = true
+          problems.push({
+            line: c.line,
+            text: `${c.tool}: a required argument is missing. Find its arguments with search_tools`,
+            isGuess: false,
+          })
+        }
       }
       continue
     }
