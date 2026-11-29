@@ -54,7 +54,9 @@ import {
   hintFileOf,
   jobsOf,
   passRule,
+  playbookFields,
   resolveBuilds,
+  skillsFolderOf,
   toolscriptEntry,
 } from './arms.mjs'
 import { BENCH_HINT, TASKS } from './data.mjs'
@@ -76,7 +78,7 @@ const PRICES = {
 
 const USAGE = `usage: node bench/interactive.mjs [--reps N] [--max-spend USD] [--spent USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}]
-       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto]
+       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto,toolscript-hint,toolscript-playbook]
        [--head DIR] [--base DIR] [--dry-run] [--root DIR] [--pty-dir DIR] [--bash PATH] [--claude PATH] [--out DIR]
        node bench/interactive.mjs --report DIR
 --head and --base name a build: a folder with dist/host/main.js and package.json (default head: this repo; the arm
@@ -207,6 +209,10 @@ const ARMS = {
   'toolscript-noskills': skillsArm('toolscript-noskills'),
   'toolscript-skills': skillsArm('toolscript-skills'),
   'toolscript-auto': toolscriptArm('toolscript-auto'),
+  // The playbook POC (decision 050). Appended last: the number of an arm in this table is its cwd name, so never reorder it.
+  // `toolscript-hint` has the bench hint file, `toolscript-playbook` the skill folders of bench/playbooks/ in its cwd.
+  'toolscript-hint': toolscriptArm('toolscript-hint'),
+  'toolscript-playbook': toolscriptArm('toolscript-playbook'),
 }
 
 const readJsonl = file =>
@@ -327,6 +333,10 @@ const measure = ({ task, arm, rep, main, all, calls, seconds }) => {
       b => b.is_error === true && /permission|denied|not allowed/i.test(textOf(b.content)),
     ).length,
     stillConnecting: uniqueResults.filter(b => /still connecting/i.test(textOf(b.content))).length,
+    ...playbookFields(
+      [...outerUses.values()].map(b => ({ name: b.name, input: b.input })),
+      uniqueResults.map(b => textOf(b.content)),
+    ),
     mcpCalls: calls.length,
     // Calls with the same tool and arguments as an earlier call of the run: the data was fetched again.
     repeatedCalls: calls.length - new Set(calls.map(c => JSON.stringify([c.tool, c.args]))).size,
@@ -604,18 +614,35 @@ const report = all => {
         })
         .join(' | ')} |`,
     )
+  // The playbook POC columns (decision 050): runs of each arm and task, warm and cold, where the skill loaded, a program ran and a
+  // hint showed. Without them a win or a loss of a playbook arm means nothing.
+  if (rows.some(r => r.skillLoaded || r.programRan || r.hintShown)) {
+    console.log(`\n### Playbook columns: runs with skillLoaded / programRan / hintShown, of all runs (cold runs too)\n`)
+    console.log(`| task | ${arms.join(' | ')} |`)
+    console.log(`|---|${arms.map(() => '---:').join('|')}|`)
+    for (const task of tasks)
+      console.log(
+        `| ${task} | ${arms
+          .map(a => {
+            const rs = of(rows, a, task)
+            const n = f => rs.filter(f).length
+            return `${n(r => r.skillLoaded)} / ${n(r => r.programRan)} / ${n(r => r.hintShown)} of ${rs.length}`
+          })
+          .join(' | ')} |`,
+      )
+  }
   console.log(`\n### Every run\n`)
   console.log(
-    '| run | ok | cold | USD | API | write | read | out | ctx chars | tools (model) | inside programs | failed | s |',
+    '| run | ok | cold | USD | API | write | read | out | ctx chars | tools (model) | inside programs | failed | skill/prog/hint | s |',
   )
-  console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---:|')
+  console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---|---:|')
   const names = o =>
     Object.entries(o)
       .map(([n, k]) => `${n.replace(/^mcp__(bench|toolscript)__/, '')} ${k}`)
       .join(', ')
   for (const r of rows)
     console.log(
-      `| ${r.task}-${r.arm}-${r.rep} | ${r.correct ? 'yes' : 'NO'} | ${r.cold ? 'cold' : ''} | ${r.costUsd.toFixed(4)} | ${r.apiCalls} | ${fmt(r.cacheWrite)} | ${fmt(r.cacheRead)} | ${fmt(r.output)} | ${fmt(r.toolResultChars)} | ${names(r.toolCalls)} | ${names(r.innerCalls)} | ${names(r.failedTools)} | ${r.seconds.toFixed(0)} |`,
+      `| ${r.task}-${r.arm}-${r.rep} | ${r.correct ? 'yes' : 'NO'} | ${r.cold ? 'cold' : ''} | ${r.costUsd.toFixed(4)} | ${r.apiCalls} | ${fmt(r.cacheWrite)} | ${fmt(r.cacheRead)} | ${fmt(r.output)} | ${fmt(r.toolResultChars)} | ${names(r.toolCalls)} | ${names(r.innerCalls)} | ${names(r.failedTools)} | ${[r.skillLoaded, r.programRan, r.hintShown].map(x => (x ? 'y' : 'n')).join('/')} | ${r.seconds.toFixed(0)} |`,
     )
   const wrong = rows.filter(r => !r.correct)
   if (wrong.length) {
@@ -694,6 +721,12 @@ if (resolved.errors.length > 0) {
 }
 for (const line of resolved.warnings) console.error(scrubHome(line))
 builds = resolved.builds
+// The playbook POC: its three arms share one allowed-tools list, so a run that holds `toolscript-playbook` adds `Skill` to each of them.
+// In dontAsk mode a tool that is not allowed is refused, and a skill call is a tool call. The skill tool is the only difference from
+// the other benches, and arms without a skill folder never list it.
+if (armIds.includes('toolscript-playbook'))
+  for (const a of ['toolscript', 'toolscript-hint', 'toolscript-playbook'])
+    if (armIds.includes(a)) ARMS[a].allowed = [...ARMS[a].allowed, 'Skill']
 const out = path.resolve(opts.out ?? path.join(ROOT, 'runs', new Date().toISOString().replace(/[:.]/g, '-')))
 const resultsFile = path.join(out, 'results.jsonl')
 const done = fs.existsSync(resultsFile) ? readJsonl(resultsFile) : []
@@ -760,6 +793,10 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
     ARMS[arm].allowed.join(','),
   ]
   forgetRuns([cwdOf(arm)])
+  // The skills of the cwd: only the arm with playbooks has any, copied fresh before each run, and no other arm keeps a .claude folder.
+  fs.rmSync(path.join(cwdOf(arm), '.claude'), { recursive: true, force: true })
+  const skills = skillsFolderOf(arm, cwdOf(arm))
+  if (skills !== undefined) fs.cpSync(path.join(REPO, 'bench', 'playbooks'), skills, { recursive: true })
   let result
   try {
     result = await drive({ term, bash, claude: opts.claude ?? 'claude.exe', arm, argv, prompt: task.prompt, dir })
