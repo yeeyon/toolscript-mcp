@@ -28,6 +28,7 @@ export const CHECK_NAMES = [
   'servers',
   'workspace',
   'protocol',
+  'skills',
   'share',
   'broker',
   'lazy',
@@ -251,6 +252,34 @@ export const protocolFindings = (config: Config): Finding[] => {
   const list =
     kept.length === 0 ? '' : `; kept on legacy by TOOLSCRIPT_LEGACY_SERVERS: ${kept.map(shownName).join(', ')}`
   return [info(`host value ${p.value}${how}${list}`)]
+}
+
+/** The reasons why Skills are off on this host, in fixed words, or none when the host may serve them. */
+const skillsOffReasons = (config: Pick<Config, 'protocol' | 'skills'>): string[] => [
+  ...(config.protocol?.value === 'auto'
+    ? []
+    : ['TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol']),
+  ...(config.skills === false ? ['TOOLSCRIPT_SKILLS=0'] : []),
+]
+
+/** Whether the host reads the skill files at all: only on `auto` with Skills not turned off. */
+export const skillsMayServe = (config: Pick<Config, 'protocol' | 'skills'>): boolean =>
+  skillsOffReasons(config).length === 0
+
+/**
+ * The Skills line (#92, S4): on with the number and the names of the skills (S1 builds a name from a file-name stem, so no path
+ * and no text of a file is in the line), or off with its reason. `names` is the list that S1 gives for the servers of the config,
+ * read only when `skillsMayServe`.
+ */
+export const skillsFindings = (config: Pick<Config, 'protocol' | 'skills'>, names: readonly string[]): Finding[] => {
+  const reasons = skillsOffReasons(config)
+  if (reasons.length > 0) return [info(`off: ${reasons.join('; ')}`)]
+  if (names.length === 0) return [info('off: no hint file and no saved function applies to a server of this config')]
+  return [
+    info(
+      `on: ${names.length} ${names.length === 1 ? 'skill' : 'skills'} on a 2026-07-28 connection: ${names.join(', ')}`,
+    ),
+  ]
 }
 
 /** What a person does when something else holds the name of the broker. It names no path but the broker folder. */

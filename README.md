@@ -5,6 +5,11 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
+**New in 1.1.0: MCP Skills, SDK v2, the 2026-07-28 protocol.** The server runs on SDK v2. With `TOOLSCRIPT_PROTOCOL=auto`, a client of the
+2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). The default is
+`legacy`, the protocol of 1.0.5, and [Protocol](docs/protocol.md) starts with the way back. Whether Skills save tokens is not measured here. The
+measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
+
 > **Install from npm.** Set it up [from npm](docs/install.md#from-npm) with `npx -y toolscript-mcp init`. Read
 > [Limits](docs/sandbox.md#limits) before you use it.
 
@@ -17,7 +22,8 @@ The goal is a server that works with any MCP client, for example Claude Code, Cl
 - **Local development.** The built-in [Workspace](docs/workspace.md#workspace) lists, searches and reads the files of one folder. With a write grant, it edits them. It is off by default.
 - **Clients.** Claude Code, Claude Desktop, Cursor and Codex. See [Client setup](docs/install.md#client-setup). A manual smoke test passed in Codex CLI 0.171.0 with `codex exec`. See the [result](bench/CODEX.md#smoke-test-result).
 
-JavaScript variables do not persist between runs. MCP resources, hint tools and saved-function tools are not available.
+JavaScript variables do not persist between runs. A program cannot read MCP resources, and toolscript-mcp has no tool that writes a hint or a saved
+function. With `TOOLSCRIPT_PROTOCOL=auto`, hint files and saved functions are served to the client as [Skills](docs/skills.md).
 See [Roadmap](#roadmap) for the remaining work.
 
 ## Why
@@ -121,6 +127,8 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 | [Install](docs/install.md) | [From npm](docs/install.md#from-npm), [Move an existing clone setup to npm](docs/install.md#move-an-existing-clone-setup-to-npm), [With the Claude Code plugin](docs/install.md#with-the-claude-code-plugin), [Client setup](docs/install.md#client-setup), [Configure downstream servers](docs/install.md#configure-downstream-servers), [From source](docs/install.md#from-source), [Demo server](docs/install.md#demo-server) |
 | [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run) |
 | [Configuration](docs/configuration.md) | [The policy](docs/configuration.md#the-policy), [Tools that require a person](docs/configuration.md#tools-that-require-a-person), [With Claude Code auto mode](docs/configuration.md#with-claude-code-auto-mode), [Files of a program](docs/configuration.md#files-of-a-program), [Non-text results](docs/configuration.md#non-text-results), [Untrusted text](docs/configuration.md#untrusted-text), [The config file](docs/configuration.md#the-config-file), [Run log](docs/configuration.md#run-log), [Learned result shapes](docs/configuration.md#learned-result-shapes), [Guarded folders](docs/configuration.md#guarded-folders) |
+| [Protocol](docs/protocol.md) | [Go back to 1.0.5](docs/protocol.md#go-back-to-105), [The default and the two variables](docs/protocol.md#the-default-and-the-two-variables), [What a link ends on](docs/protocol.md#what-a-link-ends-on), [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection), [Roots and the Workspace on a 2026-07-28 connection](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection), [What auto does not do yet](docs/protocol.md#what-auto-does-not-do-yet) |
+| [Skills](docs/skills.md) | [What toolscript-mcp serves](docs/skills.md#what-toolscript-mcp-serves), [Which skills a session gets](docs/skills.md#which-skills-a-session-gets), [See them](docs/skills.md#see-them), [Turn Skills off](docs/skills.md#turn-skills-off), [Claude Code](docs/skills.md#claude-code), [Permission](docs/skills.md#permission) |
 | [Sharing](docs/sharing.md) | [Shared servers](docs/sharing.md#shared-servers), [Lazy start](docs/sharing.md#lazy-start), [Child guard](docs/sharing.md#child-guard) |
 | [Authentication](docs/auth.md) | [OAuth login](docs/auth.md#oauth-login), [AWS SigV4](docs/auth.md#aws-sigv4) |
 | [Sandbox and limits](docs/sandbox.md) | [Sandbox](docs/sandbox.md#sandbox), [Limits](docs/sandbox.md#limits) |
@@ -144,7 +152,7 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 - [x] Publish 1.0.0 to npm.
 - [x] Run the Codex comparison and publish the [results](bench/RESULTS-codex.md).
 - [ ] Keep state between `run_code` calls, as an option.
-- [ ] Serve hint files and saved functions as tools.
+- [x] Serve hint files and saved functions as MCP Skills on the 2026-07-28 protocol. See [Skills](docs/skills.md).
 
 ## Credits
 

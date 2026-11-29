@@ -16,6 +16,8 @@ import {
   nodeFinding,
   policyFindings,
   shareFindings,
+  skillsFindings,
+  skillsMayServe,
   staleStoreKeys,
   workspaceAclFinding,
 } from '../src/core/doctor.ts'
@@ -262,6 +264,7 @@ describe('doctor', () => {
       'config',
       'servers',
       'workspace',
+      'skills',
       'share',
       'lazy',
       'child-guard',
@@ -271,6 +274,9 @@ describe('doctor', () => {
       'files',
     ])
     assert.deepEqual(s.of('workspace'), ['info  workspace  off: the config has no "workspace" section'])
+    assert.deepEqual(s.of('skills'), [
+      'info  skills   off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol',
+    ])
     assert.deepEqual(s.of('lazy'), [
       'info  lazy     claude-code: starts on first use and stops after 10 min idle, tool list not cached yet (starts once at the next session)',
     ])
@@ -482,6 +488,98 @@ describe('doctor', () => {
     s.printed.length = 0
     assert.equal(await runDoctor(['--help'], s.io), 0)
     assert.deepEqual(s.printed, ['usage: toolscript-mcp doctor [--config <path>] [--help]'])
+  })
+})
+
+describe('the skills check', () => {
+  const configOf = (env: Record<string, string>) => {
+    const parsed = parseConfig(
+      JSON.stringify({ mcpServers: { a: { command: 'node', args: ['a.js'] } } }),
+      env,
+      '/usr/bin/node',
+      'linux',
+    )
+    assert.ok(parsed.ok, JSON.stringify(parsed))
+    return parsed.config
+  }
+
+  test('the pure line: off with each reason, off with no skill, on with the number and the names', () => {
+    const legacy = 'info off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol'
+    assert.deepEqual(texts(skillsFindings(configOf({}), ['jira-hints'])), [legacy])
+    assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_PROTOCOL: 'legacy' }), [])), [legacy])
+    assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' }), ['x'])), [
+      'info off: TOOLSCRIPT_SKILLS=0',
+    ])
+    assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_SKILLS: '0' }), [])), [
+      `info off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol; TOOLSCRIPT_SKILLS=0`,
+    ])
+    const auto = configOf({ TOOLSCRIPT_PROTOCOL: 'auto' })
+    assert.deepEqual(texts(skillsFindings(auto, [])), [
+      'info off: no hint file and no saved function applies to a server of this config',
+    ])
+    assert.deepEqual(texts(skillsFindings(auto, ['jira-hints'])), [
+      'info on: 1 skill on a 2026-07-28 connection: jira-hints',
+    ])
+    assert.deepEqual(texts(skillsFindings(auto, ['jira-hints', 'saved-functions'])), [
+      'info on: 2 skills on a 2026-07-28 connection: jira-hints, saved-functions',
+    ])
+    assert.equal(skillsMayServe(auto), true)
+    assert.equal(skillsMayServe(configOf({})), false)
+    assert.equal(skillsMayServe(configOf({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' })), false)
+  })
+
+  test('a whole run with a temp HOME that holds one hint file: the names of the bundled hint and of the file, no path', async () => {
+    const s = setup({ mcpServers: { atlassian: demoEntry } })
+    s.io.env.TOOLSCRIPT_PROTOCOL = 'auto'
+    fs.mkdirSync(path.join(s.home, '.toolscript-mcp', 'hints'), { recursive: true })
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'hints', 'extra-notes.md'),
+      '---\nservers: [atlassian]\n---\n- SECRET-HINT-TEXT\n',
+    )
+    assert.equal(await s.doctor(), 0, s.printed.join('\n'))
+    assert.deepEqual(s.of('skills'), [
+      'info  skills   on: 2 skills on a 2026-07-28 connection: extra-notes-hints, jira-hints',
+    ])
+    const all = s.printed.join('\n')
+    assert.ok(!all.includes('SECRET-HINT-TEXT') && !all.includes('extra-notes.md'), 'no file text and no file name')
+    // Off by the switch: the same HOME, no name, and the reason.
+    const off = setup({ mcpServers: { atlassian: demoEntry } })
+    off.io.env.TOOLSCRIPT_PROTOCOL = 'auto'
+    off.io.env.TOOLSCRIPT_SKILLS = '0'
+    await off.doctor()
+    assert.deepEqual(off.of('skills'), ['info  skills   off: TOOLSCRIPT_SKILLS=0'])
+  })
+})
+
+describe('the skills check decides as the server does', () => {
+  test('a hint that matches only by identify, for tools of a server with another key, turns nothing on', async () => {
+    const s = setup({ mcpServers: { corp: demoEntry } })
+    s.io.env.TOOLSCRIPT_PROTOCOL = 'auto'
+    fs.mkdirSync(path.join(s.home, '.toolscript-mcp', 'hints'), { recursive: true })
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'hints', 'prs.md'),
+      '---\nidentify: [get_pull_request]\n---\n- IDENTIFY-ONLY-TEXT\n',
+    )
+    assert.equal(await s.doctor(), 0, s.printed.join('\n'))
+    assert.deepEqual(s.of('servers'), ['ok    servers  corp: connected, 2 tools, the old protocol'])
+    assert.deepEqual(s.of('skills'), [
+      'info  skills   off: no hint file and no saved function applies to a server of this config',
+    ])
+    // With a hint that the keys do decide, the identify hint joins the names, as it does in a request.
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'hints', 'corp.md'),
+      '---\nservers: [corp]\n---\n- KEY-TEXT\n',
+    )
+    const on = setup({ mcpServers: { corp: demoEntry } })
+    on.io.env.TOOLSCRIPT_PROTOCOL = 'auto'
+    fs.mkdirSync(path.join(on.home, '.toolscript-mcp', 'hints'), { recursive: true })
+    for (const f of ['prs.md', 'corp.md'])
+      fs.copyFileSync(
+        path.join(s.home, '.toolscript-mcp', 'hints', f),
+        path.join(on.home, '.toolscript-mcp', 'hints', f),
+      )
+    await on.doctor()
+    assert.deepEqual(on.of('skills'), ['info  skills   on: 2 skills on a 2026-07-28 connection: corp-hints, prs-hints'])
   })
 })
 

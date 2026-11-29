@@ -291,21 +291,13 @@ servers, the empty query returned 1,409 characters. The key of the server with 2
 
 ## The protocol of the client
 
-The environment variable `TOOLSCRIPT_PROTOCOL` is `legacy` or `auto`. With no value, it is `legacy`. It is not a config key, so a
-config that you write for it stays valid for 1.0.5.
+Two environment variables choose the protocol: `TOOLSCRIPT_PROTOCOL` (`legacy` or `auto`, default `legacy`) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys). A third, `TOOLSCRIPT_SKILLS` (`0` turns off [Skills](skills.md)), acts only with `auto`. None of the three is a config key, so a config that you write for them stays valid for 1.0.5.
 
-- With `legacy`, toolscript-mcp serves the protocol of 1.0.5. A client that sends `server/discover` first gets an error and then
-  uses `initialize`.
-- With `auto`, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol. Claude Code does this.
-  It has the same two tools, the same instructions and the same results. A client that sends `initialize` first gets the session
-  of 1.0.5.
-- On a 2026-07-28 session, an `ask` rule asks the person, as it does on the older protocol. toolscript-mcp answers the call with a
-  request for input and a state. Only this program, these tools and this policy can use the state, one time, for 10 minutes. A client that did
-  not declare elicitation in that request gets the refusal for a client that cannot ask. Nothing runs without an accept.
-- The built-in Workspace is not available on a 2026-07-28 session. It comes back with the next change of the same release.
+- With `legacy`, toolscript-mcp serves the protocol of 1.0.5.
+- With `auto`, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol.
+- With `auto`, a client that sends `initialize` first gets the session of 1.0.5.
 
-To go back to the old protocol, set `TOOLSCRIPT_PROTOCOL=legacy` in the entry of your client and restart the client.
-`TOOLSCRIPT_LEGACY_SERVERS` keeps named servers on `legacy`. It does not change what a client sees of toolscript-mcp.
+To go back to the old protocol, set `TOOLSCRIPT_PROTOCOL=legacy` in the entry of your client and restart the client. [Protocol](protocol.md) has the rollback steps, the fallback of a link, approval and roots on a 2026-07-28 connection, and what `auto` does not do yet.
 
 ## Run log
 

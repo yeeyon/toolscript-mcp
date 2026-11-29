@@ -1,0 +1,65 @@
+# Protocol
+
+Back to the [documentation index](../README.md#documentation).
+
+## Go back to 1.0.5
+
+Use these steps in order. Stop at the first step that fixes your problem.
+
+1. Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the toolscript-mcp entry of your client, or remove the variable. Restart your client. With `legacy`, toolscript-mcp serves the protocol of 1.0.5.
+2. To keep one server on the old protocol only, add its key to `TOOLSCRIPT_LEGACY_SERVERS`. Leave the rest on `auto`.
+3. Pin the version. In the entry of your client, change `toolscript-mcp` to `toolscript-mcp@1.0.5`, for example `npx -y toolscript-mcp@1.0.5`. Restart your client. Both versions read the same config and the same token stores.
+4. If a server asks for a login after the change, run `npx -y toolscript-mcp login <server>`. See [OAuth login](auth.md#oauth-login).
+
+The test `tests/upgrade.e2e.mjs` runs 1.0.5 and the newer build on one home folder. It checks the OAuth stores in both directions, and the read of the files of one build by the other. A new login is the last step.
+
+## The default and the two variables
+
+The default is `legacy`. A new install of 1.1.0 serves the protocol of 1.0.5 until you turn the new one on.
+
+- `TOOLSCRIPT_PROTOCOL` is `legacy` or `auto`. An empty value is the same as no value. Another value is a config error: `TOOLSCRIPT_PROTOCOL: must be legacy or auto`. The message does not repeat the value.
+- `TOOLSCRIPT_LEGACY_SERVERS` is a comma list of server keys. Each named server stays on the old protocol when the host value is `auto`. An item that names no server is not an error. toolscript-mcp writes one line to stderr for it.
+
+Neither variable is a config key. Version 1.0.5 refuses a config with an unknown key, so a key breaks a rollback. Version 1.0.5 ignores a variable.
+
+With `auto`, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol. Claude Code does this. The session has the same two tools, the same instructions and the same results. A client that sends `initialize` first gets the session of 1.0.5.
+
+### Claude Code and MCP_PROTOCOL_NEGOTIATION
+
+Claude Code has its own variable for the question about the newer protocol. The page https://code.claude.com/docs/en/mcp, read on 2026-11-29, says:
+
+```text
+To decide whether Claude Code asks servers about the newer revision, set `MCP_PROTOCOL_NEGOTIATION` to `auto` or `legacy`. With that variable unset, Claude Code can skip asking a stdio server for 7 days, for example after the server exits when asked. To have an upgraded server asked sooner, set `auto`.
+```
+
+Set `MCP_PROTOCOL_NEGOTIATION=auto` to have an upgraded server asked sooner. This variable is for Claude Code and is not the same as `TOOLSCRIPT_PROTOCOL`. See [Claude Code](skills.md#claude-code).
+
+## What a link ends on
+
+With `auto`, toolscript-mcp sends `server/discover` first to each direct or lazy stdio server and each HTTP server. It waits 3 seconds at most for the answer. A server that answers gets the 2026-07-28 protocol.
+
+- Any other server gets the old protocol, with the bytes and the texts of 1.0.5. This covers an old server, an error answer, an exit, a closed output and an HTTP refusal. It costs one new child or one new request.
+- A stdio server that needed a second start is not asked again while the process runs. A server that only answers -32601 is asked again at each reconnect or wake.
+- A server that never answers starts 3 seconds later than before. If this is a problem, add its key to `TOOLSCRIPT_LEGACY_SERVERS`.
+- Shared servers, the built-in Workspace and the servers in `TOOLSCRIPT_LEGACY_SERVERS` are never asked.
+
+Run [`doctor`](cli.md#doctor) or `npx -y toolscript-mcp tools <server>` to see the result. The `protocol` line shows the host value. Each server line ends with `2026-07-28` or `the old protocol`. After a fallback, the line also names the cause.
+
+## Approval on a 2026-07-28 connection
+
+An `ask` rule asks the person, as it does on the old protocol. toolscript-mcp answers the call with a request for input and a state. Only this program, these tools and this policy can use the state. The state works one time, for 10 minutes. Nothing runs without an accept. Decline, cancel and no answer run nothing.
+
+A client that did not declare elicitation in the request gets the refusal for a client that cannot ask. See [Why did the model stop for approval](../FAQ.md#why-did-the-model-use-the-server-tool-directly-find-no-tools-or-stop-for-approval).
+
+## Roots and the Workspace on a 2026-07-28 connection
+
+A 2026-07-28 connection has no `roots/list`. The first call of the Workspace is answered with a request for the roots. A client that declared `roots` answers it at once, and the roots can only make the root smaller. See [The root of a session](workspace.md#the-root-of-a-session).
+
+A client that declared no roots has no Workspace on that connection. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
+
+## What auto does not do yet
+
+- A downstream server that asks for input from the person fails the call. The input goes to no one.
+- A downstream server cannot ask for a model answer (sampling).
+- toolscript-mcp has no Tasks. A long command still runs in one call.
+- toolscript-mcp does not pass on the Skills of a downstream server. It serves its own hint notes. See [Skills](skills.md).
