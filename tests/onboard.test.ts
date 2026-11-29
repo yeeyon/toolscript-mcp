@@ -21,6 +21,8 @@ import {
   type Found,
 } from '../src/core/onboard.ts'
 import { parseRunLine, runLine, runRecord, type CallLog, type RunEnding } from '../src/core/runlog.ts'
+import { DEMO_COUNTS } from '../src/host/onboard.ts'
+import { OPEN_BY_AUTHOR } from '../demo/data.mjs'
 
 const ATTEMPT = '3f2b8c1e-5a4d-4e6f-8a7b-9c0d1e2f3a4b'
 const OTHER = '7a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d'
@@ -248,6 +250,17 @@ const plan = (f: Found, extra: Partial<Parameters<typeof planOnboard>[0]> = {}) 
     demo: '"/p/demo/server.mjs"',
     ...extra,
   })
+
+describe('what onboard verify prints for the demo', () => {
+  test('the expected counts are those of demo/data.mjs', () => {
+    assert.equal(
+      DEMO_COUNTS,
+      Object.entries(OPEN_BY_AUTHOR)
+        .map(([name, n]) => name + ' ' + n)
+        .join(', '),
+    )
+  })
+})
 
 describe('the next step of each state', () => {
   test('a case that stops onboarding is one line with exit 1 and no state', () => {
