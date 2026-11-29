@@ -369,21 +369,21 @@ describe('sharing a server of the 2026-07-28 era', () => {
 // other a legacy one, never a direct child in place of the shared one.
 describe('the shared auto rows of the conformance matrix', () => {
   const ROWS = [
-    ['conformance shared | modern | auto', ['modern']],
-    ['conformance shared | dual | auto', ['dual']],
-    ['conformance shared | e32601 | auto', ['e32601']],
-    ['conformance shared | eother-32600 | auto', ['eother']],
-    ['conformance shared | eother-32602 | auto', ['eother', '32602']],
-    ['conformance shared | eother-32000 | auto', ['eother', '32000']],
-    ['conformance shared | exits | auto', ['exits']],
-    ['conformance shared | closes | auto', ['closes']],
-    ['conformance shared | silent | auto', ['silent']],
-    ['conformance shared | garbage | auto', ['garbage']],
-    ['conformance shared | e32022-legacy | auto', ['e32022']],
-    ['conformance shared | e32022-modern | auto', ['e32022', 'modern']],
-    ['conformance shared | slow | auto', ['slow', '300']],
+    ['conformance shared | modern | auto', ['modern'], 'modern'],
+    ['conformance shared | dual | auto', ['dual'], 'modern'],
+    ['conformance shared | e32601 | auto', ['e32601'], 'legacy'],
+    ['conformance shared | eother-32600 | auto', ['eother'], 'legacy'],
+    ['conformance shared | eother-32602 | auto', ['eother', '32602'], 'legacy'],
+    ['conformance shared | eother-32000 | auto', ['eother', '32000'], 'legacy'],
+    ['conformance shared | exits | auto', ['exits'], 'legacy'],
+    ['conformance shared | closes | auto', ['closes'], 'legacy'],
+    ['conformance shared | silent | auto', ['silent'], 'legacy'],
+    ['conformance shared | garbage | auto', ['garbage'], 'legacy'],
+    ['conformance shared | e32022-legacy | auto', ['e32022'], 'legacy'],
+    ['conformance shared | e32022-modern | auto', ['e32022', 'modern'], 'legacy'],
+    ['conformance shared | slow | auto', ['slow', '300'], 'legacy'],
   ]
-  for (const [name, args] of ROWS)
+  for (const [name, args, era] of ROWS)
     test(
       name,
       {
@@ -408,6 +408,7 @@ describe('the shared auto rows of the conformance matrix', () => {
             },
           }),
         )
+        const logFrom = brokerLog().length
         const client = new Client({ name: 'row', version: '0' })
         await client.connect(
           new StdioClientTransport({
@@ -430,6 +431,13 @@ describe('the shared auto rows of the conformance matrix', () => {
             })
           ).content[0].text
           assert.match(text, /pid\\?":\d+/)
+          // The era that the broker told the host: the last one logged for the child of this row.
+          const eras = [
+            ...brokerLog()
+              .slice(logFrom)
+              .matchAll(/era (modern|legacy)$/gm),
+          ].map(m => m[1])
+          assert.equal(eras.at(-1), era, `the era of ${name}: ${eras}`)
         } finally {
           await client.close()
         }
