@@ -129,8 +129,9 @@ the second choice.
 Run `npx -y toolscript-mcp --version`. With 1.1.0 or later, use the `onboard` check, and `verify` runs `onboard verify`,
 never `runs`. With an older package, use the `runs` check below.
 
-The `onboard` check proves the restart. Run `npx -y toolscript-mcp onboard --config "<config>"`, and do the one step that it
-prints, a ready command with approval. When it says to restart, it prints a marker line, `// toolscript-onboard <id>`. Tell the
+The `onboard` check proves the restart. Run `npx -y toolscript-mcp onboard --server <server> --config "<config>"` with the key of step 2, and do the one step that it
+prints, a ready command with approval. Check that the line `onboard will check "<key>"` names `<server>`, and stop if it does not.
+A person who picked another server than `demo` needs this: without `--server`, the attempt checks `demo`. When it says to restart, it prints a marker line, `// toolscript-onboard <id>`. Tell the
 person to start a new Claude Code session, because toolscript-mcp reads its servers only at its start. In that session, the
 person gives the task, names toolscript, and asks that the first line of the `run_code` program is exactly the marker line.
 Then run `npx -y toolscript-mcp onboard verify --config "<config>"`, also by `/toolscript:start verify`.
