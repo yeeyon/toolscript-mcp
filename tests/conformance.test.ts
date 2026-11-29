@@ -105,8 +105,11 @@ describe('the matrix', () => {
   })
 
   test('the legacy rows that a test of today proves are covered, and the others of the modern work are pending', () => {
-    // The flag `legacy` is the behavior of 1.0.x, which today's tests prove; no row of `auto` can be covered before PR 10 to 13.
-    for (const r of matrix.rows.filter(r => r.status === 'covered')) assert.equal(r.flag, 'legacy', key(r))
-    for (const r of matrix.rows.filter(r => r.flag === 'auto')) assert.notEqual(r.status, 'covered', key(r))
+    // The flag `legacy` is the behavior of 1.0.x, which today's tests prove. A row of `auto` is covered only where a raw test of
+    // the broker proves it (PR 12: the shared link, tests/broker-modern.test.ts); the rows of the host client wait for PR 10 to 13.
+    for (const r of matrix.rows.filter(r => r.status === 'covered' && r.flag !== 'legacy'))
+      assert.deepEqual([r.link, r.file], ['shared', 'tests/broker-modern.test.ts'], key(r))
+    for (const r of matrix.rows.filter(r => r.flag === 'auto' && r.link !== 'shared'))
+      assert.notEqual(r.status, 'covered', key(r))
   })
 })
