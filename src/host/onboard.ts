@@ -183,6 +183,22 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
 
   if (sub === 'verify') return verify(io, cp, note)
 
+  // The attempt checks one server. Another one is a new attempt, and onboard never says that it checks a server that it does not.
+  if (asked !== undefined && cp?.server !== undefined && asked !== cp.server) {
+    io.print(
+      'this attempt checks "' +
+        cp.server +
+        '", not "' +
+        asked +
+        '". To check "' +
+        asked +
+        '", run onboard reset, then onboard --server ' +
+        asked +
+        '.',
+    )
+    return 1
+  }
+
   const found = await detect(io, file)
   const start = commandStart(file, io.platform, io.launch, 'onboard')
   // No checkpoint is made for a case that stops onboarding, so a half set up machine keeps no attempt.
@@ -192,7 +208,10 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
       if (current === undefined) {
         const fresh = newCheckpoint(randomUUID(), file, new Date())
         try {
-          await writeCheckpoint(io.home, fresh, bad !== undefined)
+          // A bad file goes first, so the create is exclusive and one attempt wins. A concurrent onboard that already replaced it is kept.
+          if (bad !== undefined && (await readCheckpoint(io.home)).bad !== undefined)
+            await fs.promises.rm(onboardFile(io.home), { force: true })
+          await writeCheckpoint(io.home, fresh, false)
           current = fresh
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err

@@ -353,6 +353,59 @@ const stampCase = async () => {
     assert.ok(!text.includes(DEMO + ' '), 'an argument was printed')
 }
 
+const serverCase = async () => {
+  const home = newHome()
+  const cfg = writeConfigFile(tempDir('cfg'), 'config.json', {
+    mcpServers: {
+      demo: { command: process.execPath, args: [DEMO] },
+      other: { command: process.execPath, args: [DEMO] },
+    },
+  })
+  writeClaudeJson(home, cfg)
+  const first = cli(home, ['onboard', '--config', cfg])
+  assert.equal(first.code, 0, first.text)
+  assert.match(first.text, /onboard will check "demo"/u)
+  const before = bytesOf(checkpointFile(home))
+  const other = cli(home, ['onboard', '--server', 'other', '--config', cfg])
+  assert.equal(other.code, 1)
+  assert.match(other.text, /this attempt checks "demo", not "other"/u)
+  assert.ok(!other.text.includes('will check "other"'))
+  assert.equal(bytesOf(checkpointFile(home)), before, 'a refused --server changed the checkpoint')
+  assert.equal(cli(home, ['onboard', 'reset', '--config', cfg]).code, 0)
+  const again = cli(home, ['onboard', '--server', 'other', '--config', cfg])
+  assert.equal(again.code, 0, again.text)
+  assert.match(again.text, /onboard will check "other"/u)
+  assert.equal(checkpoint(home).server, 'other')
+  assert.notEqual(checkpoint(home).attempt, MARKER.exec(first.text)[1], 'a new attempt after reset')
+}
+
+const badCheckpointCase = async () => {
+  const home = newHome()
+  const cfg = writeConfigFile(tempDir('cfg'))
+  writeClaudeJson(home, cfg)
+  fs.mkdirSync(path.join(home, '.toolscript-mcp'), { recursive: true })
+  fs.writeFileSync(checkpointFile(home), '{ not a checkpoint')
+  const runs = await Promise.all(
+    Array.from(
+      { length: 10 },
+      () =>
+        new Promise(resolve => {
+          const child = spawn(process.execPath, [MAIN, 'onboard', '--config', cfg], {
+            cwd: path.join(home, 'proj'),
+            env: envOf(home),
+            windowsHide: true,
+          })
+          children.add(child)
+          let text = ''
+          child.stderr.on('data', d => (text += d))
+          child.on('exit', code => resolve({ code, text }))
+        }),
+    ),
+  )
+  for (const r of runs) assert.equal(r.code, 0, r.text)
+  assert.equal(new Set(runs.map(r => MARKER.exec(r.text)?.[1])).size, 1, 'one attempt over a bad checkpoint')
+}
+
 const pathCase = async () => {
   const home = newHome()
   const spaced = writeConfigFile(path.join(tempDir('cfg'), 'with space'))
@@ -398,6 +451,8 @@ const cases = [
   ['3: 20 onboard processes at once share one attempt', concurrentCase],
   ['4: a process killed while it writes leaves no checkpoint or a good one', killedCase],
   ['5: only a server that started after the attempt stamps, and only a stamped run is ready', stampCase],
+  ['6a: a --server that differs from the attempt is refused, and a reset gives a new attempt', serverCase],
+  ['6b: concurrent onboard runs over a bad checkpoint share one attempt', badCheckpointCase],
   ['6: a path with a space is quoted, a path that a shell changes gets no command', pathCase],
   ['7: a broken client file and a project entry stop onboarding with one line', brokenCase],
 ]
