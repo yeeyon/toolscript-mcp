@@ -11,6 +11,10 @@ import { ARCHIVED, DEPLOYS, ISSUES, MESSAGES, archivedLogsText, logsText } from 
 // requests that carry the version in `params._meta` with `resultType: "complete"`, and has no `initialize`.
 const MODERN = process.argv.includes('--modern')
 const LOG = process.env.BENCH_LOG
+// BENCH_HIDE names a file of tool names, one for each line, read at each request: those tools leave the list and refuse a call, so a
+// test takes a tool away between two rounds. It is unset in the bench.
+const HIDE = process.env.BENCH_HIDE
+const hidden = () => (HIDE && fs.existsSync(HIDE) ? fs.readFileSync(HIDE, 'utf8').split('\n').filter(Boolean) : [])
 let tickets = 0
 let firstSeen = false
 
@@ -140,10 +144,17 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     })
   }
   if (msg.method === 'ping') return reply({})
-  if (msg.method === 'tools/list')
-    return reply(MODERN ? { tools: TOOLS, ttlMs: 1000, cacheScope: 'private' } : { tools: TOOLS })
+  if (msg.method === 'tools/list') {
+    const tools = TOOLS.filter(t => !hidden().includes(t.name))
+    return reply(MODERN ? { tools, ttlMs: 1000, cacheScope: 'private' } : { tools })
+  }
   if (msg.method === 'tools/call') {
     const { name, arguments: args = {} } = msg.params ?? {}
+    if (hidden().includes(name)) {
+      // A call to a hidden tool is logged too, so a count of calls cannot hide it.
+      if (LOG) fs.appendFileSync(LOG, `${JSON.stringify({ ts: Date.now(), tool: name, args, hidden: true })}\n`)
+      return reply(fail(`unknown tool: ${name}`))
+    }
     const handler = handlers[name]
     const result = handler ? handler(args) : fail(`unknown tool: ${name}`)
     if (LOG)

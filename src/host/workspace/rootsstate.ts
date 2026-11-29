@@ -84,8 +84,10 @@ export const createSealer = ({
     if (body === undefined || tag === undefined || extra !== undefined || text.length > 512) {
       return { ok: false, reason: 'malformed' }
     }
-    const given = Buffer.from(tag, 'base64url')
-    const wanted = mac(body)
+    // The canonical spelling only: Buffer.from(tag, 'base64url') ignores the unused low bits of the last character and a trailing
+    // '=', so a decoded compare would let several strings verify. Compare the bytes of the text itself, after a length check.
+    const given = Buffer.from(tag)
+    const wanted = Buffer.from(b64(mac(body)))
     if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) return { ok: false, reason: 'mac' }
     let payload: { v?: unknown; k?: unknown; n?: unknown; e?: unknown; f?: unknown }
     try {
@@ -152,6 +154,8 @@ export type RootsState = {
   readonly take: (state: string, tool: string, args: unknown) => 'ok' | Refusal
   /** The states that are open. */
   readonly open: () => number
+  /** The kind of a whole sealed state of this process, or undefined. It uses nothing up. */
+  readonly kindOf: (state: string) => string | undefined
 }
 
 /** The state of kind `roots`: one field, the hash that binds it to the call. It is built on a sealer, the one of the process by default. */
@@ -167,5 +171,6 @@ export const createRootsState = (sealer: Sealer = processSealer): RootsState => 
       return opened.fields['c'] === callHash(tool, args) ? 'ok' : 'call'
     },
     open: sealer.count,
+    kindOf: state => sealer.peek(state)?.kind,
   }
 }
