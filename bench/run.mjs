@@ -72,7 +72,8 @@ const reps = Number(opts.reps ?? 5)
 const parallel = Number(opts.parallel ?? 3)
 const maxSpend = Number(opts['max-spend'] ?? 3)
 const model = opts.model
-const taskIds = opts.tasks?.split(',') ?? TASKS.map(t => t.id)
+// The hint tasks need MCP skills, which claude -p does not load: they run only when --tasks names them.
+const taskIds = opts.tasks?.split(',') ?? TASKS.filter(t => !t.hint).map(t => t.id)
 const armIds = (opts.arms ?? 'direct,toolscript').split(',')
 const reportOnly = opts.report
 const outArg =

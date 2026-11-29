@@ -12,6 +12,12 @@
 // TOOLSCRIPT_PROTOCOL=legacy) and toolscript (the build of --head, no variable). A build is a folder with dist/host/main.js and
 // package.json. Each row names what ran: version, SHA-256 of main.js, the variables and the first method sent (bench/arms.mjs).
 //
+// The Skills bench (issue #229): the arms toolscript-noskills and toolscript-skills (a --head build with Skills, #92), beside
+// direct and codemode, on the 6 tasks and the 3 hint tasks of data.mjs, where only the bench hint gives the answer:
+//   node bench/interactive.mjs --head <skills build> --arms direct,codemode,toolscript-noskills,toolscript-skills \
+//     --tasks messages,issues,logs,ticket,deploys,cross,archive,oldlogs,sev1
+// MCP skills load only in the interactive TUI, never in claude -p, and only on a login that shows them.
+//
 // Code Mode exists only in the interactive TUI, so this script drives `claude` in a pseudo-terminal
 // (node-pty) and reads the screen through @xterm/headless. Neither is a dependency of this repo:
 // node-pty is a native module. Install both in a folder outside the repo and pass it with --pty-dir:
@@ -39,16 +45,18 @@ import {
   buildLines,
   buildOfArm,
   childEnv,
+  clientEnvOf,
   cwdSlug,
   dryRunPlan,
   entryEnv,
   firstMethodOf,
+  hintFileOf,
   jobsOf,
   passRule,
   resolveBuilds,
   toolscriptEntry,
 } from './arms.mjs'
-import { TASKS } from './data.mjs'
+import { BENCH_HINT, TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
 import { estimate, spentSoFar } from './spend.mjs'
@@ -67,11 +75,13 @@ const PRICES = {
 
 const USAGE = `usage: node bench/interactive.mjs [--reps N] [--max-spend USD] [--spent USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}]
-       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean]
-       [--head DIR] [--base DIR] [--dry-run] [--root DIR] [--pty-dir DIR] [--bash PATH] [--out DIR]
+       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto]
+       [--head DIR] [--base DIR] [--dry-run] [--root DIR] [--pty-dir DIR] [--bash PATH] [--claude PATH] [--out DIR]
        node bench/interactive.mjs --report DIR
 --head and --base name a build: a folder with dist/host/main.js and package.json (default head: this repo; the arm
 toolscript-1.0.5 needs --base). --dry-run starts no Claude Code and spends nothing: it prints the arms, the tasks and the order.
+The hint tasks (archive, oldlogs, sev1) run only when --tasks names them. --claude names claude.exe when it is not on PATH
+(an npm install puts a claude.cmd there).
 Each run starts interactive Claude Code and costs money. Before each run, the bench adds the most that a
 run of the same arm and task has cost so far, and stops when that passes --max-spend (default 5). This is an
 estimate: one run can cost more, so the total can pass the cap. The spend counts the saved runs of --out.
@@ -97,6 +107,7 @@ try {
       root: { type: 'string' },
       'pty-dir': { type: 'string' },
       bash: { type: 'string' },
+      claude: { type: 'string' },
       out: { type: 'string' },
       report: { type: 'string' },
       head: { type: 'string' },
@@ -141,9 +152,25 @@ function toolscriptArm(arm) {
       // under ~/.toolscript-mcp/learned, and what one arm saved must not reach another arm.
       const home = path.join(dir, 'home')
       fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
+      // The Skills arms: the same hint file in both homes, so only TOOLSCRIPT_SKILLS differs between them.
+      const hintFile = hintFileOf(arm, home)
+      if (hintFile !== undefined) {
+        fs.mkdirSync(path.dirname(hintFile), { recursive: true })
+        fs.writeFileSync(hintFile, BENCH_HINT)
+      }
       return { toolscript: toolscriptEntry(builds[buildOfArm(arm)], config, entryEnv(arm, home)) }
     },
     allowed: ['mcp__toolscript__run_code', 'mcp__toolscript__search_tools', ...FILE_TOOLS],
+  }
+}
+
+// A Skills arm: a toolscript arm that may also call Skill and the two MCP resource tools of Claude Code.
+function skillsArm(arm) {
+  const base = toolscriptArm(arm)
+  return {
+    ...base,
+    permissionMode: 'default',
+    allowed: [...base.allowed, 'Skill', 'ListMcpResourcesTool', 'ReadMcpResourceTool'],
   }
 }
 
@@ -175,6 +202,10 @@ const ARMS = {
     servers: ({ dir, log }) => ARMS.toolscript.servers({ dir, log }),
     allowed: ['mcp__toolscript__run_code', 'mcp__toolscript__search_tools'],
   },
+  // Issue #229. Both may load a skill and read an MCP resource: the arm with Skills off serves neither, the same tools allowed.
+  'toolscript-noskills': skillsArm('toolscript-noskills'),
+  'toolscript-skills': skillsArm('toolscript-skills'),
+  'toolscript-auto': toolscriptArm('toolscript-auto'),
 }
 
 const readJsonl = file =>
@@ -324,23 +355,27 @@ const findBash = given => {
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
-// The prompts a run may accept: [the text of the accept option, which arms may accept it].
+// The prompts a run may accept: [the text that shows the prompt, which arms may accept it, the text of the accept option
+// when it is not the first]. A Skills arm allows an MCP skill of toolscript once: never option 2, which writes the user
+// settings of the operator. Claude Code 2.1.332 allows an MCP skill only by a rule in the user or policy settings or by a
+// person in the session, never by --allowedTools or project settings, and don't-ask mode refuses it.
 const DIALOGS = [
   ['Yes, I trust this folder', () => true],
   ['Yes, turn on Code Mode', arm => ARMS[arm].codeMode],
+  ['Use skill "toolscript:', arm => ARMS[arm].permissionMode === 'default', 'Allow once'],
 ]
 
 const projectDir = cwd => path.join(PROJECTS, cwd.replace(/[^a-zA-Z0-9]/g, '-'))
 
 // One interactive session: start, accept the allowed prompts, send the task, wait for the end of the
 // turn in the transcript, copy the transcript, exit.
-const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) => {
+const drive = async ({ term: { pty, Terminal }, bash, claude, arm, argv, prompt, dir }) => {
   const cwd = cwdOf(arm)
   // The parent session's CLAUDE* variables would leak into the child (session ids, the messaging socket, effort), and so
   // would the operator's TOOLSCRIPT_* (protocol, lazy, child guard) into every arm while the row says "variables none".
-  const env = childEnv(process.env, { codeMode: ARMS[arm].codeMode, bash })
+  const env = childEnv(process.env, { codeMode: ARMS[arm].codeMode, bash, client: clientEnvOf(arm) })
   const term = new Terminal({ cols: 160, rows: 50, allowProposedApi: true })
-  const child = pty.spawn('claude.exe', argv, {
+  const child = pty.spawn(claude, argv, {
     name: 'xterm-256color',
     cols: 160,
     rows: 50,
@@ -381,10 +416,11 @@ const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) 
       if (dialog) {
         if (!dialog[1](arm)) return fail(`prompt not allowed in arm ${arm}: ${dialog[0]}`)
         // A prompt can show before it takes keys: move down until the cursor is on the accept line, then Enter.
+        const option = dialog[2] ?? dialog[0]
         const onAccept = () =>
           screen()
             .split('\n')
-            .some(l => l.includes('❯') && l.includes(dialog[0]))
+            .some(l => l.includes('❯') && l.includes(option))
         for (let i = 0; i < 20 && !onAccept(); i++) {
           await sleep(500)
           if (!onAccept()) child.write('\x1b[B')
@@ -395,7 +431,8 @@ const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) 
         await sleep(2000)
         continue
       }
-      if (/Enter to confirm · Esc to/.test(s)) return fail(`unexpected prompt while waiting for ${what}`)
+      if (/Enter to confirm · Esc to|Esc to cancel · Tab to amend/.test(s))
+        return fail(`unexpected prompt while waiting for ${what}`)
       const value = ready(s)
       if (value) return value
       await sleep(300)
@@ -467,6 +504,8 @@ const METRICS = [
   ['output tokens', r => r.output],
   ['tool calls (model)', r => sumOf(r.toolCalls)],
   ['calls inside a program', r => sumOf(r.innerCalls)],
+  ['Skill loads', r => r.toolCalls.Skill ?? 0],
+  ['MCP resource reads', r => (r.toolCalls.ReadMcpResourceTool ?? 0) + (r.innerCalls.readMcpResource ?? 0)],
   ['failed tool calls', r => sumOf(r.failedTools)],
   ['MCP calls (server log)', r => r.mcpCalls],
   ['repeated MCP calls', r => r.repeatedCalls],
@@ -576,6 +615,7 @@ const remeasure = (dir, saved) =>
         mainSha256: r.mainSha256,
         runnerSha256: r.runnerSha256,
         variables: r.variables,
+        ...(r.clientVariables !== undefined && { clientVariables: r.clientVariables }),
         firstMethod: r.firstMethod,
       }),
     }
@@ -602,7 +642,8 @@ const model = opts.model ?? 'sonnet'
 // A model with no price would stop the bench after its first paid run.
 if (!Object.entries(PRICES).some(([id, p]) => id === model || p.alias === model))
   usage(`no price for model ${model}: add it to PRICES in bench/interactive.mjs`)
-const taskIds = opts.tasks?.split(',') ?? TASKS.map(t => t.id)
+const taskIds = opts.tasks?.split(',') ?? TASKS.filter(t => !t.hint).map(t => t.id)
+for (const t of taskIds) if (!TASKS.some(x => x.id === t)) usage(`unknown task ${t}`)
 const armIds = (opts.arms ?? 'direct,codemode,toolscript').split(',')
 for (const a of armIds) if (!ARMS[a]) throw new Error(`unknown arm ${a}`)
 // The builds of the toolscript arms: a missing one ends the command before any run, with one line that names the flag.
@@ -670,7 +711,7 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
     '--disallowedTools',
     'Bash,PowerShell',
     '--permission-mode',
-    'dontAsk',
+    ARMS[arm].permissionMode ?? 'dontAsk',
     ...(ARMS[arm].lean ? ['--tools', ''] : []),
     '--strict-mcp-config',
     '--mcp-config',
@@ -681,7 +722,7 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
   forgetRuns([cwdOf(arm)])
   let result
   try {
-    result = await drive({ term, bash, arm, argv, prompt: task.prompt, dir })
+    result = await drive({ term, bash, claude: opts.claude ?? 'claude.exe', arm, argv, prompt: task.prompt, dir })
   } catch (err) {
     console.error(`${task.id}-${arm}-${rep}: ${scrubHome(err.message)}`)
     const files = jsonlFiles(projectDir(cwdOf(arm)))

@@ -3,7 +3,7 @@
 
 import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -15,10 +15,12 @@ import {
   buildLines,
   buildOfArm,
   childEnv,
+  clientEnvOf,
   cwdSlug,
   entryEnv,
   envOfArm,
   firstMethodOf,
+  hintFileOf,
   homeEnv,
   jobsOf,
   passRule,
@@ -26,7 +28,9 @@ import {
   resolveBuilds,
   toolscriptEntry,
 } from '../bench/arms.mjs'
+import { BENCH_HINT, HIGHEST_ALL, HIGHEST_LIVE, OLD_PAYMENTS_ERRORS, TASKS, logsText } from '../bench/data.mjs'
 import { estimate } from '../bench/spend.mjs'
+import { hintApplies, parseHint } from '../src/core/hints.ts'
 import { TOOL } from '../src/core/tools.ts'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -217,8 +221,46 @@ describe('what the child of an arm sees', () => {
       },
       { codeMode: false, bash: 'C:/bash.exe' },
     )
-    assert.deepEqual(env, { PATH: '/bin', KEEP: 'y', CLAUDE_CODE_GIT_BASH_PATH: 'C:/bash.exe' })
+    // Code Mode is set off, never left to the default of the build: the operator's session can have it on.
+    assert.deepEqual(env, {
+      PATH: '/bin',
+      KEEP: 'y',
+      CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: '0',
+      CLAUDE_CODE_GIT_BASH_PATH: 'C:/bash.exe',
+    })
     assert.equal(childEnv({}, { codeMode: true, bash: 'b' }).CLAUDE_CODE_EXPERIMENTAL_CODE_MODE, '1')
+  })
+
+  test('the operator negotiation is dropped, and only a Skills arm sets it, on the client and not on the entry', () => {
+    const operator = { PATH: '/bin', MCP_PROTOCOL_NEGOTIATION: 'legacy' }
+    assert.ok(!('MCP_PROTOCOL_NEGOTIATION' in childEnv(operator, { codeMode: false, bash: 'b' })))
+    for (const arm of ['toolscript-skills', 'toolscript-noskills']) {
+      assert.deepEqual(clientEnvOf(arm), { MCP_PROTOCOL_NEGOTIATION: 'auto' })
+      const env = childEnv(operator, { codeMode: false, bash: 'b', client: clientEnvOf(arm) })
+      assert.equal(env.MCP_PROTOCOL_NEGOTIATION, 'auto')
+      assert.equal(env.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE, '0')
+    }
+    for (const arm of ['direct', 'codemode', 'toolscript', 'toolscript-legacy', 'toolscript-1.0.5'])
+      assert.deepEqual(clientEnvOf(arm), {})
+  })
+
+  test('the two Skills arms differ in TOOLSCRIPT_SKILLS only, and both homes get the same hint file', () => {
+    const home = path.join(dir, 'run', 'home')
+    assert.deepEqual(entryEnv('toolscript-skills', home), { TOOLSCRIPT_PROTOCOL: 'auto', ...homeEnv(home) })
+    assert.deepEqual(entryEnv('toolscript-noskills', home), {
+      TOOLSCRIPT_PROTOCOL: 'auto',
+      TOOLSCRIPT_SKILLS: '0',
+      ...homeEnv(home),
+    })
+    const file = path.join(home, '.toolscript-mcp', 'hints', 'bench.md')
+    assert.equal(hintFileOf('toolscript-skills', home), file)
+    assert.equal(hintFileOf('toolscript-noskills', home), file)
+    for (const arm of ['toolscript', 'toolscript-legacy', 'toolscript-1.0.5', 'toolscript-auto', 'direct'])
+      assert.equal(hintFileOf(arm, home), undefined)
+    assert.deepEqual(entryEnv('toolscript-auto', home), { TOOLSCRIPT_PROTOCOL: 'auto', ...homeEnv(home) })
+    assert.deepEqual(clientEnvOf('toolscript-auto'), { MCP_PROTOCOL_NEGOTIATION: 'auto' })
+    assert.equal(buildOfArm('toolscript-skills'), 'head')
+    assert.equal(buildOfArm('toolscript-noskills'), 'head')
   })
 
   test('every toolscript entry has the same keys, with a fresh home and no variable but its own', () => {
@@ -242,6 +284,9 @@ describe('what the child of an arm sees', () => {
       'toolscript-1.0.5',
       'direct-lean',
       'toolscript-lean',
+      'toolscript-noskills',
+      'toolscript-skills',
+      'toolscript-auto',
     ]
     const slugs = all.map(a => cwdSlug(a, all))
     assert.equal(new Set(slugs).size, all.length)
@@ -485,5 +530,87 @@ describe('the pass rule of the release run', () => {
     assert.deepEqual(passRule([old('toolscript'), old('direct')]), { lines: [], pass: undefined })
     assert.deepEqual(passRule([old('toolscript'), old('toolscript-lean')]), { lines: [], pass: undefined })
     assert.deepEqual(passRule([]), { lines: [], pass: undefined })
+  })
+})
+
+describe('the hint tasks (issue #229)', () => {
+  const hintTasks = TASKS.filter((t: { hint?: boolean }) => t.hint === true)
+  const byId = (id: string) => TASKS.find((t: { id: string }) => t.id === id)
+
+  test('three hint tasks after the six old ones, in that order', () => {
+    assert.deepEqual(
+      TASKS.map((t: { id: string }) => t.id),
+      ['messages', 'issues', 'logs', 'ticket', 'deploys', 'cross', 'archive', 'oldlogs', 'sev1'],
+    )
+    assert.equal(hintTasks.length, 3)
+  })
+
+  test('the bench hint applies to the bench server and to no other', () => {
+    const hint = parseHint(BENCH_HINT, 'bench.md', 'user')
+    assert.deepEqual(hint.servers, ['bench'])
+    assert.ok(hintApplies(hint, { serverKey: 'bench', toolName: 'list_issues' }))
+    assert.ok(!hintApplies(hint, { serverKey: 'atlassian', toolName: 'list_issues' }))
+  })
+
+  test('each check takes the answer of the hint and refuses the answer of a model with no hint', () => {
+    assert.notEqual(HIGHEST_ALL, HIGHEST_LIVE)
+    const archive = byId('archive')
+    assert.ok(archive.check(`There are ${HIGHEST_ALL} such issues.`, []))
+    assert.ok(!archive.check(`There are ${HIGHEST_LIVE} such issues.`, []))
+    const oldlogs = byId('oldlogs')
+    assert.ok(oldlogs.check(`payments had ${OLD_PAYMENTS_ERRORS} error logs`, []))
+    // The 24-hour table, which query_logs gives for any other `from`.
+    assert.ok(!oldlogs.check('payments had 1940 error logs', []))
+    const sev1 = byId('sev1')
+    const ticket = (title: string) => [{ tool: 'create_ticket', args: { title }, chars: 1, isError: false }]
+    assert.ok(sev1.check('The key is INC-101.', ticket('[SEV1] Payments outage')))
+    assert.ok(!sev1.check('The key is INC-101.', ticket('Payments outage')))
+    assert.ok(!sev1.check('The key is INC-101.', [...ticket('[SEV1] Payments outage'), ...ticket('[SEV1] again')]))
+  })
+
+  test('the fake server: the facts of the hint work, no tool text names them, and the old replies stay', async () => {
+    const child = spawn(process.execPath, [path.join(REPO, 'bench', 'fake-server.mjs')], {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    })
+    const replies = new Map<number, any>()
+    let buffer = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (d: string) => {
+      buffer += d
+      for (let i = buffer.indexOf('\n'); i >= 0; i = buffer.indexOf('\n')) {
+        const msg = JSON.parse(buffer.slice(0, i))
+        buffer = buffer.slice(i + 1)
+        replies.set(msg.id, msg.result)
+      }
+    })
+    const ask = (id: number, method: string, params: unknown) =>
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+    const call = (id: number, name: string, args: unknown) => ask(id, 'tools/call', { name, arguments: args })
+    ask(1, 'tools/list', {})
+    call(2, 'list_issues', { project: 'OPSX' })
+    call(3, 'query_logs', { from: 'archive:2026-10-01' })
+    call(4, 'query_logs', { from: 'archive:2026-09-30' })
+    call(5, 'query_logs', { from: '2026-10-01' })
+    call(6, 'create_ticket', { title: '[SEV1] Payments outage' })
+    const end = Date.now() + 10_000
+    while (replies.size < 6 && Date.now() < end) await new Promise(r => setTimeout(r, 20))
+    child.kill()
+    const tools = JSON.stringify(replies.get(1))
+    for (const word of ['OPSX', 'archive', 'SEV1', 'prefix']) assert.ok(!tools.includes(word), word)
+    const text = (id: number) => replies.get(id).content[0].text as string
+    const archived = JSON.parse(text(2))
+    assert.equal(archived.total, 60)
+    assert.ok(archived.issues.every((i: { key: string }) => /^OPS-1\d{3}$/.test(i.key)))
+    const errorsOf = (table: string, app: string) =>
+      table
+        .split('\n')
+        .map(l => l.split('\t'))
+        .filter(r => r[0] === app && r[2] === 'error')
+        .reduce((n, r) => n + Number(r[3]), 0)
+    assert.equal(errorsOf(text(3), 'payments'), OLD_PAYMENTS_ERRORS)
+    assert.match(text(4), /<total_rows>0<\/total_rows>/)
+    // Any `from` that is not an archive day gives the 24-hour table, byte for byte as before.
+    assert.equal(text(5), logsText())
+    assert.equal(JSON.parse(text(6)).created.key, 'INC-101')
   })
 })

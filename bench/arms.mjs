@@ -5,6 +5,12 @@
 //   toolscript          the head build, no protocol variable: it runs on whatever that build's default is
 //   toolscript-legacy   the head build with TOOLSCRIPT_PROTOCOL=legacy in the env of its MCP entry, nothing else changed
 //   toolscript-1.0.5    the build named by --base, the same config and policy as `toolscript`
+//   toolscript-skills   the head build with TOOLSCRIPT_PROTOCOL=auto: it serves the bench hint as an MCP skill (issue #229)
+//   toolscript-noskills the same, with TOOLSCRIPT_SKILLS=0: the same hint file in its home, served as nothing
+//   toolscript-auto     the head build with TOOLSCRIPT_PROTOCOL=auto and no hint file: the budgets on 2026-07-28
+//
+// The two Skills arms need a head build with Skills (#92) and a Claude Code login that shows MCP skills (a Pro, Max or Ultra
+// claude.ai login on 2026-11-29). Claude Code runs them with MCP_PROTOCOL_NEGOTIATION=auto, so it opens on 2026-07-28.
 //
 // A build is a folder that holds dist/host/main.js and package.json: the repo, a worktree, or
 // <prefix>/node_modules/toolscript-mcp of an install. Nothing here installs or builds.
@@ -24,16 +30,42 @@ export const PINNED_105 = {
   runnerSha256: '2f4069061b990fdf3de9ea26c954fad97a4b293e4b61646efbac29173317c47a',
 }
 
-/** `build`: which of the two folders the arm runs. `env`: the variables on the MCP entry, and nothing else differs. */
+/**
+ * `build`: which of the two folders the arm runs. `env`: the variables on the MCP entry. `client`: the variables of the
+ * Claude Code process. `hint`: the home of the run holds the bench hint file. Nothing else differs.
+ */
 export const TOOLSCRIPT_ARMS = {
   toolscript: { build: 'head', env: {} },
   'toolscript-legacy': { build: 'head', env: { TOOLSCRIPT_PROTOCOL: 'legacy' } },
   'toolscript-1.0.5': { build: 'base', env: {} },
+  'toolscript-skills': {
+    build: 'head',
+    env: { TOOLSCRIPT_PROTOCOL: 'auto' },
+    client: { MCP_PROTOCOL_NEGOTIATION: 'auto' },
+    hint: true,
+  },
+  'toolscript-noskills': {
+    build: 'head',
+    env: { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' },
+    client: { MCP_PROTOCOL_NEGOTIATION: 'auto' },
+    hint: true,
+  },
+  // The budgets of ADR 0154 section 9 on `auto` (the evidence of section 8): the head on 2026-07-28, no hint file, so no skill.
+  'toolscript-auto': {
+    build: 'head',
+    env: { TOOLSCRIPT_PROTOCOL: 'auto' },
+    client: { MCP_PROTOCOL_NEGOTIATION: 'auto' },
+  },
 }
 /** The arms that run a build of toolscript (the lean arm runs the head, as `toolscript`). */
 export const buildOfArm = arm =>
   arm === 'toolscript-1.0.5' ? 'base' : arm.startsWith('toolscript') ? 'head' : undefined
 export const envOfArm = arm => TOOLSCRIPT_ARMS[arm]?.env ?? {}
+/** The variables that an arm sets on the Claude Code process: none, or the protocol negotiation of the Skills arms. */
+export const clientEnvOf = arm => TOOLSCRIPT_ARMS[arm]?.client ?? {}
+/** Where the bench hint file goes in the fresh home of a run, or undefined for an arm with no hint file. */
+export const hintFileOf = (arm, home) =>
+  TOOLSCRIPT_ARMS[arm]?.hint === true ? path.join(home, '.toolscript-mcp', 'hints', 'bench.md') : undefined
 
 const sha256Of = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
@@ -104,13 +136,17 @@ export const resolveBuilds = ({ armIds, head, base, repo }) => {
   return { errors, warnings, builds }
 }
 
-/** The environment of the Claude Code pty: the operator's, with no CLAUDE* (session ids, socket, effort) and no TOOLSCRIPT_* (the row says what is set). */
-export const childEnv = (env, { codeMode, bash }) => {
+/**
+ * The environment of the Claude Code pty: the operator's, with no CLAUDE* (session ids, socket, effort), no TOOLSCRIPT_*
+ * (the row says what is set) and no MCP_PROTOCOL_NEGOTIATION, then Code Mode set on or off (never the default of the
+ * build) and the `client` variables of the arm.
+ */
+export const childEnv = (env, { codeMode, bash, client = {} }) => {
   const out = { ...env }
-  for (const k of Object.keys(out)) if (/^(CLAUDE|TOOLSCRIPT_)/i.test(k)) delete out[k]
-  if (codeMode) out.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = '1'
+  for (const k of Object.keys(out)) if (/^(CLAUDE|TOOLSCRIPT_|MCP_PROTOCOL_NEGOTIATION$)/i.test(k)) delete out[k]
+  out.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = codeMode ? '1' : '0'
   out.CLAUDE_CODE_GIT_BASH_PATH = bash
-  return out
+  return { ...out, ...client }
 }
 
 /** The home of toolscript in one run: a fresh folder, so the shapes and tool lists that one arm learns never reach another. */
@@ -153,6 +189,7 @@ export const buildFields = (arm, builds, firstMethod) => {
     mainSha256: build.sha256,
     runnerSha256: build.runnerSha256,
     variables: envOfArm(arm),
+    ...(Object.keys(clientEnvOf(arm)).length > 0 && { clientVariables: clientEnvOf(arm) }),
     firstMethod: firstMethod ?? null,
   }
 }
