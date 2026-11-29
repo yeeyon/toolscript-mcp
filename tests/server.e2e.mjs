@@ -651,6 +651,14 @@ test('run (j) a large result is cut, and recall returns it whole with no new cal
   assert.equal(benchCalls('list_issues'), before + 1)
 })
 
+// The host writes a line to stderr before it answers on stdout, but this process reads the two pipes on its own, so the line can
+// arrive a few ms after the answer (seen on macOS CI). A line that the host wrote is waited for, never read at once.
+const stderrHas = async text => {
+  const end = Date.now() + 5000
+  while (!transport.stderr.includes(text) && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 20))
+  return transport.stderr.includes(text)
+}
+
 const TICKET = 'return (await call("mcp__bench__create_ticket", { title: "x" })).created.key'
 const DENY_TICKET = '{"match": "mcp__bench__create_ticket", "action": "deny"}'
 const ALLOW_TICKET = '{"match": "mcp__bench__create_ticket", "action": "allow"}'
@@ -673,7 +681,7 @@ test('run (m) a looser policy waits for a restart when the client cannot ask, an
     assert.ok(kept.text.includes('restart toolscript-mcp'), kept.text)
     assert.equal(benchCalls('create_ticket'), 0)
     assert.ok(
-      transport.stderr.includes(
+      await stderrHas(
         `the policy in ${configFile} was not applied, because it can let a tool run with less approval (added ${ALLOW_TICKET}; removed ${DENY_TICKET}): restart toolscript-mcp to apply it\n`,
       ),
       transport.stderr,
@@ -699,7 +707,7 @@ test('run (m) a looser policy waits for a restart when the client cannot ask, an
     )
     const change =
       'added {"match": "mcp__bench__get_deploys", "action": "deny"}; removed {"match": "mcp__bench__get_deploys", "action": "ask"}'
-    assert.ok(transport.stderr.includes(`the policy changed: ${change}\n`), transport.stderr)
+    assert.ok(await stderrHas(`the policy changed: ${change}\n`), transport.stderr)
   } finally {
     fs.writeFileSync(configFile, CONFIG_TEXT)
   }
