@@ -399,7 +399,9 @@ export const runDoctor = async (args: readonly string[], io: CheckIo): Promise<n
   const loaded = loadConfig(file, io.env, io.platform)
   const workspace = (loaded.ok ? bindFromConfig(loaded.config, file, io) : undefined) ?? Promise.resolve(undefined)
   const states = loaded.ok
-    ? workspace.then(binding => connectStates(loaded.config.servers, io, file, 'doctor', binding && linkOf(binding)))
+    ? workspace.then(binding =>
+        connectStates(loaded.config.servers, io, file, 'doctor', binding && linkOf(binding), loaded.config.protocol),
+      )
     : undefined
   const context: Context = { io, file, loaded, states, workspace }
   // The checks run at once, and print in the order of CHECK_NAMES.

@@ -25,6 +25,7 @@ const CALL_ERRORS = [
   'no-server',
   'guarded',
   'tool-error',
+  'input-refused',
   'timeout',
   'cancelled',
   'failed',
@@ -343,6 +344,8 @@ const CALL_FIXES: Record<CallError, ((tools: string | undefined) => string) | un
   guarded: () =>
     'guarded: an argument of the call names a folder that toolscript-mcp guards (hints, functions, learned or oauth). No rule or approval lifts it. Take the path out of the call, or let the person edit the file.',
   'tool-error': () => 'tool-error: the server returned an error. Check the arguments of the call.',
+  'input-refused': () =>
+    'input-refused: the server asked for input that toolscript-mcp never gives. Use another tool, or give the value in the arguments.',
   timeout: () => 'timeout: the call got no answer within sandbox.callTimeoutSeconds.',
   cancelled: () => 'cancelled: the run stopped before the call ended.',
   failed: () => 'failed: toolscript-mcp could not complete the call.',

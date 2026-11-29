@@ -156,7 +156,14 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     `fake-server.mjs`), `--dry-run` (with its estimate against the cap) and the pass rule of the release run (per-task ratio of
     medians, a verdict only with warm runs in all three arms). A build is a folder with `dist/host/main.js`, `runtime/runner.mjs`
     and `package.json`; `--base` must not equal `--head` and warns when it is not the published 1.0.5 (`PINNED_105`). The order
-    rotates the start place among the toolscript arms each rep (other arms keep their place). The pty has no `CLAUDE*` and no `TOOLSCRIPT_*` variable, each arm has a cwd name of one
+    rotates the start place among the toolscript arms each rep (other arms keep their place). The Skills arms of issue #229,
+    `toolscript-skills` (`TOOLSCRIPT_PROTOCOL=auto`) and `toolscript-noskills` (the same with `TOOLSCRIPT_SKILLS=0`), need a
+    `--head` with Skills and a login that shows MCP skills (a Pro, Max or Ultra claude.ai login). Both write `BENCH_HINT` of
+    `data.mjs` into the fresh HOME, set `MCP_PROTOCOL_NEGOTIATION=auto` on Claude Code and run in the `default` permission mode,
+    where the driver picks "Allow once" on the skill prompt: Claude Code 2.1.332 allows an MCP skill only by a user or policy
+    rule or by a person, never by `--allowedTools` or project settings. The hint tasks `archive`, `oldlogs` and `sev1` need a
+    fact that only that hint gives, and run only when `--tasks` names them. `--claude` names `claude.exe` when `PATH` has only the
+    `claude.cmd` of npm. The pty has no `CLAUDE*` and no `TOOLSCRIPT_*` variable, each arm has a cwd name of one
     width, and each toolscript run has its own fresh HOME (set on the MCP entry), so learned shapes never cross arms.
   - `memory.mjs`: what N sessions cost in private bytes, processes and start time, with no model and no spend.
     Fixture mode by default; `--config <file>` is real mode, for the owner only. Results in `RESULTS-memory.md`.
@@ -187,6 +194,11 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   value of one link. It changes no wire yet: only an `auto` link writes `protocol` in its broker entry frame and share key, so a
   `legacy` and an `auto` link never share a child. `legacy` has the bytes of 1.0.5. `doctor` prints a `protocol` line only when a
   variable is set. Tests: `tests/protocol-flag.test.ts` and `tests/protocol-flag.e2e.mjs` (it needs `tests/first-message-server.mjs`).
+- The modern downstream (#154, PR 10): with `TOOLSCRIPT_PROTOCOL=auto`, `connect` in `src/host/downstream.ts` makes a probing client (`newClient(info, true)`,
+  `PROBE_MS` 3,000) for a direct or lazy stdio link and an HTTP link, and on any end of the probe that is not a modern session it closes the attempt and
+  connects once with `legacy` (`legacyOnly` remembers a stdio server for the process). Shared links and the Workspace never probe. `protocolWords` in
+  `src/core/catalog.ts` is the text of `doctor` and `tools`. Tests: `tests/modern-downstream.test.ts`, `tests/modern-downstream.e2e.mjs`,
+  `tests/input-required-server.mjs`.
 - `tests/modern-server.mjs`, `modern-http.mjs`, `modern-client.mjs` and `modern-core.mjs` are the raw JSON-RPC peers of the 2026-07-28 revision (issue #154, C0), plain `.mjs`
   with no SDK: a stdio fake (kinds `modern`, `dual` and the old-server kinds, by argument), an HTTP fake (`startHttp(kind)`, with a record of every
   request), a raw client with the openings as data (`OPENINGS`, `replay`, Claude Code's two among them), and the engine they share.

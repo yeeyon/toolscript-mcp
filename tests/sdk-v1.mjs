@@ -5,6 +5,7 @@
 //    lists and calls);
 //  - tests/downstream.test.ts: a v1 `McpServer` over stdio as a downstream server, through tests/v1-stdio-server.mjs (gate G4: a
 //    real old server kind), and the v1 `Server` and `StreamableHTTPServerTransport` of its two HTTP fakes (the same old kind over HTTP);
+//  - tests/modern-downstream.test.ts: a v1 `McpServer` over Streamable HTTP, the old HTTP server kind that `auto` must fall back to (PR 10);
 //  - tests/fake-oauth.ts: the v1 `McpServer` and `StreamableHTTPServerTransport`, the old HTTP server kind for the OAuth and
 //    refresh tests.
 // Two more users keep a v1 reference, because the test is about the first SDK itself: tests/codec.test.ts compares the v1 `ReadBuffer`

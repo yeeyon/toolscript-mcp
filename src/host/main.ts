@@ -141,6 +141,8 @@ const workspace =
 const guard = createGuard({ home: os.homedir(), log })
 const downstream = connectAll(config.servers, version, log, {
   guard,
+  // `auto` makes a direct or lazy stdio link and an HTTP link probe with server/discover (#154, PR 10).
+  protocol: key => protocolOf(config.protocol, key),
   login: loginFor(launch, file, process.env, process.platform, os.homedir()),
   ...(workspace !== undefined && { workspace: workspace.then(linkOf) }),
   // Lazy start (decision 028): the bridge starts on its first call and stops when idle. TOOLSCRIPT_LAZY=0 turns it off.

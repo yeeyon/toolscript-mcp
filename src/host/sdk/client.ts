@@ -4,6 +4,7 @@ import {
   Client,
   type CallToolRequestOptions,
   type CallToolRequestParams,
+  isInputRequiredResult,
   type Tool,
 } from '@modelcontextprotocol/client'
 import type { DownstreamTool } from '../../core/catalog.ts'
@@ -11,9 +12,33 @@ import type { DownstreamTool } from '../../core/catalog.ts'
 /** The client of a link. */
 export type HostClient = Client
 
-/** A client of the legacy era, which offers its own version and never asks `server/discover`. */
-export const newClient = (info: { name: string; version: string }): HostClient =>
-  new Client(info, { versionNegotiation: { mode: 'legacy' } })
+/** The longest wait for the answer to `server/discover`: the limit that Claude Code states for a stdio server. */
+export const PROBE_MS = 3_000
+
+/**
+ * A client of the legacy era, which offers its own version and never asks `server/discover`, or with `probe` a client that
+ * asks it once (no retry) and speaks 2026-07-28 to a server that answers. The SDK default for the probe is the whole request
+ * timeout, so the limit is always given.
+ */
+export const newClient = (info: { name: string; version: string }, probe = false, probeMs = PROBE_MS): HostClient =>
+  new Client(info, {
+    // The host declares no capability and gives no input: a result that asks for some ends the call, it is not answered.
+    inputRequired: { autoFulfill: false },
+    versionNegotiation: probe ? { mode: 'auto', probe: { timeoutMs: probeMs, maxRetries: 0 } } : { mode: 'legacy' },
+  })
+
+/** The protocol that a connected client speaks: `modern` is 2026-07-28, `legacy` is the 2025 protocol. */
+export const protocolOfClient = (target: HostClient): 'modern' | 'legacy' =>
+  target.getProtocolEra() === 'modern' ? 'modern' : 'legacy'
+
+/** True when a result of `tools/call` asks the client for input, which this host never gives. */
+export const isInputRequired = (result: unknown): boolean => isInputRequiredResult(result)
+
+/** Opens the one `subscriptions/listen` stream of a modern link for `toolsListChanged`: `undefined` when it cannot. */
+export const listenToolsChanged = async (target: HostClient, signal?: AbortSignal) => {
+  if (target.getServerCapabilities()?.tools?.listChanged !== true) return undefined
+  return target.listen({ toolsListChanged: true }, signal === undefined ? undefined : { signal })
+}
 
 type CallToolOptions = Pick<CallToolRequestOptions, 'timeout' | 'signal' | 'resetTimeoutOnProgress' | 'maxTotalTimeout'>
 
@@ -47,7 +72,12 @@ export const callClientTool = (
   tool?: DownstreamTool,
 ) =>
   target instanceof Client
-    ? target.callTool(params, { ...options, ...(tool !== undefined && { toolDefinition: toolOf(tool) }) })
+    ? target.callTool(params, {
+        ...options,
+        // A result that asks for input comes back as it is, and the host refuses it (see `isInputRequired`).
+        allowInputRequired: true,
+        ...(tool !== undefined && { toolDefinition: toolOf(tool) }),
+      })
     : target.callTool(params, undefined, options)
 
 /**
