@@ -185,6 +185,17 @@ describe('the built server with the Workspace', () => {
     session = await connect(withWorkspace, project)
   })
 
+  test('a read with offset and limit is refused before any call, and the refusal lists the known names one time', async () => {
+    const r = await session.run(
+      'return await call("mcp__workspace__read", { path: "src/retry.ts", offset: 1, limit: 2 })',
+    )
+    assert.equal(r.isError, true, r.text)
+    assert.match(r.text, /the program did not run, because of the calls below\. No call was made\./)
+    assert.match(r.text, /mcp__workspace__read: unknown argument "offset" \(known: path\)/)
+    assert.match(r.text, /mcp__workspace__read: unknown argument "limit"(?! \()/)
+    assert.equal(r.text.split('(known: path)').length - 1, 1, r.text)
+  })
+
   test('a program searches, then reads the file, with no prompt and no change to the file', async () => {
     const file = path.join(project, 'src', 'retry.ts')
     const before = stat(file)
