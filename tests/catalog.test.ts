@@ -615,7 +615,144 @@ describe('the argument check of a closed schema', () => {
       )
     assert.deepEqual(problems(['a', 'b']), [])
     assert.deepEqual(problems(['a']), ['mcp__x__t: missing required argument "b"'])
-    assert.deepEqual(problems(['a', 'b', 'other']), ['mcp__x__t: unknown argument "other"'])
+    assert.deepEqual(problems(['a', 'b', 'other']), ['mcp__x__t: unknown argument "other" (known: a, b)'])
+  })
+})
+
+// The scout item: an unknown argument with no near name lists the known names, once for each tool in a check.
+describe('the known names in an unknown-argument refusal', () => {
+  const TOOL = 'mcp__x__t'
+  const check = (spec: ReturnType<typeof argSpec>, ...calls: string[][]) =>
+    checkCalls(
+      calls.map((keys, i) => ({ tool: TOOL, line: i + 1, keys })),
+      new Set([TOOL]),
+      () => spec,
+      {},
+      new Map(),
+    ).map(p => p.text)
+  const closed = (names: string[], required: string[] = []) => ({ names, required, isOpen: false })
+
+  test('two unknown keys in one call give one tail, on the first line that has no near name', () => {
+    assert.deepEqual(check(closed(['path', 'mode']), ['wwwwwwww', 'zzzzzzzz']), [
+      `${TOOL}: unknown argument "wwwwwwww" (known: path, mode)`,
+      `${TOOL}: unknown argument "zzzzzzzz"`,
+    ])
+  })
+
+  test('20 calls of one tool give one tail, and two tools give one tail each', () => {
+    const lines = check(closed(['path']), ...Array.from({ length: 20 }, () => ['zzzz']))
+    assert.equal(lines.filter(l => l.includes('(known:')).length, 1)
+    const two = checkCalls(
+      [
+        { tool: 'mcp__x__a', line: 1, keys: ['zzzz'] },
+        { tool: 'mcp__x__b', line: 2, keys: ['zzzz'] },
+        { tool: 'mcp__x__a', line: 3, keys: ['yyyy'] },
+      ],
+      new Set(['mcp__x__a', 'mcp__x__b']),
+      () => closed(['id']),
+      {},
+      new Map(),
+    ).map(p => p.text)
+    assert.deepEqual(two, [
+      'mcp__x__a: unknown argument "zzzz" (known: id)',
+      'mcp__x__b: unknown argument "zzzz" (known: id)',
+      'mcp__x__a: unknown argument "yyyy"',
+    ])
+  })
+
+  test('a near name and a far name in one call: one "did you mean" line, one tail, and the near line is as it was', () => {
+    assert.deepEqual(check(closed(['issueKey', 'fields']), ['issuekey', 'expand']), [
+      `${TOOL}: unknown argument "issuekey" (did you mean "issueKey"?)`,
+      `${TOOL}: unknown argument "expand" (known: issueKey, fields)`,
+    ])
+    // Only a near name: no tail at all.
+    assert.deepEqual(check(closed(['issueKey', 'fields']), ['issuekey']), [
+      `${TOOL}: unknown argument "issuekey" (did you mean "issueKey"?)`,
+    ])
+  })
+
+  test('12 names show 8 and "+4 more", and the required names come first', () => {
+    const names = Array.from({ length: 12 }, (_, i) => `n${i}`)
+    assert.deepEqual(check(closed(names, ['n9', 'n3']), ['zzzz', 'n9', 'n3']), [
+      `${TOOL}: unknown argument "zzzz" (known: n9, n3, n0, n1, n2, n4, n5, n6, +4 more)`,
+    ])
+  })
+
+  test('the names are cut at 200 characters, then "+N more"', () => {
+    const names = Array.from({ length: 6 }, (_, i) => `n${String(i).repeat(59)}`)
+    const [line] = check(closed(names), ['zzzz'])
+    // 3 names take 60 + 62 + 62 = 184 characters, a 4th would pass 200.
+    assert.equal(line, `${TOOL}: unknown argument "zzzz" (known: ${names.slice(0, 3).join(', ')}, +3 more)`)
+  })
+
+  test('a name that is not plain never appears in a line: tail, "did you mean" or "missing required"', () => {
+    const hostile = ['line\nend', 'say "hi"', 'a sentence with spaces', 'x'.repeat(65), 'abcd\n', 'tab\there']
+    const spec = closed(['ok', ...hostile], ['ok', 'bad\nrequired', 'r'.repeat(65)])
+    const lines = check(spec, ['abcd', 'ok'], ['zzzz', 'ok'])
+    for (const line of lines)
+      for (const bad of [...hostile, 'bad\nrequired', 'r'.repeat(65)])
+        assert.ok(!line.includes(bad), `${bad} in ${line}`)
+    // Two hidden required names give one fixed line for the call.
+    assert.deepEqual(lines, [
+      `${TOOL}: unknown argument "abcd" (known: ok)`,
+      `${TOOL}: a required argument is missing. Find its arguments with search_tools`,
+      `${TOOL}: unknown argument "zzzz"`,
+      `${TOOL}: a required argument is missing. Find its arguments with search_tools`,
+    ])
+  })
+
+  test('dotted names keep their near-name text as before, and show in the tail', () => {
+    const spec = closed(['filter.status', 'page.size', 'query'])
+    assert.deepEqual(check(spec, ['filter.stat'], ['page_size']), [
+      `${TOOL}: unknown argument "filter.stat" (did you mean "filter.status"?)`,
+      `${TOOL}: unknown argument "page_size" (did you mean "page.size"?)`,
+    ])
+    assert.deepEqual(check(spec, ['wwwwwwww']), [
+      `${TOOL}: unknown argument "wwwwwwww" (known: filter.status, page.size, query)`,
+    ])
+    assert.deepEqual(check(closed(['a.b'], ['a.b']), []), [`${TOOL}: missing required argument "a.b"`])
+    // A leading digit and a dot are plain for a server, and `$` for an argument: neither is dropped.
+    assert.deepEqual(check(closed(['2fa.code', '$top']), ['wwwwwwww']), [
+      `${TOOL}: unknown argument "wwwwwwww" (known: 2fa.code, $top)`,
+    ])
+  })
+
+  test('a plain missing required name is printed as it was', () => {
+    assert.deepEqual(check(closed(['id'], ['id']), []), [`${TOOL}: missing required argument "id"`])
+  })
+
+  test('a spec whose names all fail gives no tail, and an open spec gives no line', () => {
+    assert.deepEqual(check(closed(['a b', 'c\nd']), ['zzzz']), [`${TOOL}: unknown argument "zzzz"`])
+    assert.deepEqual(check({ names: ['id'], required: [], isOpen: true }, ['zzzz']), [])
+  })
+
+  test('$top-style names are shown, and a learned-names line is as it was', () => {
+    assert.deepEqual(check(closed(['$top', '$skip']), ['zzzz']), [
+      `${TOOL}: unknown argument "zzzz" (known: $top, $skip)`,
+    ])
+    const learned = checkCalls(
+      [{ tool: TOOL, line: 1, keys: ['maxResult'] }],
+      new Set([TOOL]),
+      () => undefined,
+      { [TOOL]: ['maxResults'] },
+      new Map(),
+    )
+    assert.equal(
+      learned[0]!.text,
+      `${TOOL}: argument "maxResult" is not a name that earlier calls used (did you mean "maxResults"?)`,
+    )
+  })
+
+  test('a schema of 500 names and 200 wrong keys is checked at once, and the lines stay short', () => {
+    const names = Array.from({ length: 500 }, (_, i) => `argument${i}`)
+    const t0 = performance.now()
+    const lines = check(
+      closed(names),
+      Array.from({ length: 200 }, (_, i) => `wrong${i}x`),
+    )
+    assert.ok(performance.now() - t0 < 1000)
+    assert.equal(lines.filter(l => l.includes('(known:')).length, 1)
+    assert.ok(lines.every(l => l.length < 400))
   })
 })
 

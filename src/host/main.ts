@@ -196,12 +196,9 @@ const { make, stopRuns } = createHost(
   log,
   workspace?.then(w => (w.ok ? { root: w.bound.root, tasks: w.bound.tasks.names } : undefined)),
   workspaceDown,
-  // A modern connection has no roots/list: the bind then gives no Workspace.
-  {
-    modernInUse: () => roots?.modern(),
-    // Skills (S2): attached to each modern instance once the start scan has settled. Nothing is read on `legacy`.
-    skills: () => skills,
-  },
+  // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
+  // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
+  { ...(roots !== undefined && { roots }), skills: () => skills },
 )
 let closeServer: () => Promise<void> = async () => {}
 let startServer: () => Promise<void>

@@ -1096,6 +1096,10 @@ export type ArgNames = Record<string, string[]>
 const MAX_ARG_TOOLS = 500
 const MAX_ARG_NAMES = 40
 const ARG_NAME = /^[A-Za-z_$][A-Za-z0-9_$-]{0,63}$/
+/** A plain name of a server: letters, digits, `_`, `.` and `-`, 64 characters at most (a tool name, a dotted argument name). */
+const SERVER_NAME = /^[A-Za-z0-9_.-]{1,64}$/
+/** A name of a server that may reach a refusal line: plain by either pattern, so `$top` and `filter.status` both pass. */
+const plainName = (name: string): boolean => ARG_NAME.test(name) || SERVER_NAME.test(name)
 
 /** The names of a call's arguments that can be argument names: never values. */
 export const argNamesOf = (args: Record<string, unknown>): string[] => Object.keys(args).filter(k => ARG_NAME.test(k))
@@ -1370,7 +1374,7 @@ export const INPUT_REQUIRED_TEXT =
 /** The error of a tool that its connected server does not list, with the nearest name of `names`. */
 export const notListedText = (tool: string, server: string, all: readonly string[]): string => {
   // A name that a server lists is data: only a plain short one may reach the text, and it is dropped before any work.
-  const names = all.filter(n => n.length <= NAME_CAP && /^[A-Za-z0-9_.-]{1,64}$/.test(splitToolName(n)?.name ?? ''))
+  const names = all.filter(n => n.length <= NAME_CAP && SERVER_NAME.test(splitToolName(n)?.name ?? ''))
   const near = nearest(tool, names, 3)
   const likely = near === undefined ? likelyNames(tool, server, names) : []
   const help =
@@ -1412,6 +1416,30 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
     .map(s => s.name)
 }
 
+/** The most names, and the most characters of names, that the `(known: ...)` tail of an unknown-argument line shows. */
+const KNOWN_NAMES = 8
+const KNOWN_CHARS = 200
+
+/**
+ * The tail of the first unknown-argument line of a tool that has no near name: its argument names, the required ones first,
+ * then the rest in the order of the schema, at most KNOWN_NAMES and KNOWN_CHARS of them and then `+N more`. `names` and
+ * `required` are already plain (see `checkCalls`). Names only: no type, no advice. Empty when no name is left to show.
+ */
+const knownTail = (names: readonly string[], required: readonly string[]): string => {
+  const ordered = [...required.filter(n => names.includes(n)), ...names.filter(n => !required.includes(n))]
+  const shown: string[] = []
+  let chars = 0
+  for (const n of ordered) {
+    const cost = n.length + (shown.length > 0 ? 2 : 0)
+    if (shown.length === KNOWN_NAMES || chars + cost > KNOWN_CHARS) break
+    chars += cost
+    shown.push(n)
+  }
+  if (shown.length === 0) return ''
+  const more = ordered.length - shown.length
+  return ` (known: ${shown.join(', ')}${more > 0 ? `, +${more} more` : ''})`
+}
+
 /** A wrong name in a program, found before it runs. `isGuess`: from learned names, not a declaration. */
 export type CallProblem = { line: number; text: string; isGuess: boolean }
 
@@ -1429,6 +1457,19 @@ export const checkCalls = (
   down: ReadonlyMap<string, string>,
 ): CallProblem[] => {
   const problems: CallProblem[] = []
+  // The plain names of a refused tool's spec, filtered once for each tool in this check. A name of a server is data: only a
+  // plain short one (ARG_NAME) reaches any line, and it is dropped before the nearest name or the tail is worked out.
+  const plain = new Map<string, { names: string[]; required: string[] }>()
+  const plainOf = (tool: string, spec: ArgSpec) => {
+    let known = plain.get(tool)
+    if (known === undefined) {
+      known = { names: spec.names.filter(plainName), required: spec.required.filter(plainName) }
+      plain.set(tool, known)
+    }
+    return known
+  }
+  // The tools whose list of known names was already shown in this check: once for each tool.
+  const listed = new Set<string>()
   for (const c of calls) {
     // With no tool known, only a server in `down` refuses: its reason is certain, a guess from nothing is not.
     if (
@@ -1453,15 +1494,30 @@ export const checkCalls = (
     const spec = specOf(c.tool)
     if (spec !== undefined) {
       for (const key of spec.isOpen ? [] : c.keys.filter(k => !spec.names.includes(k))) {
-        const near = nearest(key, spec.names, 3)
+        const known = plainOf(c.tool, spec)
+        const near = nearest(key, known.names, 3)
+        // No near name: the model has no other clue, so the first such line of the tool lists the names.
+        const tail = near === undefined && !listed.has(c.tool) ? knownTail(known.names, known.required) : ''
+        if (tail !== '') listed.add(c.tool)
         problems.push({
           line: c.line,
-          text: `${c.tool}: unknown argument "${key}"${near === undefined ? '' : ` (did you mean "${near}"?)`}`,
+          text: `${c.tool}: unknown argument "${key}"${near === undefined ? tail : ` (did you mean "${near}"?)`}`,
           isGuess: false,
         })
       }
+      // A required name that is not plain is never printed: one fixed line for the call, however many fail.
+      let hidden = false
       for (const name of spec.required.filter(n => !c.keys!.includes(n))) {
-        problems.push({ line: c.line, text: `${c.tool}: missing required argument "${name}"`, isGuess: false })
+        if (plainName(name)) {
+          problems.push({ line: c.line, text: `${c.tool}: missing required argument "${name}"`, isGuess: false })
+        } else if (!hidden) {
+          hidden = true
+          problems.push({
+            line: c.line,
+            text: `${c.tool}: a required argument is missing. Find its arguments with search_tools`,
+            isGuess: false,
+          })
+        }
       }
       continue
     }

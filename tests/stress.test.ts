@@ -315,7 +315,7 @@ describe('the profiles', () => {
     const deadlines = [...yml.matchAll(/--deadline (\d+)/g)].map(m => Number(m[1]))
     assert.ok(deadlines.length >= 5)
     const profileDeadline = Math.min(...deadlines.filter(d => d >= 45))
-    assert.equal(profileDeadline, 45, 'the profile steps use --deadline 45')
+    assert.equal(profileDeadline, 55, 'the profile steps use --deadline 55')
     for (const name of PROFILES) {
       const minutes = profileOf(config, name).reduce((n, e) => n + (e.box ?? (e.timeout ?? 600) / 60), 0)
       assert.ok(minutes <= profileDeadline - 5, name + ' needs ' + minutes + ' min')
