@@ -811,9 +811,9 @@ export const connectAll = (
       // opened again at the next use, once a minute at most.
       let streamAt = -Infinity
       let streaming = false
-      // A lazy link opens none: an open request keeps its idle clock from ending, and it lists again at each wake.
+      // The stream ends with the sleep of a lazy link, and the wake opens it again: it is not counted as an open request.
       const ensureStream = () => {
-        if (!modern || lazily || streaming || closing || now() - streamAt < STREAM_RETRY_MS) return
+        if (!modern || streaming || closing || now() - streamAt < STREAM_RETRY_MS) return
         streamAt = now()
         streaming = true
         listenToolsChanged(client).then(
