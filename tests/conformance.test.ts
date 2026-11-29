@@ -107,12 +107,13 @@ describe('the matrix', () => {
   test('the legacy rows that a test of today proves are covered, and the others of the modern work are pending', () => {
     // The flag `legacy` is the behavior of 1.0.x, which today's tests prove. A row of `auto` is covered only by the PR that owns its
     // link: PR 10 owns the downstream rows of the direct, lazy and HTTP links, PR 12 the shared ones, and only through a real host
-    // (tests/share.e2e.mjs: a raw test of the broker covers no `auto` row), upstream for PR 13.
+    // (tests/share.e2e.mjs: a raw test of the broker covers no `auto` row), PR 13 the upstream rows.
     const PR10_LINKS = ['direct', 'lazy', 'http', 'http-oauth', 'http-sigv4']
     for (const r of matrix.rows.filter(r => r.status === 'covered' && r.flag === 'auto'))
       assert.ok(
-        r.side === 'downstream' &&
-          (PR10_LINKS.includes(r.link) || (r.link === 'shared' && r.file === 'tests/share.e2e.mjs')),
+        r.side === 'upstream' ||
+          (r.side === 'downstream' &&
+            (PR10_LINKS.includes(r.link) || (r.link === 'shared' && r.file === 'tests/share.e2e.mjs'))),
         `${key(r)} is covered, but no PR has built its link yet`,
       )
     for (const r of matrix.rows.filter(r => r.flag === 'auto' && r.status === 'pending' && r.side === 'downstream'))
