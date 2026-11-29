@@ -97,6 +97,7 @@ describe('the marker line', () => {
     assert.ok(hasMarker(marker + '\nreturn 1', ATTEMPT))
     assert.ok(hasMarker('return 1\n' + marker + '\r\n', ATTEMPT))
     assert.ok(!hasMarker(markerLine(OTHER) + '\nreturn 1', ATTEMPT))
+    assert.ok(hasMarker('  ' + marker, ATTEMPT))
     assert.ok(!hasMarker('//' + marker, ATTEMPT))
     assert.ok(!hasMarker('return "' + marker + '"', ATTEMPT))
     assert.ok(!hasMarker('// toolscript-onboard ' + ATTEMPT.slice(0, 8), ATTEMPT))

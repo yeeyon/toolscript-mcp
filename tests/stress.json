@@ -100,6 +100,12 @@
       "box": 2
     },
     {
+      "target": "tests/onboard.e2e.mjs",
+      "count": 2,
+      "box": 1,
+      "note": "about 30 s a run: 20 onboard processes at once on one checkpoint, and a kill during its write (#216)"
+    },
+    {
       "target": "tests/modern-downstream.e2e.mjs",
       "count": 3,
       "box": 1,
@@ -130,7 +136,8 @@
     {
       "target": "tests/broker.integration.ts",
       "count": 3,
-      "box": 2
+      "box": 1,
+      "note": "about 12 s a run (see flakes): box 1 gives a minute to tests/onboard.e2e.mjs (#216)"
     }
   ],
   "cpu1": [

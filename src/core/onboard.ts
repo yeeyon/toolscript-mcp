@@ -119,10 +119,10 @@ export const newCheckpoint = (attempt: string, config: string, now: Date): Check
 /** The first line of the program that proves an attempt. */
 export const markerLine = (attempt: string): string => `// toolscript-onboard ${attempt}`
 
-/** True when a line of `code` is exactly the marker line of `attempt` (a trailing carriage return or space aside). */
+/** True when a line of `code` is exactly the marker line of `attempt` (spaces and a carriage return around it aside). */
 export const hasMarker = (code: string, attempt: string): boolean => {
   const want = markerLine(attempt)
-  return code.split('\n').some(line => line.trimEnd() === want)
+  return code.split('\n').some(line => line.trim() === want)
 }
 
 /** Why a run does not prove the attempt. `none`: no run holds the stamp of the attempt. */
