@@ -11,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { PLAYBOOK_OF, homeEnv, readBuild, toolscriptEntry } from './arms.mjs'
-import { HIGHEST_ALL, OLD_PAYMENTS_ERRORS, TASKS } from './data.mjs'
+import { HIGHEST_ALL, OLD_PAYMENTS_ERRORS, POC_TASKS, TASKS } from './data.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const { head } = parseArgs({ options: { head: { type: 'string' } } }).values
@@ -105,7 +105,7 @@ const runProgram = async (host, code) => {
 
 let failed = 0
 for (const [taskId, name] of Object.entries(PLAYBOOK_OF)) {
-  const task = TASKS.find(t => t.id === taskId)
+  const task = [...TASKS, ...POC_TASKS].find(t => t.id === taskId)
   const skill = fs.readFileSync(path.join(REPO, 'bench', 'playbooks', name, 'SKILL.md'), 'utf8')
   const program = programOf(skill)
   const problems = []

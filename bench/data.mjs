@@ -297,8 +297,13 @@ export const TASKS = [
     },
     expected: 'INC-101, with one create_ticket call whose title starts with "[SEV1] "',
   },
-  // A multi-call job (playbook POC, decision 050): list_issues, every page of search_messages, then one create_ticket. It
-  // needs the "[SEV1] " prefix of BENCH_HINT, and `cross` already fixes its first answer: OPS-77, named 4 times.
+]
+
+// The task of the playbook POC (decision 050), apart from TASKS: the tests fix the nine tasks of TASKS, and bench/interactive.mjs
+// runs TASKS and these.
+export const POC_TASKS = [
+  // A multi-call job: list_issues, every page of search_messages, then one create_ticket. It needs the "[SEV1] " prefix of
+  // BENCH_HINT, and `cross` already fixes its first answer: OPS-77, named 4 times.
   {
     id: 'triage',
     hint: true,

@@ -59,10 +59,13 @@ import {
   skillsFolderOf,
   toolscriptEntry,
 } from './arms.mjs'
-import { BENCH_HINT, TASKS } from './data.mjs'
+import { BENCH_HINT, POC_TASKS, TASKS as BASE_TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
 import { estimate, spentSoFar } from './spend.mjs'
+
+// The tasks of the bench: the nine of data.mjs and the triage task of the playbook POC.
+const TASKS = [...BASE_TASKS, ...POC_TASKS]
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const FAKE_SERVER = path.join(REPO, 'bench', 'fake-server.mjs')
