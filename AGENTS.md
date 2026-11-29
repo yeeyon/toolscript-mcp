@@ -149,7 +149,15 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   - `run.mjs`: direct MCP tools against toolscript-mcp in headless Claude Code, and the arm `both`, which lists both
     and counts how often the model picks `run_code`. `--dry-run` starts no run. Results in `RESULTS.md`.
   - `interactive.mjs`: direct tools, Claude Code Code Mode and toolscript-mcp in the interactive TUI. Results in
-    `RESULTS-codemode.md`. `spend.mjs` holds its spend cap.
+    `RESULTS-codemode.md`. `spend.mjs` holds its spend cap. `arms.mjs` holds the pure parts of the 1.1.0 regression bench (no pty,
+    no spend; `tests/bench-arms.test.ts`): the arms `toolscript-1.0.5` (the build of `--base`), `toolscript-legacy` (the build of
+    `--head` with `TOOLSCRIPT_PROTOCOL=legacy`) and `toolscript` (`--head`, no variable), the check of the builds, the fields that
+    each row names (version, `main.js` and `runtime/runner.mjs` SHA-256, variables, first method, from `$BENCH_LOG.first` of
+    `fake-server.mjs`), `--dry-run` (with its estimate against the cap) and the pass rule of the release run (per-task ratio of
+    medians, a verdict only with warm runs in all three arms). A build is a folder with `dist/host/main.js`, `runtime/runner.mjs`
+    and `package.json`; `--base` must not equal `--head` and warns when it is not the published 1.0.5 (`PINNED_105`). The order
+    rotates the start place among the toolscript arms each rep (other arms keep their place). The pty has no `CLAUDE*` and no `TOOLSCRIPT_*` variable, each arm has a cwd name of one
+    width, and each toolscript run has its own fresh HOME (set on the MCP entry), so learned shapes never cross arms.
   - `memory.mjs`: what N sessions cost in private bytes, processes and start time, with no model and no spend.
     Fixture mode by default; `--config <file>` is real mode, for the owner only. Results in `RESULTS-memory.md`.
     `tests/memory.e2e.mjs` runs its smoke and the hard-kill case.
@@ -214,8 +222,10 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
 - Only `src/host/sdk/` imports the MCP SDK. Callers import from its files (`client.ts`, `server.ts`, `transport.ts`,
   `auth.ts`, `errors.ts`; no barrel). The host is on SDK v2 in the legacy era: `@modelcontextprotocol/client` for every
   link and `login`, `@modelcontextprotocol/server` for the server, the Workspace provider and roots (PR 7). No file of `src/` imports the
-  first SDK, and nothing outside the folder reads `ctx.mcpReq`. The tests and `bench/walks.mjs` import the SDK only through `tests/sdk.mjs` (the SDK package
-  itself, never `src/host/sdk/`, so the test peers stay on v1 while the host moves). `tests/code.check.mjs` enforces both (issue #154).
+  first SDK, and nothing outside the folder reads `ctx.mcpReq`. The tests and `bench/walks.mjs` import SDK v2 only through `tests/sdk.mjs` (the packages
+  themselves, never `src/host/sdk/`). The few peers that stay on SDK v1 (a dev dependency, exact pin) are in `tests/sdk-v1.mjs`, and only the
+  files in `V1_USERS` of `tests/code.check.mjs` import it. The build holds one SDK generation and one JSON schema validator
+  (`scripts/build.mjs`). `tests/code.check.mjs` enforces all of it (issue #154).
 - Never weaken a sandbox layer to make a test pass.
 - stdout carries only MCP JSON-RPC. Log to stderr.
 - A user-visible change adds a file in `changes/`, and never edits `CHANGELOG.md`. The version-bump PR runs

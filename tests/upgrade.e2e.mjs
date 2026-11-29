@@ -115,7 +115,7 @@ const cleanup = async () => {
   for (const pid of pids) if (alive(pid)) killPid(pid)
   homes.clear()
   pids.clear()
-  for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 }
 
 // --- a host of a build, spoken to with raw JSON-RPC ----------------------------------------------------------------------

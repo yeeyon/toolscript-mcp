@@ -728,9 +728,7 @@ describe('child stderr, forged frames and the caps', () => {
     const errors: string[] = []
     client.onerror = e => errors.push(e.message)
     // The SDK may refuse a line with extra keys, as it does from a direct child: that call then ends at its own timeout.
-    const answer = await client
-      .callTool({ name: 'forge', arguments: {} }, undefined, { timeout: 1000 })
-      .catch((e: Error) => e)
+    const answer = await client.callTool({ name: 'forge', arguments: {} }, { timeout: 1000 }).catch((e: Error) => e)
     assert.ok(!JSON.stringify(answer instanceof Error ? answer.message : answer).includes('FORGED-REASON'))
     assert.ok(!errors.join('|').includes('FORGED-REASON'), errors.join('|'))
     assert.match(await text(client, 'pid'), /^\d+$/, 'the link goes on')
@@ -792,7 +790,7 @@ describe('child stderr, forged frames and the caps', () => {
     const gone = new Promise<void>(r => (client.onclose = r))
     for (let i = 0; i < 40; i++)
       void client
-        .callTool({ name: 'pid', arguments: { pad: 'x'.repeat(512 * 1024) } }, undefined, { timeout: 3000 })
+        .callTool({ name: 'pid', arguments: { pad: 'x'.repeat(512 * 1024) } }, { timeout: 3000 })
         .catch(() => {})
     let shut = false
     void gone.then(() => (shut = true))
@@ -804,7 +802,7 @@ describe('child stderr, forged frames and the caps', () => {
     const rig = await startRig()
     const seen = sink()
     const client = await connect(rig, entryOf(), seen.on)
-    await client.callTool({ name: 'noise', arguments: { ms: 1500, mb: 2 } }, undefined, { timeout: 30000 })
+    await client.callTool({ name: 'noise', arguments: { ms: 1500, mb: 2 } }, { timeout: 30000 })
     await until('the count arrives', () => /bytes of the server's stderr were dropped/.test(seen.text()), 15000)
     assert.ok(Buffer.byteLength(seen.text()) < 400 * 1024, 'about the rate and not the whole flood')
     assert.ok(!logOf(rig).includes('zzzz'))
@@ -911,6 +909,8 @@ describe('the handshake limits and a peer that is not the broker', () => {
     fs.mkdirSync(path.dirname(endpoint), { recursive: true })
     const received: string[] = []
     const squatter = net.createServer(socket => {
+      // The host closes its end as soon as it has read this line, so a write of the fake can meet a closed socket (EPIPE).
+      socket.on('error', () => {})
       socket.on('data', d => received.push(String(d)))
       socket.write('{"t":"hello","n":"' + 'c'.repeat(32) + '","p":"' + 'd'.repeat(64) + '"}\n')
     })
@@ -963,6 +963,37 @@ describe('the handshake limits and a peer that is not the broker', () => {
     assert.ok(received.length > 1, 'the host dialled again after each close')
     assert.equal(started(marker), 0, 'no broker was started')
     assert.ok(!received.join('').includes('"entry"'), 'no entry frame')
+  })
+
+  test('a peer that closes at once, and writes into the closed socket, never raises an uncaught exception in the host', async () => {
+    const home = fs.mkdtempSync(path.join(root, 'sq-'))
+    const { file, marker, endpoint } = markerBroker(home, '')
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error): void => void uncaught.push(err)
+    // node:test hands an uncaught exception to the running test: listen first, so it is seen here and not by the runner.
+    const listeners = process.listeners('uncaughtException')
+    process.removeAllListeners('uncaughtException')
+    process.on('uncaughtException', onUncaught)
+    try {
+      const squatter = net.createServer(socket => {
+        socket.on('error', () => {})
+        // Close before the host's hello can be read, then answer anyway: the host writes into a socket that the peer closed.
+        socket.destroy()
+      })
+      await new Promise<void>(r => squatter.listen(endpoint, r))
+      closers.push(() => void squatter.close())
+      await assert.rejects(openLink({ home, brokerFile: file, entry: entryOf() }), BrokerError)
+      await new Promise(r => setTimeout(r, 300))
+      assert.equal(started(marker), 0, 'no broker was started')
+      assert.deepEqual(
+        uncaught.map(e => e.message),
+        [],
+        'no write of the host to a closed socket reached uncaughtException',
+      )
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      for (const l of listeners) process.on('uncaughtException', l)
+    }
   })
 
   test(
