@@ -119,6 +119,13 @@ const brokerLog = () => {
 }
 const brokerPids = () => [...brokerLog().matchAll(/start pid (\d+)/g)].map(m => Number(m[1]))
 const brokerPid = () => brokerPids().at(-1)
+// The broker that started last has written its own `exit` line. A proof by order, not by a pid: a pid that an earlier broker had
+// can belong to another process by now (Windows reuses them at once), and `alive` of such a pid never turns false.
+const lastBrokerExited = () => {
+  const log = brokerLog()
+  const start = log.lastIndexOf('start pid ')
+  return start >= 0 && /^\S+ exit$/m.test(log.slice(start))
+}
 const pidOf = async host => {
   const r = await host.run('return "PID=" + String(await call("mcp__pid__pid", {}))')
   return Number(/PID=(\d+)/.exec(r.text)?.[1])
@@ -314,7 +321,7 @@ describe('sharing a server of the 2026-07-28 era', () => {
   }
   const childrenStarted = () => (brokerLog().match(/child \w+ start$/gm) ?? []).length
   const settleBroker = async () => {
-    await until('no broker left', () => brokerPids().every(p => !alive(p)), 15_000)
+    await until('the broker wrote its exit line', lastBrokerExited, 15_000)
   }
 
   for (const kind of ['modern', 'dual']) {
@@ -441,7 +448,7 @@ describe('the shared auto rows of the conformance matrix', () => {
         } finally {
           await client.close()
         }
-        await until('no broker left', () => brokerPids().every(p => !alive(p)), 15_000)
+        await until('the broker wrote its exit line', lastBrokerExited, 15_000)
       },
     )
 })
