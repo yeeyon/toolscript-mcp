@@ -40,6 +40,13 @@ if (!STDIO_BASE_KINDS.includes(kind)) {
   process.exit(2)
 }
 const state = createState()
+// MODERN_SERVER_GROW=1 lists the `grow` tool, so a host that checks its program against the list can call it.
+if (process.env.MODERN_SERVER_GROW === '1')
+  state.tools.push({
+    name: 'grow',
+    description: 'Adds the tool extra.',
+    inputSchema: { type: 'object', properties: {} },
+  })
 const conn = createConn()
 
 let stdoutClosed = false
