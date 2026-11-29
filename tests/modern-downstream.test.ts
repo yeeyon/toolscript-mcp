@@ -20,7 +20,7 @@ import { storeFile } from '../src/host/oauth.ts'
 import { signRequest } from '../src/host/sigv4.ts'
 import { startHttp } from './modern-http.mjs'
 import { HTTP_KINDS, STDIO_KINDS, stdioArgs } from './modern-core.mjs'
-import { McpServer, StreamableHTTPServerTransport } from './sdk.mjs'
+import { McpServer, StreamableHTTPServerTransport } from './sdk-v1.mjs'
 
 const SERVER = path.join(import.meta.dirname, 'modern-server.mjs')
 const GOLDEN = JSON.parse(
@@ -42,7 +42,9 @@ const sent: { child: number; message: { method?: string; params?: unknown } }[] 
 const start = ChildTransport.prototype.start
 const send = ChildTransport.prototype.send
 const ids = new WeakMap<ChildTransport, number>()
+let lastChild: ChildTransport | undefined
 ChildTransport.prototype.start = function () {
+  lastChild = this
   ids.set(this, starts.length)
   starts.push(starts.length)
   return start.call(this)
@@ -172,8 +174,28 @@ describe('a server that needed the old protocol skips the probe later', () => {
   })
 })
 
-describe('a modern lazy link', () => {
-  test('opens no listen stream, so its idle clock ends: it sleeps after idleMs and the wake serves on the modern protocol', async () => {
+describe('a modern stdio link and its tool list changes', () => {
+  const toolNames = (downstream: Downstream): string[] => {
+    const state = stateOf(downstream)
+    return state.status === 'connected' ? state.tools.map(t => t.name) : []
+  }
+  const untilExtra = async (downstream: Downstream): Promise<void> => {
+    const until = Date.now() + 8_000
+    while (!toolNames(downstream).includes('extra')) {
+      assert.ok(Date.now() < until, 'the new tool was not listed')
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+  }
+
+  test('a direct link sees add-tool on its listen stream', async () => {
+    const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [SERVER, 'modern'], env: {} }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto', { listFloorMs: 50 })
+    assert.ok(sent.some(s => s.message.method === 'subscriptions/listen'))
+    await lastChild!.send({ control: 'add-tool', name: 'extra' } as never)
+    await untilExtra(downstream)
+  })
+
+  test('a lazy link sees add-tool while awake, still sleeps after idleMs, and the wake serves on the modern protocol', async () => {
     const server: ServerConfig = {
       kind: 'stdio',
       command: process.execPath,
@@ -183,10 +205,16 @@ describe('a modern lazy link', () => {
     }
     const { downstream } = await open(new Map([[KEY, server]]), 'auto', {
       lazy: { bridges: new Set(), idleMs: 1_000, cache: memoryStore() },
+      listFloorMs: 50,
     })
     const first = stateOf(downstream)
     assert.equal(first.status === 'connected' && first.protocol, 'modern')
-    assert.ok(!sent.some(s => s.message.method === 'subscriptions/listen'), 'a lazy link opened a listen stream')
+    assert.ok(
+      sent.some(s => s.message.method === 'subscriptions/listen'),
+      'a lazy link opens the listen stream',
+    )
+    await lastChild!.send({ control: 'add-tool', name: 'extra' } as never)
+    await untilExtra(downstream)
     const end = Date.now() + 10_000
     while (stateOf(downstream).status !== 'asleep') {
       assert.ok(Date.now() < end, 'the modern lazy link never went asleep')
