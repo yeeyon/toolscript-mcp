@@ -322,18 +322,17 @@ is the second session). The run through real hosts waits for PR 10: an SDK v1 ho
 
 ### Through real hosts (gate G11)
 
-`TOOLSCRIPT_SHARE=1 [TOOLSCRIPT_PROTOCOL=legacy|auto BENCH_MODERN=1] node bench/memory.mjs --counts 1,6 --idle 5 --after-run 3 --closed 5`, fixture mode, 1 run for each
-arm (the default), Windows 11, other agents were loading the laptop. `BENCH_MODERN=1` makes the 4 fixture servers (not the bridge) serve only 2026-07-28, so the
-`auto` arm shares modern children through the broker. Saving = N x (1-session total) - (N-session total), phase idle, so the 3 shared servers are counted
-and the lazy ones are not yet started.
+`TOOLSCRIPT_SHARE=1 [TOOLSCRIPT_PROTOCOL=legacy|auto BENCH_MODERN=1] node bench/memory.mjs --counts 1,6 --idle 5 --after-run 3 --closed 5`, fixture mode, idle phase,
+Windows 11, other agents were loading the laptop. `BENCH_MODERN=1` makes the 4 fixture servers (not the bridge) serve only 2026-07-28, so the `auto` arm shares modern
+children through the broker. 3 runs for each arm, one at a time, the order of the arms turned each round (unset, legacy, auto; then legacy, auto, unset; then auto, unset, legacy).
+Saving = 6 x (1-session total) - (6-session total), in MB. Children: 1 for each shared key in every run; 9 processes at N = 1 and 19 at N = 6 in every run.
 
-| Arm | Fixture | 1 session (MB) | 6 sessions (MB) | Saving at N = 6 (MB) | Shared children | Broker (MB) | Host each, N = 6 (MB) |
-|---|---|---|---|---|---|---|---|
-| unset | legacy | 158.6 | 578.7 | 372.9 | 1 per key | 21.9 | 82.2 |
-| legacy | legacy | 158.3 | 575.9 | 373.9 | 1 per key | 21.9 | 81.8 |
-| auto | modern | 159.2 | 583.8 | 371.4 | 1 per key | 21.7 | 83.2 |
+| Arm | Run 1 (1 / 6 sessions, saving) | Run 2 | Run 3 | Median saving | Spread of the saving |
+|---|---|---|---|---|---|
+| unset | 159.3 / 571.2, 384.6 | 158.3 / 578.2, 371.6 | 159.4 / 577.0, 379.4 | 379.4 | 371.6 to 384.6 |
+| legacy | 158.8 / 570.6, 382.2 | 158.3 / 578.7, 371.1 | 157.8 / 578.7, 368.1 | 371.1 | 368.1 to 382.2 |
+| auto, modern fixture | 159.0 / 576.5, 377.5 | 159.7 / 582.1, 376.1 | 159.2 / 581.5, 373.7 | 376.1 | 373.7 to 377.5 |
 
-The two legacy arms send the same bytes and differ by 1.0 MB, which is the noise of one run. The `auto` saving is 2.5 MB under `legacy`. The broker (21.7 against 21.9)
-and each shared child (17.4 or 17.5 against 17.5) cost the same, so the difference is in the host: an `auto` host is 1.4 MB larger (83.2 against 81.8, the v2 client that
-negotiates), and that cost is the same for a direct server. Processes: 19 in every arm at N = 6 (6 hosts, the broker, 3 shared servers, and their console hosts).
-The count of children is 1 for each key in every arm and N. After the run, the lazy servers of each session add the same copies in every arm.
+The median saving of `auto` (376.1) is inside the spread of `legacy` (368.1 to 382.2), and the two legacy arms, which send the same bytes, differ by 8.3 MB in their medians, so
+the run-to-run noise (13 to 14 MB) is larger than any difference between arms. Cost of a session at N = 6 (6-session total / 6): unset 95.2 to 96.4, legacy 95.1 to 96.4, auto 96.1 to 97.0, so an `auto`
+session is under 1 MB dearer, which is a fixed cost of the host and cancels in the saving. A first single run had put the `auto` saving 2.5 MB under `legacy`: that was per-host jitter, not a cost of sharing.
