@@ -668,7 +668,7 @@ describe('protocol', () => {
       [
         '1 no tool "mcp__j__serch" on the connected server "j" (did you mean "mcp__j__search"?) false',
         '2 mcp__j__get: unknown argument "issuekey" (did you mean "issueKey"?) false',
-        '2 mcp__j__get: unknown argument "expand" false',
+        '2 mcp__j__get: unknown argument "expand" (known: issueKey, fields) false',
         '2 mcp__j__get: missing required argument "issueKey" false',
         '3 mcp__j__search: argument "maxResult" is not a name that earlier calls used (did you mean "maxResults"?) true',
       ],
@@ -752,7 +752,8 @@ describe('protocol', () => {
     const names = Array.from({ length: 200 }, (_, i) => `mcp__j__tool${i}Thing`)
     const long = 'mcp__j__' + 'k'.repeat(100000)
     const learned = { mcp__j__search: ['jql', 'maxResults'] }
-    const spec = (tool: string) => ({ names: ['a'.repeat(200), 'b'.repeat(201)], required: [], isOpen: false })
+    // A name that a server lists reaches a line only when it is plain and 64 characters or less: the cap of 200 stays for a key.
+    const spec = (tool: string) => ({ names: ['a'.repeat(64), 'b'.repeat(65)], required: [], isOpen: false })
     const plain = `no tool "${long}" on the connected server "j". Find its tools with search_tools`
     const t0 = performance.now()
     assert.equal(notListedText(long, 'j', names), plain)
@@ -761,7 +762,7 @@ describe('protocol', () => {
         { tool: long, line: 1, keys: [] },
         { tool: 'mcp__j__search', line: 2, keys: ['m'.repeat(100000)] },
         { tool: 'mcp__j__get', line: 3, keys: ['m'.repeat(100000)] },
-        { tool: 'mcp__j__get', line: 4, keys: ['x' + 'a'.repeat(199), 'x' + 'b'.repeat(200)] },
+        { tool: 'mcp__j__get', line: 4, keys: ['x' + 'a'.repeat(63), 'x' + 'b'.repeat(64)] },
       ],
       new Set([...names, 'mcp__j__search', 'mcp__j__get', 'mcp__j__' + 'z'.repeat(300)]),
       spec,
@@ -775,7 +776,7 @@ describe('protocol', () => {
       hints.map(p => p.line),
       [4],
     )
-    assert.ok(hints[0]!.text.includes('"' + 'a'.repeat(200) + '"') && !hints[0]!.text.includes('b'.repeat(201)))
+    assert.ok(hints[0]!.text.includes('"' + 'a'.repeat(64) + '"') && !hints[0]!.text.includes('b'.repeat(65)))
   })
 
   test('callKey ignores the order of keys', () => {
