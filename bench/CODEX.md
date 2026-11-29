@@ -3,6 +3,7 @@
 Run this bench on a machine with Codex and a paid ChatGPT login. It
 uses the same 6 tasks, the same fake MCP server and the same checks as `bench/run.mjs`, so the results compare with
 the Claude Code arms in `bench/RESULTS.md` and `bench/RESULTS-codemode.md`.
+See the [paid Codex results](RESULTS-codex.md).
 
 ## Arms
 
@@ -26,16 +27,16 @@ Use one model for all three arms. Write down its exact name and the Codex versio
    npm run build
    ```
 
-3. Check the model in `codex debug models`. Choose a model in the picker for which the CLI can switch tool modes.
-   The model's `tool_mode` takes precedence over the feature flags on CLI 0.172.0. A model with `code_mode_only`
-   cannot run the direct or ToolScript arms of this comparison. See the [Codex issue](https://github.com/openai/codex/issues/63611).
+3. Check the model in `codex debug models`. On CLI 0.172.0, the model's `tool_mode` overrides the feature flags.
+   For a model that lists `code_mode_only`, use the explicit comparison option below.
+   See [tool-mode selection in Codex 0.172.0](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/core/src/tools/mod.rs#L579-L618).
 4. Print the schedule with `node bench/codex.mjs --dry-run`. It starts no Codex process.
 5. List the tasks with `node bench/check.mjs --list`. Each line has the task ID, the prompt and the expected answer.
 
 ## Run with the CLI runner
 
 The runner uses `codex exec` with `--ignore-user-config` and an empty work folder for each run. It uses your existing
-Codex login and loads one fixture MCP server per arm. It disables apps, plugins, hooks, web search and shell tools.
+Codex login and loads one fixture MCP server per arm. It disables apps, plugins, hooks, Artifact, web search, and shell tools.
 The direct and ToolScript arms omit their fixture tools from native Code Mode. The native arm omits them from direct
 and deferred calls. A successful fixture call in that arm is evidence that Codex used native Code Mode.
 
@@ -45,11 +46,16 @@ Run one task on each arm first. Check that each row has `correct: true` and at l
 node bench/codex.mjs --model <model> --reps 1 --tasks ticket
 ```
 
-Run the full 54-run comparison when that check passes:
+When that check passes, run the full 54-run comparison.
 
 ```sh
 node bench/codex.mjs --model <model> --reps 3
 ```
+
+If the picker lists `code_mode_only` for the model, add `--compare-tool-modes` to both commands.
+The runner writes two temporary model catalogs and passes them through `model_catalog_json`.
+The catalogs differ only in `tool_mode`. The native arm uses `code_mode_only`. Both other arms use `direct`.
+The override applies to the benchmark processes. The same model and paid login serve all three arms.
 
 If the login has a model that supports direct tools but cannot use native Code Mode, document the reason. Pass
 `--arms codex-direct,codex-toolscript` for a 36-run comparison on that same model.
@@ -156,13 +162,14 @@ login, API keys or any file outside the run folders.
 - Codex and Claude Code use different models, so compare the arms inside one agent first. Compare across agents only
   for the relative change from the direct arm.
 
-## Paid run status
+## Earlier attempt in ChatGPT Work
 
 The 2026-11-29 Work workspace built commit `4920f67` on Node 24.22.3 and passed all 37 server end-to-end checks.
 Codex CLI `0.172.0-alpha.2` could not start a nested turn. The workspace's Bubblewrap helper failed with
 `Failed to create NETLINK_ROUTE socket: Operation not permitted`. The CLI's Codex Cloud endpoint also rejected the
 workspace login with HTTP 401. Separately, the CLI reported `code_mode_only` for all 10 models it listed in the picker.
-These checks produced zero paid benchmark runs. See [issue #87](https://github.com/yeeyon/toolscript-mcp/issues/87).
+That attempt produced zero paid benchmark runs. The published results use the standalone Windows CLI.
+See [issue #87](https://github.com/yeeyon/toolscript-mcp/issues/87).
 
 ## Smoke test result
 
@@ -216,4 +223,3 @@ tools. Reply with only the counts."
 - The interactive Codex TUI, and its answer to the approval prompt.
 - A project `.codex/config.toml`.
 - A server entry with its own `cwd`, and other systems than Windows.
-- The bench arms of this plan. A follow-up issue will run them.

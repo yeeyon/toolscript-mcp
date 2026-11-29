@@ -68,6 +68,9 @@ Read [Measured](docs/benchmarks.md#measured) for the method, and the comparison 
 
 On the 2 tasks with small results, toolscript-mcp cost more, because it adds a search step.
 
+The [paid Codex benchmark](bench/RESULTS-codex.md) covers six tasks with `gpt-6-luna` on Codex CLI 0.172.0.
+It records 18 runs each for direct MCP calls, native Code Mode, and toolscript-mcp.
+
 ## Quick start
 
 You need Node 22.13 or later and npm.
@@ -139,7 +142,7 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 - [x] Require per-run approval for tools marked for user interaction.
 - [x] Keep images and other non-text results as files, and show the images that a program returns.
 - [x] Publish 1.0.0 to npm.
-- [ ] Run the [Codex comparison](bench/CODEX.md) and publish its results.
+- [x] Run the Codex comparison and publish the [results](bench/RESULTS-codex.md).
 - [ ] Keep state between `run_code` calls, as an option.
 - [ ] Serve hint files and saved functions as tools.
 
