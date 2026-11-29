@@ -392,6 +392,14 @@ describe('one child for each share key, and the protocol value is part of the ke
 })
 
 describe('a modern shared child', () => {
+  test('an initialize on a link of a modern child gets -32601 (why an SDK v1 host cannot use one: PR 10 makes the client)', async () => {
+    const r = await rig()
+    const link = await attach(r, r.entry(['modern'], 'auto'))
+    const answer = (await link.client.legacyOpen()) as { error?: { code: number } }
+    assert.equal(answer.error?.code, -32601)
+    assert.ok(!methodsOf(received(r)).includes('initialize'), 'it reached no child')
+  })
+
   test('each link gets its own answers and its own stream, and a tool added at the child reaches the links that listen', async () => {
     const r = await rig()
     const six = await Promise.all([0, 1, 2, 3, 4, 5].map(() => attach(r, r.entry(['modern'], 'auto'))))

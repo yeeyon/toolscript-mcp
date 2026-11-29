@@ -300,3 +300,22 @@ On Windows the guard is off unless that variable is `1`. With it on, each host s
 | 6 | after-run | 146.6 | 161.1 | +14.5 | 72 | 78 |
 
 The guard program is one process for each session: 15.6 MB private bytes (15.6 to 15.7) and 2.4 MB private working set, with 1 conhost less than a console program because it has no console. Both runs ended with no leftover after the end of stdin. The host and its servers are the same in both runs (host 69 MB, 16.6 MB for each fake server). Outside Windows the watchdog is one `/bin/sh` of about 1.7 MB resident for each session.
+
+## Modern shared child, raw links (PR 12, gate G11)
+
+`node --experimental-strip-types bench/memory-raw.ts`: no host, no model. N raw links on the built broker with one child of `tests/modern-server.mjs`
+(`legacy` arm: legacy entry, dual kind, 2025 session; `auto` arm: auto entry, modern kind), against N direct children. Windows 11, commit charge,
+3 runs, other agents were loading the laptop. A host process costs the same in both arms and is not counted.
+
+| Arm | N | Processes | Children | Broker + children (MB, median, runs) | Saving vs N direct children (MB) |
+|---|---|---|---|---|---|
+| direct | 1 | 1 | 1 | 15.9 (15.9 to 16.0) | 0 |
+| legacy | 1 | 2 | 1 | 34.2 (34.0 to 34.4) | -18.3 |
+| auto | 1 | 2 | 1 | 34.7 (34.5 to 35.0) | -18.8 |
+| direct | 6 | 6 | 6 | 94.6 | 0 |
+| legacy | 6 | 2 | 1 | 34.7 (34.6 to 35.2) | 59.9 |
+| auto | 6 | 2 | 1 | 35.3 (35.0 to 35.5) | 59.3 |
+
+The modern child saves 0.6 MB less than the legacy one at N = 6 (spread of runs 0.6 MB), inside the 1 MB of the bar. The broker costs about 18 MB once (the break-even
+is the second session). The run through real hosts waits for PR 10: an SDK v1 host sends `initialize`, which the router refuses on a modern child (-32601,
+`tests/broker-modern.test.ts`), so the fixture of `bench/memory.mjs` cannot use a modern child before that.
