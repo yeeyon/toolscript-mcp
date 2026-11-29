@@ -155,6 +155,26 @@ describe('the sealed state', () => {
     assert.equal(state.take(minted, 'run_code', ARGS), 'ok', 'the good state still works after all of that')
   })
 
+  test('the tag has one spelling: the twin of its last character (unused low bits) and a trailing = are refused', () => {
+    const state = createRootsState(createSealer())
+    const minted = state.mint('run_code', ARGS)
+    const [body, tag] = minted.split('.') as [string, string]
+    const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+    const last = ALPHABET.indexOf(tag.slice(-1))
+    assert.equal(tag.length, 43)
+    assert.equal(last & 3, 0, 'the two low bits of the last character carry no data')
+    // These spellings decode to the same 32 bytes, so a decoded compare would take them.
+    for (const bad of [
+      `${body}.${tag.slice(0, -1)}${ALPHABET[last | 1]}`,
+      `${body}.${tag.slice(0, -1)}${ALPHABET[last | 3]}`,
+      `${body}.${tag}=`,
+    ]) {
+      assert.deepEqual(Buffer.from(bad.split('.')[1]!, 'base64url'), Buffer.from(tag, 'base64url'))
+      assert.equal(state.take(bad, 'run_code', ARGS), 'mac', bad)
+    }
+    assert.equal(state.take(minted, 'run_code', ARGS), 'ok', 'the canonical state still works')
+  })
+
   test('a state of another kind, signed with the key, is refused; a state of another process is a bad mac', () => {
     const key = randomBytes(32)
     const state = createRootsState(createSealer({ key }))
