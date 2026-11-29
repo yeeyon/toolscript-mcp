@@ -44,13 +44,19 @@ export const DEMO_COUNTS = 'ada 7, bruno 6, chen 5, dara 4, emil 3, farah 1'
  * the start. No file, a file that is not a checkpoint or a ready one gives undefined, and a run then does no extra work.
  */
 export const pendingAttempt = (home: string): string | undefined => {
+  // One open and at most the cap and one byte read from it: no stat before the read, so the file cannot change between them.
+  let fd: number | undefined
   try {
-    const file = onboardFile(home)
-    if (fs.statSync(file).size > CHECKPOINT_MAX) return undefined
-    const cp = parseCheckpoint(fs.readFileSync(file, 'utf8'))
+    fd = fs.openSync(onboardFile(home), 'r')
+    const buffer = Buffer.alloc(CHECKPOINT_MAX + 1)
+    const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
+    if (read > CHECKPOINT_MAX) return undefined
+    const cp = parseCheckpoint(buffer.subarray(0, read).toString('utf8'))
     return cp !== undefined && cp.state !== 'ready' ? cp.attempt : undefined
   } catch {
     return undefined
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
   }
 }
 
@@ -59,10 +65,15 @@ type Read = { readonly cp?: Checkpoint; readonly bad?: string }
 /** The checkpoint, or none. A file that is larger than the cap, or is not a checkpoint, is none plus one line. */
 const readCheckpoint = async (home: string): Promise<Read> => {
   const file = onboardFile(home)
+  let handle: fs.promises.FileHandle | undefined
   try {
-    if ((await fs.promises.stat(file)).size > CHECKPOINT_MAX)
+    // One open and at most the cap and one byte read from it, as in `pendingAttempt`.
+    handle = await fs.promises.open(file, 'r')
+    const buffer = Buffer.alloc(CHECKPOINT_MAX + 1)
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+    if (bytesRead > CHECKPOINT_MAX)
       return { bad: 'the checkpoint is larger than 4 KiB, so onboard ignores it. onboard replaces it.' }
-    const cp = parseCheckpoint(await fs.promises.readFile(file, 'utf8'))
+    const cp = parseCheckpoint(buffer.subarray(0, bytesRead).toString('utf8'))
     return cp === undefined
       ? { bad: 'the checkpoint is not valid, so onboard ignores it. onboard replaces it.' }
       : { cp }
@@ -70,6 +81,8 @@ const readCheckpoint = async (home: string): Promise<Read> => {
     const code = (err as NodeJS.ErrnoException).code
     if (code === 'ENOENT' || code === 'ENOTDIR') return {}
     return { bad: 'cannot read the checkpoint: ' + code + '. onboard replaces it.' }
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 
