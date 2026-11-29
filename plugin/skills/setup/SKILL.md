@@ -39,7 +39,9 @@ Run `claude mcp get toolscript`. In each path of its arguments, write each `\` a
 - If the config path holds `$`, a backtick, `"`, `%`, `!`, a curly quote or a long dash, stop. Ask the person to register the path in an editor.
 - Do not repeat environment values from the existing entry.
 
-Go to the step for the request of the person. For a first run or a check of the last run, do step 6. For `native`, do
+Go to the step for the request of the person. For a first run, or a setup that must survive a restart of Claude Code,
+run `npx -y toolscript-mcp onboard` (package 1.1.0 or later): it prints the next step, and `/toolscript:start` checks the
+restart. For a check of the last run, do step 6. For `native`, do
 step 8. With no request, do steps 2 to 6, then offer step 8.
 
 ## 2. Check Node and npm

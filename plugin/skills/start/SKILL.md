@@ -126,8 +126,25 @@ the second choice.
 
 ## 6. Run and check
 
-Tell the person to start a new Claude Code session, because toolscript-mcp reads its servers only at its start. In
-that session, the person gives the task and names toolscript, then runs `/toolscript:start verify`.
+Run `npx -y toolscript-mcp --version`. With 1.1.0 or later, use the `onboard` check. With an older package, use the `runs`
+check below.
+
+The `onboard` check proves the restart. Run `npx -y toolscript-mcp onboard --config "<config>"`, and do the one step that it
+prints, a ready command with approval. When it says to restart, it prints a marker line, `// toolscript-onboard <id>`. Tell the
+person to start a new Claude Code session, because toolscript-mcp reads its servers only at its start. In that session, the
+person gives the task, names toolscript, and asks that the first line of the `run_code` program is exactly the marker line.
+Then run `npx -y toolscript-mcp onboard verify --config "<config>"`, also by `/toolscript:start verify`.
+
+- Exit 0: it prints `ready` with the server key, because a run of the new session called that server and each call worked.
+  For the demo it prints the expected answer. Compare it with the answer of step 4. Go to step 7.
+- Exit 1: show the lines that it prints. Each has the step to take. For `unverified`, the config sets `"log": false`: there
+  is no run log, and the check cannot work. Tell the person.
+- If it says that no run of this attempt is in the run log, the new session did not hold the marker line. Ask the person to
+  give the task again with the marker line first.
+
+The `runs` check is for a package older than 1.1.0. Tell the person to start a new Claude Code session, because toolscript-mcp
+reads its servers only at its start. In that session, the person gives the task and names toolscript, then runs
+`/toolscript:start verify`.
 
 For `verify`, do step 1. Then run:
 
@@ -135,8 +152,8 @@ For `verify`, do step 1. Then run:
 npx -y toolscript-mcp runs --server=<server> --since 2h --config "<config>"
 ```
 
-If this session does not know `<server>`, leave out `--server=<server>`. `runs` then checks the newest run with a call
-of any server.
+Never leave out `--server=<server>`: a run of another server does not confirm this task, and without the flag the check takes it for one. If this session does not know
+`<server>`, ask the person for its key, the value in the `key` column of `init --list`.
 
 `--since 2h` counts only the runs of the last 2 hours, so an older run does not confirm this task. If the person gave
 the task earlier, ask when, and use a longer time, such as `1d`.
