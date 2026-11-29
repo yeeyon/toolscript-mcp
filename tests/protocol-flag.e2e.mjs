@@ -226,12 +226,18 @@ const PINNED_FIRSTS = {
   web: '{"method":"POST","url":"/mcp","accept":"application/json, text/event-stream","type":"application/json","body":"{\\"method\\":\\"initialize\\",\\"params\\":{\\"protocolVersion\\":\\"2025-11-25\\",\\"capabilities\\":{},\\"clientInfo\\":{\\"name\\":\\"toolscript-mcp\\",\\"version\\":\\"<version>\\"}},\\"jsonrpc\\":\\"2.0\\",\\"id\\":0}"}',
 }
 
+// The third item: the links that probe with server/discover (PR 10). A shared link, a link in the list and any link on
+// unset or legacy never probe, and send the first message of 1.0.5.
 const MODES = [
-  ['unset', {}],
-  ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }],
-  ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }],
-  ['auto, shared and lazy in the list', { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'shared,lazy' }],
-  ['auto, http in the list', { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'web' }],
+  ['unset', {}, []],
+  ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }, []],
+  ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }, ['direct', 'lazy', 'web']],
+  [
+    'auto, shared and lazy in the list',
+    { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'shared,lazy' },
+    ['direct', 'web'],
+  ],
+  ['auto, http in the list', { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'web' }, ['direct', 'lazy']],
 ]
 const ASK = 'return await call("mcp__KEY__ask", {})'
 
@@ -239,7 +245,7 @@ const bytesCase = async () => {
   const web = await startHttp()
   try {
     const out = []
-    for (const [mode, extra] of MODES) {
+    for (const [mode, extra, probes] of MODES) {
       web.seen.first = undefined
       const dir = tempDir('logs')
       const log = name => path.join(dir, name + '.log')
@@ -281,6 +287,7 @@ const bytesCase = async () => {
         firsts.web = web.seen.first
         out.push({
           mode,
+          probes,
           firsts,
           answers,
           hashes: [
@@ -306,8 +313,16 @@ const bytesCase = async () => {
         base.hashes,
         `${row.mode}: initialize, tools/list, instructions or search_tools differ from unset`,
       )
-      for (const key of Object.keys(base.firsts))
-        assert.equal(row.firsts[key], base.firsts[key], `${row.mode}: the first message of ${key} differs from unset`)
+      for (const key of Object.keys(base.firsts)) {
+        if (row.probes.includes(key)) {
+          // A probing link opens with server/discover, in the envelope of the new protocol, and no initialize before it.
+          const first = JSON.parse(
+            row.firsts[key].startsWith('{"method":"POST"') ? JSON.parse(row.firsts[key]).body : row.firsts[key],
+          )
+          assert.equal(first.method, 'server/discover', `${row.mode}: the first message of ${key} is not the probe`)
+        } else
+          assert.equal(row.firsts[key], base.firsts[key], `${row.mode}: the first message of ${key} differs from unset`)
+      }
     }
     // Case 2 (#93): the three requests of a downstream server get an error, and the program sees the server's own result.
     for (const row of out)

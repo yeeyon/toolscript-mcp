@@ -158,7 +158,11 @@ export class ChildTransport implements Transport {
       const stdin = this.#proc?.stdin
       if (stdin === undefined || stdin === null) throw new Error('Not connected')
       if ('method' in message) {
-        if ('id' in message) this.#open.add(message.id)
+        // The one `subscriptions/listen` stream of a modern link stays open for as long as the link lives: it is no request that
+        // waits for an answer, so it must not keep the idle clock of a lazy server from ending.
+        if ('id' in message) {
+          if (message.method !== 'subscriptions/listen') this.#open.add(message.id)
+        }
         // A cancelled request gets no answer, so it is no longer open.
         else if (message.method === 'notifications/cancelled') {
           const id = (message.params as { requestId?: unknown } | undefined)?.requestId

@@ -530,7 +530,29 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
 9. The flag: `TOOLSCRIPT_PROTOCOL` and `TOOLSCRIPT_LEGACY_SERVERS` (environment only, no config key), default `legacy`, in the entry
    frame and the share key when `auto` (a `legacy` link has the bytes of 1.0.5, so a `legacy` and an `auto` link never share a child),
    with the documented list of unsupported methods (#93 part 1, `docs/sandbox.md`). `auto` changes no byte of a message yet.
-10. Modern downstream for direct and lazy links (`auto`, `listen`, `ttlMs`), with the conformance tests.
+10. Modern downstream for direct and lazy links (`auto`, `listen`, `ttlMs`), with the conformance tests. Done, with the HTTP link
+    in the same PR (the bar of PR 10). Findings, read in client 2.4.0 and tested (`tests/modern-downstream.test.ts`):
+    - The client of a probing link is `{ mode: 'auto', probe: { timeoutMs: 3000, maxRetries: 0 } }`; a shared link, the Workspace and a
+      link of `legacy` (also by `TOOLSCRIPT_LEGACY_SERVERS`) keep `{ mode: 'legacy' }`. The probe runs on our own transport in place:
+      `ChildTransport` has `stderr` but no `pid`, so the SDK treats it as a network transport, and a child that exits or closes its output
+      is `EraNegotiationFailed`, a silent one a `RequestTimeout`. The SDK falls back by itself for -32601, any other JSON-RPC error, a
+      result that is no discover result, -32022 with no modern version and HTTP 400, 404, 405. For every other end of the probe the host
+      closes the attempt and connects once with `legacy` (`downstream.ts`, `connect`): exits, closes, silent, `e32022-modern` (2 children),
+      HTTP 401, 403, 5xx, a refused redirect and a hang (2 requests). `LoginNeeded`, `RefreshFailed`, `IssuerRefused`, a shutdown, the cap of
+      the whole connect, a failed AWS read and a command that cannot start are final. The second attempt is not counted by the "3 times in 60 s"
+      rule, and it gets what is left of `CONNECT_TIMEOUT_MS`. A direct or lazy stdio server that needed it skips the probe for the life of the process.
+    - Where the SDK falls back itself, the child has seen `server/discover` before `initialize`: the `initialize` params are the golden ones, and its
+      bytes too when it is the first message (the fallback child). The reasons of the refusals (401, 403, 500, 503, 307) on `auto` are the reasons on `legacy`.
+    - A modern link: no session id, the `Mcp-` headers, no capability declared; nothing of the discover result reaches the model or the tool list. One
+      `subscriptions/listen` stream for `toolsListChanged` when the server offers it, opened again at the next use once a minute at most. A `ttlMs` of the
+      first page of `tools/list` (at least 5,000) makes the next use list again, never on a timer. The server-side peers of C0 are the references.
+    - `input_required`: the client is made with `inputRequired: { autoFulfill: false }` and `callTool` with `allowInputRequired: true`, because the
+      automatic path fails with a text of the SDK that names a handler. The host refuses the result with one fixed text and the run-log code `input-refused`.
+    - `doctor` and `tools <server>` name `2026-07-28` or `the old protocol`, and after a fallback `(the probe ended: <cause>)` in four fixed words, only
+      for a link that probed.
+    - The conformance matrix: every downstream row of the direct, lazy, HTTP, OAuth and SigV4 links is `covered` (the shared rows stay `pending` for
+      PR 12, the bridge row is `manual`: `tests/bridge.e2e.mjs` on `auto`, by the lead). The check of `tests/conformance.test.ts` now lets a row of `auto` be covered by the PR
+      that owns its link. `tests/modern-downstream.e2e.mjs` runs the built host (in `tests/stress.json`).
 11. The era-aware router in `src/core/mux.ts` (pure) with its table and property tests. No host change.
 12. The broker on the modern era: the `ready` rule, the router wired in, share e2e with a modern child, the memory bench.
 13. Modern upstream (`serveStdio`), with the ask refusal of section 8.

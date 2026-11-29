@@ -2,7 +2,7 @@
 // that no policy rule allows, runs the program in the sandbox and answers its
 // nested calls through the downstream clients. The exchange dir goes in every case.
 
-import { callClientTool } from './sdk/client.ts'
+import { callClientTool, isInputRequired } from './sdk/client.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -41,6 +41,7 @@ import {
   callKey,
   checkCalls,
   errorText,
+  INPUT_REQUIRED_TEXT,
   fileNameError,
   fileText,
   formatOutcome,
@@ -617,6 +618,10 @@ const execute = async (
         },
         link.tools.find(t => t.name === target.name),
       )
+      // A server of the 2026-07-28 protocol can answer a call with a request for input. The host declares no capability for
+      // it and gives none, so the call fails with one fixed reason.
+      if (isInputRequired(r))
+        return { ok: false, error: INPUT_REQUIRED_TEXT, code: 'input-refused', ...fromUntrusted() }
       const { reply, files, ...mark } = mcpReply(
         {
           content: Array.isArray(r.content) ? r.content : [],

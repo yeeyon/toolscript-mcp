@@ -2,7 +2,7 @@
 // This file holds the shape of a line and the parts of the checks that need no IO: the Node version, a server state,
 // the policy against the listed tools and the stale OAuth stores. src/host/doctor.ts runs the checks.
 
-import { catalogOf, interactiveTools, type ServerState, type SettledState } from './catalog.ts'
+import { catalogOf, interactiveTools, protocolWords, type ServerState, type SettledState } from './catalog.ts'
 import { loginReason, type Config, type ServerKey } from './config.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
@@ -81,7 +81,8 @@ export const nodeFinding = (what: string, version: string): Finding => {
  */
 export const serverFinding = (state: SettledState, untrusted: boolean, login: string): Finding => {
   const server = untrusted ? `${state.key} (untrusted)` : state.key
-  if (state.status === 'connected') return ok(`${server}: connected, ${state.tools.length} tools`)
+  if (state.status === 'connected')
+    return ok(`${server}: connected, ${state.tools.length} tools${protocolWords(state)}`)
   return state.reason.startsWith(loginReason(login))
     ? fail(`${server}: needs an OAuth login. Run this command in a terminal: ${login}`)
     : fail(`${server}: cannot connect: ${state.reason}`)

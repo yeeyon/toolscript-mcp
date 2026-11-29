@@ -1363,6 +1363,10 @@ const nearest = (name: string, names: readonly string[], most: number): string |
 const typoOf = (key: string, names: readonly string[]): string | undefined =>
   key.length < 4 ? undefined : nearest(key, names, key.length <= 6 ? 1 : 2)
 
+/** The reason of a call whose server asked for input (an `input_required` result): toolscript-mcp gives none. */
+export const INPUT_REQUIRED_TEXT =
+  'the server asked for more input before it could answer, and toolscript-mcp gives no input to a server. The call failed. Use another tool, or put the value in the arguments'
+
 /** The error of a tool that its connected server does not list, with the nearest name of `names`. */
 export const notListedText = (tool: string, server: string, all: readonly string[]): string => {
   // A name that a server lists is data: only a plain short one may reach the text, and it is dropped before any work.

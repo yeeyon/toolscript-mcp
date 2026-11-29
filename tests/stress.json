@@ -99,6 +99,12 @@
       "box": 2
     },
     {
+      "target": "tests/modern-downstream.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "the modern downstream: 2 cases, about 3 s a run; box 1 keeps the load profile inside its 40 minutes (PR 10)"
+    },
+    {
       "target": "tests/protocol-flag.e2e.mjs",
       "count": 3,
       "box": 2,

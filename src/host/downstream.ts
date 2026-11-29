@@ -10,7 +10,15 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import { IssuerMismatchError } from './sdk/auth.ts'
-import { listToolsPage, newClient, onToolListChanged, type HostClient } from './sdk/client.ts'
+import {
+  listenToolsChanged,
+  listToolsPage,
+  newClient,
+  PROBE_MS,
+  onToolListChanged,
+  protocolOfClient,
+  type HostClient,
+} from './sdk/client.ts'
 import { StreamableHTTPClientTransport } from './sdk/transport.ts'
 import type { FetchLike, Transport } from './sdk/transport.ts'
 import { notConnected, type DownstreamTool, type ServerState } from '../core/catalog.ts'
@@ -32,7 +40,7 @@ import {
 } from '../core/config.ts'
 import type { Bridges } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
-import { httpStatus, isBoundElsewhere, sdkErrorText } from './sdk/errors.ts'
+import { httpStatus, isBoundElsewhere, probeCause, sdkErrorText, type ProbeCause } from './sdk/errors.ts'
 import { metadataIssuerText } from '../core/issuer.ts'
 import { classify } from '../core/share.ts'
 import { BrokerError, BrokerTransport, entryOf } from './brokerlink.ts'
@@ -52,6 +60,12 @@ import type { WorkspaceLink } from './workspace/bind.ts'
 
 /** A server entry that starts: any entry but an invalid one. */
 type Live = Exclude<ServerEntry, InvalidServer>
+
+/** A `ttlMs` under this counts as this (decision 048). */
+const MIN_TTL_MS = 5_000
+
+/** The least time between two opens of the `subscriptions/listen` stream of a link. */
+const STREAM_RETRY_MS = 60_000
 
 /** The time that one server gets for its connect, and for its whole tool list. */
 export const CONNECT_TIMEOUT_MS = 30_000
@@ -231,6 +245,15 @@ type Link =
       readonly client: HostClient
       readonly hide: Hide
       readonly lists: Lists
+      /** The protocol of the link, and the cause in fixed words when it ended on the old protocol after a probe (#154, PR 10). */
+      readonly protocol: 'modern' | 'legacy'
+      /** True when this link probed, or ended on the old protocol after a probe: only then do `doctor` and `tools` name its protocol. */
+      readonly probed: boolean
+      readonly fell?: ProbeCause
+      /** The time after which a modern list is stale (its `ttlMs`, at least 5 s), or undefined for none. */
+      readonly staleAt?: () => number | undefined
+      /** Opens the `subscriptions/listen` stream of a modern link again, once a minute at most. */
+      readonly ensureStream?: () => void
       /** Sets the idle clock of a lazy server back: a call that reaches the link is activity. */
       readonly touch?: () => void
     }
@@ -459,14 +482,22 @@ const workspaceTransport = async (
   return { transport: await link.serve(), lastError: () => '' }
 }
 
-/** `cut` runs when the list has more than MAX_PAGES pages. The whole list has CONNECT_TIMEOUT_MS. */
-export const listAll = async (client: HostClient, cut = () => {}): Promise<DownstreamTool[]> => {
+/**
+ * `cut` runs when the list has more than MAX_PAGES pages. The whole list has CONNECT_TIMEOUT_MS. `ttl` gets the `ttlMs` of the
+ * first page, which only a server of the 2026-07-28 protocol gives.
+ */
+export const listAll = async (
+  client: HostClient,
+  cut = () => {},
+  ttl: (ms: number | undefined) => void = () => {},
+): Promise<DownstreamTool[]> => {
   const tools: DownstreamTool[] = []
   const end = performance.now() + CONNECT_TIMEOUT_MS
   let cursor: string | undefined
   for (let page = 0; page < MAX_PAGES; page++) {
     const timeout = Math.max(0, end - performance.now())
     const result = await listToolsPage(client, cursor, { timeout })
+    if (page === 0) ttl(typeof result.ttlMs === 'number' ? result.ttlMs : undefined)
     tools.push(...result.tools)
     cursor = result.nextCursor
     if (!cursor) break
@@ -490,6 +521,8 @@ export type ConnectOptions = {
   readonly firstWaitMs?: number
   /** The longest time in ms of the whole connect of one server: CONNECT_TIMEOUT_MS unless a test sets it. */
   readonly connectTimeoutMs?: number
+  /** The longest wait in ms for the answer to `server/discover`: PROBE_MS unless a test sets it. */
+  readonly probeMs?: number
   /** The longest wait in ms of a caller for a connect that is not a wake: RETRY_WAIT_MS unless a test sets it. */
   readonly retryWaitMs?: number
   /**
@@ -504,6 +537,11 @@ export type ConnectOptions = {
   readonly share?: ShareOptions
   /** Lazy start is on (decision 028, `TOOLSCRIPT_LAZY` not 0). Absent: every child starts at the session start, as before. */
   readonly lazy?: LazyOptions
+  /**
+   * The protocol of the link of a server (#154, PR 10). `auto` makes a direct or lazy stdio link and an HTTP link probe with
+   * `server/discover`. Absent: every link is `legacy`, with the bytes of 1.0.5. A shared link and the Workspace never probe.
+   */
+  readonly protocol?: (key: ServerKey) => Protocol
   /** The built-in Workspace (issue #144): the link of the entry of kind `workspace`. Absent: that entry fails to connect. */
   readonly workspace?: WorkspaceLink | Promise<WorkspaceLink>
   /** The child guard: each direct stdio child is listed in it, so a host killed with no cleanup does not leave it. Absent: none. */
@@ -550,6 +588,7 @@ export const connectAll = (
     listFloorMs = LIST_FLOOR_MS,
     firstWaitMs = FIRST_WAIT_MS,
     connectTimeoutMs = CONNECT_TIMEOUT_MS,
+    probeMs = PROBE_MS,
     retryWaitMs = RETRY_WAIT_MS,
     childStderr = chunk => void process.stderr.write(chunk),
     unshown = UNSHOWN,
@@ -557,6 +596,7 @@ export const connectAll = (
     lazy,
     workspace,
     guard,
+    protocol,
   }: ConnectOptions = {},
 ): Downstream => {
   let closing: Promise<void> | undefined
@@ -578,10 +618,33 @@ export const connectAll = (
   const waking = new Set<ServerKey>()
   // The children of lazy servers: a shutdown hurries their stop.
   const children = new Set<ChildTransport>()
+  // The stdio servers that ended on the old protocol after a probe: their reconnects and wakes skip the probe, for the life
+  // of this process. Nothing of it is stored on disk.
+  const legacyOnly = new Set<ServerKey>()
+  /** True for a link that probes: an `auto` direct or lazy stdio link, or an HTTP link. A shared link and the Workspace never do. */
+  const probes = (key: ServerKey, server: Live): boolean => {
+    if (protocol?.(key) !== 'auto' || legacyOnly.has(key)) return false
+    if (server.kind === 'http') return true
+    if (server.kind !== 'stdio') return false
+    if (share === undefined) return true
+    const class_ = classify(key, server, share.bridges)
+    return class_ === undefined || class_.class === 'session'
+  }
 
-  const connect = async (key: ServerKey, server: Live, woke = false): Promise<void> => {
+  /**
+   * `probing`: the client asks `server/discover` first. `budget`: what is left of CONNECT_TIMEOUT_MS for this attempt. `fell`:
+   * the cause that made this attempt the second one, on the old protocol.
+   */
+  const connect = async (
+    key: ServerKey,
+    server: Live,
+    woke = false,
+    probing = probes(key, server),
+    budget = connectTimeoutMs,
+    fell?: ProbeCause,
+  ): Promise<void> => {
     const began = performance.now()
-    const client = newClient({ name: 'toolscript-mcp', version })
+    const client = newClient({ name: 'toolscript-mcp', version }, probing, probeMs)
     opened.add(client)
     let secrets = (): readonly string[] => []
     // The built-in Workspace holds no secret of a config, and its reasons are our own text.
@@ -637,9 +700,14 @@ export const connectAll = (
       known.set(cacheId, { at: Date.now(), tools: kept })
       await lazy!.cache.save(cacheId, kept)
     }
+    // A list of a modern server can say how long it holds (`ttlMs`): after it, the next use lists again, never on a timer.
+    let staleAt: number | undefined
     const list = async () => {
-      const tools = await listAll(client, () =>
-        log(`${key}: the tool list has more than ${MAX_PAGES} pages, so toolscript-mcp uses the first ${MAX_PAGES}`),
+      const tools = await listAll(
+        client,
+        () =>
+          log(`${key}: the tool list has more than ${MAX_PAGES} pages, so toolscript-mcp uses the first ${MAX_PAGES}`),
+        ms => void (staleAt = ms === undefined ? undefined : now() + Math.max(MIN_TTL_MS, ms)),
       )
       remember(tools).catch(() => {})
       return tools
@@ -651,6 +719,7 @@ export const connectAll = (
     onToolListChanged(client, () => (lists === undefined ? void (early = true) : lists.changed()))
     let lastError = () => ''
     let started: ChildTransport | undefined
+    let connected = false
     try {
       // Inside the try: a transport that cannot be made fails this server only.
       const reason = loginReason(login(key))
@@ -693,7 +762,7 @@ export const connectAll = (
         arm = () => {
           timer = setTimeout(
             () => reject(new OwnError(`the connect did not finish within ${connectTimeoutMs / 1000} s`)),
-            connectTimeoutMs,
+            budget,
           )
         }
       })
@@ -702,13 +771,15 @@ export const connectAll = (
         await start()
         arm()
       }
-      const connecting = client.connect(made.transport, { timeout: connectTimeoutMs })
+      const connecting = client.connect(made.transport, { timeout: budget })
       try {
         await Promise.race([connecting, expired])
       } finally {
         clearTimeout(timer)
         connecting.catch(() => {})
       }
+      connected = true
+      const modern = protocolOfClient(client) === 'modern'
       const first = await list()
       // The old list can lack a new mark, so lists that stop fail the link, and the next use connects and lists anew.
       lists = startLists(
@@ -736,7 +807,33 @@ export const connectAll = (
         made.child.onactivity = touch
         idle = setTimeout(check, lazy!.idleMs).unref()
       }
-      links.set(key, { status: 'connected', client, hide, lists, ...(lazily && { touch }) })
+      // A modern server tells of a change on one `subscriptions/listen` stream, when it offers that. A stream that ended is
+      // opened again at the next use, once a minute at most.
+      let streamAt = -Infinity
+      let streaming = false
+      // The stream ends with the sleep of a lazy link, and the wake opens it again: it is not counted as an open request.
+      const ensureStream = () => {
+        if (!modern || streaming || closing || now() - streamAt < STREAM_RETRY_MS) return
+        streamAt = now()
+        streaming = true
+        listenToolsChanged(client).then(
+          sub =>
+            sub === undefined ? void (streamAt = Infinity) : void sub.closed.then(() => void (streaming = false)),
+          () => void (streaming = false),
+        )
+      }
+      ensureStream()
+      links.set(key, {
+        status: 'connected',
+        client,
+        hide,
+        lists,
+        protocol: modern ? 'modern' : 'legacy',
+        probed: probing || fell !== undefined,
+        ...(fell !== undefined && { fell }),
+        ...(modern && { staleAt: () => staleAt, ensureStream }),
+        ...(lazily && { touch }),
+      })
       if (woke) log(`${key}: started on first use, ${Math.round(performance.now() - began)} ms, ${first.length} tools`)
       else log(`${key}: connected, ${first.length} tools`)
       client.onclose = () => {
@@ -758,6 +855,22 @@ export const connectAll = (
       // A command that could not start: the error of the spawn comes before the close of the child, so it is known here.
       // Its stderr (the text of cmd.exe on Windows) says nothing more, so the reason is the whole text.
       if (started?.spawnReason !== undefined) return fail(started.spawnReason, undefined, unbound || undefined)
+      // The probe did not end in a modern session, and the SDK did not fall back by itself: the old protocol, once, on a new
+      // child or a new request. A login, a shutdown, the cap of the whole connect and a failed AWS read are final.
+      if (
+        probing &&
+        !connected &&
+        !closing &&
+        !isOAuthStop(err) &&
+        !(err instanceof OwnError || err instanceof BrokerError || err instanceof AwsCredentialsError)
+      ) {
+        const cause = probeCause(err)
+        log(`${key}: the probe with server/discover ended (${cause}), so it connects again with the old protocol`)
+        await connect(key, server, woke, false, Math.max(1, budget - (performance.now() - began)), cause)
+        // Only a server that the old protocol served is remembered: one that failed twice may be a modern one that exited once.
+        if (server.kind === 'stdio' && links.get(key)?.status === 'connected') legacyOnly.add(key)
+        return
+      }
       // An error of the connect or the list can hold the text of the server: an HTTP body or a JSON-RPC message.
       // An AwsCredentialsError holds the text of the AWS CLI, not of the server, so an untrusted entry shows it too.
       if (
@@ -865,7 +978,14 @@ export const connectAll = (
   const stateOf = (key: ServerKey, link: Link): ServerState => {
     if (link.status === 'connecting')
       return { key, status: 'connecting', elapsedMs: Math.max(0, performance.now() - link.since) }
-    if (link.status === 'connected') return { key, status: 'connected', tools: link.lists.tools() }
+    if (link.status === 'connected')
+      return {
+        key,
+        status: 'connected',
+        tools: link.lists.tools(),
+        ...(link.probed && { protocol: link.protocol }),
+        ...(link.fell !== undefined && { fell: link.fell }),
+      }
     if (link.status === 'asleep') return { key, status: 'asleep', tools: link.tools }
     const wait = closing || link.final ? 0 : capWait(key)
     const note = wait > 0 ? `. toolscript-mcp tries again on next use after ${Math.ceil(wait / 1000)} s` : ''
@@ -937,6 +1057,14 @@ export const connectAll = (
       await settle(key, end)
       const link = links.get(key)!
       if (link.status !== 'connected') return { ok: false, reason: notConnected(stateOf(key, link))! }
+      link.ensureStream?.()
+      // A list that passed its `ttlMs` is listed again before the call, never on a timer.
+      const stale = link.staleAt?.()
+      if (stale !== undefined && now() >= stale && !(await link.lists.until(end, link.lists.miss())))
+        return {
+          ok: false,
+          reason: `the tool list of the MCP server "${key}" passed its time, and its new tool list did not come in time. Run the program again`,
+        }
       if (!(await link.lists.until(end)))
         return {
           ok: false,

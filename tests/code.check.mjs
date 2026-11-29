@@ -103,6 +103,7 @@ const isHelper = rel => isHelperV2(rel) || isHelperV1(rel)
 const V1_USERS = new Set([
   'tests/server.e2e.mjs',
   'tests/downstream.test.ts',
+  'tests/modern-downstream.test.ts',
   'tests/v1-stdio-server.mjs',
   'tests/fake-oauth.ts',
   'tests/codec.test.ts',
