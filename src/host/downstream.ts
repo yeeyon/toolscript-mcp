@@ -755,6 +755,11 @@ export const connectAll = (
       let era: 'legacy' | 'modern' | undefined
       if (made.transport instanceof BrokerTransport && protocol?.(key) === 'auto') {
         await made.transport.attach()
+        // A shutdown during the attach: no client holds this transport yet, so close() cannot reach it. Close its socket here.
+        if (closing) {
+          await made.transport.close()
+          throw new OwnError('toolscript-mcp is shutting down')
+        }
         era = made.transport.era
       }
       client = newClient({ name: 'toolscript-mcp', version }, probing || era === 'modern', probeMs)
