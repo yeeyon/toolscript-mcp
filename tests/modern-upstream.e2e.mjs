@@ -15,7 +15,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CLAUDE_CODE_CAPABILITIES, createClient, streamTransport, within } from './modern-client.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -257,7 +257,7 @@ test('rule 6: an ask never allows on a modern connection, for a server tool and 
 // --- rule 7 and P3-2: the roots of a modern connection, by the round of its first call -------------------------------------------
 
 const WORKSPACE = project => ({ roots: [{ path: project }] })
-const rootsUri = dir => new URL(`file:///${dir.replaceAll('\\', '/')}`).href
+const rootsUri = dir => pathToFileURL(dir).href
 /** What Claude Code 2.1.332 declares on every request (probe D): roots, elicitation, and the tasks extension. */
 const ROOTS_CAPS = { ...CLAUDE_CODE_CAPABILITIES, roots: { listChanged: true }, elicitation: { form: {}, url: {} } }
 const RETRY = (call, state, roots) => ({
