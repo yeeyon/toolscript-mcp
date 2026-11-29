@@ -49,6 +49,8 @@ export const startFake = async () => {
     /** The client authentication of each token request that got as far as the client check. */
     methods: [] as string[],
     refreshes: 0,
+    /** The MCP requests that got a 401. */
+    unauthorized: 0,
     /** The refresh requests with a used refresh token that revoked a client, under `reuseDetection`. */
     revocations: 0,
     /** The refresh token that the fake issued last. */
@@ -141,12 +143,14 @@ export const startFake = async () => {
       (change.anonymous === 'all' ||
         (change.anonymous === 'list' && message.method !== 'tools/call') ||
         (change.anonymous === 'initialize' && !message.method?.startsWith('tools/')))
-    if ((bearer === undefined || !access.has(bearer) || change.rejectAll) && !anonymous)
+    if ((bearer === undefined || !access.has(bearer) || change.rejectAll) && !anonymous) {
+      seen.unauthorized++
       return void res
         .writeHead(401, {
           'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`,
         })
         .end()
+    }
     const sse = { 'content-type': 'text/event-stream' }
     if (change.resume401 && req.method === 'GET' && req.headers['last-event-id'] !== undefined)
       return void res
@@ -327,6 +331,7 @@ export const startFake = async () => {
     /** Every refresh token stops working too, as when the person revokes the grant. */
     revoke: () => (access.clear(), refresh.clear()),
     /** The refresh requests that the token endpoint got, answered or not. */
+    unauthorized: () => seen.unauthorized,
     refreshRequests: () => seen.tokens.filter(form => form.get('grant_type') === 'refresh_token').length,
   }
 }
