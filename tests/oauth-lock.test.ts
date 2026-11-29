@@ -80,11 +80,20 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
   test('an endpoint that answers after half of the refresh time gets one request, and all 6 go on', async () => {
     const s = await setup()
     const [fake] = s.fakes as [Fake]
-    const children = await group(s, 6, 3000)
+    // A proof by order, with no clock: the endpoint holds its answer until the holder's request is in it and all 6 processes have
+    // been refused (the others are then in the wait for the lock, or about to be), and only then answers. The processes keep the
+    // time of the server (20 s), which here is a guard against a hang and nothing else.
+    const children = await group(s, 6)
     let release = () => {}
     fake.change.gate = new Promise<void>(resolve => (release = resolve))
-    setTimeout(() => release(), 1500)
-    const { lines } = await round(s, children)
+    const before = fake.unauthorized()
+    const running = round(s, children)
+    await until(
+      "the holder's request and 6 refused calls",
+      () => requests(fake) === 1 && fake.unauthorized() - before >= 6,
+    )
+    release()
+    const { lines } = await running
     assert.deepEqual(
       lines.map(l => l.text),
       Array(6).fill(PONG),
