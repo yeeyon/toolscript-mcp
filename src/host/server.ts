@@ -185,6 +185,8 @@ export type HostHooks = {
   readonly skills?: () => SkillsServing | undefined
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
   readonly sealer?: Sealer
+  /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
+  readonly attempt?: string
 }
 
 export type Served = {
@@ -386,6 +388,7 @@ export const createHost = (
         log,
         home,
         ...(workspaceRoot !== undefined && { workspaceRoot }),
+        ...(hooks.attempt !== undefined && { attempt: hooks.attempt }),
       }
       const running = runCode(ctx, code)
       runs.add(running)

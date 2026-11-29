@@ -1,0 +1,301 @@
+// `toolscript-mcp onboard` (issue #216, P0): the state of the setup, one next step, and a check that the restart worked. It
+// changes one file only, the checkpoint (`~/.toolscript-mcp/onboard.json`); every other change is a ready command of an existing
+// command that it prints. It starts no server and no child. It prints to stderr, as `init` and `runs` do: fixed words, server
+// keys, a scope, the path of the config and counts, never an env or header value, an argument, a URL path, a token, a tool
+// result or text of a client file or of a server.
+
+import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { parseArgs } from 'node:util'
+import { commandStart } from '../core/commands.ts'
+import { configPath, serverKey } from '../core/config.ts'
+import { NO_FILE, scopedFiles, scopedServers } from '../core/init.ts'
+import {
+  advance,
+  CHECKPOINT_MAX,
+  checkpointText,
+  newCheckpoint,
+  missLines,
+  ONBOARD_USAGE,
+  parseCheckpoint,
+  planOnboard,
+  readyLine,
+  verifyRuns,
+  type Checkpoint,
+  type Found,
+  type OnboardScope,
+} from '../core/onboard.ts'
+import { onboardFile } from '../core/paths.ts'
+import { errorText } from '../core/protocol.ts'
+import { writeConfig } from './configfile.ts'
+import { readRunLog, type CheckIo } from './diagnose.ts'
+import { projectFolders, readClient } from './init.ts'
+import { loadConfig } from './start.ts'
+
+export { ONBOARD_USAGE }
+
+/** What the demo server's first task answers (demo/data.mjs: tests/onboard.test.ts keeps the two equal). */
+export const DEMO_COUNTS = 'ada 7, bruno 6, chen 5, dara 4, emil 3, farah 1'
+
+/**
+ * The attempt that a server started now can stamp: the id of the checkpoint when its state is not `ready`, read one time at
+ * the start. No file, a file that is not a checkpoint or a ready one gives undefined, and a run then does no extra work.
+ */
+export const pendingAttempt = (home: string): string | undefined => {
+  try {
+    const file = onboardFile(home)
+    if (fs.statSync(file).size > CHECKPOINT_MAX) return undefined
+    const cp = parseCheckpoint(fs.readFileSync(file, 'utf8'))
+    return cp !== undefined && cp.state !== 'ready' ? cp.attempt : undefined
+  } catch {
+    return undefined
+  }
+}
+
+type Read = { readonly cp?: Checkpoint; readonly bad?: string }
+
+/** The checkpoint, or none. A file that is larger than the cap, or is not a checkpoint, is none plus one line. */
+const readCheckpoint = async (home: string): Promise<Read> => {
+  const file = onboardFile(home)
+  try {
+    if ((await fs.promises.stat(file)).size > CHECKPOINT_MAX)
+      return { bad: 'the checkpoint is larger than 4 KiB, so onboard ignores it. onboard replaces it.' }
+    const cp = parseCheckpoint(await fs.promises.readFile(file, 'utf8'))
+    return cp === undefined
+      ? { bad: 'the checkpoint is not valid, so onboard ignores it. onboard replaces it.' }
+      : { cp }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return {}
+    return { bad: 'cannot read the checkpoint: ' + code + '. onboard replaces it.' }
+  }
+}
+
+const writeCheckpoint = async (home: string, cp: Checkpoint, replace: boolean): Promise<void> => {
+  const file = onboardFile(home)
+  await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+  await writeConfig(file, checkpointText(cp), replace)
+}
+
+/** What Claude Code, the clients and the config say. It reads files and starts nothing. */
+const detect = async (io: CheckIo, file: string): Promise<Found> => {
+  const loaded = loadConfig(file, io.env, io.platform)
+  const config = loaded.ok ? 'ok' : loaded.missing ? 'missing' : 'invalid'
+  const servers = loaded.ok ? [...loaded.config.servers.keys()] : []
+  const project = await projectFolders(path.resolve(process.cwd()))
+  const reads = await Promise.all(
+    scopedFiles(io.env, io.platform, io.home, project).map(f => readClient(f, io.env, io.home, project.start)),
+  )
+  // Whether Claude Code runs a project entry does not matter here: an entry of toolscript in the project scope stops onboarding.
+  const files = scopedServers(reads, io.platform, project.start, () => 'approved')
+  const problems: string[] = []
+  const entries = new Set<OnboardScope>()
+  const names = new Set<string>()
+  for (const f of files) {
+    const where = f.file.client + (f.file.scope === undefined ? '' : ' (' + f.file.scope + ' scope)')
+    if (f.problem !== undefined && f.problem !== NO_FILE)
+      problems.push(
+        'a file of ' +
+          where +
+          ' cannot be read as a list of MCP servers. Fix or remove that file, then run onboard again.',
+      )
+    for (const c of f.candidates) {
+      if (c.name === 'toolscript') {
+        if (f.file.client === 'claude-code' && f.file.scope !== undefined) entries.add(f.file.scope)
+      } else names.add(c.name)
+    }
+  }
+  if (entries.has('project'))
+    problems.push(
+      'the entry "toolscript" is in the project scope of Claude Code, which each person must approve. Move it to the user scope with claude mcp remove and claude mcp add --scope user, then run onboard again.',
+    )
+  if (entries.size > 1)
+    problems.push(
+      'the name "toolscript" is in more than one scope of Claude Code (' +
+        [...entries].join(', ') +
+        '). Remove all but one, then run onboard again.',
+    )
+  const known = new Set<string>(servers)
+  const importable = [...names].filter(n => !known.has(n)).length
+  return { config, servers, entries: [...entries], importable, problems }
+}
+
+const demoPath = (platform: string): string | undefined => {
+  const file = path.resolve(import.meta.dirname, '..', '..', 'demo', 'server.mjs')
+  const shown = platform === 'win32' ? file.replaceAll('\\', '/') : file
+  return /^(?:[A-Za-z]:)?\/[\w ().~/'@+-]*$/u.test(shown) ? '"' + shown + '"' : undefined
+}
+
+const options = {
+  config: { type: 'string' },
+  server: { type: 'string' },
+  help: { type: 'boolean', short: 'h' },
+} as const
+
+/** Runs `onboard`, `onboard verify` or `onboard reset` and returns the exit code. */
+export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<number> => {
+  let values: { config?: string; server?: string; help?: boolean }
+  let positionals: string[]
+  try {
+    ;({ values, positionals } = parseArgs({ args: [...args], options, allowPositionals: true }))
+  } catch (err) {
+    io.print(errorText(err) + '\n' + ONBOARD_USAGE)
+    return 2
+  }
+  if (values.help) {
+    io.print(ONBOARD_USAGE)
+    return 0
+  }
+  const sub = positionals[0]
+  if (positionals.length > 1 || (sub !== undefined && sub !== 'verify' && sub !== 'reset')) {
+    io.print('onboard takes verify or reset, nothing else.\n' + ONBOARD_USAGE)
+    return 2
+  }
+  const asked = values.server === undefined ? undefined : serverKey(values.server)
+  if (values.server !== undefined && asked === undefined) {
+    io.print('--server takes a server key.\n' + ONBOARD_USAGE)
+    return 2
+  }
+  const file = path.resolve(configPath(values.config, io.env, io.platform, io.home))
+  const { cp, bad } = await readCheckpoint(io.home)
+  const note = bad === undefined ? [] : [bad]
+
+  if (sub === 'reset') {
+    try {
+      await fs.promises.rm(onboardFile(io.home), { force: true })
+    } catch (err) {
+      io.print('cannot remove the checkpoint: ' + errorText(err))
+      return 1
+    }
+    io.print(
+      cp === undefined && bad === undefined
+        ? 'there is no checkpoint.'
+        : 'removed the checkpoint of onboard. Nothing else was changed.',
+    )
+    return 0
+  }
+
+  if (cp?.state === 'ready') {
+    io.print(readyLine(cp) + ' To start over, run onboard reset.')
+    return 0
+  }
+
+  if (sub === 'verify') return verify(io, cp, note)
+
+  const found = await detect(io, file)
+  const start = commandStart(file, io.platform, io.launch, 'onboard')
+  // No checkpoint is made for a case that stops onboarding, so a half set up machine keeps no attempt.
+  let current = cp
+  if (found.problems.length === 0 && start.ok) {
+    try {
+      if (current === undefined) {
+        const fresh = newCheckpoint(randomUUID(), file, new Date())
+        try {
+          await writeCheckpoint(io.home, fresh, bad !== undefined)
+          current = fresh
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+          // Another onboard made it first: both share its attempt.
+          current = (await readCheckpoint(io.home)).cp
+          if (current === undefined) throw new Error('the checkpoint that another onboard made cannot be read')
+        }
+      }
+    } catch (err) {
+      io.print('cannot write the checkpoint: ' + errorText(err))
+      return 1
+    }
+  }
+  const plan = planOnboard({
+    found,
+    cp: current ?? newCheckpoint('00000000-0000-4000-8000-000000000000', file, new Date()),
+    ...(asked !== undefined && { asked }),
+    start,
+    configFile: file,
+    platform: io.platform,
+    demo: demoPath(io.platform),
+  })
+  const extra =
+    plan.server === 'demo' && plan.state === 'configured'
+      ? ['For the demo server, a task: Count the open pull requests per author.']
+      : []
+  io.print([...note, ...plan.lines, ...extra].join('\n'))
+  if (current !== undefined && plan.state !== undefined) {
+    const next = advance(
+      current,
+      plan.state,
+      {
+        ...(plan.server !== undefined && { server: plan.server }),
+        ...(plan.scope !== undefined && { scope: plan.scope }),
+      },
+      new Date(),
+    )
+    if (next !== current) {
+      try {
+        await writeCheckpoint(io.home, next, true)
+      } catch (err) {
+        io.print('cannot write the checkpoint: ' + errorText(err))
+        return 1
+      }
+    }
+  }
+  return plan.exit
+}
+
+/** `onboard verify`: ready only for a run that carries the stamp of this attempt and worked. */
+const verify = async (io: CheckIo, cp: Checkpoint | undefined, note: readonly string[]): Promise<number> => {
+  if (cp === undefined) {
+    io.print([...note, 'no checkpoint: run onboard first.'].join('\n'))
+    return 1
+  }
+  if (cp.state !== 'configured' || cp.server === undefined) {
+    io.print(
+      [
+        ...note,
+        'not ready: the setup is not complete yet (state: ' + cp.state + '). Run onboard and do its step.',
+      ].join('\n'),
+    )
+    return 1
+  }
+  let entries
+  try {
+    entries = await readRunLog(io.home)
+  } catch (err) {
+    io.print('cannot read the run log: ' + errorText(err))
+    return 1
+  }
+  const verdict = verifyRuns(entries, cp, new Date())
+  if (!verdict.ok) {
+    const lines: string[] = []
+    // With no run of the attempt, a config that turns the log off is the cause to name first.
+    if (verdict.miss.kind === 'none') {
+      const loaded = loadConfig(cp.config, io.env, io.platform)
+      if (loaded.ok && !loaded.config.log) {
+        io.print(
+          'unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, restart Claude Code and run the task again.',
+        )
+        return 1
+      }
+    }
+    const start = commandStart(cp.config, io.platform, io.launch, 'onboard')
+    const runs =
+      start.ok && serverKey(cp.server) !== undefined
+        ? start.run + ' runs --server ' + cp.server + ' --config ' + start.config
+        : undefined
+    lines.push(...missLines(verdict.miss, cp, runs))
+    io.print(lines.join('\n'))
+    return 1
+  }
+  try {
+    await writeCheckpoint(io.home, advance(cp, 'ready', { run: verdict.run, readyAt: verdict.time }, new Date()), true)
+  } catch (err) {
+    io.print('cannot write the checkpoint: ' + errorText(err))
+    return 1
+  }
+  io.print(
+    [readyLine(cp), ...(cp.server === 'demo' ? ['The demo task should have answered: ' + DEMO_COUNTS + '.'] : [])].join(
+      '\n',
+    ),
+  )
+  return 0
+}

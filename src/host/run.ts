@@ -103,6 +103,7 @@ import { appliedChange, WORKSPACE_KEY, WORKSPACE_TOOLS, type AppliedChange } fro
 import type { Downstream } from './downstream.ts'
 import { RUNNER, launch, makeExchangeDir, removeExchangeDir, type Ending } from './launch.ts'
 import { appendRunLog } from './runlog.ts'
+import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 
 const MAX_RESULT_CHARS = 20_000
@@ -155,6 +156,8 @@ export type RunContext = {
   readonly project?: string
   /** The session root of the built-in Workspace: the guard reads each path of a Workspace call from it. */
   readonly workspaceRoot?: string
+  /** The id of the pending onboarding attempt (issue #216): a program that holds its marker line gets it on its log line. */
+  readonly attempt?: string
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -212,6 +215,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       calls,
       known,
       ...(changes !== undefined && { changes }),
+      ...(ctx.attempt !== undefined && hasMarker(code, ctx.attempt) && { attempt: ctx.attempt }),
     })
     await appendRunLog(ctx.home, runLine(record), ctx.log)
   }
