@@ -11,7 +11,18 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { LIMITS } from '../src/core/workspace.ts'
 import type { Hook } from '../src/host/workspace/confined.ts'
-import { codeOf, marker, open, rm, tempDir, trySymlink, write, type Rig, type RigOptions } from './workspace-rig.ts'
+import {
+  codeOf,
+  marker,
+  open,
+  rm,
+  swapper,
+  tempDir,
+  trySymlink,
+  write,
+  type Rig,
+  type RigOptions,
+} from './workspace-rig.ts'
 
 const win = process.platform === 'win32'
 const mac = process.platform === 'darwin'
@@ -629,36 +640,6 @@ describe('confinement of the change tools', () => {
 })
 
 describe('a swap of a folder while a file is changed', () => {
-  /** Swaps `root/b` between a real folder (in) and a link to the folder outside (out). */
-  const swapper = (root: string, outside: string) => {
-    const b = path.join(root, 'b')
-    let out = false
-    const exists = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false }) !== undefined
-    // Each step is repeated from what is on disk: Windows can refuse one step (a file is open), and a half swap, with
-    // the link gone and the real folder not yet back, would otherwise make the next step and the reset fail with ENOENT.
-    const unlink = () => {
-      if (fs.lstatSync(b, { throwIfNoEntry: false })?.isSymbolicLink()) {
-        if (win) fs.rmdirSync(b)
-        else fs.unlinkSync(b)
-      }
-      if (exists(`${b}.real`) && !exists(b)) fs.renameSync(`${b}.real`, b)
-    }
-    return {
-      set: (want: boolean) => {
-        if (want === out) return
-        if (want) {
-          if (!exists(`${b}.real`)) fs.renameSync(b, `${b}.real`)
-          fs.symlinkSync(outside, b, win ? 'junction' : 'dir')
-        } else unlink()
-        out = want
-      },
-      reset: () => {
-        unlink()
-        out = false
-      },
-    }
-  }
-
   const INSIDE = 'inside text\n'
 
   const setup = (t: TestContext, outsideText = INSIDE) => {
