@@ -81,7 +81,7 @@
       "target": "tests/*.test.ts",
       "label": "npm test (files in parallel)",
       "count": 5,
-      "box": 25,
+      "box": 24,
       "timeout": 900
     },
     {
