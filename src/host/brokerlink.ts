@@ -354,10 +354,27 @@ export class BrokerTransport implements Transport {
     return this.#era
   }
 
-  async start(): Promise<void> {
+  /**
+   * Attaches to the broker and learns the era. The host calls it before it makes its client, so the client is made for the
+   * era; `start` then finds it done. It runs once, and a failure is the failure of `start` too.
+   */
+  attach(): Promise<void> {
+    return (this.#attached ??= this.#open())
+  }
+  #attached: Promise<void> | undefined
+  #lines: Awaited<ReturnType<typeof openLink>>['lines'] | undefined
+
+  async #open(): Promise<void> {
     const { socket, lines, era } = await openLink(this.#options)
     this.#era = era
     this.#socket = socket
+    this.#lines = lines
+  }
+
+  async start(): Promise<void> {
+    await this.attach()
+    const socket = this.#socket!
+    const lines = this.#lines!
     if (this.#closed) return void socket.destroy()
     socket.on('close', () => this.#end())
     lines.follow(line => {

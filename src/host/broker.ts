@@ -563,6 +563,8 @@ export const startBroker = async ({
         child.probing = false
         child.retry = true
         legacyKeys.add(id)
+        // Bounded: 8 keys for each child that the broker may hold. The oldest verdict goes, and that key probes once more.
+        if (legacyKeys.size > CHILDREN_MAX * 8) legacyKeys.delete(legacyKeys.values().next().value!)
       }
       clearTimeout(timer)
       clearTimeout(probeTimer)
