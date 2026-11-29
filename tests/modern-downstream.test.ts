@@ -20,7 +20,7 @@ import { storeFile } from '../src/host/oauth.ts'
 import { signRequest } from '../src/host/sigv4.ts'
 import { startHttp } from './modern-http.mjs'
 import { HTTP_KINDS, STDIO_KINDS, stdioArgs } from './modern-core.mjs'
-import { McpServer, StreamableHTTPServerTransport } from './sdk.mjs'
+import { McpServer, StreamableHTTPServerTransport } from './sdk-v1.mjs'
 
 const SERVER = path.join(import.meta.dirname, 'modern-server.mjs')
 const GOLDEN = JSON.parse(
