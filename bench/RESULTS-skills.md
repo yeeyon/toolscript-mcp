@@ -24,7 +24,7 @@ node bench/interactive.mjs --head <skills-serve build> --arms direct,codemode,to
 | correct, 3 hint tasks | 0/3 | 0/3 | 0/3 | **3/3** |
 | skill loads | 0 | 0 | 0 | 1 in each of the 9 runs |
 | first-call input tokens (median) | 33,938 | 20,545 | 35,053 | 35,198 |
-| cost of the 6 bench tasks, sum of the runs | (2 cold) | (2 cold) | $0.3909 | $0.4097 |
+| cost of the 6 bench tasks, sum of the runs | (1 cold) | (1 cold) | $0.3909 | $0.4097 |
 
 - With Skills on, the model loaded the skill in every run, also where the hint is of no use. Each load is one more API call
   (the medians are 4 and 5) and about 150 more first-call tokens (the skill list). On the 6 bench tasks, the sum of the runs is
