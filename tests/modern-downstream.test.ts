@@ -171,6 +171,33 @@ describe('a server that needed the old protocol skips the probe later', () => {
   })
 })
 
+describe('a lazy server that needed the old protocol skips the probe at its wake', () => {
+  test('it starts warm (probe, then the fallback child), sleeps, and the wake starts one child with no probe', async () => {
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: [SERVER, 'exits'],
+      env: {},
+      lazy: true,
+    }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto', {
+      lazy: { bridges: new Set(), idleMs: 1_000, cache: memoryStore() },
+    })
+    const probes = () => sent.filter(s => s.message.method === 'server/discover').length
+    assert.equal(starts.length, 2, 'the probe child and the fallback child')
+    assert.equal(probes(), 1)
+    const end = Date.now() + 10_000
+    while (stateOf(downstream).status !== 'asleep') {
+      assert.ok(Date.now() < end, 'the idle stop did not come')
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    await serves(downstream)
+    assert.equal(starts.length, 3, 'one child at the wake')
+    assert.equal(probes(), 1, 'no probe at the wake')
+    goldenInitialize(starts.length - 1)
+  })
+})
+
 describe('the HTTP link: every kind of the peer on legacy and auto', () => {
   const REFUSED = ['probe-401', 'probe-403', 'probe-500', 'probe-503', 'probe-307', 'probe-hang']
   const reasonOf = async (
