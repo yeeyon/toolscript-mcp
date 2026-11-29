@@ -105,7 +105,8 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     and the broker list each child in it. A guard that cannot start logs one line and never fails a server. The pure parts
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
-  - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup. Its checks are a table of small async
+  - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
+    S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
     `run_code` for a run of `return 1`.
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
@@ -140,6 +141,8 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
 - `docs/` holds the user docs, one page for each topic, with the index in `README.md`. A new page needs no edit of
   `tests/docs.check.mjs`: it reads every `docs/*.md`. `docs/adr/` holds the design records and is checked for links only.
   `docs/adr/0154-sdk-v2-and-the-2026-protocol.md` is the plan of issue #154 (SDK v2, protocol 2026-07-28) with its baseline numbers and budgets.
+  `docs/protocol.md` (the rollback first, the two variables, the fallback of a link, approval and roots on a 2026-07-28 connection) and `docs/skills.md` (what
+  is served, Claude Code facts and permission) are the 1.1.0 pages. Their quoted lines are compared with the code by `tests/docs-quotes.test.ts`.
 - `demo/` holds a read-only demo MCP server with fixed sample data, for a first run without an account. The package
   ships it. `demo/data.mjs` exports the answer of its first task.
 - `runtime/runner.mjs` is the sandbox. Node built-ins only. `runtime/task-job.ps1` is the warm Windows PowerShell 5.1
@@ -187,6 +190,12 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   - `workspace-bridge.mjs`: the same four questions about one temp repository through hosts with the built-in Workspace or the
     Claude Code bridge (`claude mcp serve`), driven as `run_code` calls: time, result characters, processes and private memory
     (Windows) for 1 and 6 sessions. No model, no spend. Results in `RESULTS-workspace-bridge.md`.
+  - `skills-probe.mjs <cell>` (issue #229, S4): interactive Claude Code in a pty (node-pty from `--pty-dir`) against the built toolscript of
+    `--head`, with a temp HOME, a temp config of toolscript whose server `atlassian` matches the bundled Jira hint, and a raw stdio tee
+    (`tee.mjs`, no SDK) that logs each method both ways. Cells `auto`, `legacy` (no model call), `auto-haiku`, `approval`, `roots` (one Haiku
+    turn, `--max-spend` default 0.10 as a gate on an estimate). It needs a Claude config with a login (`--claude-config`) or
+    `--api-key-file`. `probe-log.mjs` holds the pure parts (cells, the union of client extensions over all messages, redaction, the plan;
+    `tests/skills-probe.test.ts`). `--dry-run` starts nothing. Results: `RESULTS-skills-probe.md`. Not in `npm test` or CI.
   - `CODEX.md`: the test plan for the same arms in Codex, and the result of the Codex smoke test. `check.mjs`
     judges an answer of another agent.
   - `data.mjs` holds the tasks and their checks, `fake-server.mjs` the fake MCP server, and `forget.mjs` removes the

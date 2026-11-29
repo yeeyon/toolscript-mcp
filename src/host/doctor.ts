@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import type { SettledState } from '../core/catalog.ts'
 import { configPath, launchText, pathWord, type ServerKey } from '../core/config.ts'
@@ -25,6 +26,8 @@ import {
   policyFindings,
   serverFinding,
   protocolFindings,
+  skillsFindings,
+  skillsMayServe,
   shareFindings,
   staleStoreKeys,
   taskEndFinding,
@@ -46,6 +49,7 @@ import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
 import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
+import { loadSkills, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -283,6 +287,32 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   },
 
   protocol: async ({ loaded }) => (loaded.ok ? protocolFindings(loaded.config) : []),
+
+  // The names come from the reader of S1 for the keys of the config and the tools of the servers that connected: the same list
+  // that a request of a modern connection gives. Nothing is read when Skills are off, and no line of the reader is printed.
+  skills: async ({ io, loaded, states }) => {
+    if (!loaded.ok) return []
+    const { config } = loaded
+    if (!skillsMayServe(config)) return skillsFindings(config, [])
+    const sources = { home: io.home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log: () => {} }
+    // On or off is decided as the server decides at its start: by the keys of the config alone, with the same function. A hint that
+    // matches only by `identify` cannot turn Skills on, so it does not here either.
+    const start = await someSkillApplies(
+      sources,
+      [...config.servers.keys()].map(serverKey => ({ serverKey })),
+    )
+    if (start === false) return skillsFindings(config, [])
+    // The names are those of a request: with the tools of the servers that connected, so an `identify` hint joins the list.
+    const settled = states === undefined ? [] : await states
+    const targets = [...config.servers.keys()].map(serverKey => {
+      const state = settled.find(s => s.key === serverKey)
+      return state?.status === 'connected' ? { serverKey, serverTools: state.tools.map(t => t.name) } : { serverKey }
+    })
+    return skillsFindings(
+      config,
+      loadSkills(sources, targets, start.bundled).map(s => s.name),
+    )
+  },
 
   share: async ({ loaded }) => (loaded.ok ? shareFindings(loaded.config) : []),
 

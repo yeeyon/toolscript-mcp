@@ -241,6 +241,12 @@ Notes. All five Claude Code sources are `https://code.claude.com/docs/en/mcp`, r
 - (j) Same login (`bench/RESULTS-skills.md`): Claude Code sent `skills/list`, showed `/toolscript:<name>` and loaded the skill with the
   Skill tool. It read the body with `resources/read` and never sent `skills/get`. Each version of a skill needs an approval: a person in
   the session, or a `Skill` rule in the user or policy settings. A Team plan and a custom API login showed no MCP skill (issue #229).
+- (k) The probe `bench/skills-probe.mjs` (`bench/RESULTS-skills-probe.md`) records the methods of each run and takes the client extensions as the union
+  over all messages. The run of 2026-11-29 (issue #229, Claude Pro) shows that Claude Code sends `io.modelcontextprotocol/skills` only in the capabilities of
+  `skills/list`: the other messages carry `io.modelcontextprotocol/tasks` only. A run of the probe itself on 2026-11-29 stopped at the first-run screen of
+  Claude Code, because its temp config has no login, so no cell of the script has a log yet.
+- Roots: the roots round on a modern connection (section 5) is tested with the raw client of C0. A run with Claude Code is not verified: the cell `roots` of
+  the probe is written and has not been run. The cell `approval` repeats row (i) and has not been run by the script either.
 - On (c): Claude Code opens `subscriptions/listen`. No branch sends a list change upstream yet, so the receipt is not verified.
 
 Legacy era with our current server: verified for Claude Code 2.1.332 (`bench/RESULTS.md`, the rerun of 2026-11-27: 150 runs, all answers
@@ -623,12 +629,22 @@ for `skill://toolscript/<name>/SKILL.md`. A legacy instance, `TOOLSCRIPT_PROTOCO
 - The SDK's `SkillsExtension.attach` takes an `McpServer`, and the host builds a `Server` (`HostServer`). So `src/host/sdk/skills.ts`
   sets the handlers on the `Server` itself, with the wire of the SDK's: the entry of each skill is the SDK's `skillEntry`, so its
   digest and size are of the bytes that `resources/read` gives. `resources` is declared as `{}`: nothing sends a list-change notice.
-- The list is loaded one time before `serveStdio` starts (it decides the capability), and again at each request, so a hint that
+- The scan for a skill that applies starts at process start, on the thread pool, beside the downstream connects. A modern instance is made
+  after it settles (`modernReady` of `serveBoth`), a legacy one never waits for it. The list is read again at each request, so a hint that
   the person approved shows with no restart. A URI is looked up in a map made from that list and never parsed into a path. A URI
   that is not in the map is the SDK's not-found error, cut to 200 characters.
 - Claude Code on a Team plan does not list MCP skills, but it calls `resources/list` on connect and the model reads a resource through
   `resources/read` (probe S0): the resources are how those users reach the hints.
 - `tests/code.check.mjs` allows `@modelcontextprotocol/server/ext/skills` in `src/host/sdk/skills.ts` only.
+
+### Skills S1, S3 and S4 (issues #92 and #229)
+
+- S1 is the pure mapping of hint files and saved functions to skills (`src/core/skills.ts`) and the reader of the files (`src/host/skills.ts`).
+- S3: the saved functions are one skill, `saved-functions`, made by the mapping of S1 and served by S2. A function file that does not parse is not in it.
+- S4 is the docs, the `skills` line of `doctor` and the probe. `docs/skills.md` has the facts for Claude Code: the version, the plan, the permission rules
+  and the `resources/read` fetch. `docs/protocol.md` starts with the rollback. The README makes no claim about tokens or cost for Skills: the
+  measurement is issue #229. `doctor` prints `on` with the names of the skills, or `off` with the reason (`TOOLSCRIPT_PROTOCOL` not `auto`,
+  `TOOLSCRIPT_SKILLS=0`, or no skill that applies). `tests/docs-quotes.test.ts` compares the lines that the docs quote with the code.
 
 ## 13. Decided by the owner
 

@@ -195,7 +195,7 @@ export const loadSkills = (
 // never attaches Skills to a list that a request would give empty. Then the saved-function files, whole, since a function needs its
 // code block. The heads of both folders are read together, off the main thread. The same `skillsOf` judges each file. A folder
 // with no file costs one failed `readdir`. False: no skill applies.
-const someSkillApplies = async (
+export const someSkillApplies = async (
   sources: SkillSources,
   targets: readonly SkillTarget[],
 ): Promise<false | { bundled: SkillHintFile[] | undefined }> => {

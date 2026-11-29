@@ -1,0 +1,128 @@
+# Skills
+
+Back to the [documentation index](../README.md#documentation).
+
+## What toolscript-mcp serves
+
+A client on the 2026-07-28 protocol can find the hint notes of toolscript-mcp as MCP Skills. The client loads the name and the description of each skill at the start. It reads the text of a skill only when it needs it.
+
+A skill holds notes on how to call the tools of one server through `run_code`: arguments, result formats and limits. The notes help the model write a correct program. They are reference text and never ask for other actions.
+
+toolscript-mcp reads only these files:
+
+- The bundled hints of the package, for Jira and Atlassian and for Datadog. It checks the SHA-256 of each file against `hints/sha256.json`.
+- The `*.md` files directly in `~/.toolscript-mcp/hints`. These are the hint files that you wrote or approved.
+- The `*.md` files directly in `~/.toolscript-mcp/functions`. They are your saved functions and make one skill, `saved-functions`.
+
+toolscript-mcp never reads the `pending/` folder, the hint folder of a project, a link or a file in a sub-folder. It reads at most 64 files from a folder, in name order. It skips a file over 65,536 bytes and a file that is not valid UTF-8. For each skipped file it writes one line to stderr with the file name and the reason, never the text. It writes that line one time for each process.
+
+## Which skills a session gets
+
+A hint file needs a `servers` list or an `identify` list. A `servers` item matches the key of a server in your config. An `identify` item matches a tool that the server offers. A `tools` list narrows the match to tools by glob. A file with none of these lists applies to nothing.
+
+```md
+---
+servers: [Datadog]
+identify: [analyze_datadog_logs]
+tools: [analyze_datadog_*]
+---
+- Results are TSV inside <TSV_DATA> tags.
+```
+
+toolscript-mcp makes one skill for each file name. A file called `jira.md` becomes the skill `jira-hints`. The bundled text comes first, then your file of the same name. A skill has these parts:
+
+- The name is the file name in lower case with `-hints` at the end, for example `datadog-hints`.
+- The description is one fixed sentence with that name, for example "How to call the jira tools through run_code: arguments, result formats and limits."
+- The text is a fixed line that says the notes are reference text, then the body of the file. The body has at most 8,000 characters.
+
+A list has at most 8 skills and 1,000 characters of names and descriptions. If a list is longer, the last skills become one skill, `more-hints`.
+
+A session gets Skills only on a 2026-07-28 connection, and only if one skill applies when toolscript-mcp starts. At the start it matches the `servers` lists against the keys of your config. A hint that matches only by `identify` joins the list after the tools of its server are known. It cannot turn Skills on alone.
+
+The server reads the files again at each request. A hint file that you add shows at the next `skills/list` with no restart. The client gets no notice of the change.
+
+Each skill is one file, `skill://toolscript/<name>/SKILL.md`. The server finds a URI in a table of the skills of that request. A URI never becomes a path.
+
+## A skill grants nothing
+
+A skill adds no policy rule, approval, tool or exception. The guard still refuses a call that names a hint or function folder. An `ask` rule asks the person with a skill loaded as it does without one.
+
+## See them
+
+Run [`doctor`](cli.md#doctor). The `skills` line says if Skills are on, and the reason if they are off:
+
+```text
+on: 1 skill on a 2026-07-28 connection: jira-hints
+off: TOOLSCRIPT_SKILLS=0
+off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol
+off: no hint file and no saved function applies to a server of this config
+```
+
+The line has the names of the skills and never a path or the text of a file. In Claude Code, a skill shows as `/toolscript:<name>` when MCP skills are on.
+
+## Turn Skills off
+
+- Set `TOOLSCRIPT_SKILLS=0` in the entry of your client. It is an environment variable and not a config key, so a rollback to 1.0.5 reads the same config file. Another value than `0`, `1` or empty is a config error: `TOOLSCRIPT_SKILLS: must be 0 or 1`. The message does not repeat the value.
+- Set `TOOLSCRIPT_PROTOCOL=legacy`, or leave it unset. The default is `legacy`, so no connection has Skills until you set `auto`. See [Protocol](protocol.md).
+
+A client that opens with `initialize` never gets Skills, with either value. With Skills off, the server has no `resources` and no extension, and it answers `skills/list` with the error -32601. It reads no skill file.
+
+## Claude Code
+
+The Claude Code page about MCP is at https://code.claude.com/docs/en/mcp. These are quotes from that page, read on 2026-11-29:
+
+```text
+MCP skills are in public beta and require Claude Code v2.1.331 or later.
+When you sign in with `/login` on a Pro, Max, or Ultra plan, MCP skills are on.
+With an API key or a Console login, they're rolling out: off now, and on by default when the rollout reaches you.
+`Skill(mcp__docs__*)` rules require Claude Code v2.1.331 or later.
+A skill's name is `<server>:<skill>`.
+When Claude loads an MCP skill in auto mode, the default, you don't see a prompt.
+In Manual or `acceptEdits` mode, you see a prompt.
+If a stdio server takes over 3 seconds to start, change its command from `npx` to the installed program, then select **Reconnect**.
+To decide whether Claude Code asks servers about the newer revision, set `MCP_PROTOCOL_NEGOTIATION` to `auto` or `legacy`. With that variable unset, Claude Code can skip asking a stdio server for 7 days, for example after the server exits when asked. To have an upgraded server asked sooner, set `auto`.
+```
+
+The lines about the Team plan, the Enterprise plan and the models below are not quotes. They are a paraphrase of the same page.
+
+The runs of Claude Code 2.1.332 are on [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229) and in [the probe results](../bench/RESULTS-skills-probe.md).
+
+### Requirements
+
+- Claude Code needs version 2.1.331 or later. MCP skills are in public beta.
+- On a Pro, Max or Ultra plan, MCP skills are on after `/login`. On a Team or Enterprise plan, they are off until the organization turns them on.
+- With an API key or a Console login, they are rolling out. A login through a custom API (`ANTHROPIC_BASE_URL`) showed no MCP skills in the run of 2026-11-29.
+- The page names these models: a Fable model, Claude Opus 4.8, Sonnet 5, Haiku 5.5, or later. It also needs a direct connection to Anthropic with feature flag fetching on.
+- The setting `disableDirectMcpSkills` turns off skills from servers other than connectors. For other servers, set `disableDirectMcpSkills` to `false` in managed settings.
+- The name of a skill is `<server>:<skill>`, so a skill of toolscript-mcp is `/toolscript:jira-hints`. Ask Claude for it, or type its name as a command.
+
+With MCP skills off, the hints are still there as resources. Claude Code calls `resources/list` when it connects. The model reads `skill://toolscript/<name>/SKILL.md` with `resources/read`. The run on a Team plan showed this.
+
+### Start of the server
+
+- Set `MCP_PROTOCOL_NEGOTIATION=auto` to have an upgraded server asked sooner. The page sentence is in the quote above.
+- If a stdio server takes more than 3 seconds to start, use the installed command of toolscript-mcp and not `npx`. Then reconnect the server.
+
+### What the runs showed
+
+- Claude Code sends `skills/list` after `server/discover`.
+- It sends the skills extension only in the `skills/list` request. A server must not decide that request from the capabilities of `server/discover`.
+- It reads the text of a skill with `resources/read` and never sends `skills/get`.
+
+### Permission
+
+In auto mode, the default, Claude Code shows no prompt when it loads an MCP skill. In Manual and `acceptEdits` modes it shows a prompt, "Use skill ...?".
+
+In the runs of 2026-11-29, Claude Code allowed an MCP skill in only three ways:
+
+- A `Skill(mcp__toolscript__*)` rule in your user or policy settings. This allows each skill of the server `toolscript` and removes the prompt in Manual and `acceptEdits` modes.
+- A pinned rule, `Skill(<name>@sha256:...)`, in your user or policy settings. It allows one version of one skill.
+- A person who chooses "Allow once" in the session.
+
+In those runs, the option `--allowedTools` and the settings of a project never allowed an MCP skill. The mode `dontAsk` refused it. The page says that `Skill(mcp__docs__*)` rules need Claude Code v2.1.331 or later, so the same holds for the rule of toolscript-mcp.
+
+## What Skills do not do
+
+- Skills are served on a 2026-07-28 connection only. A client of the old protocol sees the same server as before.
+- toolscript-mcp does not pass on the Skills of a downstream server.
+- This page makes no claim about tokens or cost. [Issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229) holds that measurement.

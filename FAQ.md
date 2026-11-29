@@ -13,6 +13,9 @@ Do not paste a real token into a config or a bug report.
 - [How can a program run my tests?](#how-can-a-program-run-my-tests)
 - [How can I try it without an account?](#how-can-i-try-it-without-an-account)
 - [Why did the model use the server tool directly, find no tools, or stop for approval?](#why-did-the-model-use-the-server-tool-directly-find-no-tools-or-stop-for-approval)
+- [How do I go back to the old protocol?](#how-do-i-go-back-to-the-old-protocol)
+- [Why does a server start later with TOOLSCRIPT_PROTOCOL=auto?](#why-does-a-server-start-later-with-toolscript_protocolauto)
+- [Why is there no approval prompt, no Workspace or no Skill on a 2026-07-28 connection?](#why-is-there-no-approval-prompt-no-workspace-or-no-skill-on-a-2026-07-28-connection)
 - [What do I try when setup fails?](#what-do-i-try-when-setup-fails)
 - [What was checked, and what was not?](#what-was-checked-and-what-was-not)
 
@@ -309,6 +312,20 @@ each run. An `allow` rule never replaces that approval, so a client with no prom
 The policy matches tool names only, not arguments. The sandbox on Windows has no network block and no CPU limit.
 Read the [Sandbox](docs/sandbox.md#sandbox) and [Limits](docs/sandbox.md#limits) sections, and [SECURITY.md](SECURITY.md), before you
 allow a tool that writes or deletes data.
+
+## How do I go back to the old protocol?
+
+Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the toolscript-mcp entry of your client, or remove the variable, and restart your client. The default is `legacy`, the protocol of 1.0.5. To pin the old version, use `toolscript-mcp@1.0.5` in the entry. The steps in order are in [Protocol](docs/protocol.md#go-back-to-105). To turn off only the [Skills](docs/skills.md#turn-skills-off), set `TOOLSCRIPT_SKILLS=0`.
+
+## Why does a server start later with TOOLSCRIPT_PROTOCOL=auto?
+
+With `auto`, toolscript-mcp first sends `server/discover` to each direct or lazy stdio server and each HTTP server. It waits 3 seconds at most. A server that never answers starts 3 seconds later. Add its key to `TOOLSCRIPT_LEGACY_SERVERS` to skip the question for that server. Run [`doctor`](docs/cli.md#doctor) to see which protocol each server ended on. See [What a link ends on](docs/protocol.md#what-a-link-ends-on).
+
+## Why is there no approval prompt, no Workspace or no Skill on a 2026-07-28 connection?
+
+- **No approval prompt.** The client did not declare elicitation in its request. toolscript-mcp then refuses an `ask` call, and nothing runs. Add an `allow` rule, or use a client that can ask. See [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection).
+- **No Workspace.** The client declared no roots. toolscript-mcp writes `Workspace: this connection has no Workspace, because the client gave no roots` to stderr. Set `TOOLSCRIPT_PROTOCOL=legacy` to get the bound root. See [Roots and the Workspace](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection).
+- **No Skill.** Run [`doctor`](docs/cli.md#doctor) and read the `skills` line. It says if Skills are off and why. Claude Code has more conditions: its version, your plan and a permission. See [Claude Code](docs/skills.md#claude-code).
 
 ## What do I try when setup fails?
 

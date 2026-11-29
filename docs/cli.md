@@ -155,15 +155,20 @@ checks come in this order:
 1. `node`: the version of this Node and of `sandbox.node`. Both must be 22.13 or later.
 2. `config`: the config exists and has no errors. If it does not exist, doctor prints the `init` command.
 3. `servers`: doctor connects to each server in parallel. Each line shows the tool count, the login command or the
-   reason of the failure. It marks each server with `"untrusted": true`.
-4. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
-5. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
-6. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
+   reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, a connected line ends
+   with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
+4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
+   the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
+5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
+   with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
+6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
+7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
+8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
    [Claude Code bridge](claude-code-bridge.md#claude-code-as-a-downstream-server), and the tools that require a person.
-7. `sandbox`: the layers of this system, and a run of `return 1` in the real sandbox.
-8. `run-log`: on or off, the path of the [run log](configuration.md#run-log), and the ending of the newest run. As in `runs`, it
+9. `sandbox`: the layers of this system, and a run of `return 1` in the real sandbox.
+10. `run-log`: on or off, the path of the [run log](configuration.md#run-log), and the ending of the newest run. As in `runs`, it
    skips a run with a time more than 5 minutes after now, and counts these runs.
-9. `files`: doctor can write to `~/.toolscript-mcp`. If that path or a folder above it is a file, the check fails. An
+11. `files`: doctor can write to `~/.toolscript-mcp`. If that path or a folder above it is a file, the check fails. An
    `info` line names the OAuth tokens that no server of the config uses. They can belong to another config.
 
 doctor skips the check for allow rules that match no tool when a server does not connect. The output never shows
