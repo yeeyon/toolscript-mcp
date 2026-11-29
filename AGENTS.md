@@ -152,7 +152,14 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     `fake-server.mjs`), `--dry-run` (with its estimate against the cap) and the pass rule of the release run (per-task ratio of
     medians, a verdict only with warm runs in all three arms). A build is a folder with `dist/host/main.js`, `runtime/runner.mjs`
     and `package.json`; `--base` must not equal `--head` and warns when it is not the published 1.0.5 (`PINNED_105`). The order
-    rotates the start place among the toolscript arms each rep (other arms keep their place). The pty has no `CLAUDE*` and no `TOOLSCRIPT_*` variable, each arm has a cwd name of one
+    rotates the start place among the toolscript arms each rep (other arms keep their place). The Skills arms of issue #229,
+    `toolscript-skills` (`TOOLSCRIPT_PROTOCOL=auto`) and `toolscript-noskills` (the same with `TOOLSCRIPT_SKILLS=0`), need a
+    `--head` with Skills and a login that shows MCP skills (a Pro, Max or Ultra claude.ai login). Both write `BENCH_HINT` of
+    `data.mjs` into the fresh HOME, set `MCP_PROTOCOL_NEGOTIATION=auto` on Claude Code and run in the `default` permission mode,
+    where the driver picks "Allow once" on the skill prompt: Claude Code 2.1.332 allows an MCP skill only by a user or policy
+    rule or by a person, never by `--allowedTools` or project settings. The hint tasks `archive`, `oldlogs` and `sev1` need a
+    fact that only that hint gives, and run only when `--tasks` names them. `--claude` names `claude.exe` when `PATH` has only the
+    `claude.cmd` of npm. The pty has no `CLAUDE*` and no `TOOLSCRIPT_*` variable, each arm has a cwd name of one
     width, and each toolscript run has its own fresh HOME (set on the MCP entry), so learned shapes never cross arms.
   - `memory.mjs`: what N sessions cost in private bytes, processes and start time, with no model and no spend.
     Fixture mode by default; `--config <file>` is real mode, for the owner only. Results in `RESULTS-memory.md`.

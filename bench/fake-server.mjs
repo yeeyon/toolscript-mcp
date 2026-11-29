@@ -5,7 +5,7 @@
 
 import fs from 'node:fs'
 import readline from 'node:readline'
-import { DEPLOYS, ISSUES, MESSAGES, logsText } from './data.mjs'
+import { ARCHIVED, DEPLOYS, ISSUES, MESSAGES, archivedLogsText, logsText } from './data.mjs'
 
 // --modern: a server of the 2026-07-28 revision only (the memory bench, #154 PR 12): it answers `server/discover`, serves the
 // requests that carry the version in `params._meta` with `resultType: "complete"`, and has no `initialize`.
@@ -76,9 +76,17 @@ const handlers = {
       response_metadata: { next_cursor: next },
     })
   },
+  // "OPSX" (the archive of OPS) and from "archive:<day>" are named only by the bench hint (BENCH_HINT in data.mjs).
   list_issues: ({ project }) =>
-    project === 'OPS' ? json({ total: ISSUES.length, issues: ISSUES }) : fail(`project not found: ${project}`),
-  query_logs: () => text(logsText()),
+    project === 'OPS'
+      ? json({ total: ISSUES.length, issues: ISSUES })
+      : project === 'OPSX'
+        ? json({ total: ARCHIVED.length, issues: ARCHIVED })
+        : fail(`project not found: ${project}`),
+  query_logs: ({ from }) => {
+    const day = /^archive:(\d{4}-\d{2}-\d{2})$/.exec(String(from ?? ''))?.[1]
+    return text(day === undefined ? logsText() : archivedLogsText(day))
+  },
   create_ticket: ({ title }) => {
     tickets++
     return json({

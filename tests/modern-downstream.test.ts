@@ -43,6 +43,8 @@ const start = ChildTransport.prototype.start
 const send = ChildTransport.prototype.send
 const ids = new WeakMap<ChildTransport, number>()
 let lastChild: ChildTransport | undefined
+// A test sets it to hold a `tools/list` request back for that many ms, so its answer comes late.
+let listDelayMs = 0
 ChildTransport.prototype.start = function () {
   lastChild = this
   ids.set(this, starts.length)
@@ -51,6 +53,8 @@ ChildTransport.prototype.start = function () {
 }
 ChildTransport.prototype.send = function (message, ...rest) {
   sent.push({ child: ids.get(this) ?? -1, message: message as { method?: string } })
+  if (listDelayMs > 0 && (message as { method?: string }).method === 'tools/list')
+    return new Promise(resolve => setTimeout(() => resolve(send.call(this, message, ...rest)), listDelayMs))
   return send.call(this, message, ...rest)
 }
 after(() => {
@@ -171,6 +175,37 @@ describe('a server that needed the old protocol skips the probe later', () => {
     await serves(downstream)
     assert.equal(starts.length, 3, 'one child for the reconnect')
     assert.equal(probes(), 1, 'no probe at the reconnect')
+  })
+})
+
+describe('a list that passed its ttlMs is refreshed before the call, or the call is refused', () => {
+  const stale = async (delay: number) => {
+    let clock = 1_000_000
+    const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [SERVER, 'modern'], env: {} }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto', {
+      now: () => clock,
+      retryWaitMs: 500,
+      listFloorMs: 20,
+    })
+    const lists = () => sent.filter(s => s.message.method === 'tools/list').length
+    const before = lists()
+    clock += 6_000
+    listDelayMs = delay
+    try {
+      return { link: await downstream.client(KEY), lists: () => lists() - before }
+    } finally {
+      listDelayMs = 0
+    }
+  }
+  test('a relist that answers after the deadline refuses the call with a fixed reason', async () => {
+    const { link } = await stale(1_500)
+    assert.equal(link.ok, false)
+    assert.match(link.ok ? '' : link.reason, /passed its time, and its new tool list did not come in time/u)
+  })
+  test('a relist inside the deadline lets the call go on with the new list', async () => {
+    const { link, lists } = await stale(50)
+    assert.ok(link.ok, link.ok ? '' : link.reason)
+    assert.equal(lists(), 1)
   })
 })
 

@@ -198,10 +198,12 @@ const main = () => {
   const dry = values['dry-run']
   const reps = values.reps ?? (dry ? '3' : '')
   if (!/^[1-3]$/.test(reps) || (!dry && !values.model)) throw new Error(usage)
+  // The hint tasks need the bench hint file, which no Codex arm writes: they would fail and still cost money.
+  const benchTasks = TASKS.filter(task => !task.hint)
   const tasks = select(
     values.tasks,
-    TASKS.map(task => task.id),
-  ).map(id => TASKS.find(task => task.id === id))
+    benchTasks.map(task => task.id),
+  ).map(id => benchTasks.find(task => task.id === id))
   const selected = select(values.arms, arms)
   const schedule = []
   for (let rep = 1; rep <= Number(reps); rep++) {

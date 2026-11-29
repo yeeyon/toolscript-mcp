@@ -176,7 +176,7 @@ Upstream, clients of toolscript-mcp:
 
 | Client | Era 2026-07-28 | MRTR | List changes by `subscriptions/listen` | Skills | Tasks |
 |---|---|---|---|---|---|
-| Claude Code (tested: 2.1.332) | stated (a) | not verified (b) | stated (c) | stated (d) | stated (e) |
+| Claude Code (tested: 2.1.332) | verified (h) | verified (i) | stated (c) | verified (j) | stated (e) |
 | Codex CLI (smoke test: 0.171.0 and 0.172.0) | not verified (f) | not verified | not verified | not verified | not verified |
 | SDK v1 client 1.32.2 of our tests | not verified (g) | not verified | not verified | not verified | not verified |
 
@@ -194,6 +194,16 @@ Notes. All five Claude Code sources are `https://code.claude.com/docs/en/mcp`, r
   Tasks or MCP skills. The Codex rows of this repo are `bench/CODEX.md` (0.171.0, manual smoke test) and `docs/workspace.md` (0.172.0): neither
   records the era.
 - (g) `tests/*.test.ts` and `tests/*.e2e.mjs` use the SDK 1.32.2 client against our server. None of them tests the modern era.
+- (h) Run of 2026-11-29 on a Claude Pro login with `MCP_PROTOCOL_NEGOTIATION=auto` (`bench/RESULTS-v2-checks.md`): Claude Code sent
+  `server/discover` first and used the 2026-07-28 envelope with `skills-serve` (`b0b3560`) on `TOOLSCRIPT_PROTOCOL=auto`. With 1.0.5 it
+  got -32601 and sent `initialize`.
+- (i) Same run: `modern-approval` (`b322b32`) returned `input_required` for an `ask` rule. Claude Code showed the form, then sent
+  `tools/call` again with `inputResponses` and the `requestState`. Accept ran the call. Decline and Esc ran nothing. `skills-serve`, before
+  Phase 3, gave the refusal for a client that cannot ask, as section 8 says.
+- (j) Same login (`bench/RESULTS-skills.md`): Claude Code sent `skills/list`, showed `/toolscript:<name>` and loaded the skill with the
+  Skill tool. It read the body with `resources/read` and never sent `skills/get`. Each version of a skill needs an approval: a person in
+  the session, or a `Skill` rule in the user or policy settings. A Team plan and a custom API login showed no MCP skill (issue #229).
+- On (c): Claude Code opens `subscriptions/listen`. No branch sends a list change upstream yet, so the receipt is not verified.
 
 Legacy era with our current server: verified for Claude Code 2.1.332 (`bench/RESULTS.md`, the rerun of 2026-11-27: 150 runs, all answers
 of the toolscript arms correct; the runtime of Claude Code and the era were not recorded) and for the SDK 1.32.2 client. Finding for

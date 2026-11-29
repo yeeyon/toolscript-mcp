@@ -1078,7 +1078,11 @@ export const connectAll = (
       link.ensureStream?.()
       // A list that passed its `ttlMs` is listed again before the call, never on a timer.
       const stale = link.staleAt?.()
-      if (stale !== undefined && now() >= stale) await link.lists.until(end, link.lists.miss())
+      if (stale !== undefined && now() >= stale && !(await link.lists.until(end, link.lists.miss())))
+        return {
+          ok: false,
+          reason: `the tool list of the MCP server "${key}" passed its time, and its new tool list did not come in time. Run the program again`,
+        }
       if (!(await link.lists.until(end)))
         return {
           ok: false,
