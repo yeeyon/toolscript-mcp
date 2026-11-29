@@ -450,6 +450,19 @@ export const judge = (base, head, { memory = true } = {}) => {
   // The columns show the medians of each build, the verdict is on the paired median: say so in the result cell.
   if (paired && head.startDiffMs !== null)
     rows.at(-1).note = 'paired ' + (head.startDiffMs >= 0 ? '+' : '') + head.startDiffMs.toFixed(1) + ' ms'
+  // What Skills cost a person: the head build on `auto` with 20 hint files, Skills on against TOOLSCRIPT_SKILLS=0, from the spawn to
+  // the `server/discover` reply. Both columns are the head build; the verdict is on the paired median, as for the start.
+  const skillsPaired = typeof head.skillsDiffMs === 'number'
+  row(
+    'skills start: server/discover ms (auto, 20 hint files; off, on)',
+    head.skillsOffMs ?? null,
+    head.skillsOnMs ?? null,
+    '+10% or +50 ms' + (skillsPaired ? ', judged on the median of ' + head.skillsPairs + ' paired differences' : ''),
+    (b, h) => (skillsPaired ? head.skillsDiffMs : h - b) <= Math.max(b * 0.1, 50),
+    'ms',
+  )
+  if (skillsPaired)
+    rows.at(-1).note = 'paired ' + (head.skillsDiffMs >= 0 ? '+' : '') + head.skillsDiffMs.toFixed(1) + ' ms'
   memoryRow(
     'host memory MB (6 hosts, private memory a host)',
     base.hostMb,
@@ -565,6 +578,28 @@ const startMs = (dir, runs, harness) => {
   )
   const m = /tools\/list: median (\d+) ms/.exec(r.stdout ?? '')
   return m === null ? null : Number(m[1])
+}
+
+/** Rounds of the Skills start row: one start with Skills on and one with TOOLSCRIPT_SKILLS=0, 20 hint files, on the head build. */
+export const SKILLS_PAIRS = 20
+
+/**
+ * One start of the build in `dir` on `auto`, from the spawn to the `server/discover` reply, with 20 hint files of about 2 KB that
+ * name the server (scripts/skills-start.mjs). Null when it failed, or when the answer had no Skills with them on.
+ */
+const skillsMs = (dir, skills, harness) => {
+  const r = runNode(
+    [
+      path.join(harness, 'scripts', 'skills-start.mjs'),
+      '--main',
+      path.join(dir, 'dist', 'host', 'main.js'),
+      '--skills',
+      skills ? '1' : '0',
+    ],
+    harness,
+  )
+  const m = /discover: (\d+) ms/.exec(r.stdout ?? '')
+  return r.status === 0 && m !== null ? Number(m[1]) : null
 }
 
 /** Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs. Null when the run lost the number. */
@@ -864,6 +899,13 @@ export const baseline = async (baseDir, headDir, out, deadline = Infinity, diffe
     for (const turn of order) got[turn] = startMs(dirs[turn], 1, dirs.head)
     startPairs.push([got.base, got.head])
   }
+  // The same, for the cost of Skills on the head build: [Skills off, Skills on] in each round, the order swapped every round.
+  const skillsRounds = []
+  for (let i = 0; i < SKILLS_PAIRS; i++) {
+    const got = {}
+    for (const on of i % 2 === 0 ? [false, true] : [true, false]) got[on] = skillsMs(dirs.head, on, dirs.head)
+    skillsRounds.push([got.false, got.true])
+  }
   // A, B, A, B for the memory.
   for (const turn of ['base', 'head', 'base', 'head'])
     for (const key of ['mem', 'shared']) {
@@ -880,6 +922,12 @@ export const baseline = async (baseDir, headDir, out, deadline = Infinity, diffe
   }
   result.head.startDiffMs = start.startDiffMs
   result.head.startPairs = start.startPairs
+  const skills = pairedStart(skillsRounds)
+  result.head.skillsOffMs = skills.startMs
+  result.head.skillsOnMs = skills.headStartMs
+  result.head.skillsDiffMs = skills.startDiffMs
+  result.head.skillsPairs = skills.startPairs
+  result.skillsRounds = skillsRounds
   result.startPairs = startPairs
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 })
   baselineEnd = Infinity

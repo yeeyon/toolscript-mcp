@@ -18,6 +18,7 @@ import {
   type CallToolResult,
   type InputRequiredResult,
 } from './sdk/server.ts'
+import type { SkillsServing } from './sdk/skills.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -179,6 +180,9 @@ export type HostHooks = {
    * (`input_required`) and the Workspace follows the answer. Without them, a modern connection has no Workspace.
    */
   readonly roots?: Pick<Roots, 'isSettled' | 'answer' | 'modern'>
+  /** Skills for a modern instance (S2): attached to each one before it connects. Never to a legacy instance. Read at each `make`, so
+   *  the start scan of the process has to be settled before a modern instance is made (`serveBoth`, `modernReady`). */
+  readonly skills?: () => SkillsServing | undefined
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
   readonly sealer?: Sealer
 }
@@ -394,6 +398,8 @@ export const createHost = (
       }
     }
 
+    // Skills (S2) are for a modern connection only: a legacy instance has no `resources` and no extension, as 1.0.5.
+    if (era === 'modern') hooks.skills?.()?.attach(mcp)
     onListTools(mcp, () => ({ tools: SERVED.map(registration) }))
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult> => {
       const { name, arguments: args = {} } = req.params

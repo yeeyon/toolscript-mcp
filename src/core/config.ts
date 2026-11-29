@@ -190,6 +190,11 @@ export type Config = {
   /** The lazy switch: false only with `TOOLSCRIPT_LAZY=0`, which turns every lazy start off (decision 028). */
   readonly lazy: boolean
   /**
+   * The Skills switch (#92, S2): false only with `TOOLSCRIPT_SKILLS=0`, which turns Skills off on a modern connection. The
+   * environment only, never a config key (1.0.5 refuses an unknown key). Absent means on (a config built by hand, as in tests).
+   */
+  readonly skills?: boolean
+  /**
    * The protocol switch (#154, PR 9): the environment only, never a config key, because 1.0.5 refuses a config with an
    * unknown key. Absent means `legacy` (a config built by hand, as in tests). It changes no wire yet: it only keys sharing.
    */
@@ -670,6 +675,14 @@ const parseLazy = (env: Env, errors: string[]): boolean => {
   return true
 }
 
+/** `TOOLSCRIPT_SKILLS`: 0 turns Skills off, 1 or nothing leaves them on. No text repeats a bad value. */
+const parseSkills = (env: Env, errors: string[]): boolean => {
+  const value = env.TOOLSCRIPT_SKILLS
+  if (value === '0') return false
+  if (value !== undefined && value !== '' && value !== '1') errors.push('TOOLSCRIPT_SKILLS: must be 0 or 1')
+  return true
+}
+
 /** The most unknown items that the stderr line names. */
 const UNKNOWN_SHOWN = 10
 /** The longest unknown item that the line names: a longer one is counted, so the line stays short. */
@@ -970,6 +983,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
         })
     }
   const lazy = parseLazy(env, errors)
+  const skills = parseSkills(env, errors)
   const protocol = parseProtocol(env, new Set<string>(servers.keys()), errors)
 
   return errors.length > 0
@@ -986,6 +1000,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
           log,
           share,
           lazy,
+          skills,
           protocol,
         },
       }

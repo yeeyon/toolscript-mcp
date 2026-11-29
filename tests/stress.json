@@ -137,8 +137,8 @@
     {
       "target": "tests/run.test.ts",
       "count": 10,
-      "box": 10,
-      "note": "the timing tests, on one CPU"
+      "box": 9,
+      "note": "the timing tests, on one CPU; box 9 makes room for the Skills e2e (S2)"
     },
     {
       "target": "tests/modern-approval.e2e.mjs",
@@ -165,6 +165,12 @@
       "timeout": 1200,
       "optional": true,
       "note": "#133, 20 contenders for 300 rounds; skipped until the file is on main"
+    },
+    {
+      "target": "tests/skills-serve.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "Skills on a modern connection: 14 cases, about 30 s a run, one host each (S2); the load and cpu1 profiles are at their 40 minutes"
     }
   ],
   "bench": [

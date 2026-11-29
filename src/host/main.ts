@@ -27,6 +27,9 @@ import { toolsStore } from './toolscache.ts'
 import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { createHost } from './server.ts'
+import type { SkillsServing } from './sdk/skills.ts'
+import { skillsServing } from './skills.ts'
+import { fileURLToPath } from 'node:url'
 import { detectLaunch, loadConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
@@ -163,6 +166,23 @@ const downstream = connectAll(config.servers, version, log, {
     },
   }),
 })
+// Skills (S2): the scan for an applying skill starts here, beside the connects, on the thread pool (nothing starts on `legacy` or
+// with TOOLSCRIPT_SKILLS=0). Only a modern instance waits for it (`modernReady`); it never rejects.
+let skills: SkillsServing | undefined
+const skillsScan = skillsServing({
+  config,
+  sources: {
+    home: os.homedir(),
+    bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)),
+    log: line => console.error(line),
+  },
+  tools: () =>
+    new Map(
+      downstream.states().flatMap(s => (s.status === 'connected' ? [[s.key, s.tools.map(t => t.name)] as const] : [])),
+    ),
+})?.then(found => {
+  skills = found
+})
 // The downstream servers have started: only now does the server wait for the step, at most 2 s.
 const workspaceDown = step !== undefined && (await within<Step | undefined>(step, 2000, undefined))?.ok === false
 // The state of the process is made one time here. With `auto`, `serveStdio` calls the factory for a probe and again for the
@@ -177,15 +197,22 @@ const { make, stopRuns } = createHost(
   workspace?.then(w => (w.ok ? { root: w.bound.root, tasks: w.bound.tasks.names } : undefined)),
   workspaceDown,
   // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
-  // Workspace.
-  { ...(roots !== undefined && { roots }) },
+  // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
+  { ...(roots !== undefined && { roots }), skills: () => skills },
 )
 let closeServer: () => Promise<void> = async () => {}
 let startServer: () => Promise<void>
 if (config.protocol?.value === 'auto') {
   // The era of an instance is the one that the opening exchange picked. A legacy instance asks the roots as before.
   startServer = async () => {
-    const handle = serveBoth({ make }, { attachRoots: instance => roots?.attach(instance), log })
+    const handle = serveBoth(
+      { make },
+      {
+        attachRoots: instance => roots?.attach(instance),
+        log,
+        ...(skillsScan !== undefined && { modernReady: skillsScan }),
+      },
+    )
     closeServer = () => handle.close()
   }
 } else {

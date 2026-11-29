@@ -111,7 +111,11 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
   - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
     `*.md` files directly in the person's hint folder and function folder (never `pending/`, a project folder or a link; 64 files,
-    65,536 bytes, UTF-8), one stderr line for a skipped file. Nothing imports it yet but `tests/skills-fs.test.ts`.
+    65,536 bytes, UTF-8), one stderr line for a skipped file. `skillsServing` (S2) loads the list one time at the start (on `auto`
+    with `TOOLSCRIPT_SKILLS` not 0; nothing is read otherwise) and gives the serving of `sdk/skills.ts` only when the list holds a
+    skill. `sdk/skills.ts` (the one import of `@modelcontextprotocol/server/ext/skills`) sets `resources`, the Skills extension,
+    `skills/list`, `skills/get`, `resources/list` and `resources/read` on each modern instance, from the list of that request, for
+    `skill://toolscript/<name>/SKILL.md`; a URI is a map key and never a path. Tests: `tests/skills-serve.test.ts`, `tests/skills-serve.e2e.mjs`.
   - `workspace/`: the built-in Workspace (issue #144, `docs/adr/0144-workspace-provider.md`). `confined.ts`: the
     confined file system, with a proof of each open for each OS, the first-use test of the method, the identity of the
     root and a `Hook` that runs before each lookup of a name, so a test swaps a folder between two lookups. `provider.ts`:
@@ -223,6 +227,8 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
 - `node tests/protocol-flag.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto`: the same first message
   and hashes for a direct, a lazy, a shared and an HTTP link, the answers to what a downstream server may not ask, and the child count
   of a shared server. Run `npm run build` first.
+- `node tests/skills-serve.e2e.mjs` runs the built server on `auto` with the raw client: Skills through the extension and through
+  resources on a modern connection, and none with `legacy`, an `initialize` opening, no applying skill or `TOOLSCRIPT_SKILLS=0`. Run `npm run build` first.
 - `node tests/modern-upstream.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL=auto` and the raw client of C0: a 2026-07-28 session
   against a legacy one (discover, `tools/list`, a table of programs), `ask` and the Workspace on a modern connection, the stream, cancel and
   close, and the error of 1.0.5 for `server/discover` with the variable unset. `tests/upstream-golden-auto.test.ts` is the golden of PR 7
@@ -239,6 +245,8 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   exits 0. It is not in `npm test`: the `baseline` job of `stress.yml` runs it, beside the SHA-256 rows of the baseline.
 - After a change to a bundled hint, run `node scripts/bundled-hints.mjs`.
 - `node scripts/start-time.mjs` measures the start, from the spawn to the `tools/list` reply. Run `npm run build` first.
+- `node scripts/skills-start.mjs --skills 0|1` is one start on `auto` with 20 hint files, from the spawn to the `server/discover` reply:
+  the `skills start` row of the `baseline` (20 paired rounds, Skills on against `TOOLSCRIPT_SKILLS=0`, +10% or +50 ms, about 1 to 2 minutes).
 
 ## Rules
 - Read `CODING_STANDARDS.md` before a change to code, tests or model-facing text.
