@@ -80,10 +80,15 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
   test('an endpoint that answers after half of the refresh time gets one request, and all 6 go on', async () => {
     const s = await setup()
     const [fake] = s.fakes as [Fake]
-    const children = await group(s, 6, 3000)
+    // The time of each process is its own (it counts from its own start), and a waiter that takes the lock after a holder that saved
+    // nothing gives up when less than half of its time is left. So the endpoint answers at half of the time, and the time is long
+    // enough that a runner which holds a process for seconds (CI run 46251814779 lost about 2 s between the release and the end of
+    // the holder) is not the thing that this row measures. The default time of the server is 20 s.
+    const REFRESH_MS = 8000
+    const children = await group(s, 6, REFRESH_MS)
     let release = () => {}
     fake.change.gate = new Promise<void>(resolve => (release = resolve))
-    setTimeout(() => release(), 1500)
+    setTimeout(() => release(), REFRESH_MS / 2)
     const { lines } = await round(s, children)
     assert.deepEqual(
       lines.map(l => l.text),
