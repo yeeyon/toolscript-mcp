@@ -141,6 +141,8 @@ export type RunRecord = {
   readonly omitted?: number
   /** The Workspace changes that this run applied, in the order they finished. At most MAX_CHANGES. */
   readonly changes?: readonly AppliedChange[]
+  /** The id of the onboarding attempt (`toolscript-mcp onboard`) that this run proves: its program held the marker line. */
+  readonly attempt?: string
 }
 
 /** The most applied changes that one line lists. */
@@ -183,7 +185,13 @@ export type RunInput = {
    */
   readonly known: ReadonlySet<string>
   readonly changes?: readonly AppliedChange[]
+  /** Set by the caller only for a program that held the marker line of the pending attempt: the id of that attempt. */
+  readonly attempt?: string
 }
+
+/** The shape of an attempt id: the UUID that `onboard` makes. Only such an id ever goes on a line. */
+export const isAttemptId = (v: unknown): v is string =>
+  typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(v)
 
 export const runRecord = (input: RunInput): RunRecord => {
   const changes = (input.changes ?? []).slice(0, MAX_CHANGES).map(
@@ -215,6 +223,7 @@ export const runRecord = (input: RunInput): RunRecord => {
     calls,
     ...(omitted > 0 ? { omitted } : {}),
     ...(changes.length > 0 ? { changes } : {}),
+    ...(isAttemptId(input.attempt) ? { attempt: input.attempt } : {}),
   }
 }
 
@@ -269,7 +278,7 @@ export const parseRunLine = (line: string): LogEntry => {
     return 'unreadable'
   }
   if (!isObject(v)) return 'unreadable'
-  const { time, id, ms, ending, chars, calls, omitted, changes } = v
+  const { time, id, ms, ending, chars, calls, omitted, changes, attempt } = v
   if (typeof time !== 'string' || typeof id !== 'string' || !isCount(ms) || !oneOf(RUN_ENDINGS, ending))
     return 'unreadable'
   if (!isCount(chars) || !Array.isArray(calls) || (omitted !== undefined && !isCount(omitted))) return 'unreadable'
@@ -284,6 +293,8 @@ export const parseRunLine = (line: string): LogEntry => {
     calls: calls.map(readCall),
     ...(omitted === undefined ? {} : { omitted }),
     ...(read.length > 0 ? { changes: read } : {}),
+    // An id that is not in the form of an attempt reads as no stamp.
+    ...(isAttemptId(attempt) ? { attempt } : {}),
   }
 }
 

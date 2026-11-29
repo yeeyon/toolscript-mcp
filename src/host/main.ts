@@ -7,6 +7,7 @@
 // `toolscript-mcp tools <server>` and `toolscript-mcp runs` check a first run, and
 // `toolscript-mcp allow <tool>...` allows the tools of its task.
 // `toolscript-mcp doctor` checks the whole setup.
+// `toolscript-mcp onboard` shows the next step of a first setup and checks, after a restart, that a run went through it.
 // `toolscript-mcp --version` prints the package version.
 
 import { StdioServerTransport } from './sdk/server.ts'
@@ -26,6 +27,7 @@ import { lazyIdleMs } from '../core/lazy.ts'
 import { toolsStore } from './toolscache.ts'
 import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
+import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
@@ -56,6 +58,7 @@ const USAGE = [
   ALLOW_USAGE,
   RUNS_USAGE,
   DOCTOR_USAGE,
+  ONBOARD_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -71,7 +74,14 @@ if (process.argv[2] === 'init')
   )
 
 const io = { env: process.env, platform: process.platform, home: os.homedir(), version, launch, print: console.error }
-const COMMANDS = { login: runLogin, tools: runTools, allow: runAllow, runs: runRuns, doctor: runDoctor }
+const COMMANDS = {
+  login: runLogin,
+  tools: runTools,
+  allow: runAllow,
+  runs: runRuns,
+  doctor: runDoctor,
+  onboard: runOnboard,
+}
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))
   process.exit(await COMMANDS[command as keyof typeof COMMANDS](process.argv.slice(3), io))
@@ -198,7 +208,8 @@ const { make, stopRuns } = createHost(
   workspaceDown,
   // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
   // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
-  { ...(roots !== undefined && { roots }), skills: () => skills },
+  // The attempt of a pending onboarding is read one time here: only a server that started after it can stamp a run.
+  { ...(roots !== undefined && { roots }), skills: () => skills, attempt: pendingAttempt(os.homedir()) },
 )
 let closeServer: () => Promise<void> = async () => {}
 let startServer: () => Promise<void>

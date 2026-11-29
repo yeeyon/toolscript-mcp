@@ -71,6 +71,21 @@ folder, `/toolscript:workspace verify` lists the folder through a program and re
 The skills do not edit the config files of your clients. They show the lines to change. To update or uninstall
 toolscript-mcp, ask Claude again.
 
+## Set up with one prompt
+
+In Claude Code, you can let the agent do the setup. Paste the prompt of [Quick start](../README.md#quick-start) into a session. The agent runs
+[onboard](cli.md#onboard) and does one printed step at a time. It asks you before each step that writes a file, installs a package or changes Claude Code.
+
+1. The agent runs `npx -y toolscript-mcp@latest --version`. It stops when the version is older than 1.1.0.
+2. The agent runs `onboard`. With no server in any client, `onboard` offers the demo server, which needs no account.
+3. You approve each command that `onboard` prints, one at a time.
+4. `onboard` asks for one restart of Claude Code and prints a marker line.
+5. In the new session, you paste the second line of the Quick start. The agent runs a task with the marker line first, then `onboard verify`.
+
+`onboard verify` ends with `ready` only after a run of the restarted server called your chosen server. The checkpoint
+`~/.toolscript-mcp/onboard.json` keeps the progress, so a later session continues where the last one stopped. A direct copy of the server in a client
+stays until `ready` and your agreement. The agent never reads the config file.
+
 ## Client setup
 
 Replace the example config path with your absolute config path. Use the server name `toolscript`.

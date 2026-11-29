@@ -255,7 +255,7 @@ const toEntry = (raw: unknown): { entry: Entry; dropped: string[] } | { why: str
   return { why: `type ${JSON.stringify(type)} is not supported` }
 }
 
-const NO_FILE = 'no file'
+export const NO_FILE = 'no file'
 
 /** The entry of the folder `folder` in `projects` of `.claude.json`. */
 const projectOf = (claudeJson: Record<string, unknown>, folder: string, platform: string): unknown => {

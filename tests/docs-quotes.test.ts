@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseConfig } from '../src/core/config.ts'
 import { skillsFindings } from '../src/core/doctor.ts'
+import { markerLine, missLines, newCheckpoint, ONBOARD_USAGE, UNVERIFIED_LINE } from '../src/core/onboard.ts'
 import { NO_WORKSPACE_LINE } from '../src/host/workspace/rootsround.ts'
 
 const ROOT = path.join(import.meta.dirname, '..')
@@ -14,6 +15,8 @@ const page = (name: string) => fs.readFileSync(path.join(ROOT, name), 'utf8')
 const skills = page('docs/skills.md')
 const protocol = page('docs/protocol.md')
 const faq = page('FAQ.md')
+const cli = page('docs/cli.md')
+const readme = page('README.md')
 
 const configOf = (env: Record<string, string>) => {
   const parsed = parseConfig(
@@ -63,6 +66,35 @@ describe('the quoted strings of the 1.1.0 docs', () => {
     )
     assert.ok(protocol.includes(`\`${NO_WORKSPACE_LINE}\``))
     assert.ok(faq.includes(`\`${NO_WORKSPACE_LINE}\``))
+  })
+
+  test('the lines of onboard that docs/cli.md quotes, and the prompt of the README', () => {
+    const ID = '3f2b8c1e-5a4d-4e6f-8a7b-9c0d1e2f3a4b'
+    const cp = {
+      ...newCheckpoint(ID, '/c.json', new Date()),
+      state: 'configured' as const,
+      server: 'demo',
+      scope: 'user' as const,
+    }
+    // The docs write <id> where the code prints the attempt id.
+    const none = missLines({ kind: 'none' }, cp, undefined).join('\n').replaceAll(ID, '<id>')
+    assert.ok(cli.includes('```text\n' + none + '\n```'), none)
+    assert.ok(cli.includes('`' + markerLine('<id>') + '`'))
+    assert.ok(cli.includes('```text\n' + UNVERIFIED_LINE + '\n```'))
+    // Each command of the prompt exists: the usage line of the code names verify and reset.
+    assert.match(ONBOARD_USAGE, /onboard \[verify \| reset\]/u)
+    const section = readme.slice(readme.indexOf('## Quick start'), readme.indexOf('## Client setup in brief'))
+    const blocks = [...section.matchAll(/```text\n([\s\S]*?)\n```/gu)].map(m => m[1]!)
+    const [prompt, second] = blocks
+    assert.ok(prompt!.split('\n').length <= 12, 'the prompt has at most 12 lines')
+    assert.ok(
+      prompt!.includes('npx -y toolscript-mcp@latest --version') && prompt!.includes('toolscript-mcp@latest onboard'),
+    )
+    assert.ok(second!.includes('onboard') && second!.includes('onboard verify'))
+    assert.ok(
+      section.indexOf(prompt!) < section.indexOf('### Install with the plugin'),
+      'the prompt is the first block',
+    )
   })
 
   test('the fixed description of a skill that docs/skills.md quotes', () => {

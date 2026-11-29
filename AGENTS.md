@@ -37,7 +37,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   `guard.ts` holds the guard of the folders in `guardedDirs` at each nested call: the walk of the arguments, the
   markers, the path candidates and the compare. It takes `realpath` as a parameter. `toml.ts` (the strict reader of the `[mcp_servers]` tables of a Codex `config.toml`, for `init`) and `codex.ts` (the map of a Codex server to an entry, policy rules and notes) hold the Codex import of `init`, which `src/host/codex.ts` reads for (the Codex CLI first, then `config.toml`, cwd the home folder). `commands.ts` holds the commands
   that the CLI prints for a person or an agent to run: the allowlist of names and paths (`PLAIN_NAME`, `PLAIN_PATH`),
-  the label lines, and the plan and lines of `toolscript-mcp allow`. Imports between them use `.ts` extensions.
+  the label lines, and the plan and lines of `toolscript-mcp allow`. `onboard.ts` (issue #216, P0) holds the pure parts of `toolscript-mcp onboard`: the shape check of the checkpoint (`~/.toolscript-mcp/onboard.json`, at most 4 KiB, read as untrusted), `advance` (a state never lowers), the marker line (`// toolscript-onboard <id>`, `hasMarker`), `verifyRuns` (ready only for a run with the stamp of the attempt, ended `done`, every call of the server ok, no unreadable or future line after it) and `planOnboard`. Imports between them use `.ts` extensions.
 - `src/host/` holds the host code, which runs in Node. `tsconfig.host.json` checks its types. `scripts/build.mjs`
   bundles it with the SDK into `dist/host/main.js`, the file that the package runs, and the broker of the shared servers into
   `dist/host/broker.js`, which the host starts on demand (no SDK in it).
@@ -105,6 +105,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     and the broker list each child in it. A guard that cannot start logs one line and never fails a server. The pure parts
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
+  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
@@ -233,6 +234,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
 - `node tests/bridge.e2e.mjs` runs one program through the real `claude mcp serve` bridge (Grep, Read, Edit, a shell test run)
   and the missing-binary case. It needs `claude` on PATH, else it prints one line and exits 0. It is not in `npm test`.
 - `node tests/workspace.e2e.mjs` runs the built server with the built-in Workspace and no Claude. Run `npm run build` first.
+- `node tests/onboard.e2e.mjs` runs `onboard` and `onboard verify` on the built host in separate processes, with a temp HOME and synthetic client files. Run `npm run build` first.
 - `node tests/protocol-flag.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto`: the same first message
   and hashes for a direct, a lazy, a shared and an HTTP link, the answers to what a downstream server may not ask, and the child count
   of a shared server. Run `npm run build` first.

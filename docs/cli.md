@@ -260,3 +260,59 @@ worked. Without `--server`, the run must call a tool of any server. These cases 
 - The log does not hold all calls of the newest run. The log holds at most 200 calls of a run.
 - The config sets `"log": false`. `runs` says so in its first line.
 - `runs` cannot read the config of `--config`.
+
+## onboard
+
+`toolscript-mcp onboard` guides a first setup in Claude Code, one step at a time. It needs package 1.1.0 or later. It prints to stderr, as `init` does.
+
+- `toolscript-mcp onboard [--server <key>] [--config <path>]` prints what it found and one next step.
+- `toolscript-mcp onboard verify` checks that a new session of Claude Code ran a task through toolscript-mcp.
+- `toolscript-mcp onboard reset` removes the checkpoint and nothing else.
+
+`onboard` writes one file: the checkpoint `~/.toolscript-mcp/onboard.json`. It writes no config and no client file, and it installs nothing.
+Each other change is a command that it prints for you to run. A command is alone on its line, with 4 spaces before it, and starts with
+`node`, `npx`, `claude` or `pushd`. The commands are those of [init](#init), `claude mcp add` and `onboard verify`.
+`onboard` starts no server. It prints server keys, a scope, counts and the path of the config. It never prints an env value, a header value,
+an argument, a token or text of a client file.
+
+The checkpoint holds an attempt id and one of three states:
+
+- `discovered`: `onboard` found the clients and the config, and a step is left.
+- `configured`: Claude Code starts toolscript-mcp, and the config has the server to check. A restart of Claude Code is next. A file cannot show that a restart happened, so no state claims it.
+- `ready`: a run of a new session proved the setup.
+
+`onboard` never lowers a state. A second `onboard` prints the same step and leaves the checkpoint as it is. In the state `ready`, it prints one line.
+A checkpoint that is not valid, or is larger than 4 KiB, counts as no checkpoint. `onboard` replaces it.
+
+In the state `configured`, `onboard` prints a marker line, `// toolscript-onboard <id>`. Restart Claude Code. In the new session, give a task
+that calls a tool of the chosen server. The first line of the `run_code` program must be exactly the marker line. A server that started before the
+attempt does not know the id, so it cannot stamp a run. A server that started later writes the id as the field `attempt` on the
+[run log](configuration.md#run-log) line of each program that holds the marker line.
+
+`onboard verify` exits 0 and writes `ready` only for a run with the id of this attempt that ended `done`. The run must call a tool of the chosen server.
+Each call of that server must have worked. The log must list every call. No unreadable line or line from the future can follow the run.
+`--since` plays no part. For the demo server, it also prints the expected counts of the demo task. Each miss has one line with its next step:
+
+```text
+not ready: no run of this attempt is in the run log.
+Restart Claude Code, then give it a task whose run_code program starts with this line:
+  // toolscript-onboard <id>
+```
+
+If the config sets `"log": false`, no run is recorded. `onboard verify` then prints:
+
+```text
+unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, restart Claude Code and run the task again.
+```
+
+`--server <key>` chooses the server to check. The default is `demo`, or the first server of the config. An attempt checks one server. If you pass another key,
+`onboard` refuses and names `onboard reset`. A reset gives a new attempt.
+
+`onboard` stops with one line and exit 1 for these cases. It changes nothing in them.
+
+- An entry `toolscript` is in the project scope of Claude Code.
+- The name `toolscript` is in more than one scope.
+- A client file does not parse.
+- A shell can change the config path.
+
+The exit code is 2 for a usage error.

@@ -310,6 +310,7 @@ toolscript-mcp writes one line to `~/.toolscript-mcp/runs.jsonl` for each `run_c
   error text and the JSON-RPC code, and writes only the word.
 - The log never holds arguments, results, program text or error messages.
 - On Linux and macOS, only your user account can read the file.
+- A run that holds the marker line of a pending [onboard](cli.md#onboard) attempt also has the field `attempt`. It holds the id of that attempt.
 - When the file passes 5 MB, toolscript-mcp renames it to `runs.1.jsonl`. It keeps one old file.
 - To turn the log off, add `"log": false` to the config.
 
@@ -324,6 +325,7 @@ The files under `~/.toolscript-mcp` include:
 - `hints/` and `functions/`: your hint files and saved functions.
 - `runs.jsonl` and `runs.1.jsonl`: the run log.
 - `oauth/`: the tokens of `login`.
+- `onboard.json`: the checkpoint of [onboard](cli.md#onboard). It holds an attempt id, a state, a server key and the path of the config, and no secret.
 - `files/<session>/`: the files of `saveFile`.
 - `learned/shapes.json`: the learned shapes.
 - `learned/tools.json`: the last tool list of each lazy server, as a hash of its launch and its tools.

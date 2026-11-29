@@ -79,7 +79,7 @@ const readRegular = async (file: string): Promise<FileRead> => {
 }
 
 /** A client file, read in the way of its client: Codex goes through its CLI first. `start`: the folder of the session. */
-const readClient = async (file: ClientFile, env: Env, home: string, start: string): Promise<ClientRead> => {
+export const readClient = async (file: ClientFile, env: Env, home: string, start: string): Promise<ClientRead> => {
   if (file.client === 'codex') return readCodexClient(file, env, home, start, readRegular)
   const at = { ...file, path: path.resolve(file.path) }
   return { ...at, ...(await readRegular(at.path)) }
@@ -128,7 +128,7 @@ const upFrom = (start: string): string[] =>
  * The folders of Claude Code for a session started in `start`. The nearest folder up with `.git` decides the local
  * scope, and Claude Code 2.1 reads the `.mcp.json` of every folder up from `start`.
  */
-const projectFolders = async (start: string): Promise<ProjectFolders> => {
+export const projectFolders = async (start: string): Promise<ProjectFolders> => {
   const shared = upFrom(start)
   for (const dir of shared) {
     const dotGit = path.join(dir, '.git')
