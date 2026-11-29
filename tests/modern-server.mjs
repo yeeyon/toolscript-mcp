@@ -15,6 +15,9 @@
 // Every kind lists the same 2 tools (echo, slow). A control line on stdin changes the list, and tells the open streams:
 //   {"control":"add-tool","name":"extra"}    {"control":"remove-tool","name":"extra"}
 // The old kinds serve a normal 2025 session after `initialize`. The process ends when stdin ends.
+// Two additions for a server that sits behind a broker, whose stdin no test holds:
+//   MODERN_SERVER_LOG=<file>   appends each line that arrives on stdin to the file, before it is handled
+//   a tools/call of `grow` (kinds modern and dual) adds the tool `extra`, tells the open streams, and answers `grown`
 
 import fs from 'node:fs'
 import readline from 'node:readline'
@@ -46,6 +49,7 @@ const send = message => {
   process.stdout.write(`${JSON.stringify(message)}\n`)
 }
 
+const logFile = process.env.MODERN_SERVER_LOG
 const isModernMessage = msg => msg.method === 'server/discover' || typeof msg.params?._meta?.[KEY.version] === 'string'
 
 // What an old server answers a request before `initialize`: the probe, and anything else a modern client sends first.
@@ -81,7 +85,20 @@ const beforeInitialize = msg => {
   }
 }
 
+// `grow` is a control through the wire, for a child whose stdin belongs to a broker. It answers in the era of the connection.
+const grow = msg => {
+  const modern = kind === 'modern' || conn.era === 'modern'
+  control({ control: 'add-tool', name: 'extra' })
+  send(ok(msg.id, { ...(modern ? { resultType: 'complete' } : {}), content: [{ type: 'text', text: 'grown' }] }))
+}
+
 const route = msg => {
+  const growing =
+    (kind === 'modern' || kind === 'dual') &&
+    msg.id !== undefined &&
+    msg.method === 'tools/call' &&
+    msg.params?.name === 'grow'
+  if (growing && (kind === 'modern' || conn.era === 'modern' || conn.era === 'legacy')) return grow(msg)
   if (kind === 'modern') return handleModern(state, conn, msg, send)
   if (kind === 'dual') {
     // The first message pins the era of the connection: a 2025 `initialize` or a modern request.
@@ -104,6 +121,7 @@ const control = line => {
 const rl = readline.createInterface({ input: process.stdin })
 rl.on('line', raw => {
   if (raw.trim() === '') return
+  if (logFile !== undefined) fs.appendFileSync(logFile, `${raw}\n`)
   let msg
   try {
     msg = JSON.parse(raw)
