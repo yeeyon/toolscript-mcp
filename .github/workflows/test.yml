@@ -44,6 +44,12 @@ jobs:
       - run: node tests/share.e2e.mjs
       - run: node tests/lazy.e2e.mjs
       - run: node --experimental-strip-types tests/broker.integration.ts
+      # The 2026-07-28 protocol (issue #154): the switch, the downstream with its fallback, the upstream and the approval on a modern
+      # connection. They ran only in the stress profiles before, so a fault that showed on Linux and macOS only reached a PR late.
+      - run: node tests/protocol-flag.e2e.mjs
+      - run: node tests/modern-downstream.e2e.mjs
+      - run: node tests/modern-upstream.e2e.mjs
+      - run: node tests/modern-approval.e2e.mjs
       - run: node scripts/pack-check.mjs
 
   sandbox:
