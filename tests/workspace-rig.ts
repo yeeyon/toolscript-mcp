@@ -158,7 +158,6 @@ export const open = async (root: string, options: RigOptions = {}): Promise<Open
 /** The code at the start of an error message: `link: the path ...` gives `link`. */
 export const codeOf = (message: string): string => message.split(':')[0]!
 
-/** A symlink, or undefined when this system refuses to make one (Windows without the right). */
 /** Swaps `root/b` between a real folder (in) and a link to the folder outside (out). */
 export const swapper = (root: string, outside: string): { set: (want: boolean) => void; reset: () => void } => {
   const b = path.join(root, 'b')
@@ -189,6 +188,7 @@ export const swapper = (root: string, outside: string): { set: (want: boolean) =
   }
 }
 
+/** A symlink, or undefined when this system refuses to make one (Windows without the right). */
 export const trySymlink = (target: string, link: string, type: 'file' | 'dir' | 'junction'): boolean => {
   try {
     fs.symlinkSync(target, link, type)
