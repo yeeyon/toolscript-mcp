@@ -11,10 +11,13 @@ import path from 'node:path'
 import crossSpawn from 'cross-spawn'
 import { createGuard } from './childguard.ts'
 import {
+  attachedAs,
   attachedFrame,
   brokerSide,
   CHILD_INIT_MS,
   CHILDREN_MAX,
+  discoverMessage,
+  DISCOVER_MS,
   droppedFrame,
   entryText,
   LINE_MAX,
@@ -48,6 +51,8 @@ export type BrokerOptions = {
   readonly file: string
   /** The time that a child has to answer the initialize of the broker: a test sets it. */
   readonly initMs?: number
+  /** The time that a child of an `auto` entry has to answer `server/discover` (`DISCOVER_MS`): a test sets it. */
+  readonly discoverMs?: number
   /** The caps of `src/core/broker.ts`, which a test makes small. */
   readonly maxLinks?: number
   readonly maxChildren?: number
@@ -126,8 +131,12 @@ type Child = {
   readonly waiters: Set<Conn>
   idle: NodeJS.Timeout | undefined
   dead: boolean
-  /** True once the child answered the initialize of the broker. */
+  /** True once the child is ready: it answered the initialize or the discover of the broker. */
   up: boolean
+  /** True while the broker's `server/discover` waits for its answer. A child that ends in this time is replaced (see `retry`). */
+  probing: boolean
+  /** True when this child ended on the probe: the key is legacy for the life of the broker, and a new child opens with initialize. */
+  retry: boolean
   /** The last STDERR_TAIL bytes of a child that is not up. Memory only, and gone when the child is up. */
   tail: Buffer
   stopping: Promise<void> | undefined
@@ -379,6 +388,7 @@ export const startBroker = async ({
   idleMs,
   file,
   initMs = CHILD_INIT_MS,
+  discoverMs = DISCOVER_MS,
   maxLinks = LINKS_MAX,
   maxChildren = CHILDREN_MAX,
   maxUnsent = UNSENT_MAX,
@@ -396,6 +406,8 @@ export const startBroker = async ({
   const endpoint = endpointFor(home, key, buildId(file))
   if (process.platform !== 'win32') privateFolder(path.dirname(endpoint))
   const children = new Map<string, Child>()
+  /** The keys of `auto` entries whose child ended on the probe: they open with initialize, as a `legacy` entry does. */
+  const legacyKeys = new Set<string>()
   const sockets = new Set<net.Socket>()
   let seq = 0
   // The connections that have not yet proved the key.
@@ -453,6 +465,8 @@ export const startBroker = async ({
   }
 
   const startChild = (entry: Entry, id: string): Child => {
+    // Only an `auto` entry probes, and only until its key was once seen to end on the probe.
+    const discover = entry.protocol === 'auto' && !legacyKeys.has(id)
     const router = createRouter()
     let settle = (_reason: string | undefined) => {}
     const ready = new Promise<string | undefined>(resolve => (settle = resolve))
@@ -477,6 +491,8 @@ export const startBroker = async ({
       idle: undefined,
       dead: false,
       up: false,
+      probing: discover,
+      retry: false,
       tail: Buffer.alloc(0),
       stopping: undefined,
       abort: (why, code) => {
@@ -541,7 +557,17 @@ export const startBroker = async ({
     const gone = (why: string, code: unknown, exact = false): void => {
       if (child.dead) return
       child.dead = true
+      // A child that ended on the probe: a server that cannot read a discover. The attaches that wait for it start one
+      // new child that opens with initialize, and this key stays legacy until the broker ends.
+      if (child.probing) {
+        child.probing = false
+        child.retry = true
+        legacyKeys.add(id)
+        // Bounded: 8 keys for each child that the broker may hold. The oldest verdict goes, and that key probes once more.
+        if (legacyKeys.size > CHILDREN_MAX * 8) legacyKeys.delete(legacyKeys.values().next().value!)
+      }
       clearTimeout(timer)
+      clearTimeout(probeTimer)
       clearTimeout(flush)
       if (children.get(id) === child) children.delete(id)
       log(`child ${tag(id)} exit ${String(code)}`)
@@ -555,7 +581,15 @@ export const startBroker = async ({
       guard.remove(proc.pid)
       checkEmpty()
     }
+    // A child that closes its output on the probe is as good as ended: it cannot answer an initialize either.
+    proc.stdout?.on('close', () => {
+      if (!child.probing) return
+      endTree(proc)
+      gone('the server closed its output', 'output closed')
+    })
     proc.on('error', err => {
+      // A command that cannot start is no reason to start it a second time.
+      child.probing = false
       const code = spawnCode(err)
       // The command only (see `spawnReason`): the hosts show it as it is.
       if (
@@ -576,15 +610,57 @@ export const startBroker = async ({
       })
     })
     const timer = setTimeout(() => {
+      child.probing = false
       settle(`the server gave no initialize answer in ${Math.round(initMs / 1000)} s. Run its command by hand`)
       void stopChild(child)
     }, initMs)
+    /** The broker's own initialize, as it is sent to a child of a `legacy` entry: the same bytes as 1.0.5. */
+    const sendInitialize = (): void => {
+      router.attach(PROBE)
+      apply(
+        child,
+        router.fromLink(PROBE, {
+          jsonrpc: '2.0',
+          id: 0,
+          method: 'initialize',
+          params: {
+            protocolVersion: PROBE_VERSION,
+            capabilities: {},
+            clientInfo: { name: 'toolscript-mcp-broker', version: '1' },
+          },
+        }),
+      )
+    }
+    /** An error, any other result or no answer to the discover: the same child gets the initialize. */
+    const fallBack = (): void => {
+      child.probing = false
+      clearTimeout(probeTimer)
+      // A discover that is still open is cancelled at the child (the router does it), and a late answer to it is dropped.
+      apply(child, router.detach(PROBE))
+      sendInitialize()
+    }
+    const probeTimer: NodeJS.Timeout | undefined = discover ? setTimeout(fallBack, discoverMs) : undefined
     child.conns.set(PROBE, {
       close: () => {},
       send: msg => {
         // Only the answer to the initialize counts: a notification that comes first must not clear the guard.
         if (typeof msg !== 'object' || msg === null || (msg as { id?: unknown }).id !== 0) return
         if (!('result' in msg) && !('error' in msg)) return
+        if (child.probing) {
+          // The answer to the discover. The router fixed the era when the result had a modern version.
+          if (router.era() !== 'modern') return fallBack()
+          child.probing = false
+          clearTimeout(probeTimer)
+          child.conns.delete(PROBE)
+          clearTimeout(timer)
+          apply(child, router.detach(PROBE))
+          // Ready with no initialize and no notifications/initialized: a modern child has none.
+          child.up = true
+          child.tail = Buffer.alloc(0)
+          log(`child ${tag(id)} era modern`)
+          settle(undefined)
+          return
+        }
         const failed = 'error' in msg
         child.conns.delete(PROBE)
         clearTimeout(timer)
@@ -598,23 +674,14 @@ export const startBroker = async ({
         // Up: what the child wrote before is no one else's business. A link that attaches now gets no earlier text.
         child.up = true
         child.tail = Buffer.alloc(0)
+        if (entry.protocol === 'auto') log(`child ${tag(id)} era legacy`)
         settle(undefined)
       },
     })
-    router.attach(PROBE)
-    apply(
-      child,
-      router.fromLink(PROBE, {
-        jsonrpc: '2.0',
-        id: 0,
-        method: 'initialize',
-        params: {
-          protocolVersion: PROBE_VERSION,
-          capabilities: {},
-          clientInfo: { name: 'toolscript-mcp-broker', version: '1' },
-        },
-      }),
-    )
+    if (discover) {
+      router.attach(PROBE)
+      apply(child, router.fromLink(PROBE, discoverMessage(0)))
+    } else sendInitialize()
     return child
   }
 
@@ -654,43 +721,57 @@ export const startBroker = async ({
       if (typeof data !== 'number') for (const frame of stderrFrames(data)) socket.write(frame)
     }
     const attach = async (entry: Entry): Promise<void> => {
+      // THE CHILD IS PICKED BY THIS KEY AND BY NOTHING ELSE (bar of #154 PR 12, ADR 0154 section 4). The text holds the
+      // protocol value of the entry, so a `legacy` link and an `auto` link never reach one child, one router or one
+      // initialize cache, in one host or across hosts. The router fixes its era when an initialize or a discover is
+      // forwarded, not when it succeeds, and it refuses an initialize on a modern child: it is correct only while every
+      // link of a child has one protocol value. Never take a child by command, by name or by a value that a host sends.
       // The full hash keys the child. The log shows only its first 8 digits.
       const id = crypto.createHash('sha256').update(entryText(entry)).digest('hex')
-      try {
-        const known = children.get(id)
-        if (known === undefined && children.size >= maxChildren)
-          return void socket.end(
-            refusedFrame(
-              `this broker already holds ${maxChildren} shared servers. Set "share": false on this server, or end sessions that use others`,
-            ),
+      let mine: Child
+      let reason: string | undefined
+      for (;;) {
+        try {
+          const known = children.get(id)
+          if (known === undefined && children.size >= maxChildren)
+            return void socket.end(
+              refusedFrame(
+                `this broker already holds ${maxChildren} shared servers. Set "share": false on this server, or end sessions that use others`,
+              ),
+            )
+          child = known ?? startChild(entry, id)
+        } catch (err) {
+          // spawn throws at once for a bad entry (a NUL byte, EINVAL, E2BIG, ENAMETOOLONG, EPERM): only this link fails.
+          const code = (err as NodeJS.ErrnoException).code
+          const shown = typeof code === 'string' && /^\w{1,40}$/.test(code) ? code : 'error'
+          log(`child ${tag(id)} exit ${shown}`)
+          socket.end(
+            refusedFrame(`the server process could not start (${shown}). Run its command by hand in a terminal`),
           )
-        child = known ?? startChild(entry, id)
-      } catch (err) {
-        // spawn throws at once for a bad entry (a NUL byte, EINVAL, E2BIG, ENAMETOOLONG, EPERM): only this link fails.
-        const code = (err as NodeJS.ErrnoException).code
-        const shown = typeof code === 'string' && /^\w{1,40}$/.test(code) ? code : 'error'
-        log(`child ${tag(id)} exit ${shown}`)
-        socket.end(refusedFrame(`the server process could not start (${shown}). Run its command by hand in a terminal`))
-        return
-      }
-      const mine = child
-      clearTimeout(mine.idle)
-      // A child that is still starting: this host gets what it wrote so far and what follows, as the host of a direct
-      // child would. A child that is up has no earlier text for it.
-      const waiting = !mine.up && !mine.dead
-      const waiter: Conn = { send: () => {}, close: () => {}, stderr }
-      if (waiting) {
-        mine.waiters.add(waiter)
-        if (mine.tail.length > 0) stderr(mine.tail)
-      }
-      const reason = await mine.ready
-      mine.waiters.delete(waiter)
-      if (socket.destroyed) return void (mine.conns.size === 0 && idleStart(mine))
-      if (reason !== undefined || mine.dead) {
-        // A host that did not wait for the child gets the tail of the one that failed (at most STDERR_TAIL bytes).
-        if (!waiting && mine.tail.length > 0) stderr(mine.tail)
-        socket.end(refusedFrame(reason ?? 'the server process ended'))
-        return
+          return
+        }
+        mine = child
+        clearTimeout(mine.idle)
+        // A child that is still starting: this host gets what it wrote so far and what follows, as the host of a direct
+        // child would. A child that is up has no earlier text for it.
+        const waiting = !mine.up && !mine.dead
+        const waiter: Conn = { send: () => {}, close: () => {}, stderr }
+        if (waiting) {
+          mine.waiters.add(waiter)
+          if (mine.tail.length > 0) stderr(mine.tail)
+        }
+        reason = await mine.ready
+        mine.waiters.delete(waiter)
+        if (socket.destroyed) return void (mine.conns.size === 0 && idleStart(mine))
+        // The child ended on the probe: the key is legacy now, and the next child opens with initialize.
+        if (mine.retry) continue
+        if (reason !== undefined || mine.dead) {
+          // A host that did not wait for the child gets the tail of the one that failed (at most STDERR_TAIL bytes).
+          if (!waiting && mine.tail.length > 0) stderr(mine.tail)
+          socket.end(refusedFrame(reason ?? 'the server process ended'))
+          return
+        }
+        break
       }
       const name = `l${++seq}`
       link = name
@@ -710,7 +791,9 @@ export const startBroker = async ({
       })
       mine.router.attach(name)
       log(`attach ${tag(id)} links=${mine.conns.size}`)
-      socket.write(attachedFrame)
+      // A `legacy` entry gets the answer of 1.0.5. An `auto` entry is told the era, so the host never guesses it.
+      const era = mine.router.era() === 'modern' ? 'modern' : 'legacy'
+      socket.write(entry.protocol === 'auto' ? attachedAs(era) : attachedFrame)
       stage = 'linked'
       for (const line of queue.splice(0)) fromHost(mine, name, line)
     }

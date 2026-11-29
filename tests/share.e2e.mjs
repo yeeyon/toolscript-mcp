@@ -269,6 +269,183 @@ describe('sharing on', () => {
   })
 })
 
+// The 2026-07-28 era (#154, PR 12), through real hosts of this build: a shared server of the modern kind and the dual kind of
+// tests/modern-server.mjs, on `auto` and on `legacy`. The broker probes the child, tells each host its era, and the host makes its
+// client for it. One child for each share key, whatever the number of hosts.
+describe('sharing a server of the 2026-07-28 era', () => {
+  const PEER = path.join(ROOT, 'tests', 'modern-server.mjs')
+  const configOf = kind => {
+    const file = path.join(dir, `era-${kind}.json`)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        sandbox: { timeoutSeconds: 20, callTimeoutSeconds: 15 },
+        policy: [{ match: 'mcp__srv__*', action: 'allow' }],
+        mcpServers: {
+          srv: { command: process.execPath, args: [PEER, kind], env: { MODERN_SERVER_GROW: '1' }, share: true },
+        },
+      }),
+    )
+    return file
+  }
+  const hostOf = async (kind, protocol, name) => {
+    const client = new Client({ name, version: '0' })
+    const errors = []
+    client.onerror = err => errors.push(err.message)
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [MAIN, '--config', configOf(kind)],
+        env: {
+          ...envOf(true),
+          ...(protocol === 'auto' ? { TOOLSCRIPT_PROTOCOL: 'auto' } : { TOOLSCRIPT_PROTOCOL: 'legacy' }),
+        },
+        stderr: 'ignore',
+      }),
+    )
+    const run = async code => (await client.callTool({ name: 'run_code', arguments: { code } })).content[0].text
+    const search = async query =>
+      (await client.callTool({ name: 'search_tools', arguments: { query } })).content[0].text
+    const pid = async () =>
+      Number(/pid\\?":(\d+)/.exec(await run('return JSON.stringify(await call("mcp__srv__echo", {}))'))?.[1])
+    const host = { client, run, search, pid, errors, name }
+    hosts.push(host)
+    return host
+  }
+  const childrenStarted = () => (brokerLog().match(/child \w+ start$/gm) ?? []).length
+  const settleBroker = async () => {
+    await until('no broker left', () => brokerPids().every(p => !alive(p)), 15_000)
+  }
+
+  for (const kind of ['modern', 'dual']) {
+    test(`${kind} server on auto: 6 hosts, one child, each host lists and calls, a tool added at the child reaches all`, async () => {
+      const before = childrenStarted()
+      const six = await Promise.all([0, 1, 2, 3, 4, 5].map(i => hostOf(kind, 'auto', `era-${kind}-${i}`)))
+      for (const h of six) assert.ok((await h.search('echo')).includes('mcp__srv__echo'), `${h.name} lists the tool`)
+      const pids = await Promise.all(six.map(h => h.pid()))
+      assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
+      assert.ok(pids[0] > 0)
+      assert.equal(childrenStarted() - before, 1, 'one child for the share key')
+      assert.match(await six[0].run('return JSON.stringify(await call("mcp__srv__grow", {}))'), /grown/)
+      for (const h of six)
+        await until(`${h.name} sees the new tool`, async () => (await h.search('extra')).includes('mcp__srv__extra'))
+      for (const h of six) assert.deepEqual(h.errors, [], h.name)
+      await closeAll(six)
+      await settleBroker()
+    })
+  }
+
+  test('a dual server on legacy: 3 hosts, one child, each lists and calls', async () => {
+    const before = childrenStarted()
+    const three = await Promise.all([0, 1, 2].map(i => hostOf('dual', 'legacy', `era-legacy-${i}`)))
+    const pids = await Promise.all(three.map(h => h.pid()))
+    assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
+    assert.equal(childrenStarted() - before, 1)
+    await closeAll(three)
+    await settleBroker()
+  })
+
+  test('a modern-only server on legacy fails its link with a reason, and the host stays up', async () => {
+    const host = await hostOf('modern', 'legacy', 'era-modern-legacy')
+    await until('the reason', async () => /initialize with an error|failed/i.test(await host.search('')))
+    await closeAll([host])
+    await settleBroker()
+  })
+
+  test('a legacy host and an auto host of one dual server get 2 children, both answer, and none is left', async () => {
+    const before = childrenStarted()
+    const [a, b] = [await hostOf('dual', 'legacy', 'era-key-legacy'), await hostOf('dual', 'auto', 'era-key-auto')]
+    const [pa, pb] = await Promise.all([a.pid(), b.pid()])
+    assert.notEqual(pa, pb)
+    assert.equal(childrenStarted() - before, 2)
+    await closeAll([a, b])
+    await until('both children end', () => !alive(pa) && !alive(pb), 15_000)
+    await settleBroker()
+  })
+})
+
+// The shared rows of tests/conformance.json on `auto`, through a real host: each kind of the C0 peer gives a session (the broker
+// probes, the host makes its client for the era, a tool is listed and a call is answered). A modern kind is a modern session, any
+// other a legacy one, never a direct child in place of the shared one.
+describe('the shared auto rows of the conformance matrix', () => {
+  const ROWS = [
+    ['conformance shared | modern | auto', ['modern'], 'modern'],
+    ['conformance shared | dual | auto', ['dual'], 'modern'],
+    ['conformance shared | e32601 | auto', ['e32601'], 'legacy'],
+    ['conformance shared | eother-32600 | auto', ['eother'], 'legacy'],
+    ['conformance shared | eother-32602 | auto', ['eother', '32602'], 'legacy'],
+    ['conformance shared | eother-32000 | auto', ['eother', '32000'], 'legacy'],
+    ['conformance shared | exits | auto', ['exits'], 'legacy'],
+    ['conformance shared | closes | auto', ['closes'], 'legacy'],
+    ['conformance shared | silent | auto', ['silent'], 'legacy'],
+    ['conformance shared | garbage | auto', ['garbage'], 'legacy'],
+    ['conformance shared | e32022-legacy | auto', ['e32022'], 'legacy'],
+    ['conformance shared | e32022-modern | auto', ['e32022', 'modern'], 'legacy'],
+    ['conformance shared | slow | auto', ['slow', '300'], 'legacy'],
+  ]
+  for (const [name, args, era] of ROWS)
+    test(
+      name,
+      {
+        skip:
+          name.includes('| closes |') &&
+          process.platform === 'win32' &&
+          'a Windows process cannot close its stdout pipe',
+      },
+      async () => {
+        const file = path.join(dir, `row-${name.replace(/\W+/g, '-')}.json`)
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            sandbox: { timeoutSeconds: 20, callTimeoutSeconds: 15 },
+            policy: [{ match: 'mcp__srv__*', action: 'allow' }],
+            mcpServers: {
+              srv: {
+                command: process.execPath,
+                args: [path.join(ROOT, 'tests', 'modern-server.mjs'), ...args],
+                share: true,
+              },
+            },
+          }),
+        )
+        const logFrom = brokerLog().length
+        const client = new Client({ name: 'row', version: '0' })
+        await client.connect(
+          new StdioClientTransport({
+            command: process.execPath,
+            args: [MAIN, '--config', file],
+            env: { ...envOf(true), TOOLSCRIPT_PROTOCOL: 'auto' },
+            stderr: 'ignore',
+          }),
+        )
+        try {
+          assert.ok(
+            (await client.callTool({ name: 'search_tools', arguments: { query: 'echo' } })).content[0].text.includes(
+              'mcp__srv__echo',
+            ),
+          )
+          const text = (
+            await client.callTool({
+              name: 'run_code',
+              arguments: { code: 'return JSON.stringify(await call("mcp__srv__echo", {}))' },
+            })
+          ).content[0].text
+          assert.match(text, /pid\\?":\d+/)
+          // The era that the broker told the host: the last one logged for the child of this row.
+          const eras = [
+            ...brokerLog()
+              .slice(logFrom)
+              .matchAll(/era (modern|legacy)$/gm),
+          ].map(m => m[1])
+          assert.equal(eras.at(-1), era, `the era of ${name}: ${eras}`)
+        } finally {
+          await client.close()
+        }
+        await until('no broker left', () => brokerPids().every(p => !alive(p)), 15_000)
+      },
+    )
+})
+
 describe('sharing off', () => {
   test('6 hosts have 6 children, and no broker starts', async () => {
     const before = brokerPids().length

@@ -113,6 +113,24 @@ answers `ping`, and fans out `tools/list_changed`. That stays, byte for byte, as
 - A shared child on the modern era needs a stdio server that serves 2026-07-28, and a broker `ready` rule that does not wait for
   `initialize` (the first answered `server/discover`, inside `CHILD_INIT_MS`). It holds no state for a connection, which is what
   sharing wants. The share class rules (decisions 025 to 027) do not change.
+- What PR 12 built (the broker, `src/host/broker.ts`):
+  - The hard rule: a child is picked by the share key of the entry that the broker received (`entryText`, the protocol value in it)
+    and by nothing else. The router fixes its era when an `initialize` or a `server/discover` is forwarded, not when it succeeds, and
+    refuses an `initialize` on a modern child, so it is correct only while every link of a child has one protocol value. A comment
+    at the place where the broker picks a child says so.
+  - The opening of an `auto` entry: the broker sends `server/discover` itself, with a 2026-07-28 envelope and empty capabilities,
+    before any link is attached (limit `DISCOVER_MS`, 3,000 ms, inside `CHILD_INIT_MS`). A discover result with a modern version
+    makes the child modern and ready: no `initialize`, no `notifications/initialized`. An error, any other result or no answer in
+    the limit gives the `initialize` on the same child (the open discover is cancelled, a late answer is dropped by the router). A
+    child that exits or closes its output on the probe is replaced by one new child that opens with `initialize`, and that key stays
+    legacy until the broker ends (`legacyKeys`). A `legacy` entry gets the `initialize` of 1.0.5, byte for byte.
+  - The answer to an attach of an `auto` entry carries the era (`{"t":"attached","era":"modern"|"legacy"}`); a `legacy` entry gets the
+    answer of 1.0.5. The host gets it as `BrokerTransport.era` and makes its client for that era (PR 10 does the client): a legacy
+    mode client on a legacy child, so no host sends a probe to a shared legacy child, and negotiation on a modern child. No host
+    guesses the era and none starts a direct child (decision 024).
+  - A legacy server that exits on the probe is started twice, once for the probe and once for the session.
+    `TOOLSCRIPT_LEGACY_SERVERS` avoids it. The verdict ends with the broker. No `server/discover` result is cached across links.
+  - `dist/host/broker.js` changes, so the row of its SHA-256 stays in `baseline.differs` of `tests/stress.json`.
 - Proof: the legacy tests of `tests/mux.test.ts` pass unchanged. The property test gets a modern mode (no message crosses a link,
   no `requestState` crosses, streams end with their link). `tests/share.e2e.mjs` runs with a modern fake child. `bench/memory.mjs`
   shows the same saving for a modern child as for a legacy one.

@@ -28,6 +28,7 @@ import {
   SOCKET_MAX_BYTES,
   unusable,
   type Entry,
+  type Era,
 } from '../core/broker.ts'
 import { childEnv, type Protocol, type StdioServer } from '../core/config.ts'
 import type { Keyed, Place } from '../core/share.ts'
@@ -228,7 +229,12 @@ export const openLink = async ({
   brokerFile,
   entry,
   onStderr,
-}: LinkOptions): Promise<{ readonly socket: net.Socket; readonly lines: ReturnType<typeof reader> }> => {
+}: LinkOptions): Promise<{
+  readonly socket: net.Socket
+  readonly lines: ReturnType<typeof reader>
+  /** The era of the shared child, which the broker tells an `auto` entry. Undefined for a `legacy` entry. */
+  readonly era: Era | undefined
+}> => {
   if (brokerFile === undefined)
     throw new BrokerError(unusable('this run has no broker.js beside it (a run from source)'))
   let endpoint: string
@@ -304,6 +310,7 @@ export const openLink = async ({
     socket.destroy()
     await pause(50)
   }
+  let era: Era | undefined
   try {
     lines.proven()
     if (entry !== undefined) {
@@ -319,12 +326,13 @@ export const openLink = async ({
       const answer = line === undefined ? undefined : parseAnswer(line)
       if (answer === undefined) throw new BrokerError(unusable('it did not answer the entry'))
       if (!answer.ok) throw new BrokerError(`the shared server could not start: ${answer.reason}`)
+      era = answer.era
     }
   } catch (err) {
     socket.destroy()
     throw err
   }
-  return { socket, lines }
+  return { socket, lines, era }
 }
 
 /** An SDK transport over one connection to the broker. The attach runs in `start`, so the `Client` waits for it. */
@@ -335,14 +343,38 @@ export class BrokerTransport implements Transport {
   readonly #options: LinkOptions
   #socket: net.Socket | undefined
   #closed = false
+  #era: Era | undefined
 
   constructor(options: LinkOptions) {
     this.#options = options
   }
 
-  async start(): Promise<void> {
-    const { socket, lines } = await openLink(this.#options)
+  /** The era of the shared child once the link is attached, for an `auto` entry: the client is made for it, never guessed. */
+  get era(): Era | undefined {
+    return this.#era
+  }
+
+  /**
+   * Attaches to the broker and learns the era. The host calls it before it makes its client, so the client is made for the
+   * era; `start` then finds it done. It runs once, and a failure is the failure of `start` too.
+   */
+  attach(): Promise<void> {
+    return (this.#attached ??= this.#open())
+  }
+  #attached: Promise<void> | undefined
+  #lines: Awaited<ReturnType<typeof openLink>>['lines'] | undefined
+
+  async #open(): Promise<void> {
+    const { socket, lines, era } = await openLink(this.#options)
+    this.#era = era
     this.#socket = socket
+    this.#lines = lines
+  }
+
+  async start(): Promise<void> {
+    await this.attach()
+    const socket = this.#socket!
+    const lines = this.#lines!
     if (this.#closed) return void socket.destroy()
     socket.on('close', () => this.#end())
     lines.follow(line => {

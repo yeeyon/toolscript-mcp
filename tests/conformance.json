@@ -55,10 +55,11 @@
       "kind": "modern",
       "link": "shared",
       "flag": "legacy",
-      "expect": "error: -32022 unsupported protocol version (an initialize has no envelope)",
-      "source": "client 2.4.0 dist/src-CeKsbNLO.mjs:4614-4624 (era classification: a request with no envelope on a modern-only endpoint is -32022 with data.supported); tests/modern-core.mjs handleModern",
-      "status": "pending",
-      "owner": "12"
+      "expect": "error: the attach is refused, the child answered the initialize with an error",
+      "source": "tests/modern-core.mjs handleModern (an initialize has no envelope: -32022); the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): a legacy entry sends the initialize of 1.0.5 and the router never forwards a probe for it",
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | modern | legacy"
     },
     {
       "side": "downstream",
@@ -66,11 +67,11 @@
       "link": "shared",
       "flag": "auto",
       "expect": "modern session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (classifyResult: a discover result with an overlapping version is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "12",
-      "note": "cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)"
+      "status": "covered",
+      "note": "cancel and stream routing: tests/broker-modern.test.ts and tests/broker.integration.ts (the router of PR 11 does it; the broker adds no rule)",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | modern | auto"
     },
     {
       "side": "downstream",
@@ -128,8 +129,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-core.mjs: a dual server serves an initialize first message as 2025",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | dual | legacy"
     },
     {
       "side": "downstream",
@@ -137,11 +139,11 @@
       "link": "shared",
       "flag": "auto",
       "expect": "modern session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (the discover is answered first, so the connection is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
-      "status": "pending",
-      "owner": "12",
-      "note": "cancel: stdio = a notifications/cancelled message (the peer lists the ids in the echo result, state.cancelled)"
+      "status": "covered",
+      "note": "a dual child answers the discover, so the shared child is modern",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | dual | auto"
     },
     {
       "side": "downstream",
@@ -198,8 +200,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | e32601 | legacy"
     },
     {
       "side": "downstream",
@@ -207,10 +210,10 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | e32601 | auto"
     },
     {
       "side": "downstream",
@@ -267,8 +270,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | eother-32600 | legacy"
     },
     {
       "side": "downstream",
@@ -276,10 +280,10 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | eother-32600 | auto"
     },
     {
       "side": "downstream",
@@ -336,8 +340,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | eother-32602 | legacy"
     },
     {
       "side": "downstream",
@@ -345,10 +350,10 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | eother-32602 | auto"
     },
     {
       "side": "downstream",
@@ -405,8 +410,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | eother-32000 | legacy"
     },
     {
       "side": "downstream",
@@ -414,10 +420,10 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2020-2030, 2086-2105 (-32000 is not probe-recognized: the conservative default is legacy)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | eother-32000 | auto"
     },
     {
       "side": "downstream",
@@ -475,8 +481,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | exits | legacy"
     },
     {
       "side": "downstream",
@@ -484,11 +491,11 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read: error: EraNegotiationFailed (EraNegotiationFailed on close)",
-      "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2469-2472, 2492-2500 (a close during the probe is EraNegotiationFailed on a transport that probes in place)",
-      "status": "pending",
-      "owner": "12",
-      "note": "host must fall back; no direct-child fallback in the broker (decision 024): the router speaks 2025 to the child when the probe fails"
+      "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): a child that exits or closes on the probe is replaced by one child that opens with initialize, and the key stays legacy for the life of the broker",
+      "status": "covered",
+      "note": "the broker starts 2 children (the one that ended on the probe, then the one that serves); no direct-child fallback (decision 024)",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | exits | auto"
     },
     {
       "side": "downstream",
@@ -547,9 +554,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12",
-      "note": "the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe)"
+      "status": "covered",
+      "note": "the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe)",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | closes | legacy"
     },
     {
       "side": "downstream",
@@ -557,11 +565,11 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read: error: EraNegotiationFailed",
-      "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2469-2472, 2492-2500 (a close during the probe is EraNegotiationFailed on a transport that probes in place)",
-      "status": "pending",
-      "owner": "12",
-      "note": "host must fall back; the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe); no direct-child fallback in the broker (decision 024): the router speaks 2025 to the child when the probe fails"
+      "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): a child that exits or closes on the probe is replaced by one child that opens with initialize, and the key stays legacy for the life of the broker",
+      "status": "covered",
+      "note": "the broker starts 2 children (the one that ended on the probe, then the one that serves); no direct-child fallback (decision 024); the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe), so the test is skipped on Windows",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | closes | auto"
     },
     {
       "side": "downstream",
@@ -619,8 +627,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | silent | legacy"
     },
     {
       "side": "downstream",
@@ -628,11 +637,11 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read: legacy after the probe limit when the transport has stderr and pid, else error: RequestTimeout",
-      "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2217-2218 (a stdio transport is told by its stderr and pid: a probe timeout on it is legacy), 2051-2056, 2434, 3024 (the probe limit is the request timeout)",
-      "status": "pending",
-      "owner": "12",
-      "note": "host must fall back; PR 10 sets the time cap; whether our ChildTransport has stderr and pid decides which of the two it is"
+      "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): no answer to the discover in 3 s (DISCOVER_MS) gives the initialize on the same child",
+      "status": "covered",
+      "note": "the test shortens the limit with the discoverMs option of startBroker",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | silent | auto"
     },
     {
       "side": "downstream",
@@ -689,8 +698,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | garbage | legacy"
     },
     {
       "side": "downstream",
@@ -698,10 +708,10 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2064 (classifyResult: a result that does not parse as a discover result is legacy)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | garbage | auto"
     },
     {
       "side": "downstream",
@@ -758,8 +768,9 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | e32022-legacy | legacy"
     },
     {
       "side": "downstream",
@@ -767,10 +778,10 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with no modern version in data.supported is legacy when a fallback is available)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | e32022-legacy | auto"
     },
     {
       "side": "downstream",
@@ -826,19 +837,20 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12"
+      "status": "covered",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | e32022-modern | legacy"
     },
     {
       "side": "downstream",
       "kind": "e32022-modern",
       "link": "shared",
       "flag": "auto",
-      "expect": "error: UnsupportedProtocolVersion",
-      "asRead": "as read",
-      "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with a modern version that is not mutual is an UnsupportedProtocolVersionError)",
-      "status": "pending",
-      "owner": "12"
+      "expect": "legacy session",
+      "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): an error or any other result to the discover gives the initialize on the same child; the broker never ends a session on a version list (the host client of PR 10 does that on a direct child)",
+      "status": "covered",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | e32022-modern | auto"
     },
     {
       "side": "downstream",
@@ -897,9 +909,10 @@
       "flag": "legacy",
       "expect": "legacy session",
       "source": "tests/modern-server.mjs: an old kind serves a 2025 session after initialize (the flag sends initialize first, as 1.0.5 does)",
-      "status": "pending",
-      "owner": "12",
-      "note": "the answer comes before the probe time limit; above it the kind is silent"
+      "status": "covered",
+      "note": "the answer comes before the probe limit; the test with an answer after the limit is the next one in tests/broker-modern.test.ts",
+      "file": "tests/broker-modern.test.ts",
+      "test": "conformance shared | slow | legacy"
     },
     {
       "side": "downstream",
@@ -907,11 +920,11 @@
       "link": "shared",
       "flag": "auto",
       "expect": "legacy session",
-      "asRead": "as read",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (an answer of -32601 inside the probe time limit is legacy)",
-      "status": "pending",
-      "owner": "12",
-      "note": "the answer comes before the probe time limit; above it the kind is silent; above the probe limit the kind is silent: the cell of silent applies (cls:2217-2218)"
+      "status": "covered",
+      "note": "the answer comes before the probe limit; the test with an answer after the limit is the next one in tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
+      "test": "conformance shared | slow | auto"
     },
     {
       "side": "downstream",

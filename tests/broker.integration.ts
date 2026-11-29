@@ -12,11 +12,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { Client } from './sdk.mjs'
+import { Client, getDefaultEnvironment } from './sdk.mjs'
 import { brokerFolder } from '../src/core/paths.ts'
 import { BrokerError, BrokerTransport, openLink } from '../src/host/brokerlink.ts'
 import { endpointFor, loadKey } from '../src/host/brokerwire.ts'
+import type { Entry } from '../src/core/broker.ts'
 import { alive, privateBytes, SERVER, serverEntry, staleSocket, text, until } from './broker-rig.ts'
+import { rawLink, type Raw } from './broker-raw.ts'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const BROKER = path.join(ROOT, 'dist', 'host', 'broker.js')
@@ -299,5 +301,118 @@ describe('a real broker', () => {
     void text(a, 'sleep', { ms: 4000 }).catch(() => {})
     await a.close()
     assert.equal(await text(b, 'pid'), child)
+  })
+})
+
+// The 2026-07-28 era (#154, PR 12): the same cases with a modern child of tests/modern-server.mjs, through raw links (no SDK
+// host speaks that era before the modern client of PR 10).
+describe('a real broker with a modern child', () => {
+  const PEER = path.join(ROOT, 'tests', 'modern-server.mjs')
+  const entryOf = (kind: string, protocol?: 'auto'): Entry => ({
+    command: process.execPath,
+    args: [PEER, kind],
+    env: { ...getDefaultEnvironment() },
+    folder: root,
+    ...(protocol === 'auto' && { protocol }),
+  })
+  const open = (home: string, entry: Entry): Promise<Raw> => rawLink(home, BROKER, entry)
+  const pidOf = async (link: Raw): Promise<number> => {
+    const answer = (await link.client.request('tools/call', { name: 'echo', arguments: {} })) as {
+      result: { content: { text: string }[] }
+    }
+    return (JSON.parse(answer.result.content[0]!.text) as { pid: number }).pid
+  }
+  const toolNames = async (link: Raw): Promise<string[]> =>
+    ((await link.client.request('tools/list', {})) as { result: { tools: { name: string }[] } }).result.tools.map(
+      t => t.name,
+    )
+  const starts = (home: string): number => (logOf(home).match(/child \w+ start$/gm) ?? []).length
+
+  test('6 links on one child: one pid, each call answered to its caller, a tool added at the child reaches all 6, one link killed, the others go on', async () => {
+    const home = newHome()
+    const six = await Promise.all([0, 1, 2, 3, 4, 5].map(() => open(home, entryOf('modern', 'auto'))))
+    assert.ok(six.every(l => l.era === 'modern'))
+    const pids = await Promise.all(six.map(pidOf))
+    assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
+    assert.equal(starts(home), 1)
+    assert.equal(listens(home), 1, 'one broker')
+    const answers = await Promise.all(
+      six.map(
+        (l, i) =>
+          l.client.request('tools/call', { name: 'echo', arguments: { i } }) as Promise<{
+            result: { content: { text: string }[] }
+          }>,
+      ),
+    )
+    answers.forEach((a, i) => assert.equal(JSON.parse(a.result.content[0]!.text).args.i, i))
+    const streams = await Promise.all(six.map(l => l.client.listen()))
+    await six[0]!.client.request('tools/call', { name: 'grow', arguments: {} })
+    for (const [i, l] of six.entries()) {
+      await l.client.waitUntil(() => streams[i]!.notifications().length > 0, 5000, 'the list change')
+      assert.ok((await toolNames(l)).includes('extra'), `link ${i} lists the new tool`)
+    }
+    // A host killed hard: its socket ends with no goodbye. The others go on, on the same child.
+    six[2]!.socket.destroy()
+    await until('the broker saw the detach', () => /detach/.test(logOf(home)))
+    for (const l of six.filter((_, i) => i !== 2)) assert.equal(await pidOf(l), pids[0])
+    assert.equal(starts(home), 1)
+  })
+
+  test('the child killed: every link ends, and the next attach starts a new child with a new opening', async () => {
+    const home = newHome()
+    const links = await Promise.all([0, 1, 2].map(() => open(home, entryOf('modern', 'auto'))))
+    const child = await pidOf(links[0]!)
+    process.kill(child, 'SIGKILL')
+    await Promise.all(links.map(l => l.client.closed))
+    const again = await open(home, entryOf('modern', 'auto'))
+    assert.equal(again.era, 'modern')
+    assert.notEqual(await pidOf(again), child)
+    assert.equal(starts(home), 2)
+    assert.equal(listens(home), 1, 'the broker stayed')
+  })
+
+  test('idle: no child, no broker and no socket file are left', async () => {
+    const home = newHome()
+    const link = await open(home, entryOf('modern', 'auto'))
+    const child = await pidOf(link)
+    const [broker] = brokerPids(home)
+    link.close()
+    await until('the child stops', () => !alive(child), 8000)
+    await until('the broker leaves', () => !alive(broker!), 8000)
+    if (process.platform !== 'win32')
+      assert.ok(
+        !fs.existsSync(
+          endpointFor(home, loadKey(home), crypto.createHash('sha256').update(fs.readFileSync(BROKER)).digest('hex')),
+        ),
+      )
+  })
+
+  test('G9: a legacy link and an auto link of one dual command get 2 children that both answer, and none is left', async () => {
+    const home = newHome()
+    const legacy = await open(home, entryOf('dual'))
+    const auto = await open(home, entryOf('dual', 'auto'))
+    assert.equal(legacy.era, undefined)
+    assert.equal(auto.era, 'modern')
+    assert.equal(starts(home), 2)
+    assert.equal(listens(home), 1)
+    const autoPid = await pidOf(auto)
+    assert.deepEqual(await toolNames(auto), ['echo', 'slow'])
+    const init = (await legacy.client.legacyOpen()) as { error?: unknown }
+    assert.equal(init.error, undefined)
+    const legacyPid = (
+      JSON.parse(
+        (
+          (await legacy.client.legacyRequest('tools/call', { name: 'echo', arguments: {} })) as {
+            result: { content: { text: string }[] }
+          }
+        ).result.content[0]!.text,
+      ) as { pid: number }
+    ).pid
+    assert.notEqual(legacyPid, autoPid)
+    const [broker] = brokerPids(home)
+    legacy.close()
+    auto.close()
+    await until('both children stop', () => !alive(autoPid) && !alive(legacyPid), 8000)
+    await until('the broker leaves', () => !alive(broker!), 8000)
   })
 })

@@ -72,7 +72,8 @@
     {
       "target": "tests/broker.integration.ts",
       "count": 10,
-      "box": 2
+      "box": 2,
+      "note": "also the 6-link case with a modern child (PR 12)"
     }
   ],
   "load": [
@@ -139,6 +140,12 @@
       "box": 8
     },
     {
+      "target": "tests/broker.integration.ts",
+      "count": 3,
+      "box": 2,
+      "note": "6 links on one modern child at once, about 40 s a run (PR 12)"
+    },
+    {
       "target": "bench/broker-race.mjs",
       "kind": "script",
       "args": ["--contenders", "20", "--rounds", "300"],
@@ -170,7 +177,7 @@
     "differs": [
       {
         "row": "dist/host/broker.js sha256",
-        "reason": "parseEntry reads the protocol of an entry, so legacy and auto links never share a child (PR 234), and the router knows the 2026-07-28 era (PR 232)",
+        "reason": "parseEntry reads the protocol of an entry, so legacy and auto links never share a child (PR 234), the router knows the 2026-07-28 era (PR 232), and the broker opens a child of an auto entry with a discover and tells the host its era (PR 12)",
         "pr": 234
       }
     ]
