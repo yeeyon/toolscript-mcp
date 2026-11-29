@@ -70,7 +70,7 @@
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (classifyResult: a discover result with an overlapping version is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
       "status": "covered",
       "note": "cancel and stream routing: tests/broker-modern.test.ts and tests/broker.integration.ts (the router of PR 11 does it; the broker adds no rule)",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | modern | auto"
     },
     {
@@ -142,7 +142,7 @@
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2075 (the discover is answered first, so the connection is modern); client dist/public-CvV4ZHkX.mjs:3623 (termination is stream close on HTTP, notifications/cancelled on stdio)",
       "status": "covered",
       "note": "a dual child answers the discover, so the shared child is modern",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | dual | auto"
     },
     {
@@ -212,7 +212,7 @@
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | e32601 | auto"
     },
     {
@@ -282,7 +282,7 @@
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | eother-32600 | auto"
     },
     {
@@ -352,7 +352,7 @@
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (classifyRpcError: any code that is not -32022 gives legacy)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | eother-32602 | auto"
     },
     {
@@ -422,7 +422,7 @@
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2020-2030, 2086-2105 (-32000 is not probe-recognized: the conservative default is legacy)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | eother-32000 | auto"
     },
     {
@@ -494,7 +494,7 @@
       "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): a child that exits or closes on the probe is replaced by one child that opens with initialize, and the key stays legacy for the life of the broker",
       "status": "covered",
       "note": "the broker starts 2 children (the one that ended on the probe, then the one that serves); no direct-child fallback (decision 024)",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | exits | auto"
     },
     {
@@ -568,7 +568,7 @@
       "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): a child that exits or closes on the probe is replaced by one child that opens with initialize, and the key stays legacy for the life of the broker",
       "status": "covered",
       "note": "the broker starts 2 children (the one that ended on the probe, then the one that serves); no direct-child fallback (decision 024); the peer ends its stdout on Linux and macOS only (a Windows process cannot close its stdout pipe), so the test is skipped on Windows",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | closes | auto"
     },
     {
@@ -640,7 +640,7 @@
       "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): no answer to the discover in 3 s (DISCOVER_MS) gives the initialize on the same child",
       "status": "covered",
       "note": "the test shortens the limit with the discoverMs option of startBroker",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | silent | auto"
     },
     {
@@ -710,7 +710,7 @@
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2060-2064 (classifyResult: a result that does not parse as a discover result is legacy)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | garbage | auto"
     },
     {
@@ -780,7 +780,7 @@
       "expect": "legacy session",
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2100 (-32022 with no modern version in data.supported is legacy when a fallback is available)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | e32022-legacy | auto"
     },
     {
@@ -849,7 +849,7 @@
       "expect": "legacy session",
       "source": "the broker of PR 12 (docs/adr/0154-sdk-v2-and-the-2026-protocol.md section 4): an error or any other result to the discover gives the initialize on the same child; the broker never ends a session on a version list (the host client of PR 10 does that on a direct child)",
       "status": "covered",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | e32022-modern | auto"
     },
     {
@@ -923,7 +923,7 @@
       "source": "client 2.4.0 dist/public-CvV4ZHkX.mjs:2086-2105 (an answer of -32601 inside the probe time limit is legacy)",
       "status": "covered",
       "note": "the answer comes before the probe limit; the test with an answer after the limit is the next one in tests/broker-modern.test.ts",
-      "file": "tests/broker-modern.test.ts",
+      "file": "tests/share.e2e.mjs",
       "test": "conformance shared | slow | auto"
     },
     {
