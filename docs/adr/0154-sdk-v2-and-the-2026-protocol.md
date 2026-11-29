@@ -29,7 +29,11 @@ the MCP clients page (URLs in section 7). `npm run check` resolves the relative 
 - Node floor stays 22.13. `@modelcontextprotocol/ext-tasks` exists (versions 0.1.0, 0.2.2, 0.2.3; its dependency is `zod ^4.5.4`, a
   higher floor than the SDK packages). It is pinned in Phase 4, Skills in Phase 2. The server package has an export
   `@modelcontextprotocol/server/ext/skills` (package.json of server 2.4.0).
-- SDK 1.32.2 leaves at the end of Phase 1. Until then v1 and v2 coexist, and no object crosses (`instanceof`).
+- SDK 1.32.2 leaves the product at PR 8: it is not in `dist/host/main.js` and no file of `src/` names it. It stays as a dev dependency
+  (exact pin) for the peers that tests keep on v1, because the old kind of peer is what the host meets in the field: a v1 client over
+  stdio (gate G2), a v1 `McpServer` over stdio and the v1 HTTP server transport as downstream servers (gate G4, the OAuth and refresh
+  tests), the v1 `ReadBuffer` and `getDefaultEnvironment` as the references of `tests/codec.test.ts` and `tests/childenv.test.ts`. They
+  are all in `tests/sdk-v1.mjs`, and `tests/code.check.mjs` lists the files that may import it.
 
 ## 2. Protocol revisions
 
@@ -69,10 +73,10 @@ the MCP clients page (URLs in section 7). `npm run check` resolves the relative 
 | `setRequestHandler(method, (request, ctx) => ...)` | found | server 2.4.0 `dist/mcp-BCJHyo7l.d.mts:2540` |
 | `ctx.mcpReq.id`, `ctx.mcpReq.signal` | found | same file, `mcpReq` at 2119 to 2183 |
 | `ProtocolErrorCode.InvalidParams = -32602` | found | same file:1553 |
-| an unknown tool rejects with -32602 where v1 gave `isError: true` | not checked | PR 5 |
-| `callTool` takes no result schema | not checked | PR 5 |
+| an unknown tool rejects with -32602 where v1 gave `isError: true` | found, no effect on the client | PR 5: a server side change. Our client refuses an unlisted name before the call, and a server that answers -32602 to a listed name gives the text of the golden test (`tests/errors-golden.test.ts`) |
+| `callTool` takes no result schema | found | PR 5: `callTool(params, options)`, client `dist/client-BTIWJvaF.d.mts:1082`. The result is checked against the tool's output schema from the response cache of the client, or from `options.toolDefinition` |
 | `listMaxPages`, default 64 (we keep `MAX_PAGES`) | found | client `dist/client-BTIWJvaF.d.mts:390` and 814 |
-| a list with no capability is empty | not checked | PR 5 |
+| a list with no capability is empty | found, not reached | PR 5: the host sends `tools/list` by hand (`request()`), so a server with no `tools` capability that answers -32601 gives the same reason as with v1 (golden case `nocaps`) |
 
   The model-facing text of the wrong-name hint and of the call errors stays as it is.
 
@@ -237,6 +241,19 @@ start budget needs a sturdier measure on macOS (the stress script gets a fix for
 | Registration, first-call input of the toolscript arm | 18,052 | tokens | same report, "first-call input" (min 18,037, max 18,063) | 2026-11-27 | as listed | tokens +2% |
 | Direct arm, for reference | 30 of 30; median 89,471 input tokens; mean cost 0.0058 USD | | same report | 2026-11-27 | | |
 
+Measured at PR 8 (head `fa8ceac`+docs, Windows 11, Node 22.23.3, `npm pack --dry-run --json` after `npm run build`), against the limits of this section:
+
+| Metric | REF | PR 8 | Limit | |
+|---|---|---|---|---|
+| Packed | 382,836 | 453,567 | 478,545 | within |
+| Unpacked | 1,647,215 | 1,951,054 | 2,059,018 | within |
+| `dist/host/main.js` | 1,488,784 | 1,756,962 | 1,860,980 | within |
+| Files | 16 | 16 | 16 | equal |
+| `dist/host/broker.js` | 80,510, `8e677c76...` | 80,510, same hash | SHA-256 of REF | equal |
+
+The rows that need the CI `baseline` run (start, host memory, sharing saving, the byte rows), the CI `npm test` step and the bench
+(tokens) are judged on the run of this PR and are not in this table.
+
 Tokens and cost, which commit. The rerun used main `ed604f6` plus the lean arms of its own change. Registration bytes changed
 since that commit: #212 (`84cc1bc`) rewrote the end of `SEARCH_DESCRIPTION` in `src/core/protocol.ts` (the literal went from 381 to 368
 characters: "Use an empty query to list all tools. After a reconnect, use an empty query with limit 1" became "An empty query lists the
@@ -370,10 +387,136 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
    framing of `childtransport.ts` only (`src/core/codec.ts`), the SDK check passed in, `lineSplitter` untouched. See section 3.
 4. Test seam: the tests take the SDK through one helper file. Done: `tests/sdk.mjs` re-exports the SDK v1 names that the tests use (and `ReadBuffer`, `deserializeMessage` and `serializeMessage` for `tests/codec.test.ts`), imports the package and never `src/host/sdk/`, so from PR 5 to PR 7 the test peers stay on v1 while the host moves. PR 8 moves them by a change to that file. The raw-text check covers `tests/`, `bench/`, `demo/`, `scripts/` and `plugin/` too, with two named exceptions (`tests/code.check.mjs`, and the reference servers `@modelcontextprotocol/server-*` that tests name as sample config data), and fails when `src/`, `runtime/` or `demo/` import from `tests/`.
 5. v2 packages beside v1 (lockfile and pack review); the downstream client side on `@modelcontextprotocol/client`, legacy only; the
-   error mapping and the unknown-tool text.
-6. OAuth and login on the v2 client auth, with `iss` validation. SigV4 header test.
-7. The server side (server.ts, main.ts, the Workspace provider and roots) on `@modelcontextprotocol/server`.
-8. Remove SDK v1, re-measure section 9, update the bench results.
+   error mapping and the unknown-tool text. Done, with a narrower cut: the `Client` of the stdio, shared and Workspace links, the
+   transport types of those links, their `deserializeMessage` and the in-memory pair. The HTTP link, the OAuth provider, `auth`,
+   `login.ts` and the SigV4 fetch stay on v1 (PR 6), because the v2 HTTP transport runs the SDK's own auth flow on the provider and
+   its errors are tested with `instanceof`: transport, provider and errors must be one SDK version. `getDefaultEnvironment` stays on
+   v1 too. Findings of PR 5, all read in client 2.4.0 and tested:
+   - Lockfile: two packages are gained, `@modelcontextprotocol/client` 2.4.0 and `@modelcontextprotocol/core` 2.4.0 (both Apache-2.0,
+     registry.npmjs.org, no install script). `zod` (4.6.7), `jose`, `eventsource`, `eventsource-parser`, `pkce-challenge` and `cross-spawn`
+     were in the lockfile already, from SDK 1.32.2, at versions that satisfy the ranges of section 1. Only the client is a dependency
+     of the repository; `@modelcontextprotocol/server` is not added before a file imports it (PR 7).
+   - Size: packed 517,003 bytes (REF 382,836, budget 478,545), unpacked 2,314,296, `dist/host/main.js` 2,131,108 bytes (base 1,491,349), 16
+     files. The packed size is over its budget by 38,458 bytes until SDK v1 leaves in PR 8. `dist/host/broker.js` is byte-identical to a
+     base build (SHA-256 `8e677c76d452533a27f331f28db885784fd7a7b7e34842ff6e4a64d3a7b8caf4`) and holds no SDK.
+   - Legacy only, written out: `versionNegotiation: { mode: 'legacy' }`. The first message of each link kind (direct, shared,
+     Workspace) is the same bytes at base and head (`tests/initialize-golden.test.ts`): protocol version `2025-11-25`, `capabilities: {}`,
+     `clientInfo`. No `server/discover` is sent.
+   - Error texts: v2 raises `ProtocolError` for a code that a server answered and `SdkError` for a timeout and a closed connection, with a
+     message that has no `MCP error <code>:` prefix, and a timeout with the code string `REQUEST_TIMEOUT`. The folder maps both to
+     the v1 text and numeric code (`sdkErrorText`, `protocolFailure`), so every text of `tests/errors-golden.test.ts` is the same at base
+     and head: the codes -32602, -32601, -32603 and a custom code, the call limit, a child that exits, a cancelled call, an `isError`
+     result, a result that breaks its schema, a result with no structured content, a server with no `tools` capability, an unlisted name
+     and a missing command.
+   - Paging: `client.listTools()` with no cursor walks every page itself, with a cap of 64 pages that throws, and fills the response
+     cache. The host keeps its own `MAX_PAGES` (100) and its time limit, so it sends each page of `tools/list` by hand. A page by hand
+     fills no cache, so `callClientTool` gives the v2 client the listed tool (`toolDefinition`) and a result is still checked against its
+     output schema.
+   - `getDefaultEnvironment` of v2 adds six Windows variables (`COMSPEC`, `PATHEXT`, `PROGRAMDATA`, `PROGRAMFILES(X86)`,
+     `PROGRAMW6432`, `WINDIR`) to the list of v1. That changes the environment of every child on Windows, so it stays v1 until a decision.
+   - `deserializeMessage` of v2 gives the same messages and the same error names as v1 on every row of `tests/codec.test.ts`
+     (the list of rows that differ is empty).
+   - The v1 `Transport` and the v2 `Transport` are assignable both ways, and a v2 client connects to a v1 `Server` over the v2 in-memory
+     pair, with no cast. Only `src/host/sdk/` knows which client a link has.
+   - A result that breaks the result schema of the SDK: v2 raises `SdkError` (`INVALID_RESULT`) with the message `Invalid result for
+     <method>: <issues>`, where v1 gave the issues alone. `sdkErrorText` strips the prefix, so the text of a `tools/call` result with a
+     text block that has no text, and the reason of a `tools/list` with a tool that has no `inputSchema`, are the v1 bytes (golden cases
+     `bad_result` and `badlist`).
+   - What a server sees that is not the same as with v1 (nothing a server is known to read): on a call timeout, the `reason` of
+     `notifications/cancelled` is `SdkError: Request timed out` (v1: `McpError: MCP error -32001: Request timed out`), and
+     `notifications/initialized` has its keys in another order.
+   - Size: the growth is not two copies of zod (zod 4.6.7 is one package, and v1 already used it). The v2 client inlines `ajv` (its
+     `ajvProvider-*.mjs`, about 289 KB) beside the `ajv` (215 KB) and `ajv-formats` of v1, and adds its own `src-*` (198 KB) and
+     `public-*` (110 KB) chunks. The notice of the inlined ajv (MIT) must stay in `dist/third-party-licenses.txt` after PR 8.
+   - The `baseline` run of this PR (stress run 46144301916, against `d18eaa6`, Node 24): the start time, paired, is +23.5 ms on
+     Ubuntu, +30.5 ms on macOS and +36.5 ms on Windows (all inside the budget); host memory is +9.5 MB on Ubuntu (84.2 against 74.7 MB,
+     budget +10) and +3.2 MB on Windows; the sharing saving on Windows is 57.4 against 58.1 MB, which fails the strict rule; the package
+     is +35 % and `main.js` +43 %, which fail as expected until PR 8 removes v1.
+6. OAuth, login, `StreamableHTTPClientTransport` and the SigV4 fetch on the v2 client, with `iss` validation, in one PR: the HTTP link
+   leaves v1 there. SigV4 header test. Done, in one PR because the transport, the provider and `auth` are one SDK version. After it
+   no file in `src/` names `sdk/client/`, `sdk/shared/` or `sdk/server/auth/` (`tests/code.check.mjs`, a row for each); the folder
+   imports from v1 only `server/index.js`, `server/mcp.js`, `server/stdio.js` and `types.js`, which PR 7 moves. `HostClient` is
+   the v2 `Client` and `newClient` takes no link kind; the one v1 shape that stays is the test double of `tests/run.test.ts` in
+   `callClientTool`. Findings of PR 6, read in client 2.4.0 and tested:
+   - Lockfile: no package gained or changed. `@modelcontextprotocol/core` 2.4.0 (in the lockfile since PR 5) is now a pinned
+     dependency of the repository, one root line, because the client package does not export the schemas of the stored values
+     (`OAuthTokensSchema`, `OAuthClientInformationSchema`, `OAuthClientInformationFullSchema`); only `src/host/sdk/auth.ts` names core.
+     `parseStored` keeps and drops the same parts at base and head (`tests/store-golden.test.ts`, 19 store files). Core's schemas
+     leave out the `issuer` stamp, so `oauth.ts` puts a string stamp back (`stampOf`), as v1's schemas kept it.
+   - `getDefaultEnvironment`: the list is now our own constant (`src/core/childenv.ts`), the v1 list. `tests/childenv.test.ts` runs the v1
+     function in a child on `win32`, `linux` and `darwin` with every variable set and compares: no child sees a new variable.
+   - Provider: same methods in the same order. `OAuthError` is `(code, message)` with `.code` (v1 `.errorCode`): `LoginNeeded`,
+     `RefreshFailed` and the new `IssuerRefused` take `invalid_request`, a code that makes `auth` neither retry nor start a login, so the
+     message stays the whole reason. `auth` calls `invalidateCredentials('client')` then `('tokens')`, never `'all'`: the two refusal
+     texts of `oauth.ts` stay, and the `client` branch also clears the tokens of the login. The running server still starts no login,
+     registers no client and opens no browser: `state`, `redirectToAuthorization`, `saveCodeVerifier` and `invalidateCredentials` throw `LoginNeeded`.
+     The login provider keeps `discoveryState` and `saveDiscoveryState` in memory, so the callback leg is bound to its server and the
+     `[mcp-sdk]` warning about a provider without them never prints.
+   - HTTP errors: `SdkHttpError` (`.status`) and `SdkError` `CLIENT_HTTP_UNEXPECTED_CONTENT` replace `StreamableHTTPError`. `sdkErrorText` gives
+     the v1 text (`Streamable HTTP error: <message>`, `after successful authentication`, `after trying upscoping`, and the redirect text without
+     the hint that v2 adds). `tests/errors-golden.test.ts` has 17 HTTP cases (401 without OAuth, with OAuth and no token, after a refresh,
+     403, 404 with and without a session, 400 with an unknown session, 500, 503, `text/html`, a body that is not JSON, a dropped connection,
+     a 307 to another origin, an SSE answer that ends early, a refused connection at connect and at a call, SigV4): the same bytes at base
+     and head, from a raw `node:http` fake with no SDK. One v2 text had to be mapped for that (the redirect hint).
+   - First requests: `tests/initialize-golden.test.ts` records the `initialize` body and the header names and values of the first three
+     requests with and without OAuth. They are equal; no `server/discover`, `mcp-method` or `mcp-name` is sent.
+   - Server-visible change, forced: the registration body gains `application_type: "native"` (v2 derives it from the loopback redirect).
+     `tests/login-golden.test.ts` records the registration, the authorization URL and the code exchange at base; the only difference at
+     head is that field. The `[mcp-sdk]` lines on stderr: the text after `Cause:` is the error text of the authorization server and can echo
+     a code or a client secret, so `oauth.ts` leaves it out once per process (`guardSdkWarnings`, which wraps `console.warn`).
+     `tests/issuer.test.ts` echoes the code and the secret with `invalid_client` and `invalid_grant` and finds neither on stderr.
+   - `iss` (RFC 9207), new: `login` reads `iss` from the callback and checks it against the metadata before it sends the code, and before it
+     prints the `error` text of an error answer. No metadata or no `issuer`: no check. No flag and no `iss`: works as before. The flag
+     `authorization_response_iss_parameter_supported: true` with no `iss`, or any `iss` that is not the exact issuer (also with no flag, as v2 does):
+     exit 1, no code sent, no tokens stored, the received value never printed.
+   - The `issuer` of the metadata must equal the URL it was read from, one trailing `/` apart, at login and at each refresh, with no skip
+     option. A server whose metadata names another issuer, and worked on v1, now fails with `the authorization server metadata of <url>
+     names another issuer (<received>), so toolscript-mcp sends it no login and no token`, in `login` and as the link reason. An opt-out
+     is a later decision of the owner. A store stamped by v1 with and without the trailing `/` still refreshes (tested).
+   - SigV4: v2 sets `mcp-method` and `mcp-name` only on a request with a modern envelope, so never here. The signature covers `host`,
+     `x-amz-*` and `content-type`, so it is the same; the test recomputes the signature of each request the transport sent and compares the
+     other headers with the recording of base. This replaces a fixed clock: the signature covers only `content-type`, `host` and `x-amz-*`, so re-deriving it from what the fake received proves the covered headers more directly (accepted deviation from the bar's fixed-clock test).
+   - Refresh under the lock is unchanged: the refresh request body is still a `URLSearchParams` at `fetchWithinOrigin`, `src/core/lock.ts` and
+     `oauthlock.ts` have 0 changed lines, and `oauth-lock*.test.ts`, `oauthlock.test.ts` and `oauth.test.ts` pass unchanged on the v2 flow.
+7. The server side (server.ts, main.ts, the Workspace provider and roots) on `@modelcontextprotocol/server`. Done (PR 7), legacy era only, no model-facing change.
+   - `src/host/sdk/server.ts` names `@modelcontextprotocol/server` 2.4.0 (exact, dev dependency; the lockfile gains that one package).
+     No file of `src/` imports the first SDK; `tests/code.check.mjs` refuses it there, with a row for each v1 path. The test peers stay
+     on v1 (`tests/sdk.mjs`) until PR 8.
+   - `onListTools` and `onCallTool` take the v2 form and hand the caller `signal` and `requestId` from `ctx.mcpReq`. `getClientCapabilities`,
+     `elicitInput` (with `relatedRequestId`), `oninitialized`, `onclose` and `listRoots` keep their names on the v2 `Server`: no cast.
+   - The session server is `HostServer`, a `Server` and no longer an `McpServer` (the host never used its tool registry). A hand-made
+     instance lists no 2026 revision, so it installs no `server/discover` handler: the probe is answered -32601 and Claude Code falls back to
+     `initialize`. Two differences that a raw client saw, and the fix of each: (1) `McpServer` of v1 declared `tools.listChanged: true`, so
+     `HostServer` declares it by hand; (2) v2 answers a `tools/call` request that fails its schema with -32602 and a text that starts with
+     `Invalid tools/call request: `, where v1 gave -32603 and the issues alone. `HostServer` overrides the documented protected hook
+     `_wrapHandler` and maps it back.
+   - Golden: `tests/upstream-golden.test.ts` (raw JSON-RPC peer, no SDK client), recorded at the PR 6 head before the change and unchanged
+     after it, byte for byte, key order included. `initialize` for six versions, the plain requests, the `server/discover` probe (in process
+     and over `dist/host/main.js`), the ask (accept, decline, cancel, a bad action, an empty result, an error; the 10-minute timeout is not
+     waited for, the cancelled run covers "no answer"), roots, a cancelled run, an id in flight twice and a peer that closes mid-run.
+     `inputRequired.legacyShim` changes nothing, so it stays at its default. No `[mcp-sdk]` line reaches stderr in these cases.
+   - Size against PR 6 (`ecaf4e5`, Windows, Node 22): `main.js` 2116508 to 2047428 bytes, packed 515483 to 508024, unpacked 2298543 to
+     2233146, 16 files, `broker.js` SHA-256 unchanged (`8e677c76...`). Bytes in `main.js` by part: the v1 SDK (160 KB), its `ajv` (212 KB),
+     `fast-uri`, `zod-to-json-schema` and a part of `zod` (332 to 213 KB) are gone; the server adds `ajv` 289 KB, `src` 189 KB, `mcp` 49 KB and
+     `stdio` 3 KB. The client and the server each hold an `ajv` of 289 KB: one validator could serve both (the `jsonSchemaValidator` option
+     of the server); measured here, not applied. PR 8 takes it.
+8. Remove SDK v1, re-measure section 9, update the bench results. Done (PR 8), except the CI and bench rows named below.
+   - The bundle holds one SDK generation: `scripts/build.mjs` asserts that no input of `main.js` is a file of the first SDK, and
+     `scripts/pack-check.mjs` asserts 16 files and no first-SDK file marker in `main.js`.
+   - One validator. The client and the server package each inline ajv through their own `_shims`. Shown before the fix: the two
+     `ajvProvider-*.mjs` files (294,862 bytes each) are the same code, 104 identical sources in their source maps (ajv 8.18.0,
+     ajv-formats 3.0.1, fast-uri 3.1.8, fast-deep-equal 3.1.3, json-schema-traverse 1.0.0), and differ only in the hash of the
+     two helper files that they import (`chunk-*`, `dialects-*`, themselves byte-equal) and the source map comment. The build compares the
+     two files and every file behind them, and stops if a new SDK release makes any of them differ; an esbuild plugin then sends the server's import to the client's file. The
+     metafile shows one `ajvProvider`.
+   - `dist/third-party-licenses.txt` names the packages of the bundle and, from the source maps of the SDK files in the bundle, what
+     the SDK packages inline: ajv, ajv-formats, fast-uri (BSD-3-Clause), fast-deep-equal, json-schema-traverse and content-type. The text is
+     from the installed copy of the same package (ajv 8.20.0 and fast-uri 3.1.9 for the inlined 8.18.0 and 3.1.8: the same licence).
+     SDK 1.32.2 and its own dependencies are gone from the file.
+   - Test peers: `tests/sdk.mjs` re-exports the v2 client and server packages, the tests show a v2 host against v2 peers. Every changed
+     assertion and every other change is listed in the report of the PR. Left over: `firstSdkError` in `src/host/sdk/errors.ts` (the
+     recognition of a v1 `McpError` by name and code) is reached by no test since the test doubles raise v2 errors, and no live link
+     raises that class. Remove it, or test it, in PR 9 or later.
 9. The flag: `TOOLSCRIPT_PROTOCOL` and `TOOLSCRIPT_LEGACY_SERVERS` (environment only, no config key), default `legacy`, in the entry
    frame and the share key when `auto` (a `legacy` link has the bytes of 1.0.5, so a `legacy` and an `auto` link never share a child),
    with the documented list of unsupported methods (#93 part 1, `docs/sandbox.md`). `auto` changes no byte of a message yet.
