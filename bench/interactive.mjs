@@ -28,6 +28,7 @@
 // without a prompt, as in claude -p) --strict-mcp-config --mcp-config <arm file> --allowedTools <arm tools>.
 // Cost comes from the usage of each API call in the transcript at the list prices below.
 
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -332,6 +333,41 @@ const DIALOGS = [
 
 const projectDir = cwd => path.join(PROJECTS, cwd.replace(/[^a-zA-Z0-9]/g, '-'))
 
+// node-pty 1.1.0 forgets a pseudoconsole when its shell exits (remove_pty_baton in src/win/conpty.cc), so a later kill() or
+// destroy() never calls ClosePseudoConsole. The conhost.exe of each run then stays until this script ends: 90 of them after
+// a full run. Runs are one at a time, so each conhost that this process gained during a run belongs to that run.
+// Other systems have no conhost; a failed query (no PowerShell on PATH, as in the fake-PTY tests) lists none.
+const conhosts = () => {
+  if (process.platform !== 'win32') return new Set()
+  try {
+    return new Set(
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${process.pid} and Name='conhost.exe'").ProcessId`,
+        ],
+        { encoding: 'utf8', windowsHide: true },
+      )
+        .split(/\s+/)
+        .filter(Boolean)
+        .map(Number),
+    )
+  } catch {
+    return new Set()
+  }
+}
+const endConsoles = before => {
+  for (const pid of conhosts())
+    if (!before.has(pid))
+      try {
+        process.kill(pid)
+      } catch {
+        // It ended between the list and the kill.
+      }
+}
+
 // One interactive session: start, accept the allowed prompts, send the task, wait for the end of the
 // turn in the transcript, copy the transcript, exit.
 const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) => {
@@ -340,6 +376,7 @@ const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) 
   // would the operator's TOOLSCRIPT_* (protocol, lazy, child guard) into every arm while the row says "variables none".
   const env = childEnv(process.env, { codeMode: ARMS[arm].codeMode, bash })
   const term = new Terminal({ cols: 160, rows: 50, allowProposedApi: true })
+  const before = conhosts()
   const child = pty.spawn('claude.exe', argv, {
     name: 'xterm-256color',
     cols: 160,
@@ -369,6 +406,8 @@ const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) 
   const fail = async why => {
     fs.writeFileSync(path.join(dir, 'screen.txt'), screen())
     child.kill()
+    child.destroy?.()
+    endConsoles(before)
     throw new Error(`${why} (screen in ${dir})`)
   }
   const accepted = []
@@ -432,6 +471,7 @@ const drive = async ({ term: { pty, Terminal }, bash, arm, argv, prompt, dir }) 
   // On Windows node-pty keeps its ConPTY pipe server and socket open after the child exits, and they hold the event
   // loop, so the script would not end. destroy() closes them.
   child.destroy?.()
+  endConsoles(before)
   const saved = path.join(dir, 'transcript')
   fs.mkdirSync(saved, { recursive: true })
   for (const f of jsonlFiles(projectDir(cwd)))
