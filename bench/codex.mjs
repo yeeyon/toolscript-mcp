@@ -11,6 +11,7 @@ const bench = import.meta.dirname
 const host = path.join(bench, '..', 'dist', 'host', 'main.js')
 const arms = ['codex-direct', 'codex-codemode', 'codex-toolscript']
 const usage = `usage: node bench/codex.mjs --model <slug> --reps <1..3> [--tasks <ids>] [--arms <ids>] [--out <new folder>]
+       Optional: --compare-tool-modes
        node bench/codex.mjs --dry-run [--reps <1..3>] [--tasks <ids>] [--arms <ids>]`
 
 const jsonLines = text =>
@@ -73,7 +74,7 @@ const serverArgs = (arm, folder) => {
   ]
 }
 
-const run = ({ task, arm, rep }, out, model, codexVersion) => {
+const run = ({ task, arm, rep }, out, model, codexVersion, catalogArgs) => {
   const folder = path.join(out, `rep-${rep}-${task.id}-${arm}`)
   const cwd = path.join(folder, 'work')
   fs.mkdirSync(folder)
@@ -104,6 +105,8 @@ const run = ({ task, arm, rep }, out, model, codexVersion) => {
     '--disable',
     'hooks',
     '--disable',
+    'artifact',
+    '--disable',
     'shell_tool',
     '--disable',
     'unified_exec',
@@ -115,6 +118,7 @@ const run = ({ task, arm, rep }, out, model, codexVersion) => {
     'web_search="disabled"',
     '-c',
     'approval_policy="never"',
+    ...catalogArgs,
     ...serverArgs(arm, folder),
     task.prompt,
   ]
@@ -181,6 +185,7 @@ const main = () => {
   const { values } = parseArgs({
     options: {
       model: { type: 'string' },
+      'compare-tool-modes': { type: 'boolean' },
       reps: { type: 'string' },
       tasks: { type: 'string' },
       arms: { type: 'string' },
@@ -216,8 +221,12 @@ const main = () => {
   if (!entry) throw new Error(`${model} is absent from the Codex model picker for this login.`)
   const native = selected.includes('codex-codemode')
   const direct = selected.some(arm => arm !== 'codex-codemode')
+  const compareModes = values['compare-tool-modes']
+  if (compareModes && (!native || !direct || entry.tool_mode !== 'code_mode_only')) {
+    throw new Error('--compare-tool-modes requires a code_mode_only model and both native and direct arms.')
+  }
   if (
-    (direct && ['code_mode', 'code_mode_only'].includes(entry.tool_mode)) ||
+    (!compareModes && direct && ['code_mode', 'code_mode_only'].includes(entry.tool_mode)) ||
     (native && entry.tool_mode === 'direct')
   ) {
     throw new Error(`${model} forces tool mode ${entry.tool_mode}. Select a model that supports the requested arms.`)
@@ -225,10 +234,20 @@ const main = () => {
   if (selected.includes('codex-toolscript') && !fs.existsSync(host)) throw new Error('Run npm run build first.')
   const out = values.out ? path.resolve(values.out) : fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-codex-'))
   if (values.out) fs.mkdirSync(out, { mode: 0o700 })
+  const catalogs = new Map()
+  if (compareModes) {
+    for (const mode of ['direct', 'code_mode_only']) {
+      const file = path.join(out, `model-${mode}.json`)
+      fs.writeFileSync(file, JSON.stringify({ models: [{ ...entry, tool_mode: mode }] }), { mode: 0o600 })
+      catalogs.set(mode, ['-c', `model_catalog_json=${JSON.stringify(file)}`])
+    }
+  }
   console.error(`Results: ${scrubHome(out)}`)
   for (const row of schedule) {
     console.error(`Run ${row.rep}/${reps} ${row.task.id} ${row.arm}`)
-    const line = `${JSON.stringify(run(row, out, model, codexVersion))}\n`
+    const mode = row.arm === 'codex-codemode' ? 'code_mode_only' : 'direct'
+    const catalogArgs = catalogs.get(mode) ?? []
+    const line = `${JSON.stringify(run(row, out, model, codexVersion, catalogArgs))}\n`
     fs.appendFileSync(path.join(out, 'results.jsonl'), line)
     process.stdout.write(line)
   }
