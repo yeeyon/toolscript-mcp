@@ -123,7 +123,7 @@ describe('the prune by include', () => {
     }
   })
 
-  test('with path set and no glob below it, one folder is read', async t => {
+  test('with path set and no glob below it, no folder is read and the result says so', async t => {
     const root = tree(t)
     write(root, {
       ...Object.fromEntries(Object.keys(files('f', 40)).map(k => [`svc/big/${k}`, 'hit\n'])),

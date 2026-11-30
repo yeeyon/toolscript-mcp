@@ -17,6 +17,7 @@ import {
   applyRanges,
   fold,
   includeReach,
+  includeUnreachable,
   includeTest,
   lineEndWarnings,
   parseDiffInput,
@@ -374,10 +375,6 @@ export const createProvider = (options: ProviderOptions): Provider => {
 
   const reachOf = (globs: readonly string[]) => (options.prune === false ? undefined : includeReach(globs))
 
-  /** True when `include` is set and no glob can match below the folder: the call answers with no walk. Also with prune off. */
-  const unreachable = (globs: readonly string[], parts: readonly string[]): boolean =>
-    globs.length > 0 && !includeReach(globs)(parts)
-
   const list = async (input: ListInput, signal: AbortSignal) => {
     const start = target(input.path, true)
     const inList = includeTest(input.include)
@@ -385,11 +382,11 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const within = budget()
     let truncated = false
     const dir = await folder(start)
-    if (unreachable(input.include, dir.parts)) {
-      await dir.close()
-      return { entries: [], truncated: false, includeUnreachable: true }
-    }
     try {
+      // No glob can match below the folder: the call answers with no walk, also with the prune off.
+      cancelled(signal)
+      if (includeUnreachable(input.include, dir.parts))
+        return { entries: [], truncated: false, includeUnreachable: true }
       const hides = await hidesFor(dir.parts)
       const complete = await walk(
         dir,
@@ -429,11 +426,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     let scanned = 0
     let skipped = 0
     const dir = await folder(start)
-    if (unreachable(input.include, dir.parts)) {
-      await dir.close()
-      return { matches: [], truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
-    }
     try {
+      cancelled(signal)
+      if (includeUnreachable(input.include, dir.parts))
+        return { matches: [], truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
       const hides = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
       // answers are taken in the order of the walk, so the matches, the counts and the cut do not depend on the timing.

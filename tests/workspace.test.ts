@@ -12,6 +12,7 @@ import {
   globMatches,
   globProblem,
   includeReach,
+  includeUnreachable,
   includeTest,
   isInside,
   appliedChange,
@@ -1137,9 +1138,9 @@ describe('unified diff of an edit that crosses a line boundary', () => {
 })
 
 describe('the include that can match nothing under path', () => {
-  // The decision of `list` and `search`: an include is set and `includeReach` is false at the start folder.
+  // The decision of `list` and `search`, from the function that the provider calls.
   const noted = (include: string[], start: string): boolean =>
-    include.length > 0 && !includeReach(include)(start === '' ? [] : start.split('/'))
+    includeUnreachable(include, start === '' ? [] : start.split('/'))
   test('follows the table', () => {
     for (const include of [['*.ts'], ['catalog.ts'], ['docs/**'], ['src/host/**']])
       assert.equal(noted(include, 'src/core'), true, `${include}`)
