@@ -43,7 +43,7 @@ describe('the quoted strings of the 1.1.0 docs', () => {
     const lines = [
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto' }), ['jira-hints']),
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' }), ['jira-hints']),
-      skillsFindings(config({}), []),
+      skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'legacy' }), []),
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto' }), []),
     ].map(f => f[0]!.detail)
     assert.deepEqual(lines, [

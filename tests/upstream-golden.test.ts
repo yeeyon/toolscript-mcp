@@ -27,6 +27,8 @@ fs.mkdirSync(path.join(HOME, 'appdata'), { recursive: true })
 for (const name of ['HOME', 'USERPROFILE']) process.env[name] = HOME
 process.env.APPDATA = path.join(HOME, 'appdata')
 process.env.TOOLSCRIPT_SHARE = '0'
+// The golden of the legacy value: the built server of the last cases runs with `legacy` (the default is `auto`, 048).
+process.env.TOOLSCRIPT_PROTOCOL = 'legacy'
 const TMP = path.join(ROOT, 'tmp')
 fs.mkdirSync(TMP)
 for (const name of ['TMPDIR', 'TEMP', 'TMP']) process.env[name] = TMP

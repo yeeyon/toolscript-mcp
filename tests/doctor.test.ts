@@ -207,6 +207,7 @@ const setup = (json: unknown) => {
   const io: CheckIo = {
     env: {
       TOOLSCRIPT_CONFIG: undefined,
+      TOOLSCRIPT_PROTOCOL: 'legacy',
       APPDATA: path.join(home, 'AppData'),
       XDG_CONFIG_HOME: path.join(home, '.config'),
     },
@@ -264,6 +265,7 @@ describe('doctor', () => {
       'config',
       'servers',
       'workspace',
+      'protocol',
       'skills',
       'share',
       'lazy',
@@ -505,12 +507,12 @@ describe('the skills check', () => {
 
   test('the pure line: off with each reason, off with no skill, on with the number and the names', () => {
     const legacy = 'info off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol'
-    assert.deepEqual(texts(skillsFindings(configOf({}), ['jira-hints'])), [legacy])
+    assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_PROTOCOL: 'legacy' }), ['jira-hints'])), [legacy])
     assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_PROTOCOL: 'legacy' }), [])), [legacy])
     assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' }), ['x'])), [
       'info off: TOOLSCRIPT_SKILLS=0',
     ])
-    assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_SKILLS: '0' }), [])), [
+    assert.deepEqual(texts(skillsFindings(configOf({ TOOLSCRIPT_PROTOCOL: 'legacy', TOOLSCRIPT_SKILLS: '0' }), [])), [
       `info off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol; TOOLSCRIPT_SKILLS=0`,
     ])
     const auto = configOf({ TOOLSCRIPT_PROTOCOL: 'auto' })
@@ -524,7 +526,7 @@ describe('the skills check', () => {
       'info on: 2 skills on a 2026-07-28 connection: jira-hints, saved-functions',
     ])
     assert.equal(skillsMayServe(auto), true)
-    assert.equal(skillsMayServe(configOf({})), false)
+    assert.equal(skillsMayServe(configOf({ TOOLSCRIPT_PROTOCOL: 'legacy' })), false)
     assert.equal(skillsMayServe(configOf({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' })), false)
   })
 
