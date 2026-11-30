@@ -76,7 +76,8 @@ const start = async (options: Options = {}) => {
   const file = path.join(fs.mkdtempSync(path.join(ROOT, 'c-')), 'config.json')
   const text = JSON.stringify({ mcpServers: options.servers ?? {}, workspace: { roots: [{ path: project }] } })
   fs.writeFileSync(file, text)
-  const parsed = parseConfig(text, process.env, process.execPath, process.platform)
+  // The era is set here, not taken from the shell that runs the test: the hung server of case 6 is probed on auto.
+  const parsed = parseConfig(text, { ...process.env, TOOLSCRIPT_PROTOCOL: 'auto' }, process.execPath, process.platform)
   assert.ok(parsed.ok, parsed.ok ? '' : parsed.errors.join('\n'))
   const { config } = parsed
   const logs: string[] = []
