@@ -903,7 +903,12 @@ describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x
 
   test('the output check still refuses a result that breaks the schema, and returns one that fits', async () => {
     const bad = await runParams('auto', CALL('typed', '{ owner: "octo" }'), { typed: { id: 'not a number' } })
-    assert.ok(bad.result.text.includes('ERR:'), bad.result.text)
+    assert.ok(
+      bad.result.text.includes(
+        "ERR:MCP error -32602: Structured content does not match the tool's output schema: data/id must be number",
+      ),
+      bad.result.text,
+    )
     assert.deepEqual(bad.paramsOf(bad.calls[0]!), { 'mcp-param-owner': 'octo' })
     const good = await runParams('auto', CALL('typed', '{ owner: "octo" }'), { typed: { id: 5 } })
     assert.ok(good.result.text.includes('OK:') && good.result.text.includes('5'), good.result.text)

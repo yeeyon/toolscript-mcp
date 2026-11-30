@@ -63,13 +63,19 @@ const nameOf = json =>
       : undefined
 
 // The headers that a modern call must carry (SEP-2243), worked out from the listed schema and the arguments.
-const PLAIN_VALUE = /^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/
+// A string is plain when it is printable ASCII (a tab is allowed inside) with no space or tab at an end, and does not itself look
+// like `=?base64?...?=`; any other string, and the empty one, is wrapped. A number is a header only when it is a safe integer,
+// a boolean as true or false; any other value (an object, an array, a fraction) has none.
+const PLAIN_VALUE = /^[\x21-\x7e]([\x20-\x7e\t]*[\x21-\x7e])?$/
+const WRAPPED = /^=\?base64\?.*\?=$/i
 const encodeValue = value =>
   typeof value === 'string'
-    ? PLAIN_VALUE.test(value)
+    ? PLAIN_VALUE.test(value) && !WRAPPED.test(value)
       ? value
       : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`
-    : String(value)
+    : typeof value === 'boolean' || Number.isSafeInteger(value)
+      ? String(value)
+      : undefined
 const expectedHeaders = (schema, args) => {
   const found = new Map()
   let problem
@@ -80,16 +86,21 @@ const expectedHeaders = (schema, args) => {
         problem = `invalid x-mcp-header at ${path.join('.')}`
       else found.set(`mcp-param-${String(node['x-mcp-header']).toLowerCase()}`, path)
     }
-    for (const [key, child] of Object.entries(node.properties ?? {})) walk(child, [...path, key], direct)
-    for (const key of ['items', 'anyOf', 'oneOf', 'allOf'])
-      for (const child of Array.isArray(node[key]) ? node[key] : [node[key]]) walk(child, [...path, key], false)
+    // A declaration is valid only on a property reached through `properties`; under any other keyword (items, anyOf, not, ...) it is not.
+    for (const [key, child] of Object.entries(node)) {
+      if (key === 'properties' && typeof child === 'object' && child !== null)
+        for (const [name, sub] of Object.entries(child)) walk(sub, [...path, name], direct)
+      else if (typeof child === 'object' && child !== null)
+        for (const sub of Array.isArray(child) ? child : [child]) walk(sub, [...path, key], false)
+    }
   }
   walk(schema, [], true)
   const headers = {}
   for (const [name, path] of found) {
     let value = args
     for (const key of path) value = typeof value === 'object' && value !== null ? value[key] : undefined
-    if (value !== undefined && value !== null) headers[name] = encodeValue(value)
+    const encoded = value === undefined || value === null ? undefined : encodeValue(value)
+    if (encoded !== undefined) headers[name] = encoded
   }
   return { headers, problem }
 }
