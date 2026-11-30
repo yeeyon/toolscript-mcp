@@ -119,12 +119,21 @@ describe('an include that can match nothing under path', () => {
     ]
     for (const [p, code] of cases)
       for (const tool of ['search', 'list']) {
+        // A file in path is searched as that one file (#262), so only list refuses it.
+        if (tool === 'search' && code === 'not-folder') continue
         const args = tool === 'search' ? { query: 'hit', path: p } : { path: p }
         const plain = await rig.fail(tool, args)
         const noted = await rig.fail(tool, { ...args, include })
         assert.equal(codeOf(noted), code, `${tool} ${p}`)
         assert.equal(noted, plain, `${tool} ${p}`)
       }
+    // The include test of a named file is the file's own: an empty result with no note.
+    assert.deepEqual(await rig.call('search', { query: 'hit', path: 'top.txt', include }), {
+      matches: [],
+      truncated: false,
+      filesScanned: 0,
+      skipped: 0,
+    })
   })
 
   test('another spelling of path gives the answer of the plain spelling', async t => {
