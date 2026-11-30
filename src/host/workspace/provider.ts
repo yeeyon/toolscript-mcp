@@ -17,6 +17,7 @@ import {
   applyRanges,
   fold,
   includeReach,
+  includeUnreachable,
   includeTest,
   lineEndWarnings,
   parseDiffInput,
@@ -382,6 +383,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     let truncated = false
     const dir = await folder(start)
     try {
+      // No glob can match below the folder: the call answers with no walk, also with the prune off.
+      cancelled(signal)
+      if (includeUnreachable(input.include, dir.parts))
+        return { entries: [], truncated: false, includeUnreachable: true }
       const hides = await hidesFor(dir.parts)
       const complete = await walk(
         dir,
@@ -492,6 +497,9 @@ export const createProvider = (options: ProviderOptions): Provider => {
       return result()
     }
     try {
+      cancelled(signal)
+      if (includeUnreachable(input.include, dir.parts))
+        return { matches: [], truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
       const hides = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
       // answers are taken in the order of the walk, so the matches, the counts and the cut do not depend on the timing.
