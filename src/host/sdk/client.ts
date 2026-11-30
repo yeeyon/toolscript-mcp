@@ -44,10 +44,14 @@ type CallToolOptions = Pick<CallToolRequestOptions, 'timeout' | 'signal' | 'rese
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** The tool as the v2 client wants it for the check of a result: the listed name and output schema. */
+/**
+ * The tool as the v2 client wants it for a call: the listed name, input schema and output schema. The client reads its
+ * `x-mcp-header` declarations from this input schema to send the `Mcp-Param-*` headers of a 2026-07-28 HTTP call (a server
+ * answers -32020 without them), and checks a result against the output schema. `type` is forced to `object`, as in `toToolList`.
+ */
 const toolOf = (tool: DownstreamTool): Tool => ({
   name: tool.name,
-  inputSchema: { type: 'object' },
+  inputSchema: isRecord(tool.inputSchema) ? { ...tool.inputSchema, type: 'object' } : { type: 'object' },
   ...(isRecord(tool.outputSchema) && { outputSchema: { ...tool.outputSchema, type: 'object' } }),
 })
 
@@ -61,9 +65,9 @@ type DoubleShape = {
 }
 
 /**
- * Calls a tool of the server. The v2 client checks a result against the output schema of the tool in its own cache, which
- * a list page by page does not fill (see `listToolsPage`), so the host gives it the listed tool, and a result that breaks
- * its schema is refused as before. A target that is not a v2 client is a test double of the first SDK's shape.
+ * Calls a tool of the server. The v2 client reads the input schema (for the `Mcp-Param-*` headers) and the output schema of the
+ * tool from its own cache, which a list page by page does not fill (see `listToolsPage`), so the host gives it the listed tool,
+ * and a result that breaks its schema is refused as before. A target that is not a v2 client is a test double of the first SDK's shape.
  */
 export const callClientTool = (
   target: HostClient | DoubleShape,

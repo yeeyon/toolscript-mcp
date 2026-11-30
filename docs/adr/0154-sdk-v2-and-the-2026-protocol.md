@@ -489,8 +489,8 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
      and a missing command.
    - Paging: `client.listTools()` with no cursor walks every page itself, with a cap of 64 pages that throws, and fills the response
      cache. The host keeps its own `MAX_PAGES` (100) and its time limit, so it sends each page of `tools/list` by hand. A page by hand
-     fills no cache, so `callClientTool` gives the v2 client the listed tool (`toolDefinition`) and a result is still checked against its
-     output schema.
+     fills no cache, so `callClientTool` gives the v2 client the listed tool (`toolDefinition`), with its listed input schema too (the client scans it for `x-mcp-header`, to send the `Mcp-Param-*` headers of an HTTP
+     call, issue #264), and a result is still checked against its output schema.
    - `getDefaultEnvironment` of v2 adds six Windows variables (`COMSPEC`, `PATHEXT`, `PROGRAMDATA`, `PROGRAMFILES(X86)`,
      `PROGRAMW6432`, `WINDIR`) to the list of v1. That changes the environment of every child on Windows, so it stays v1 until a decision.
    - `deserializeMessage` of v2 gives the same messages and the same error names as v1 on every row of `tests/codec.test.ts`

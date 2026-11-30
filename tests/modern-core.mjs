@@ -36,6 +36,7 @@ export const STDIO_KINDS = [
 export const HTTP_KINDS = [
   'modern',
   'legacy',
+  'params',
   'probe-400',
   'probe-404',
   'probe-405',
@@ -114,6 +115,8 @@ const callTool = (state, conn, msg, send, capabilities) => {
     state.timers.set(msg.id, timer)
     return undefined
   }
+  const structured = state.structured?.[name]
+  if (structured !== undefined) return send(ok(msg.id, { ...text(structured), structuredContent: structured }))
   return send(
     ok(
       msg.id,

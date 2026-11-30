@@ -19,6 +19,12 @@
 //   probe-403 | probe-500 | probe-503   every request gets that status
 //   probe-307     every request gets a 307 to another origin (localhost, not 127.0.0.1): a second recording server, `server.other`
 //   probe-hang    every request gets 200 headers and a body that never ends
+//   params        both eras: an initialize or a request with a session id is 2025, any other request is 2026-07-28. Its tools are
+//                 set by the control call 'set-tools' (with an optional `structured` map of results, which come back as
+//                 structuredContent). On a modern tools/call it works out the Mcp-Param-* headers that the listed input schema asks
+//                 for (SEP-2243: x-mcp-header on a top-level or nested property of type string, integer or boolean; a value that
+//                 is absent or null has no header), by its own code, and answers HTTP 400, -32020 for a missing, wrong or extra
+//                 one. A declaration that the spec refuses (another type, or under items or anyOf) makes every call of that tool -32020.
 // The record is what the SigV4 and OAuth rows read: the headers of each request are kept as sent, in lower case.
 
 import http from 'node:http'
@@ -55,6 +61,38 @@ const nameOf = json =>
     : json.method === 'resources/read'
       ? json.params?.uri
       : undefined
+
+// The headers that a modern call must carry (SEP-2243), worked out from the listed schema and the arguments.
+const PLAIN_VALUE = /^[\x21-\x7e]([\x20-\x7e]*[\x21-\x7e])?$/
+const encodeValue = value =>
+  typeof value === 'string'
+    ? PLAIN_VALUE.test(value)
+      ? value
+      : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`
+    : String(value)
+const expectedHeaders = (schema, args) => {
+  const found = new Map()
+  let problem
+  const walk = (node, path, direct) => {
+    if (typeof node !== 'object' || node === null) return
+    if (node['x-mcp-header'] !== undefined) {
+      if (!direct || !['string', 'integer', 'boolean'].includes(node.type))
+        problem = `invalid x-mcp-header at ${path.join('.')}`
+      else found.set(`mcp-param-${String(node['x-mcp-header']).toLowerCase()}`, path)
+    }
+    for (const [key, child] of Object.entries(node.properties ?? {})) walk(child, [...path, key], direct)
+    for (const key of ['items', 'anyOf', 'oneOf', 'allOf'])
+      for (const child of Array.isArray(node[key]) ? node[key] : [node[key]]) walk(child, [...path, key], false)
+  }
+  walk(schema, [], true)
+  const headers = {}
+  for (const [name, path] of found) {
+    let value = args
+    for (const key of path) value = typeof value === 'object' && value !== null ? value[key] : undefined
+    if (value !== undefined && value !== null) headers[name] = encodeValue(value)
+  }
+  return { headers, problem }
+}
 
 /** Starts the server. `kind` is one of the kinds above. */
 export const startHttp = async kind => {
@@ -142,6 +180,13 @@ export const startHttp = async kind => {
         return reply(res, 400, fail(json.id, -32020, `Header mismatch: ${mismatch}`))
       }
     }
+    if (isRequest && kind === 'params' && json.method === 'tools/call') {
+      const tool = state.tools.find(t => t.name === json.params?.name)
+      const { headers, problem } = expectedHeaders(tool?.inputSchema, json.params?.arguments)
+      const sent = Object.fromEntries(Object.entries(req.headers).filter(([name]) => name.startsWith('mcp-param-')))
+      const wrong = problem ?? Object.keys({ ...headers, ...sent }).find(name => headers[name] !== sent[name])
+      if (wrong !== undefined) return reply(res, 400, fail(json.id, -32020, `Header mismatch: ${wrong}`))
+    }
     if (!isRequest) {
       handleModern(state, createConn(), json, () => {})
       return reply(res, 202, undefined)
@@ -223,6 +268,10 @@ export const startHttp = async kind => {
         allow: 'POST, DELETE',
       })
     }
+    if (kind === 'params')
+      return json.method === 'initialize' || req.headers['mcp-session-id'] !== undefined
+        ? legacy(req, res, json)
+        : modern(req, res, json)
     if (kind === 'modern') return modern(req, res, json)
     if (kind === 'legacy') return legacy(req, res, json)
     const status = PLAIN.get(kind)
@@ -254,7 +303,12 @@ export const startHttp = async kind => {
     req.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8')
       if (req.url === '/__control') {
-        const { control, name } = JSON.parse(body)
+        const { control, name, tools, structured } = JSON.parse(body)
+        if (control === 'set-tools') {
+          state.tools = tools
+          state.structured = structured
+          return reply(res, 200, { ok: true })
+        }
         if (changeTools(state, control, name)) {
           notifyToolsChanged([...streams].map(s => s.conn))
         }
@@ -318,10 +372,11 @@ export const startHttp = async kind => {
         }, ms)
         if (!check()) closeWaiters.add(check)
       }),
-    control: (control, name) =>
-      fetch(`http://127.0.0.1:${port}/__control`, { method: 'POST', body: JSON.stringify({ control, name }) }).then(r =>
-        r.text(),
-      ),
+    control: (control, name, extra = {}) =>
+      fetch(`http://127.0.0.1:${port}/__control`, {
+        method: 'POST',
+        body: JSON.stringify({ control, name, ...extra }),
+      }).then(r => r.text()),
     close: async () => {
       for (const socket of sockets) socket.destroy()
       for (const socket of other?.sockets ?? []) socket.destroy()
