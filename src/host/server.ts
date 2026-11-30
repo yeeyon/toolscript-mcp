@@ -24,7 +24,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
-import { policyOf, type Config } from '../core/config.ts'
+import { policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
 import {
   askText,
@@ -127,6 +127,8 @@ type Context = {
   readonly canAsk: () => boolean
   readonly run: (code: string, extra: Extra) => Promise<CallToolResult>
   readonly extra: Extra
+  /** A modern connection only: waits (bounded, once for the process) for a Workspace attempt that is still connecting. */
+  readonly workspaceWait?: () => Promise<void>
 }
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('base64url')
@@ -146,10 +148,11 @@ const formCapability = (capabilities: unknown): boolean => {
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult>
 
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
     await downstream.settled
+    await workspaceWait?.()
     await downstream.retry()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
@@ -187,7 +190,16 @@ export type HostHooks = {
   readonly sealer?: Sealer
   /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /** Tests only: the bound in ms on the wait of a modern search for a Workspace bind that is still running. Default WORKSPACE_WAIT_MS. */
+  readonly workspaceWaitMs?: number
 }
+
+/**
+ * The longest wait of a modern search for the bind of the Workspace, counted from the roots round that settled the roots. The roots of a
+ * modern connection settle in the retry of the first served call, which can come after the first wait of the downstream (FIRST_WAIT_MS,
+ * 10 s): the bind and the in-memory connect then still have to run. Under FIRST_WAIT_MS, so a search is never slower than the first one.
+ */
+export const WORKSPACE_WAIT_MS = 5_000
 
 export type Served = {
   readonly server: HostServer
@@ -291,6 +303,16 @@ export const createHost = (
     config.workspace !== undefined && hooks.roots !== undefined
       ? createRootsRound({ roots: hooks.roots, log, state: createRootsState(sealer) })
       : undefined
+
+  // One wait for the process: a Workspace attempt that still hangs after it is shown as connecting, and no later search waits for it.
+  let workspaceWaited = false
+  const waitWorkspace = async (): Promise<void> => {
+    if (workspaceWaited) return
+    const key = WORKSPACE_KEY as ServerKey
+    if (!downstream.states().some(s => s.key === key && s.status === 'connecting')) return
+    workspaceWaited = true
+    await downstream.settledFor([key], hooks.workspaceWaitMs ?? WORKSPACE_WAIT_MS)
+  }
 
   const make = (era: Era): HostServer => {
     // A modern connection has the Workspace once its client gave the roots (the roots round of its first call). With no way to ask
@@ -457,6 +479,7 @@ export const createHost = (
               canAsk: () => canAsk(extra),
               run,
               extra,
+              ...(era === 'modern' && rootsRound !== undefined && { workspaceWait: waitWorkspace }),
             })
           : text(`Unknown tool: ${name}`, true)
       } catch (err) {

@@ -1,0 +1,1 @@
+- With `TOOLSCRIPT_PROTOCOL=auto`, the first `search_tools` of a 2026-07-28 connection lists the built-in Workspace even when the first call comes after the first 10 s, instead of "workspace: still connecting".
