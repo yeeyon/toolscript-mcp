@@ -91,7 +91,8 @@ try {
     TOOLS.map(t => ({ match: 'mcp__' + KEY + '__' + t, action: 'allow' })),
   )
   try {
-    const listed = await real.client.callTool({ name: 'search_tools', arguments: { query: '', limit: 100 } })
+    // A server key as the query lists every tool of that server, one heading each (#208).
+    const listed = await real.client.callTool({ name: 'search_tools', arguments: { query: KEY, limit: 100 } })
     const names = [...textOf(listed).matchAll(/^### (mcp__claude-code__\S+)$/gm)].map(m => m[1])
     console.log('claude mcp serve lists ' + names.length + ' tools: ' + names.join(', '))
     assert.ok(names.includes('mcp__' + KEY + '__' + SHELL), 'the bridge lists ' + SHELL)
