@@ -89,29 +89,44 @@ export const skillsFolderOf = (arm, cwd) =>
 const HINT_SENTENCES = BENCH_HINT.split('\n')
   .filter(l => l.startsWith('- '))
   .map(l => l.slice(2).split(/(?<=\.)\s/)[0])
+// The program of each playbook, as a set of tokens (identifiers, strings, numbers; comments dropped), for `programRan`.
+const PROGRAM = /```js\n([\s\S]*?)\n```/
+const tokensOf = code => new Set(code.replace(/\/\/.*$/gm, '').match(/[A-Za-z_$][\w$]*|'[^']*'|"[^"]*"|\d+/g) ?? [])
+const PROGRAM_TOKENS = PLAYBOOK_NAMES.map(name => {
+  const skill = fs.readFileSync(new URL(`./playbooks/${name}/SKILL.md`, import.meta.url), 'utf8')
+  return [name, tokensOf(PROGRAM.exec(skill)?.[1] ?? '')]
+})
+/** A run_code input counts as a playbook program when this share of the playbook's own tokens is in it. */
+export const SHAPE_SHARE = 0.8
+/** The playbook that `code` is, by its marker line or, when the model dropped the comment, by its tokens; else undefined. */
+export const playbookOfCode = code => {
+  const lines = String(code).split('\n')
+  for (const n of PLAYBOOK_NAMES) if (lines.some(l => l.trim() === `// playbook ${n}`)) return { name: n, marker: true }
+  const have = tokensOf(String(code))
+  for (const [name, tokens] of PROGRAM_TOKENS) {
+    if (tokens.size > 0 && [...tokens].filter(t => have.has(t)).length / tokens.size >= SHAPE_SHARE)
+      return { name, marker: false }
+  }
+  return undefined
+}
 /**
- * Three columns of a row, from the outer tool calls of the run (`uses`: name and input) and the text of each tool result:
- * `skillLoaded` (a Skill call that names a playbook), `programRan` (a run_code input that holds the marker line of a
- * playbook) and `hintShown` (a sentence of the bench hint is in a tool result).
+ * Four columns of a row, from the outer tool calls of the run (`uses`: name and input) and the text of each tool result:
+ * `skillLoaded` (a Skill call that names a playbook), `programRan` (a run_code input that is a playbook program: its marker
+ * line, or, since a model can retype the program without the comment, at least SHAPE_SHARE of its tokens), `programMarker`
+ * (the marker line only) and `hintShown` (a sentence of the bench hint is in a tool result).
  */
 export const playbookFields = (uses, results) => {
   const skillLoaded = uses.some(
     u => u.name === 'Skill' && PLAYBOOK_NAMES.some(n => JSON.stringify(u.input ?? {}).includes(n)),
   )
-  const programRan = uses.some(
-    u =>
-      /run_code$/.test(u.name) &&
-      PLAYBOOK_NAMES.some(n =>
-        String(u.input?.code ?? '')
-          .split('\n')
-          .some(l => l.trim() === `// playbook ${n}`),
-      ),
-  )
+  const programs = uses.filter(u => /run_code$/.test(u.name)).map(u => playbookOfCode(u.input?.code ?? ''))
+  const programRan = programs.some(p => p !== undefined)
+  const programMarker = programs.some(p => p?.marker === true)
   const hintShown = results.some(t => {
     const plain = t.replace(/\\"/g, '"')
     return HINT_SENTENCES.some(s => plain.includes(s))
   })
-  return { skillLoaded, programRan, hintShown }
+  return { skillLoaded, programRan, programMarker, hintShown }
 }
 
 const sha256Of = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
