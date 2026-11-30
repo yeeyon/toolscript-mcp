@@ -54,11 +54,17 @@ try {
   const extra = files.filter(f => FORBIDDEN.test(f))
   assert.deepEqual(extra, [], 'the package holds files that are not for users')
   assert.equal(files.length, 16, `the package holds ${files.length} files, not 16`)
-  // The bundle holds one SDK generation: esbuild marks each input file with a comment, and none is a file of the first SDK.
-  const bundle = fs.readFileSync(path.join(ROOT, 'dist', 'host', 'main.js'), 'utf8')
+  // The bundle holds one SDK generation. build.mjs asserts it on the inputs of the bundle (the metafile). The bundle has no
+  // comment per input file since it is minified, so this checks the file that build.mjs writes from the same inputs and that the
+  // package ships: its list of packages names no first SDK (`@modelcontextprotocol/sdk`).
+  const notices = fs.readFileSync(path.join(ROOT, 'dist', 'third-party-licenses.txt'), 'utf8')
   assert.ok(
-    !bundle.includes('\n// node_modules/@modelcontextprotocol/sdk/'),
-    'dist/host/main.js holds a file of @modelcontextprotocol/sdk',
+    /^@modelcontextprotocol\/client \d/m.test(notices),
+    'dist/third-party-licenses.txt has no entry of the SDK client',
+  )
+  assert.ok(
+    !/^@modelcontextprotocol\/sdk /m.test(notices),
+    'dist/third-party-licenses.txt names @modelcontextprotocol/sdk: the bundle holds the first SDK',
   )
   const tarball = path.join(dest, pack.filename)
   console.log(`packed ${pack.name}@${pack.version}: ${files.length} files, ${pack.size} bytes`)
