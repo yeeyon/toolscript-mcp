@@ -276,9 +276,10 @@ export type Downstream = {
   /**
    * Like `settled`, but for the servers in `keys` only: settles when the first connect attempt of each ended, or
    * FIRST_WAIT_MS after the start, the same cap. A key that is not a valid entry of the config (unknown, or with
-   * config errors) makes it the full `settled`. After `settled`, it returns at once. Never rejects.
+   * config errors) makes it the full `settled`. After `settled`, it returns at once. Never rejects. With `waitMs`, the cap is a
+   * timer of `waitMs` that starts now, so it still waits after the first wait of the process (the Workspace, which binds late).
    */
-  settledFor(keys: readonly ServerKey[]): Promise<void>
+  settledFor(keys: readonly ServerKey[], waitMs?: number): Promise<void>
   /** The state of each server now, in config order. */
   states(): readonly ServerState[]
   /**
@@ -1046,10 +1047,15 @@ export const connectAll = (
   const settled = Promise.race([ready, cap]).then(() => {})
   return {
     settled,
-    settledFor: keys => {
+    settledFor: (keys, waitMs) => {
       // A key that is not a valid entry of the config keeps the full wait.
       if (keys.some(key => !first.has(key))) return settled
-      return Promise.race([Promise.all(keys.map(key => first.get(key)!)), cap]).then(() => {})
+      const all = Promise.all(keys.map(key => first.get(key)!))
+      if (waitMs === undefined) return Promise.race([all, cap]).then(() => {})
+      // The caller's own bound, counted from now, in place of the cap that the first wait of the process already used.
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const own = new Promise<void>(r => (timer = setTimeout(r, waitMs).unref()))
+      return Promise.race([all, own]).then(() => clearTimeout(timer))
     },
     states: () => [...links].map(([key, link]) => stateOf(key, link)),
     retry: async (keys, signal) => {
