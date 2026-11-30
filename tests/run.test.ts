@@ -23,7 +23,7 @@ import type { TaskConfig } from '../src/core/task.ts'
 import type { RunRecord } from '../src/core/runlog.ts'
 import { newKept, type Kept } from '../src/core/protocol.ts'
 import { TOOL } from '../src/core/tools.ts'
-import { WORKSPACE_KEY, WORKSPACE_TOOLS } from '../src/core/workspace.ts'
+import { LIMITS, WORKSPACE_KEY, WORKSPACE_TOOLS, queueWaitMs } from '../src/core/workspace.ts'
 import { connectAll, type ConnectOptions, type Downstream } from '../src/host/downstream.ts'
 import { runCode, type Approval, type RunContext } from '../src/host/run.ts'
 import { loadShapes, schemaHash } from '../src/host/shapes.ts'
@@ -3348,19 +3348,38 @@ describe('workspace', () => {
   })
 
   test('a Promise.all of searches where a call did not start returns, is no error, and the footer counts it apart from the cut ones', async t => {
-    // A call limit of 1 s gives a queue wait of 0: a search that must queue for the one walk slot answers as not started.
-    // The first walk is held 400 ms at its first listing, so the other 7 calls meet a taken slot.
+    // A call limit no more than 2 s above the walk limit gives a queue wait of 0: a search that finds the one walk slot taken
+    // answers at once as not started. The walk keeps the 10 s limit of the product, far above the hold and the walk of this tree.
+    const callMs = LIMITS.searchMs
+    assert.equal(queueWaitMs(callMs, LIMITS.searchMs), 0)
+    // The first walk holds its slot at its first listing until the other 7 calls have answered, a proof by order and not by a
+    // clock. The end of the run lets it go too, so a call that waits for the slot fails the test and does not hang it.
+    let release = () => {}
+    const othersAnswered = new Promise<void>(resolve => (release = resolve))
     let held = false
     const hold: Hook = async lookup => {
       if (lookup !== 'readdir' || held) return
       held = true
-      await new Promise(resolve => setTimeout(resolve, 400))
+      await othersAnswered
     }
-    const q = await rig(t, { policy: [] }, [], false, { searchMs: 1000, callMs: 1000 }, hold)
+    const q = await rig(t, { policy: [] }, [], false, { callMs }, hold)
     if (q === undefined) return
-    const out = await q.run(
-      'const all = await Promise.all(Array.from({ length: 8 }, () => call("mcp__workspace__search", { query: "file" })))\nreturn all.map(r => r.notStarted === true)',
-    )
+    const link = await q.downstream.client(WS)
+    assert.ok(link.ok)
+    const { client } = link
+    const callTool = client.callTool.bind(client)
+    let unstarted = 0
+    client.callTool = async (...args) => {
+      const result = await callTool(...args)
+      const shown = result as { structuredContent?: { notStarted?: unknown } }
+      if (shown.structuredContent?.notStarted === true && ++unstarted === 7) release()
+      return result
+    }
+    const out = await q
+      .run(
+        'const all = await Promise.all(Array.from({ length: 8 }, () => call("mcp__workspace__search", { query: "file" })))\nreturn all.map(r => r.notStarted === true)',
+      )
+      .finally(release)
     assert.equal(out.isError, false, out.text)
     const got = JSON.parse(hostMark(out.text)?.inside ?? 'null') as boolean[]
     const skipped = got.filter(Boolean).length
