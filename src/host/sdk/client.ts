@@ -47,12 +47,14 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 /**
  * The tool as the v2 client wants it for a call: the listed name, input schema and output schema. The client reads its
  * `x-mcp-header` declarations from this input schema to send the `Mcp-Param-*` headers of a 2026-07-28 HTTP call (a server
- * answers -32020 without them), and checks a result against the output schema. `type` is forced to `object`, as in `toToolList`.
+ * answers -32020 without them), and checks a result against the output schema. The input `type` is forced to `object`, as in
+ * `toToolList`. The output schema goes only when its `type` is exactly `object`: one that allows an array or null (`type: ["array",
+ * "null"]`, an `anyOf`) would refuse a valid result if it were forced to an object, so such a tool has no output check, as in 1.0.5.
  */
 const toolOf = (tool: DownstreamTool): Tool => ({
   name: tool.name,
   inputSchema: isRecord(tool.inputSchema) ? { ...tool.inputSchema, type: 'object' } : { type: 'object' },
-  ...(isRecord(tool.outputSchema) && { outputSchema: { ...tool.outputSchema, type: 'object' } }),
+  ...(isRecord(tool.outputSchema) && tool.outputSchema.type === 'object' && { outputSchema: { ...tool.outputSchema } }),
 })
 
 /** The call of a test double that has the shape of the first SDK: the result schema sits between the two. */

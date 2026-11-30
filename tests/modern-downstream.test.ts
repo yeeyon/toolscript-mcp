@@ -751,15 +751,32 @@ describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x
       inputSchema: { type: 'object', properties: { owner: str('Owner') } },
       outputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] },
     },
+    {
+      name: 'arr',
+      description: 'An output schema of an array or null (GitHub list_branches).',
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { type: ['array', 'null'], items: { type: 'object', properties: { name: { type: 'string' } } } },
+    },
+    {
+      name: 'any',
+      description: 'An output schema with anyOf an array or null.',
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { anyOf: [{ type: 'array', items: { type: 'object' } }, { type: 'null' }] },
+    },
   ]
 
   const runParams = async (flag: Protocol, code: string, structured: Record<string, unknown> = {}) => {
     const peer = await startHttp('params')
     closers.push(() => void peer.close())
-    await peer.control('set-tools', undefined, { tools: TOOLS, structured })
+    await peer.control('set-tools', undefined, {
+      // The v2 client refuses a 2025 tools/list whose outputSchema type is not object, so the array tools are listed on auto only.
+      tools: flag === 'legacy' ? TOOLS.filter(t => !['arr', 'any'].includes(t.name)) : TOOLS,
+      structured,
+    })
     const servers = new Map<ServerKey, ServerConfig>([[KEY, { kind: 'http', url: peer.url, headers: {} }]])
     const { downstream } = await open(servers, flag)
-    assert.equal(stateOf(downstream).status, 'connected')
+    const state = stateOf(downstream)
+    assert.equal(state.status, 'connected', state.status === 'failed' ? state.reason : '')
     const home = fs.mkdtempSync(path.join(HOME, 'run-'))
     const config: Config = {
       servers,
@@ -899,6 +916,16 @@ describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x
       { name: 't', arguments: { owner: 'octo' } },
     )
     assert.deepEqual(Object.keys(call).sort(), ['id', 'jsonrpc', 'method', 'params'])
+  })
+
+  test('a tool whose output schema allows an array or null returns its array result on auto', async () => {
+    for (const tool of ['arr', 'any']) {
+      const array = await runParams('auto', CALL(tool, '{}'), { [tool]: [{ name: 'main' }] })
+      assert.ok(
+        array.result.text.includes('OK:') && array.result.text.includes('main'),
+        `${tool}: ${array.result.text}`,
+      )
+    }
   })
 
   test('the output check still refuses a result that breaks the schema, and returns one that fits', async () => {
