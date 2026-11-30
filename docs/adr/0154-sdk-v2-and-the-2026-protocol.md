@@ -272,18 +272,20 @@ No server of our tests serves the modern era today. PR 10 and PR 12 add a modern
 
 - Release line (decision 043 replaces decision 031). 1.1.0 is a minor release with SDK v2 and `TOOLSCRIPT_PROTOCOL=legacy|auto` (the
   environment only, never a config key: 1.0.5 refuses a config with an unknown key, so a key would break a rollback to it, and 1.0.5
-  ignores a variable), default `legacy`. `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>` keeps the named servers on `legacy` whatever the host
+  ignores a variable), default `auto` (decision 048; the first PRs of the series ran with default `legacy`). `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>` keeps the named servers on `legacy` whatever the host
   value is, so one old server that hangs on the probe does not force the whole host back. It is a variable and not a key on the entry,
-  for the same reason: 1.0.5 turns an entry with an unknown key into an invalid server. Then come 1.1.x patch releases. A 1.1.x patch
-  flips the default to `auto`, and only on the evidence below (decision 048 moves that flip into 1.1.0). In plain words: this flip
-  changes a default in a patch release, which decision 031 did not allow and decision 043 does. Semantic versioning stays as
-  `docs/sandbox.md` says: the flag keeps both values, and `legacy` stays.
+  for the same reason: 1.0.5 turns an entry with an unknown key into an invalid server. 1.1.0 itself defaults to `auto` (decision 048,
+  PR F); no 1.1.x patch flips it. Semantic versioning stays as `docs/sandbox.md` says: the flag keeps both values, and `legacy` stays.
 - `auto` turns on `versionNegotiation: { mode: 'auto' }` downstream, the modern router for shared children, and the modern server upstream.
 - On a modern upstream client before Phase 3, an `ask` decision gets the "client cannot ask" refusal, never an allow.
-- The evidence for the flip, all of it: the conformance matrix (legacy and modern, upstream and downstream, direct, lazy and shared)
-  green on 3 systems in 3 releases in a row. The budgets of section 9 measured again with `auto`. The owner's daily use on `auto`
-  for 7 days with no regression in the scout ledger. No open report that names the protocol. Claude Code verified in section 7.
-- Rollback: the flag, or `toolscript-mcp@1.0.x`. No config migration: both read the same config and stores.
+- The evidence for the flip (decision 048 replaces the 7 days of use with the gates of the plan, all met before PR F opens): every row of
+  the conformance matrix `covered` for both flag values and green on 3 systems; the owner's `doctor` with `auto` on the real config
+  passed, and each surprise it showed is a covered kind; the owner's own sessions on the candidate with `auto` (an `ask`, a shared
+  server and the Workspace, gate G15); the budgets of section 9 with the default and again with `legacy` (G11); the `legacy` hash rows
+  equal to `v1.0.5`; `tests/upgrade.e2e.mjs` green; the flakes run green; Claude Code and Codex checked with no variable.
+- Rollback, in this order: set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the client entry and restart the client (1.0.5 byte for byte;
+  removing the variable does not go back); `TOOLSCRIPT_LEGACY_SERVERS=<key>` for one server; or pin `toolscript-mcp@1.0.5`. No config
+  migration: both read the same config and stores. The words of the user are in `docs/protocol.md`.
 
 ## 9. Regression budgets (accepted)
 
@@ -648,6 +650,6 @@ for `skill://toolscript/<name>/SKILL.md`. A legacy instance, `TOOLSCRIPT_PROTOCO
 
 ## 13. Decided by the owner
 
-1.1.0 is SDK v2 always, modern opt-in in both directions and through the broker, legacy the default. A later 1.1.x flips to `auto`
-on the evidence of section 8. A new decision replaces 031 (1.1.0 minor, then 1.1.x patches). CIMD after 1.1.0. #147 as in section 10.
+1.1.0 is SDK v2 always, modern in both directions and through the broker, and `auto` the default (decision 048; `legacy` stays one variable
+away). No 1.1.x patch flips a default; the gates of section 8 are met before PR F. A new decision replaces 031 (1.1.0 minor, then 1.1.x patches). CIMD after 1.1.0. #147 as in section 10.
 The budgets and caps of section 9.

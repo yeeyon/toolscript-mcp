@@ -6,7 +6,7 @@ Back to the [documentation index](../README.md#documentation).
 
 Use these steps in order. Stop at the first step that fixes your problem.
 
-1. Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the toolscript-mcp entry of your client, or remove the variable. Restart your client. With `legacy`, toolscript-mcp serves the protocol of 1.0.5.
+1. Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the toolscript-mcp entry of your client. Restart your client. With `legacy`, toolscript-mcp serves the protocol of 1.0.5. Removing the variable does not go back: with no variable the value is `auto`.
 2. To keep one server on the old protocol only, add its key to `TOOLSCRIPT_LEGACY_SERVERS`. Leave the rest on `auto`.
 3. Pin the version. In the entry of your client, change `toolscript-mcp` to `toolscript-mcp@1.0.5`, for example `npx -y toolscript-mcp@1.0.5`. Restart your client. Both versions read the same config and the same token stores.
 4. If a server asks for a login after the change, run `npx -y toolscript-mcp login <server>`. See [OAuth login](auth.md#oauth-login).
@@ -15,14 +15,14 @@ The test `tests/upgrade.e2e.mjs` runs 1.0.5 and the newer build on one home fold
 
 ## The default and the two variables
 
-The default is `legacy`. A new install of 1.1.0 serves the protocol of 1.0.5 until you turn the new one on.
+The default is `auto`. With no variable, toolscript-mcp serves the 2026-07-28 protocol where the other side has it. Every other client and server gets the old protocol, with the bytes and texts of 1.0.5. `TOOLSCRIPT_PROTOCOL=legacy` serves the protocol of 1.0.5 everywhere.
 
 - `TOOLSCRIPT_PROTOCOL` is `legacy` or `auto`. An empty value is the same as no value. Another value is a config error: `TOOLSCRIPT_PROTOCOL: must be legacy or auto`. The message does not repeat the value.
 - `TOOLSCRIPT_LEGACY_SERVERS` is a comma list of server keys. Each named server stays on the old protocol when the host value is `auto`. An item that names no server is not an error. toolscript-mcp writes one line to stderr for it.
 
 Neither variable is a config key. Version 1.0.5 refuses a config with an unknown key, so a key breaks a rollback. Version 1.0.5 ignores a variable.
 
-With `auto`, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol. Claude Code does this. The session has the same two tools, the same instructions and the same results. A client that sends `initialize` first gets the session of 1.0.5.
+With `auto`, the default, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol. Claude Code does this. The session has the same two tools, the same instructions and the same results. A client that sends `initialize` first gets the session of 1.0.5.
 
 ### Claude Code and MCP_PROTOCOL_NEGOTIATION
 
@@ -36,11 +36,12 @@ Set `MCP_PROTOCOL_NEGOTIATION=auto` to have an upgraded server asked sooner. Thi
 
 ## What a link ends on
 
-With `auto`, toolscript-mcp sends `server/discover` first to each direct or lazy stdio server and each HTTP server. It waits 3 seconds at most for the answer. A server that answers gets the 2026-07-28 protocol.
+With `auto`, the default, toolscript-mcp sends `server/discover` first to each direct or lazy stdio server and each HTTP server. It waits 3 seconds at most for the answer. A server that answers gets the 2026-07-28 protocol.
 
 - Any other server gets the old protocol, with the bytes and the texts of 1.0.5. This covers an old server, an error answer, an exit, a closed output and an HTTP refusal. It costs one new child or one new request.
 - A stdio server that needed a second start is not asked again while the process runs. A server that only answers -32601 is asked again at each reconnect or wake.
 - A server that never answers starts 3 seconds later than before. If this is a problem, add its key to `TOOLSCRIPT_LEGACY_SERVERS`.
+- The 3 seconds run from the start of the process. A slow `npx` entry, for example one that downloads its package, can be probed late: the wait ends before the server is up, the attempt closes, and the link connects again with the old protocol, with one more start. Add the key of such a server to `TOOLSCRIPT_LEGACY_SERVERS`, or pin the package so that it starts fast.
 - Shared servers, the built-in Workspace and the servers in `TOOLSCRIPT_LEGACY_SERVERS` are never asked.
 
 Run [`doctor`](cli.md#doctor) or `npx -y toolscript-mcp tools <server>` to see the result. The `protocol` line shows the host value. Each server line ends with `2026-07-28` or `the old protocol`. After a fallback, the line also names the cause.
