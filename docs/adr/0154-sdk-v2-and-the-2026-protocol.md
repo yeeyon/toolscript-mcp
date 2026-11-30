@@ -326,8 +326,8 @@ Measured at PR 8 (head `fa8ceac`+docs, Windows 11, Node 22.23.3, `npm pack --dry
 Later, main at `6bf9cf5` (SDK v2 with the Skills serving and onboarding) was over the byte budgets in `baseline` run 46325861381: packed 499,585
 (+30.6%) and `dist/host/main.js` 1,925,120 (+29.1%), against +25%. The build now sets esbuild `minifyWhitespace` (2026-11-30, the owner's
 choice). It drops whitespace and comments, and no identifier changes. It does not use `minifySyntax` or `keepNames`. Measured on Windows 11,
-Node 22.23.3: `dist/host/main.js` 1,925,120 to 1,477,005 bytes, `dist/host/broker.js` 89,196 to 65,447, packed 499,586 to 421,987 (`scripts/pack-check.mjs`). Each host
-had about 1.1 MB less private memory in a 6-host fixture run. A stack trace of the bundle shows columns of one long line.
+Node 22.23.3: `dist/host/main.js` 1,925,120 to 1,477,005 bytes, `dist/host/broker.js` 89,196 to 65,447, packed 499,586 (this local build; the run measured 499,585) to 421,987 (`scripts/pack-check.mjs`). Each host
+had about 1.1 MB less private memory in a 6-host fixture run. A stack trace of the bundle points into a few very long lines.
 `scripts/pack-check.mjs` checks the notice file of the package for the first SDK, because the bundle has no comment for each input file now.
 
 The rows that need the CI `baseline` run (start, host memory, sharing saving, the byte rows), the CI `npm test` step and the bench
