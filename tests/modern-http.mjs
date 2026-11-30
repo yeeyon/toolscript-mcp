@@ -64,16 +64,20 @@ const nameOf = json =>
 
 // The headers that a modern call must carry (SEP-2243), worked out from the listed schema and the arguments.
 // A string is plain when it is printable ASCII (a tab is allowed inside) with no space or tab at an end, and does not itself look
-// like `=?base64?...?=`; any other string, and the empty one, is wrapped. A number is a header only when it is a safe integer,
-// a boolean as true or false; any other value (an object, an array, a fraction) has none.
+// like `=?base64?...?=` (compared case-sensitively, as the client does); any other string, and the empty one, is wrapped. A boolean
+// is true or false, and a number is its String() unless it is an integer beyond the safe range; any other value (an object, an
+// array) has no header.
 const PLAIN_VALUE = /^[\x21-\x7e]([\x20-\x7e\t]*[\x21-\x7e])?$/
-const WRAPPED = /^=\?base64\?.*\?=$/i
+const WRAPPED = /^=\?base64\?.*\?=$/
 const encodeValue = value =>
   typeof value === 'string'
     ? PLAIN_VALUE.test(value) && !WRAPPED.test(value)
       ? value
       : `=?base64?${Buffer.from(value, 'utf8').toString('base64')}?=`
-    : typeof value === 'boolean' || Number.isSafeInteger(value)
+    : typeof value === 'boolean' ||
+        (typeof value === 'number' &&
+          Number.isFinite(value) &&
+          (!Number.isInteger(value) || Number.isSafeInteger(value)))
       ? String(value)
       : undefined
 const expectedHeaders = (schema, args) => {
@@ -87,7 +91,9 @@ const expectedHeaders = (schema, args) => {
       else found.set(`mcp-param-${String(node['x-mcp-header']).toLowerCase()}`, path)
     }
     // A declaration is valid only on a property reached through `properties`; under any other keyword (items, anyOf, not, ...) it is not.
+    // The keywords that hold values, not schemas, are skipped.
     for (const [key, child] of Object.entries(node)) {
+      if (['default', 'const', 'examples', 'enum'].includes(key)) continue
       if (key === 'properties' && typeof child === 'object' && child !== null)
         for (const [name, sub] of Object.entries(child)) walk(sub, [...path, name], direct)
       else if (typeof child === 'object' && child !== null)

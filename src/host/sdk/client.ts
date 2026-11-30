@@ -49,7 +49,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  * `x-mcp-header` declarations from this input schema to send the `Mcp-Param-*` headers of a 2026-07-28 HTTP call (a server
  * answers -32020 without them), and checks a result against the output schema. The input `type` is forced to `object`, as in
  * `toToolList`. The output schema goes only when its `type` is exactly `object`: one that allows an array or null (`type: ["array",
- * "null"]`, an `anyOf`) would refuse a valid result if it were forced to an object, so such a tool has no output check, as in 1.0.5.
+ * "null"]`, an `anyOf`) would refuse a valid result if it were forced to an object, so such a tool has no output check. 1.0.5 (SDK v1) refused
+ * to list a tool whose output schema is not of type `object`, so dropping the check for such a schema loses nothing that 1.0.5 had.
  */
 const toolOf = (tool: DownstreamTool): Tool => ({
   name: tool.name,
