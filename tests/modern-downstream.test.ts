@@ -16,6 +16,7 @@ import type { Config } from '../src/core/config.ts'
 import { runLogFile } from '../src/core/paths.ts'
 import { INPUT_REQUIRED_TEXT, newKept } from '../src/core/protocol.ts'
 import { runCode, type RunContext } from '../src/host/run.ts'
+import { callClientTool } from '../src/host/sdk/client.ts'
 import { storeFile } from '../src/host/oauth.ts'
 import { signRequest } from '../src/host/sigv4.ts'
 import { startHttp } from './modern-http.mjs'
@@ -335,6 +336,9 @@ describe('the HTTP link: every kind of the peer on legacy and auto', () => {
         if (kind === 'modern') {
           assert.equal(got.status, flag === 'auto' ? 'connected' : 'failed')
           if (flag === 'auto') assert.equal(got.protocol, 'modern')
+        } else if (kind === 'params') {
+          assert.equal(got.status, 'connected', JSON.stringify(got))
+          assert.equal(got.protocol, flag === 'legacy' ? undefined : 'modern')
         } else if (REFUSED.includes(kind)) {
           assert.equal(got.status, 'failed', JSON.stringify(got))
           // The reason on auto is the reason on legacy, byte for byte (the hang ends on a clock, so it is not compared).
@@ -704,5 +708,236 @@ describe('doctor and tools name the protocol of a link that probed', () => {
     assert.equal(await wordsOf('e32601', 'auto'), ', the old protocol')
     assert.equal(await wordsOf('exits', 'auto'), ', the old protocol (the probe ended: the server closed or exited)')
     assert.equal(await wordsOf('e32601', 'legacy'), '', 'a legacy setup prints what 1.0.5 prints')
+  })
+})
+
+describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x-mcp-header parameters (issue #264)', () => {
+  type Seen = { headers: Record<string, string>; json?: { method?: string; params?: { name?: string } } }
+  const str = (header: string) => ({ type: 'string', 'x-mcp-header': header })
+  const TOOLS = [
+    {
+      name: 't',
+      description: 'Declared parameters of each type.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          owner: str('Owner'),
+          repo: { type: 'string' },
+          count: { type: 'integer', 'x-mcp-header': 'Count' },
+          flag: { type: 'boolean', 'x-mcp-header': 'Flag' },
+          note: str('Note'),
+          filter: { type: 'object', properties: { owner: str('FilterOwner') } },
+        },
+      },
+    },
+    {
+      name: 'plain',
+      description: 'No declaration.',
+      inputSchema: { type: 'object', properties: { a: { type: 'string' } } },
+    },
+    {
+      name: 'badtype',
+      description: 'A declaration on a number, which the spec refuses.',
+      inputSchema: { type: 'object', properties: { n: { type: 'number', 'x-mcp-header': 'N' } } },
+    },
+    {
+      name: 'badany',
+      description: 'A declaration under anyOf, which the spec refuses.',
+      inputSchema: { type: 'object', properties: { v: { anyOf: [str('V'), { type: 'null' }] } } },
+    },
+    {
+      name: 'typed',
+      description: 'A declared parameter and an output schema.',
+      inputSchema: { type: 'object', properties: { owner: str('Owner') } },
+      outputSchema: { type: 'object', properties: { id: { type: 'number' } }, required: ['id'] },
+    },
+    {
+      name: 'arr',
+      description: 'An output schema of an array or null (GitHub list_branches).',
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { type: ['array', 'null'], items: { type: 'object', properties: { name: { type: 'string' } } } },
+    },
+    {
+      name: 'any',
+      description: 'An output schema with anyOf an array or null.',
+      inputSchema: { type: 'object', properties: {} },
+      outputSchema: { anyOf: [{ type: 'array', items: { type: 'object' } }, { type: 'null' }] },
+    },
+  ]
+
+  const runParams = async (flag: Protocol, code: string, structured: Record<string, unknown> = {}) => {
+    const peer = await startHttp('params')
+    closers.push(() => void peer.close())
+    await peer.control('set-tools', undefined, {
+      // The v2 client refuses a 2025 tools/list whose outputSchema type is not object, so the array tools are listed on auto only.
+      tools: flag === 'legacy' ? TOOLS.filter(t => !['arr', 'any'].includes(t.name)) : TOOLS,
+      structured,
+    })
+    const servers = new Map<ServerKey, ServerConfig>([[KEY, { kind: 'http', url: peer.url, headers: {} }]])
+    const { downstream } = await open(servers, flag)
+    const state = stateOf(downstream)
+    assert.equal(state.status, 'connected', state.status === 'failed' ? state.reason : '')
+    const home = fs.mkdtempSync(path.join(HOME, 'run-'))
+    const config: Config = {
+      servers,
+      bridges: new Set(),
+      guards: { bridges: new Set(), workspace: false },
+      sandbox: { node: process.execPath, timeoutSeconds: 30, callTimeoutSeconds: 30 },
+      policy: [{ match: 'mcp__*', action: 'allow', index: 0 }],
+      log: true,
+    }
+    const ctx: RunContext = {
+      downstream,
+      config,
+      kept: newKept(),
+      written: new Map(),
+      untrustedFiles: new Set(),
+      shapes: new Map(),
+      filesDir: path.join(home, 'files'),
+      policyNote: '',
+      ask: async () => 'accept',
+      canAsk: () => true,
+      signal: new AbortController().signal,
+      log: () => {},
+      home,
+    }
+    const result = await runCode(ctx, code)
+    const requests = peer.requests as Seen[]
+    const calls = requests.filter(r => r.json?.method === 'tools/call')
+    const paramsOf = (r: Seen) =>
+      Object.fromEntries(Object.entries(r.headers).filter(([name]) => name.startsWith('mcp-param-')))
+    return { result, requests, calls, paramsOf }
+  }
+  const CALL = (tool: string, args: string) =>
+    `try { const r = await call("mcp__m__${tool}", ${args}); return "OK:" + JSON.stringify(r) } catch (e) { return "ERR:" + e.message }`
+
+  test('a string parameter reaches the server as Mcp-Param-Owner and the call works', async () => {
+    const { result, calls, paramsOf } = await runParams('auto', CALL('t', '{ owner: "octo", repo: "r" }'))
+    assert.ok(result.text.includes('OK:'), result.text)
+    assert.equal(calls.length, 1)
+    assert.deepEqual(paramsOf(calls[0]!), { 'mcp-param-owner': 'octo' })
+  })
+
+  test('a string, an integer and a boolean (true and false) each have their own header', async () => {
+    const one = await runParams('auto', CALL('t', '{ owner: "octo", count: 7, flag: true }'))
+    assert.ok(one.result.text.includes('OK:'), one.result.text)
+    assert.deepEqual(one.paramsOf(one.calls[0]!), {
+      'mcp-param-owner': 'octo',
+      'mcp-param-count': '7',
+      'mcp-param-flag': 'true',
+    })
+    const two = await runParams('auto', CALL('t', '{ flag: false, count: 0 }'))
+    assert.ok(two.result.text.includes('OK:'), two.result.text)
+    assert.deepEqual(two.paramsOf(two.calls[0]!), { 'mcp-param-count': '0', 'mcp-param-flag': 'false' })
+  })
+
+  test('a value that is not plain ASCII, has a space at an end, or is empty goes as =?base64?...?=', async () => {
+    const { result, calls, paramsOf } = await runParams(
+      'auto',
+      `const out = []
+       for (const [k, v] of [["owner", "caf\\u00e9"], ["note", " pad"], ["owner", ""]]) out.push(await call("mcp__m__t", { [k]: v }))
+       return "OK:" + out.length`,
+    )
+    assert.ok(result.text.includes('OK:3'), result.text)
+    assert.deepEqual(calls.map(paramsOf), [
+      { 'mcp-param-owner': '=?base64?Y2Fmw6k=?=' },
+      { 'mcp-param-note': '=?base64?IHBhZA==?=' },
+      { 'mcp-param-owner': '=?base64??=' },
+    ])
+  })
+
+  test('a declared parameter that is absent or null has no header, the others are sent', async () => {
+    const { result, calls, paramsOf } = await runParams('auto', CALL('t', '{ owner: null, count: 3 }'))
+    assert.ok(result.text.includes('OK:'), result.text)
+    assert.deepEqual(paramsOf(calls[0]!), { 'mcp-param-count': '3' })
+  })
+
+  test('a nested declaration is sent from its place in the arguments', async () => {
+    const { result, calls, paramsOf } = await runParams('auto', CALL('t', '{ filter: { owner: "deep" } }'))
+    assert.ok(result.text.includes('OK:'), result.text)
+    assert.deepEqual(paramsOf(calls[0]!), { 'mcp-param-filterowner': 'deep' })
+  })
+
+  test('a tool with no x-mcp-header gets no mcp-param header', async () => {
+    const { result, calls, paramsOf } = await runParams('auto', CALL('plain', '{ a: "x" }'))
+    assert.ok(result.text.includes('OK:'), result.text)
+    assert.deepEqual(paramsOf(calls[0]!), {})
+  })
+
+  test('a schema that the spec refuses (a number, or a declaration under anyOf) sends no header and ends with the server error, once', async () => {
+    for (const [tool, args] of [
+      ['badtype', '{ n: 1.5 }'],
+      ['badany', '{ v: "x" }'],
+    ] as const) {
+      const { result, calls, paramsOf } = await runParams('auto', CALL(tool, args))
+      assert.ok(result.text.includes('ERR:') && result.text.includes('-32020'), `${tool}: ${result.text}`)
+      assert.equal(calls.length, 1, `${tool}: one tools/call, no retry`)
+      assert.deepEqual(paramsOf(calls[0]!), {})
+    }
+  })
+
+  test('on legacy no request carries an mcp-param header, and the call works on a 2025 session', async () => {
+    const { result, requests } = await runParams('legacy', CALL('t', '{ owner: "octo", count: 7 }'))
+    assert.ok(result.text.includes('OK:'), result.text)
+    assert.ok(requests.some(r => r.headers['mcp-session-id'] !== undefined))
+    for (const r of requests)
+      assert.deepEqual(
+        Object.keys(r.headers).filter(n => n.startsWith('mcp-param-')),
+        [],
+      )
+  })
+
+  test('a direct stdio link on auto with a declared parameter sends the same tools/call message and the call works', async () => {
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: [SERVER, 'modern'],
+      env: { MODERN_SERVER_PARAMS: '1' },
+    }
+    const { downstream } = await open(new Map([[KEY, server]]), 'auto')
+    const link = await downstream.client(KEY)
+    assert.ok(link.ok)
+    assert.equal(
+      stateOf(downstream).status === 'connected' && (stateOf(downstream) as { protocol?: string }).protocol,
+      'modern',
+    )
+    const result = await callClientTool(
+      link.client,
+      { name: 't', arguments: { owner: 'octo' } },
+      undefined,
+      link.tools.find(t => t.name === 't'),
+    )
+    assert.notEqual(result.isError, true)
+    const call = sent.find(s => s.message.method === 'tools/call')!.message as {
+      params: { name: string; arguments: unknown }
+    }
+    assert.deepEqual(
+      { name: call.params.name, arguments: call.params.arguments },
+      { name: 't', arguments: { owner: 'octo' } },
+    )
+    assert.deepEqual(Object.keys(call).sort(), ['id', 'jsonrpc', 'method', 'params'])
+  })
+
+  test('a tool whose output schema allows an array or null returns its array result on auto', async () => {
+    for (const tool of ['arr', 'any']) {
+      const array = await runParams('auto', CALL(tool, '{}'), { [tool]: [{ name: 'main' }] })
+      assert.ok(
+        array.result.text.includes('OK:') && array.result.text.includes('main'),
+        `${tool}: ${array.result.text}`,
+      )
+    }
+  })
+
+  test('the output check still refuses a result that breaks the schema, and returns one that fits', async () => {
+    const bad = await runParams('auto', CALL('typed', '{ owner: "octo" }'), { typed: { id: 'not a number' } })
+    assert.ok(
+      bad.result.text.includes(
+        "ERR:MCP error -32602: Structured content does not match the tool's output schema: data/id must be number",
+      ),
+      bad.result.text,
+    )
+    assert.deepEqual(bad.paramsOf(bad.calls[0]!), { 'mcp-param-owner': 'octo' })
+    const good = await runParams('auto', CALL('typed', '{ owner: "octo" }'), { typed: { id: 5 } })
+    assert.ok(good.result.text.includes('OK:') && good.result.text.includes('5'), good.result.text)
   })
 })
