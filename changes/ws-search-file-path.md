@@ -1,0 +1,1 @@
+- Workspace `search` takes a file in `path` and searches that one file, instead of failing with `not-folder`. The file is opened as `read` opens it, so a link, an excluded or an outside path is refused as before; `include` still applies; a named file is searched even when `.gitignore` hides it; a file over 1 MiB, with a NUL byte or not UTF-8 is skipped.

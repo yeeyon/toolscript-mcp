@@ -258,6 +258,39 @@ const defaultCase = async () => {
   }
 }
 
+const paramHeadersCase = async () => {
+  const web = await startHttp('params')
+  try {
+    await web.control('set-tools', undefined, {
+      tools: [
+        {
+          name: 't',
+          description: 'A declared parameter.',
+          inputSchema: {
+            type: 'object',
+            properties: { owner: { type: 'string', 'x-mcp-header': 'Owner' }, repo: { type: 'string' } },
+          },
+        },
+      ],
+    })
+    const home = newHome()
+    const host = await startHost(writeConfig(peers({ w: { type: 'http', url: web.url } })), home, {
+      TOOLSCRIPT_PROTOCOL: 'auto',
+    }).open()
+    const r = await host.run(
+      'const r = await call("mcp__w__t", { owner: "octo", repo: "r" }); return JSON.stringify(r)',
+    )
+    assert.equal(r.isError, false, r.text)
+    const call = web.requests.find(q => q.json?.method === 'tools/call')
+    assert.ok(call, 'the server got a tools/call')
+    assert.equal(call.headers['mcp-param-owner'], 'octo')
+    assert.equal(call.headers['mcp-param-repo'], undefined)
+    await host.close()
+  } finally {
+    await web.close()
+  }
+}
+
 const cases = [
   [
     '3: with no variable (auto by default) a legacy server gets the probe and then the initialize of 1.0.5',
@@ -265,6 +298,7 @@ const cases = [
   ],
   ['1: auto serves a modern, an old, an exiting, a lazy and an HTTP server', autoCase],
   ['2: a server in TOOLSCRIPT_LEGACY_SERVERS stays on the old protocol', legacyListCase],
+  ['4: an HTTP call on a modern link sends the Mcp-Param header of an x-mcp-header parameter (#264)', paramHeadersCase],
 ]
 let failed = 0
 for (const [name, run] of cases) {

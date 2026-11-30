@@ -137,7 +137,13 @@ const TOOLS: Record<string, Tool> = {
   }),
   echo: args => json({ echoed: args }),
   // A tool named like a Workspace tool, on a server that is not the Workspace.
-  search: () => json({ truncated: true, matches: [] }),
+  // `note` makes it answer with the field of an include that reaches nothing, as a boolean or as another type.
+  search: args =>
+    json(
+      args.note === undefined
+        ? { truncated: true, matches: [] }
+        : { truncated: false, matches: [], includeUnreachable: args.note },
+    ),
   // A tool with no schema: it takes any argument, as a file or shell tool of a bridge does.
   put: args => json({ put: Object.keys(args).length }),
   // A text block and `n` images (1 when absent), as a dashboard server renders panels.
@@ -3347,6 +3353,35 @@ describe('workspace', () => {
     assert.ok(!fine.text.includes('stopped early'), fine.text)
   })
 
+  test('a Promise.all of a file search, a folder search and a read returns all three, wrapped, and a cut file search is counted', async t => {
+    const r = await rig(t, { policy: [] })
+    if (r === undefined) return
+    fs.writeFileSync(path.join(r.root, 'src', 'three.ts'), 'hit\nhit\nhit\n')
+    const out = await r.run(
+      'const [a, b, c] = await Promise.all([call("mcp__workspace__search", { query: "maxAttempts", path: "src/retry.ts" }), call("mcp__workspace__search", { query: "maxAttempts", path: "src" }), call("mcp__workspace__read", { path: "src/retry.ts" })])\nreturn [a, b, c.size]',
+    )
+    assert.equal(out.isError, false, out.text)
+    const inside = hostMark(out.text)?.inside
+    assert.ok(inside !== undefined, out.text)
+    const [a, b, size] = JSON.parse(inside)
+    assert.deepEqual(a.matches, b.matches)
+    assert.equal(a.matches.length, 1)
+    assert.equal(a.matches[0].path, 'src/retry.ts')
+    assert.equal(a.filesScanned, 1)
+    assert.equal(size, 'export const maxAttempts: 3\n'.length)
+    const cut = await r.run(
+      'return await call("mcp__workspace__search", { query: "hit", path: "src/three.ts", maxMatches: 1 })',
+    )
+    assert.equal(cut.isError, false, cut.text)
+    assert.equal(JSON.parse(hostMark(cut.text)!.inside).truncated, true, cut.text)
+    assert.ok(
+      cut.text.includes(
+        'mcp__workspace__search: 1 of 1 calls stopped early (truncated). Their results are partial: give a narrower path or include, or raise maxMatches.',
+      ),
+      cut.text,
+    )
+  })
+
   test('a Promise.all of searches where a call did not start returns, is no error, and the footer counts it apart from the cut ones', async t => {
     // A call limit no more than 2 s above the walk limit gives a queue wait of 0: a search that finds the one walk slot taken
     // answers at once as not started. The walk keeps the 10 s limit of the product, far above the hold and the walk of this tree.
@@ -3394,6 +3429,89 @@ describe('workspace', () => {
       out.text,
     )
     assert.ok(!out.text.includes('stopped early'), out.text)
+  })
+
+  const SEARCH_LINE =
+    'mcp__workspace__search: 1 of 2 calls had an include that can match nothing under path, so they read nothing. The globs start at the workspace root also when path is set, such as "src/**/*.ts".'
+  const LIST_LINE =
+    'mcp__workspace__list: 1 of 1 calls had an include that can match nothing under path, so they read nothing. The globs start at the workspace root also when path is set, such as "src/**/*.ts".'
+
+  test('a Promise.all with an unreachable search and list returns every value, and the footer has one line for each tool', async t => {
+    const r = await rig(t, { policy: [] })
+    if (r === undefined) return
+    const out = await r.run(
+      [
+        'const all = await Promise.all([',
+        '  call("mcp__workspace__search", { query: "file", path: "src", include: ["*.ts"] }),',
+        '  call("mcp__workspace__search", { query: "maxAttempts" }),',
+        '  call("mcp__workspace__read", { path: "src/retry.ts" }),',
+        '  call("mcp__workspace__list", { path: "src", include: ["*.ts"] }),',
+        '])',
+        'return [all[0].includeUnreachable, all[1].matches.length, all[2].path, all[3].includeUnreachable]',
+      ].join('\n'),
+    )
+    assert.equal(out.isError, false, out.text)
+    assert.deepEqual(JSON.parse(hostMark(out.text)?.inside ?? 'null'), [true, 1, 'src/retry.ts', true])
+    const lines = out.text.split('\n')
+    assert.equal(lines.filter(l => l === SEARCH_LINE).length, 1, out.text)
+    assert.equal(lines.filter(l => l === LIST_LINE).length, 1, out.text)
+    assert.ok(lines.indexOf(LIST_LINE) < lines.indexOf(SEARCH_LINE), out.text)
+    assert.ok(!out.text.includes('stopped early') && !out.text.includes('did not start'), out.text)
+  })
+
+  test('a cut call and an unreachable call show both lines with their counts', async t => {
+    const r = await rig(t, { policy: [] }, [], false, { searchFiles: 3 })
+    if (r === undefined) return
+    const out = await r.run(
+      'const a = await call("mcp__workspace__search", { query: "file" })\nconst b = await call("mcp__workspace__search", { query: "file", path: "src", include: ["*.md"] })\nreturn [a.truncated, b.truncated, b.includeUnreachable]',
+    )
+    assert.equal(out.isError, false, out.text)
+    assert.deepEqual(JSON.parse(hostMark(out.text)?.inside ?? 'null'), [true, false, true])
+    const lines = out.text.split('\n')
+    assert.ok(
+      lines.includes(
+        'mcp__workspace__search: 1 of 2 calls stopped early (truncated). Their results are partial: give a narrower path or include, or raise maxMatches.',
+      ),
+      out.text,
+    )
+    assert.ok(lines.includes(SEARCH_LINE), out.text)
+  })
+
+  test('the unreachable line carries no text of the call and no run without such a call has it', async t => {
+    const r = await rig(t, { policy: [] })
+    if (r === undefined) return
+    const out = await r.run(
+      'return await call("mcp__workspace__search", { query: "x", path: "src", include: ["zzz-glob.ts"] })',
+    )
+    assert.equal(out.isError, false, out.text)
+    const footer = out.text.split('\n').filter(l => l.startsWith('mcp__workspace__'))
+    assert.deepEqual(footer, [SEARCH_LINE.replace('1 of 2', '1 of 1')])
+    assert.ok(!footer.join('').includes('zzz-glob'), 'no glob in the footer')
+    assert.ok(outside(out.text).includes(footer[0]!), 'outside the wrapper')
+    const plain = await r.run('return (await call("mcp__workspace__search", { query: "file" })).filesScanned')
+    assert.ok(!plain.text.includes('can match nothing'), plain.text)
+  })
+
+  test('a search of a server that is not the Workspace of the config, or a value other than true, adds no count', async () => {
+    const tools = [{ name: 'search', inputSchema: { type: 'object' } }]
+    const other = setup({
+      others: [{ key: 'workspace' as ServerKey, status: 'connected', tools }],
+      servers: new Map([['workspace' as ServerKey, { kind: 'stdio', command: 'fake', args: [], env: {} } as const]]),
+    })
+    const out = await other.run('return await call("mcp__workspace__search", { note: true })')
+    assert.equal(out.isError, false, out.text)
+    assert.ok(!out.text.includes('can match nothing'), out.text)
+    const ws = setup({
+      others: [{ key: 'workspace' as ServerKey, status: 'connected', tools }],
+      servers: new Map([['workspace' as ServerKey, { kind: 'workspace', untrusted: true } as const]]),
+    })
+    for (const note of ['"true"', '1', '"yes"', 'null']) {
+      const got = await ws.run(`return await call("mcp__workspace__search", { note: ${note} })`)
+      assert.equal(got.isError, false, got.text)
+      assert.ok(!got.text.includes('can match nothing'), `${note}: ${got.text}`)
+    }
+    const yes = await ws.run('return await call("mcp__workspace__search", { note: true })')
+    assert.ok(yes.text.includes('1 of 1 calls had an include that can match nothing'), yes.text)
   })
 
   test('a tool mcp__workspace__search of a server that is not the built-in Workspace gives no cut line', async () => {

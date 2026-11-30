@@ -996,6 +996,28 @@ describe('output projection', () => {
     ])
   })
 
+  test('the footer counts the Workspace calls with an include that reaches nothing, alone and with the other counts', () => {
+    const get = (ref: number): CallRecord => ({ ref, tool: 'mcp__workspace__search', status: 'ok', chars: 10 })
+    const done = { t: 'done', value: '[]', logs: [] } as const
+    const LIST =
+      'mcp__workspace__list: 1 of 3 calls had an include that can match nothing under path, so they read nothing. The globs start at the workspace root also when path is set, such as "src/**/*.ts".'
+    const SEARCH =
+      'mcp__workspace__search: 2 of 4 calls had an include that can match nothing under path, so they read nothing. The globs start at the workspace root also when path is set, such as "src/**/*.ts".'
+    const of = (cut: Parameters<typeof projectionFooter>[0]['cut']) =>
+      projectionFooter({ calls: [1].map(get), recalls: 0, recalled: [], cut }, done)
+        .split('\n')
+        .filter(l => l.startsWith('mcp__workspace__'))
+    assert.deepEqual(of({ search: { cut: 0, total: 4, unreachable: 2 } }), [SEARCH])
+    assert.deepEqual(of({ list: { cut: 0, total: 3, unreachable: 1 }, search: { cut: 0, total: 4, unreachable: 2 } }), [
+      LIST,
+      SEARCH,
+    ])
+    const mixed = of({ search: { cut: 1, notStarted: 1, total: 4, unreachable: 2 } })
+    assert.equal(mixed.length, 3)
+    assert.ok(mixed[0]!.includes('stopped early') && mixed[1]!.includes('did not start') && mixed[2] === SEARCH)
+    assert.deepEqual(of({ search: { cut: 0, total: 4, unreachable: 0 } }), [])
+  })
+
   test('the footer says which Workspace calls stopped early, list first, before the serial note, in both shapes', () => {
     const get = (ref: number): CallRecord => ({ ref, tool: 'mcp__workspace__search', status: 'ok', chars: 10 })
     const done = { t: 'done', value: '[]', logs: [] } as const
