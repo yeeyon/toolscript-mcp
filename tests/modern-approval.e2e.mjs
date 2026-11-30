@@ -51,6 +51,7 @@ const BOTH =
 
 /** A host of the built server (TOOLSCRIPT_PROTOCOL=auto), its config file (rewritten between rounds) and a count of downstream calls. */
 const start = (policy, { capabilities = ELICIT, protocol = 'auto', workspace } = {}) => {
+  // `protocol: null` sets no variable: the default, which is `auto` (048).
   const home = tempDir('home')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
   const dir = tempDir('config')
@@ -79,7 +80,7 @@ const start = (policy, { capabilities = ELICIT, protocol = 'auto', workspace } =
       TEMP: dir,
       TMP: dir,
       TOOLSCRIPT_SHARE: '0',
-      TOOLSCRIPT_PROTOCOL: protocol,
+      ...(protocol !== null && { TOOLSCRIPT_PROTOCOL: protocol }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -449,24 +450,25 @@ test('two calls in flight each have their own state, and do not mix', async () =
   }
 })
 
-test('the opening of Claude Code and the retry shape of probe D runs the program once', async () => {
-  const host = start(ASK, { capabilities: ELICIT })
-  try {
-    await host.client.discover()
-    await host.client.listen()
-    const meta = { 'claudecode/toolUseId': 'toolu_01TEST' }
-    const first = asked(await host.call(DEPLOYS, {}, { meta }))
-    const done = await host.call(
-      DEPLOYS,
-      { inputResponses: { approve: { action: 'accept', content: {} } }, requestState: first.result.requestState },
-      { meta },
-    )
-    assert.ok(!done.result.isError, JSON.stringify(done).slice(0, 300))
-    assert.equal(host.calls(), 1)
-  } finally {
-    await host.close()
-  }
-})
+for (const protocol of ['auto', null])
+  test(`the opening of Claude Code and the retry shape of probe D runs the program once${protocol === null ? ', with no variable' : ''}`, async () => {
+    const host = start(ASK, { capabilities: ELICIT, protocol })
+    try {
+      await host.client.discover()
+      await host.client.listen()
+      const meta = { 'claudecode/toolUseId': 'toolu_01TEST' }
+      const first = asked(await host.call(DEPLOYS, {}, { meta }))
+      const done = await host.call(
+        DEPLOYS,
+        { inputResponses: { approve: { action: 'accept', content: {} } }, requestState: first.result.requestState },
+        { meta },
+      )
+      assert.ok(!done.result.isError, JSON.stringify(done).slice(0, 300))
+      assert.equal(host.calls(), 1)
+    } finally {
+      await host.close()
+    }
+  })
 
 // --- the fold with the roots round (P3-2): one sealer, one counter ---------------------------------------------------------------
 

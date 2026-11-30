@@ -63,12 +63,13 @@ describe('when the serving exists', () => {
     assert.ok(serving !== undefined)
   })
 
-  test('on legacy, with no variable and with the switch off, it does not, and no file is read', () => {
-    for (const env of [
-      {},
-      { TOOLSCRIPT_PROTOCOL: 'legacy' },
-      { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' },
-    ]) {
+  test('with no variable (the default is auto, 048), it exists like on auto', async () => {
+    const { sources } = rig()
+    assert.ok((await skillsServing({ config: load({}), sources, tools: none })) !== undefined)
+  })
+
+  test('on legacy and with the switch off, it does not, and no file is read', () => {
+    for (const env of [{ TOOLSCRIPT_PROTOCOL: 'legacy' }, { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' }]) {
       const { sources, lines } = rig()
       // A folder that does not exist: a read of any file would log a line or throw.
       const missing = { ...sources, bundledDir: path.join(sources.home, 'no-such-folder') }

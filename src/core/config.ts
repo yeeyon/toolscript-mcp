@@ -689,12 +689,12 @@ const UNKNOWN_SHOWN = 10
 const UNKNOWN_ITEM_MAX = 64
 
 /**
- * `TOOLSCRIPT_PROTOCOL` (legacy or auto; empty is unset) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys).
+ * `TOOLSCRIPT_PROTOCOL` (legacy or auto; empty is unset, and unset is `auto`, decision 048) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys).
  * No text repeats a bad value. An item that names no server is never an error: it is counted for one stderr line.
  */
 const parseProtocol = (env: Env, known: ReadonlySet<string>, errors: string[]): ProtocolSwitch => {
   const raw = env.TOOLSCRIPT_PROTOCOL
-  let value: Protocol = 'legacy'
+  let value: Protocol = 'auto'
   let source: ProtocolSwitch['source'] = 'default'
   if (raw === 'legacy' || raw === 'auto') {
     value = raw

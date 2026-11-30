@@ -2,8 +2,9 @@
 //
 //   node tests/protocol-flag.e2e.mjs
 //
-// Case 1: `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto` (also with a server in `TOOLSCRIPT_LEGACY_SERVERS`) give the same bytes:
-//   one direct, one lazy, one shared and one HTTP link get the same first message, and `initialize` (version masked),
+// Case 1: `TOOLSCRIPT_PROTOCOL` `legacy`, unset (which is `auto`, 048) and `auto` (also with a server in `TOOLSCRIPT_LEGACY_SERVERS`) give the same
+//   bytes upstream, and the `legacy` row sends the first message of 1.0.5 to one direct, one lazy, one shared and one HTTP link, while
+//   a probing link opens with `server/discover`. `initialize` (version masked),
 //   `tools/list`, the instructions and the empty `search_tools` result have the same SHA-256.
 // Case 2: what a downstream server may not ask (#93). During a call, a direct and a shared stdio server send `roots/list`,
 //   `elicitation/create` and `sampling/createMessage`. Each gets an error, and the program sees the result of the server.
@@ -227,11 +228,11 @@ const PINNED_FIRSTS = {
 }
 
 // The third item: the links whose child first gets server/discover. The host probes a direct and a lazy server and an HTTP one (PR 10);
-// the broker probes a shared one (PR 12), the host never does. A link in the list and any link on unset or legacy never
-// probe, and send the first message of 1.0.5.
+// the broker probes a shared one (PR 12), the host never does. A link in the list and any link on `legacy` never
+// probe, and send the first message of 1.0.5. Unset is `auto` (decision 048): the same probes as the `auto` row.
 const MODES = [
-  ['unset', {}, []],
   ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }, []],
+  ['unset, which is auto by default', {}, ['direct', 'lazy', 'web', 'shared']],
   ['auto', { TOOLSCRIPT_PROTOCOL: 'auto' }, ['direct', 'lazy', 'web', 'shared']],
   [
     'auto, shared and lazy in the list',
@@ -308,15 +309,15 @@ const bytesCase = async () => {
       await until('the broker to end', () => brokersAlive(home).length === 0)
     }
     const [base, ...rest] = out
-    // The unset row is pinned to what 1.0.5 sends (the text below is the output of the v1.0.5 build, recorded once with
+    // The legacy row is pinned to what 1.0.5 sends (the text below is the output of the v1.0.5 build, recorded once with
     // TOOLSCRIPT_E2E_MAIN set to its dist/host/main.js). Only the version of toolscript-mcp is masked.
     for (const [key, text] of Object.entries(base.firsts))
-      assert.equal(maskVersion(text), PINNED_FIRSTS[key], `the unset row's first message of ${key} differs from 1.0.5`)
+      assert.equal(maskVersion(text), PINNED_FIRSTS[key], `the legacy row's first message of ${key} differs from 1.0.5`)
     for (const row of rest) {
       assert.deepEqual(
         row.hashes,
         base.hashes,
-        `${row.mode}: initialize, tools/list, instructions or search_tools differ from unset`,
+        `${row.mode}: initialize, tools/list, instructions or search_tools differ from legacy`,
       )
       for (const key of Object.keys(base.firsts)) {
         if (row.probes.includes(key)) {
@@ -326,7 +327,11 @@ const bytesCase = async () => {
           )
           assert.equal(first.method, 'server/discover', `${row.mode}: the first message of ${key} is not the probe`)
         } else
-          assert.equal(row.firsts[key], base.firsts[key], `${row.mode}: the first message of ${key} differs from unset`)
+          assert.equal(
+            row.firsts[key],
+            base.firsts[key],
+            `${row.mode}: the first message of ${key} differs from legacy`,
+          )
       }
     }
     // Case 2 (#93): the three requests of a downstream server get an error, and the program sees the server's own result.
@@ -371,10 +376,10 @@ const childrenCase = async () => {
   const pids = []
   try {
     const rows = {
-      legacy1: {},
+      legacy1: { TOOLSCRIPT_PROTOCOL: 'legacy' },
       legacy2: { TOOLSCRIPT_PROTOCOL: 'legacy' },
       auto1: { TOOLSCRIPT_PROTOCOL: 'auto' },
-      auto2: { TOOLSCRIPT_PROTOCOL: 'auto' },
+      auto2: {},
       listed: { TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_LEGACY_SERVERS: 'pid' },
     }
     const got = {}
@@ -382,8 +387,8 @@ const childrenCase = async () => {
       got[name] = await pidOf(extra)
       pids.push(got[name])
     }
-    assert.equal(got.legacy1, got.legacy2, 'unset and legacy share one child')
-    assert.equal(got.auto1, got.auto2, 'two auto links share one child')
+    assert.equal(got.legacy1, got.legacy2, 'two legacy links share one child')
+    assert.equal(got.auto1, got.auto2, 'an auto link and an unset link (auto by default) share one child')
     assert.notEqual(got.legacy1, got.auto1, 'a legacy link and an auto link never share a child')
     assert.equal(got.listed, got.legacy1, 'a server in TOOLSCRIPT_LEGACY_SERVERS shares with legacy')
     assert.equal(brokersAlive(home).length, 1, 'one broker holds both children')

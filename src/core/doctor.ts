@@ -246,7 +246,7 @@ export const shareFindings = (config: Config): Finding[] => {
 export const protocolFindings = (config: Config): Finding[] => {
   const p = config.protocol
   const kept = [...(p?.legacy ?? [])].filter(key => key === 'workspace' || config.servers.has(key as ServerKey)).sort()
-  // The default with no list is no news: a setup that sets neither variable gets no line, as before.
+  // The default (`auto`) with no list is no news: a setup that sets neither variable gets no line.
   if (p === undefined || (p.source === 'default' && kept.length === 0)) return []
   const how = p.source === 'env' ? ' (TOOLSCRIPT_PROTOCOL)' : ' (the default)'
   const list =
