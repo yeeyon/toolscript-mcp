@@ -35,7 +35,7 @@ code. Read [SECURITY.md](../SECURITY.md).
   `roots/list`, `elicitation/create` or `sampling/createMessage` during a call, it gets the error -32601 (method not
   found). This holds for a direct server and for a shared server. The call of the program goes on or fails with the text
   of the server.
-- With `TOOLSCRIPT_PROTOCOL=auto`, toolscript-mcp first sends `server/discover` to each direct or lazy stdio server and each HTTP server.
+- With `TOOLSCRIPT_PROTOCOL=auto`, the default, toolscript-mcp first sends `server/discover` to each direct or lazy stdio server and each HTTP server.
   It waits 3 s for the answer at most. A server that answers gets the 2026-07-28 protocol.
 - Any other server gets the old protocol, with the bytes and the texts of 1.0.5. That covers an old server, an error answer, an
   exit, a closed output and an HTTP refusal. It costs one new child or one new request.

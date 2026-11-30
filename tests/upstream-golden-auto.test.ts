@@ -351,10 +351,12 @@ describe('cancel and a request twice', () => {
 })
 
 /** A raw peer over the stdio of the built server. */
-const stdio = async (configValue: unknown, onLine?: (line: string) => void) => {
+const stdio = async (configValue: unknown, onLine?: (line: string) => void, variable: 'auto' | undefined = 'auto') => {
   const { file } = configOf(configValue)
+  const env = { ...process.env }
+  if (variable === undefined) delete env.TOOLSCRIPT_PROTOCOL
   const child = spawn(process.execPath, [MAIN, '--config', file], {
-    env: { ...process.env },
+    env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -397,63 +399,66 @@ const onlyJsonRpc = (lines: readonly string[]): void => {
   }
 }
 
-describe('the built server over stdio', () => {
-  const built = fs.existsSync(MAIN)
-  const mask = (value: any) => JSON.parse(JSON.stringify(value).replace(/"version":"[^"]*"/u, '"version":"<version>"'))
+// Each case runs with the variable `auto` and with no variable (the default is `auto`, 048): the same golden values.
+for (const variable of ['auto', undefined] as const)
+  describe(`the built server over stdio, variable ${variable ?? 'unset'}`, () => {
+    const built = fs.existsSync(MAIN)
+    const mask = (value: any) =>
+      JSON.parse(JSON.stringify(value).replace(/"version":"[^"]*"/u, '"version":"<version>"'))
 
-  test(
-    'server/discover first, then initialize, initialized and tools/list',
-    { skip: !built && 'no build' },
-    async () => {
-      const s = await stdio(EMPTY)
-      const probe = await s.request('server/discover', {
-        _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
-      })
-      const init = await s.request('initialize', {
-        protocolVersion: '2025-11-25',
-        capabilities: {},
-        clientInfo: { name: 'raw', version: '0' },
-      })
-      s.send({ method: 'notifications/initialized' })
-      const list = await s.request('tools/list')
-      const again = await s.request('server/discover')
-      // A probe that claims 2026-07-28 and lacks the rest of the envelope is not a legacy request: `serveStdio` answers it
-      // with -32602 (a malformed envelope) where the legacy server answered -32601. Every other value is the golden one.
-      assert.equal((probe as any).error?.code, -32602, 'a probe with a partial envelope is refused as malformed')
-      settle('stdioProbe', {
-        probe: (JSON.parse(golden.stdioProbe!) as any).probe,
-        init: mask(init),
-        list: 'result' in list ? sha(JSON.stringify(list.result)) : list,
-        again,
-      })
-      onlyJsonRpc(s.lines)
-      s.child.stdin.end()
-      await s.exited
-    },
-  )
+    test(
+      'server/discover first, then initialize, initialized and tools/list',
+      { skip: !built && 'no build' },
+      async () => {
+        const s = await stdio(EMPTY, undefined, variable)
+        const probe = await s.request('server/discover', {
+          _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+        })
+        const init = await s.request('initialize', {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'raw', version: '0' },
+        })
+        s.send({ method: 'notifications/initialized' })
+        const list = await s.request('tools/list')
+        const again = await s.request('server/discover')
+        // A probe that claims 2026-07-28 and lacks the rest of the envelope is not a legacy request: `serveStdio` answers it
+        // with -32602 (a malformed envelope) where the legacy server answered -32601. Every other value is the golden one.
+        assert.equal((probe as any).error?.code, -32602, 'a probe with a partial envelope is refused as malformed')
+        settle('stdioProbe', {
+          probe: (JSON.parse(golden.stdioProbe!) as any).probe,
+          init: mask(init),
+          list: 'result' in list ? sha(JSON.stringify(list.result)) : list,
+          again,
+        })
+        onlyJsonRpc(s.lines)
+        s.child.stdin.end()
+        await s.exited
+      },
+    )
 
-  test(
-    'the peer closing in the middle of a run ends the process, with only JSON-RPC on stdout',
-    { skip: !built && 'no build' },
-    async () => {
-      const s = await stdio(EMPTY)
-      await s.request('initialize', {
-        protocolVersion: '2025-11-25',
-        capabilities: {},
-        clientInfo: { name: 'raw', version: '0' },
-      })
-      s.send({ method: 'notifications/initialized' })
-      s.send({
-        id: 99,
-        method: 'tools/call',
-        params: { name: 'run_code', arguments: { code: 'await sleep(20000); return 1' } },
-      })
-      await sleep(800)
-      s.child.stdin.end()
-      const code = await Promise.race([s.exited, sleep(15_000).then(() => 'still running')])
-      assert.notEqual(code, 'still running', 'the server ends when its client closes')
-      onlyJsonRpc(s.lines)
-      settle('stdioClose', { answeredTheRun: s.messages.some(m => m.id === 99) })
-    },
-  )
-})
+    test(
+      'the peer closing in the middle of a run ends the process, with only JSON-RPC on stdout',
+      { skip: !built && 'no build' },
+      async () => {
+        const s = await stdio(EMPTY, undefined, variable)
+        await s.request('initialize', {
+          protocolVersion: '2025-11-25',
+          capabilities: {},
+          clientInfo: { name: 'raw', version: '0' },
+        })
+        s.send({ method: 'notifications/initialized' })
+        s.send({
+          id: 99,
+          method: 'tools/call',
+          params: { name: 'run_code', arguments: { code: 'await sleep(20000); return 1' } },
+        })
+        await sleep(800)
+        s.child.stdin.end()
+        const code = await Promise.race([s.exited, sleep(15_000).then(() => 'still running')])
+        assert.notEqual(code, 'still running', 'the server ends when its client closes')
+        onlyJsonRpc(s.lines)
+        settle('stdioClose', { answeredTheRun: s.messages.some(m => m.id === 99) })
+      },
+    )
+  })

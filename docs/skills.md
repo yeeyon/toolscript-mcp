@@ -63,7 +63,7 @@ The line has the names of the skills and never a path or the text of a file. In 
 ## Turn Skills off
 
 - Set `TOOLSCRIPT_SKILLS=0` in the entry of your client. It is an environment variable and not a config key, so a rollback to 1.0.5 reads the same config file. Another value than `0`, `1` or empty is a config error: `TOOLSCRIPT_SKILLS: must be 0 or 1`. The message does not repeat the value.
-- Set `TOOLSCRIPT_PROTOCOL=legacy`, or leave it unset. The default is `legacy`, so no connection has Skills until you set `auto`. See [Protocol](protocol.md).
+- Set `TOOLSCRIPT_PROTOCOL=legacy`. The default is `auto`, so a 2026-07-28 connection has Skills unless you set `legacy`. See [Protocol](protocol.md).
 
 A client that opens with `initialize` never gets Skills, with either value. With Skills off, the server has no `resources` and no extension, and it answers `skills/list` with the error -32601. It reads no skill file.
 

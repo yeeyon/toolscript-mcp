@@ -69,7 +69,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     made at process start, used once, 600 s). `src/core/state.ts` holds its fields (the stage, the round, and three hashes: the call's
     arguments, the sorted asked tools, the policy) and the answer of the client. Only a request whose own envelope declares elicitation is
     asked. Its Workspace follows the roots of its client: the first call returns `input_required` with a roots request and a sealed state
-    of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy` or no variable, one legacy
+    of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
     readFile, recall and the result.
@@ -209,7 +209,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   `tests/stress.json`, with a reason and a PR number), and the jobs of a run (`plan`). `.github/actions/test-volumes` holds the vfat, casefold and APFS setup that
   `test.yml` and `stress.yml` share. `stress/**` branches are deleted by the session that pushed them, when the run is read.
 - The protocol switch (#154, PR 9) is two environment variables and never a config key (1.0.5 refuses an unknown key, and turns an
-  entry with one into an invalid server): `TOOLSCRIPT_PROTOCOL=legacy|auto` (default `legacy`) and `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>`
+  entry with one into an invalid server): `TOOLSCRIPT_PROTOCOL=legacy|auto` (default `auto`, decision 048) and `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>`
   (servers that stay on `legacy`). `parseProtocol` in `src/core/config.ts` reads them into `Config.protocol`, and `protocolOf` gives the
   value of one link. It changes no wire yet: only an `auto` link writes `protocol` in its broker entry frame and share key, so a
   `legacy` and an `auto` link never share a child. `legacy` has the bytes of 1.0.5. `doctor` prints a `protocol` line only when a
@@ -242,7 +242,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   resources on a modern connection, and none with `legacy`, an `initialize` opening, no applying skill or `TOOLSCRIPT_SKILLS=0`. Run `npm run build` first.
 - `node tests/modern-upstream.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL=auto` and the raw client of C0: a 2026-07-28 session
   against a legacy one (discover, `tools/list`, a table of programs), `ask` and the Workspace on a modern connection, the stream, cancel and
-  close, and the error of 1.0.5 for `server/discover` with the variable unset. `tests/upstream-golden-auto.test.ts` is the golden of PR 7
+  close, and the error of 1.0.5 for `server/discover` with the variable `legacy` (unset is `auto`). `tests/upstream-golden-auto.test.ts` is the golden of PR 7
   again through `serveStdio` (G2), `tests/upstream-modern-golden.test.ts` the golden of the modern openings, `tests/modern-upstream.test.ts`
   the factory rule (three instances, one state). Run `npm run build` first.
 - `node tests/modern-approval.e2e.mjs` runs the built server with `auto` and the raw client of C0 through the approval on a 2026-07-28

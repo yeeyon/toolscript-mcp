@@ -315,7 +315,7 @@ allow a tool that writes or deletes data.
 
 ## How do I go back to the old protocol?
 
-Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the toolscript-mcp entry of your client, or remove the variable, and restart your client. The default is `legacy`, the protocol of 1.0.5. To pin the old version, use `toolscript-mcp@1.0.5` in the entry. The steps in order are in [Protocol](docs/protocol.md#go-back-to-105). To turn off only the [Skills](docs/skills.md#turn-skills-off), set `TOOLSCRIPT_SKILLS=0`.
+Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the toolscript-mcp entry of your client, and restart your client. That is the protocol of 1.0.5. The default is `auto`, so removing the variable does not go back. To pin the old version, use `toolscript-mcp@1.0.5` in the entry. The steps in order are in [Protocol](docs/protocol.md#go-back-to-105). To turn off only the [Skills](docs/skills.md#turn-skills-off), set `TOOLSCRIPT_SKILLS=0`.
 
 ## Why does a server start later with TOOLSCRIPT_PROTOCOL=auto?
 
