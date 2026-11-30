@@ -148,9 +148,14 @@ run_task { task: string } -> { task: string, exitCode: number | null, signal: st
   A cut folder gives some of its names, in the order of the volume. `list` also stops at 5,000 entries. Each cut sets
   `truncated`. So a tree with no match for the `include`, or one of folders only, ends too. A folder that no `include`
   glob can reach below it is not opened (`includeReach`): its own entry is still listed, and its names are not read, so
-  they neither count nor take time. `include` is still matched from the root when `path` is set.
+  they neither count nor take time. `include` is still matched from the root when `path` is set, and is never made
+  relative to `path`. When `include` is set and no glob can reach below the folder of `path` (`includeReach` of the
+  proven folder), the call opens that folder as before, then walks nothing and returns its empty result with the
+  optional field `includeUnreachable: true`. It is never a refusal, and every refusal of the open stays.
   The footer of a run says when a `list` or `search` call was cut: one fixed line for each tool, with the number of cut
-  calls of the calls that worked, and only for the Workspace of the config.
+  calls of the calls that worked, and only for the Workspace of the config. A call with `includeUnreachable` is counted
+  apart from the cut ones and gets its own fixed line, which says that the globs start at the workspace root. The
+  line holds no path and no glob.
 - `read` and `search` read through the handle at most one byte more than their limit (4 MiB and 1 MiB), whatever the
   size said when the file was opened. A file that holds more is refused by `read` and skipped by `search`.
 - `include` holds up to 16 globs with `*`, `?` and `**`, over paths from the session root, matched in bounded time: a

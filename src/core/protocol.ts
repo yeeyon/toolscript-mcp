@@ -729,7 +729,13 @@ export type Projection = {
 }
 
 /** `notStarted`: calls that left the queue for a walk slot before they began, counted apart from the cut ones. */
-export type CutCount = { readonly cut: number; readonly total: number; readonly notStarted?: number }
+export type CutCount = {
+  readonly cut: number
+  readonly total: number
+  readonly notStarted?: number
+  /** Calls whose `include` can match nothing under `path`: their result is empty, and they are not cut. */
+  readonly unreachable?: number
+}
 
 const CUT_HELP = {
   list: 'give a narrower path or include, or a smaller depth.',
@@ -754,6 +760,10 @@ const cutLines = (cut: Projection['cut']): string[] =>
     if ((count.notStarted ?? 0) > 0)
       lines.push(
         `mcp__workspace__${name}: ${count.notStarted} of ${count.total} calls did not start: the calls before them took the time. ${NOT_STARTED_HELP[name]}`,
+      )
+    if ((count.unreachable ?? 0) > 0)
+      lines.push(
+        `mcp__workspace__${name}: ${count.unreachable} of ${count.total} calls had an include that can match nothing under path, so they read nothing. The globs start at the workspace root also when path is set, such as "src/**/*.ts".`,
       )
     return lines
   })

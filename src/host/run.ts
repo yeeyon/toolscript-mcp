@@ -696,8 +696,8 @@ const execute = async (
   // Calls of the built-in Workspace `list` and `search` that stopped early, for the footer. Only the provider of the
   // config counts, and only the boolean `true`: the footer is outside the wrapper of untrusted content.
   const cutCounts = {
-    list: { cut: 0, total: 0, notStarted: 0 },
-    search: { cut: 0, total: 0, notStarted: 0 },
+    list: { cut: 0, total: 0, notStarted: 0, unreachable: 0 },
+    search: { cut: 0, total: 0, notStarted: 0, unreachable: 0 },
   }
   const noteCut = (tool: string, r: Reply): void => {
     const target = splitToolName(tool)
@@ -706,8 +706,9 @@ const execute = async (
     const count = cutCounts[target.name]
     count.total++
     if (typeof r.value !== 'object' || r.value === null) return
-    const shown = r.value as { truncated?: unknown; notStarted?: unknown }
-    if (shown.notStarted === true) count.notStarted++
+    const shown = r.value as { truncated?: unknown; notStarted?: unknown; includeUnreachable?: unknown }
+    if (shown.includeUnreachable === true) count.unreachable++
+    else if (shown.notStarted === true) count.notStarted++
     else if (shown.truncated === true) count.cut++
   }
 
@@ -953,7 +954,7 @@ const execute = async (
       recalled,
       wholeRef,
       serial,
-      ...(cutCounts.list.cut + cutCounts.search.cut + cutCounts.list.notStarted + cutCounts.search.notStarted > 0 && {
+      ...(Object.values(cutCounts).some(c => c.cut + c.notStarted + c.unreachable > 0) && {
         cut: { list: cutCounts.list, search: cutCounts.search },
       }),
     },

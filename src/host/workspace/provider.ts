@@ -374,6 +374,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
 
   const reachOf = (globs: readonly string[]) => (options.prune === false ? undefined : includeReach(globs))
 
+  /** True when `include` is set and no glob can match below the folder: the call answers with no walk. Also with prune off. */
+  const unreachable = (globs: readonly string[], parts: readonly string[]): boolean =>
+    globs.length > 0 && !includeReach(globs)(parts)
+
   const list = async (input: ListInput, signal: AbortSignal) => {
     const start = target(input.path, true)
     const inList = includeTest(input.include)
@@ -381,6 +385,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const within = budget()
     let truncated = false
     const dir = await folder(start)
+    if (unreachable(input.include, dir.parts)) {
+      await dir.close()
+      return { entries: [], truncated: false, includeUnreachable: true }
+    }
     try {
       const hides = await hidesFor(dir.parts)
       const complete = await walk(
@@ -421,6 +429,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     let scanned = 0
     let skipped = 0
     const dir = await folder(start)
+    if (unreachable(input.include, dir.parts)) {
+      await dir.close()
+      return { matches: [], truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
+    }
     try {
       const hides = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
