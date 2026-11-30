@@ -518,22 +518,37 @@ test('a second connection is a second process, and both answer', async () => {
 
 // --- rule 9 and the legacy value --------------------------------------------------------------------------------------------
 
-test('with the variable unset or legacy, server/discover gets the error of 1.0.5', async () => {
+test('with the variable legacy, server/discover gets the error of 1.0.5', async () => {
+  const host = start(CONFIGS.bench, { protocol: 'legacy' })
+  try {
+    const probe = await host.client.discover()
+    assert.equal(probe.error?.code, -32601, JSON.stringify(probe))
+    const init = await host.client.legacyOpen()
+    assert.ok(!init.error, JSON.stringify(init))
+    onlyJsonRpc(host)
+  } finally {
+    await host.close()
+  }
+})
+
+test('with the variable unset, the default is auto (048): server/discover gets a result, as with auto', async () => {
   const rows = []
-  for (const protocol of [undefined, 'legacy']) {
+  for (const protocol of [undefined, 'auto']) {
     const host = start(CONFIGS.bench, { protocol })
     try {
       const probe = await host.client.discover()
-      rows.push(probe.error)
-      assert.equal(probe.error?.code, -32601, `protocol ${protocol}: ${JSON.stringify(probe)}`)
-      const init = await host.client.legacyOpen()
-      assert.ok(!init.error, JSON.stringify(init))
+      assert.deepEqual(
+        probe.result?.supportedVersions,
+        ['2026-07-28'],
+        `protocol ${protocol}: ${JSON.stringify(probe)}`,
+      )
+      rows.push(JSON.stringify(probe.result))
       onlyJsonRpc(host)
     } finally {
       await host.close()
     }
   }
-  assert.deepEqual(rows[0], rows[1])
+  assert.equal(rows[0], rows[1])
 })
 
 test('rule 9: the [mcp-sdk] lines of a modern session carry no argument text', async () => {

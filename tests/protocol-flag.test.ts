@@ -35,10 +35,10 @@ const linkOf = (env: Env) => {
 }
 
 describe('the switch in the environment', () => {
-  test('unset and empty are legacy by default, each value is read, and a config with no switch has none', () => {
+  test('unset and empty are auto by default (048), each value is read, and a config with no switch has none', () => {
     for (const env of [{}, { TOOLSCRIPT_PROTOCOL: '' }]) {
       const p = switchOf(env)
-      assert.deepEqual([p.value, p.source], ['legacy', 'default'])
+      assert.deepEqual([p.value, p.source], ['auto', 'default'])
     }
     assert.deepEqual(
       [switchOf({ TOOLSCRIPT_PROTOCOL: 'legacy' }).value, switchOf({ TOOLSCRIPT_PROTOCOL: 'legacy' }).source],
@@ -88,7 +88,7 @@ describe('the switch in the environment', () => {
         { TOOLSCRIPT_PROTOCOL: 'legacy', TOOLSCRIPT_LEGACY_SERVERS: 'alpha' },
         { alpha: 'legacy', beta: 'legacy' },
       ],
-      ['default host and a list', { TOOLSCRIPT_LEGACY_SERVERS: 'alpha' }, { alpha: 'legacy', beta: 'legacy' }],
+      ['default host and a list', { TOOLSCRIPT_LEGACY_SERVERS: 'alpha' }, { alpha: 'legacy', beta: 'auto' }],
     ]
     for (const [name, env, want] of rows) assert.deepEqual({ ...linkOf(env), ...want }, linkOf(env), name)
     for (const [name, env, want] of rows)
@@ -151,7 +151,7 @@ describe('the doctor line', () => {
       'info: host value auto (TOOLSCRIPT_PROTOCOL); kept on legacy by TOOLSCRIPT_LEGACY_SERVERS: alpha, gamma',
     ])
     assert.deepEqual(findings({ TOOLSCRIPT_LEGACY_SERVERS: 'beta' }), [
-      'info: host value legacy (the default); kept on legacy by TOOLSCRIPT_LEGACY_SERVERS: beta',
+      'info: host value auto (the default); kept on legacy by TOOLSCRIPT_LEGACY_SERVERS: beta',
     ])
   })
 })
