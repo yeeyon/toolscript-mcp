@@ -510,6 +510,10 @@ describe('a folder path with a final slash', () => {
         const args = (p: string) => (tool === 'search' ? { query: 'needle', path: p } : { path: p })
         assert.equal(codeOf(await rig.fail(tool, args(`${name}/`))), codeOf(await rig.fail(tool, args(name))), name)
       }
+    assert.deepEqual(
+      await rig.call('search', { query: 'needle', path: 'a.txt/' }),
+      await rig.call('search', { query: 'needle', path: 'a.txt' }),
+    )
     assert.equal(codeOf(await rig.fail('read', { path: 'a.txt/' })), 'bad-path')
     assert.equal(codeOf(await rig.fail('stat', { path: 'a/' })), 'bad-path')
   })

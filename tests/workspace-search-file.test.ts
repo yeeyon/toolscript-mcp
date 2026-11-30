@@ -3,6 +3,7 @@
 import { describe, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { LIMITS } from '../src/core/workspace.ts'
 import { codeOf, marker, open, rm, tempDir, trySymlink, write, type Rig, type RigOptions } from './workspace-rig.ts'
@@ -104,21 +105,15 @@ describe('search with a file in path', () => {
     }
   })
 
-  test('a file over 1 MiB, with a NUL byte or not UTF-8 is skipped, and a growing file too', async t => {
+  // The `max + 1` cap of readCapped, for a file that grows after its size check, is proved in workspace-fs.test.ts.
+  test('a file over 1 MiB, with a NUL byte or not UTF-8 is skipped', async t => {
     const root = folders(t)()
     write(root, {
       'big.txt': `needle${'y'.repeat(LIMITS.searchFileBytes)}`,
       'bin.dat': Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0, 1]),
       'bad.txt': Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0xff, 0xfe]),
-      'grow.txt': 'needle\n',
     })
-    let grow = false
-    const rig = await rigOf(t, root, {
-      hook: () => {
-        if (grow) fs.appendFileSync(path.join(root, 'grow.txt'), 'z'.repeat(LIMITS.searchFileBytes + 1))
-        grow = false
-      },
-    })
+    const rig = await rigOf(t, root)
     if (rig === undefined) return
     for (const p of ['big.txt', 'bin.dat', 'bad.txt']) {
       assert.deepEqual(await rig.call('search', { query: 'needle', path: p }), {
@@ -128,13 +123,6 @@ describe('search with a file in path', () => {
         skipped: 1,
       })
     }
-    grow = true
-    assert.deepEqual(await rig.call('search', { query: 'needle', path: 'grow.txt' }), {
-      matches: [],
-      truncated: false,
-      filesScanned: 0,
-      skipped: 1,
-    })
   })
 
   test('a link, a hard link, a link in a parent part and a link outside are refused as read refuses them', async t => {
@@ -257,6 +245,19 @@ describe('search with a file in path', () => {
           s,
         )
     }
+  })
+
+  test('a FIFO named in path is not-file', async t => {
+    if (win) return void t.skip('no FIFO on Windows')
+    const root = folders(t)()
+    try {
+      execFileSync('mkfifo', [path.join(root, 'pipe')], { windowsHide: true })
+    } catch {
+      return void t.skip('mkfifo is not available')
+    }
+    const rig = await rigOf(t, root)
+    if (rig === undefined) return
+    assert.equal(codeOf(await rig.fail('search', { query: 'needle', path: 'pipe' })), 'not-file')
   })
 
   test('list with a file path is not-folder', async t => {
