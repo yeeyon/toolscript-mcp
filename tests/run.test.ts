@@ -3349,7 +3349,7 @@ describe('workspace', () => {
 
   test('a Promise.all of searches where a call did not start returns, is no error, and the footer counts it apart from the cut ones', async t => {
     // A call limit no more than 2 s above the walk limit gives a queue wait of 0: a search that finds the one walk slot taken
-    // answers at once as not started. The walk keeps the limit of the product, so only the end of the tree ends it.
+    // answers at once as not started. The walk keeps the 10 s limit of the product, far above the hold and the walk of this tree.
     const callMs = LIMITS.searchMs
     assert.equal(queueWaitMs(callMs, LIMITS.searchMs), 0)
     // The first walk holds its slot at its first listing until the other 7 calls have answered, a proof by order and not by a
