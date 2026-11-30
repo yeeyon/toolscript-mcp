@@ -18,6 +18,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { BENCH_HINT } from './data.mjs'
 import { estimate } from './spend.mjs'
 
@@ -56,6 +57,8 @@ export const TOOLSCRIPT_ARMS = {
   // skill folders of bench/playbooks/ in its cwd and no hint file.
   'toolscript-hint': { build: 'head', env: {}, hint: true },
   'toolscript-playbook': { build: 'head', env: {}, playbook: true },
+  // The same facts as the bench hint, as one local skill with no program: no hint file in the home, `bench/hintskill/` in the cwd.
+  'toolscript-hintskill': { build: 'head', env: {}, hintskill: true },
   // The budgets of ADR 0154 section 9 on `auto` (the evidence of section 8): the head on 2026-07-28, no hint file, so no skill.
   'toolscript-auto': {
     build: 'head',
@@ -83,7 +86,18 @@ export const PLAYBOOK_OF = {
 export const PLAYBOOK_NAMES = Object.values(PLAYBOOK_OF)
 /** The folder of the skills in the cwd of a run, for an arm that has playbooks, else undefined. */
 export const skillsFolderOf = (arm, cwd) =>
-  TOOLSCRIPT_ARMS[arm]?.playbook === true ? path.join(cwd, '.claude', 'skills') : undefined
+  TOOLSCRIPT_ARMS[arm]?.playbook === true || TOOLSCRIPT_ARMS[arm]?.hintskill === true
+    ? path.join(cwd, '.claude', 'skills')
+    : undefined
+/** The folder of skill folders that an arm copies into its skills folder, or undefined for an arm with none. */
+export const skillSourceOf = arm =>
+  TOOLSCRIPT_ARMS[arm]?.playbook === true
+    ? fileURLToPath(new URL('./playbooks', import.meta.url))
+    : TOOLSCRIPT_ARMS[arm]?.hintskill === true
+      ? fileURLToPath(new URL('./hintskill', import.meta.url))
+      : undefined
+/** The name of the one skill of the hint-as-skill arm. */
+export const HINT_SKILL = 'bench-hints'
 
 /** The first sentence of each bullet of the bench hint: the text that shows the model read the hint. */
 const HINT_SENTENCES = BENCH_HINT.split('\n')
@@ -113,12 +127,16 @@ export const playbookOfCode = code => {
  * Four columns of a row, from the outer tool calls of the run (`uses`: name and input) and the text of each tool result:
  * `skillLoaded` (a Skill call that names a playbook), `programRan` (a run_code input that is a playbook program: its marker
  * line, or, since a model can retype the program without the comment, at least SHAPE_SHARE of its tokens), `programMarker`
- * (the marker line only) and `hintShown` (a sentence of the bench hint is in a tool result).
+ * (the marker line only) and `hintShown` (a sentence of the bench hint is in a tool result, or the Skill call loaded `bench-hints`,
+ * whose body is those sentences). `skillLoaded` is also true for a load of `bench-hints`.
  */
 export const playbookFields = (uses, results) => {
   const skillLoaded = uses.some(
     u => u.name === 'Skill' && PLAYBOOK_NAMES.some(n => JSON.stringify(u.input ?? {}).includes(n)),
   )
+  // A skill load puts the text of the skill in the next message, not in a tool result: the hint reached the model when the
+  // Skill call names the hint skill.
+  const hintLoaded = uses.some(u => u.name === 'Skill' && JSON.stringify(u.input ?? {}).includes(HINT_SKILL))
   const programs = uses.filter(u => /run_code$/.test(u.name)).map(u => playbookOfCode(u.input?.code ?? ''))
   const programRan = programs.some(p => p !== undefined)
   const programMarker = programs.some(p => p?.marker === true)
@@ -126,7 +144,8 @@ export const playbookFields = (uses, results) => {
     const plain = t.replace(/\\"/g, '"')
     return HINT_SENTENCES.some(s => plain.includes(s))
   })
-  return { skillLoaded, programRan, programMarker, hintShown }
+  const hintShownAny = hintShown || hintLoaded
+  return { skillLoaded: skillLoaded || hintLoaded, programRan, programMarker, hintShown: hintShownAny }
 }
 
 const sha256Of = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')

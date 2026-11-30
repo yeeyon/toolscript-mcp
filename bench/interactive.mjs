@@ -56,6 +56,7 @@ import {
   passRule,
   playbookFields,
   resolveBuilds,
+  skillSourceOf,
   skillsFolderOf,
   toolscriptEntry,
 } from './arms.mjs'
@@ -81,7 +82,7 @@ const PRICES = {
 
 const USAGE = `usage: node bench/interactive.mjs [--reps N] [--max-spend USD] [--spent USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}]
-       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto,toolscript-hint,toolscript-playbook]
+       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto,toolscript-hint,toolscript-playbook,toolscript-hintskill]
        [--head DIR] [--base DIR] [--dry-run] [--root DIR] [--pty-dir DIR] [--bash PATH] [--claude PATH] [--out DIR]
        node bench/interactive.mjs --report DIR
 --head and --base name a build: a folder with dist/host/main.js and package.json (default head: this repo; the arm
@@ -216,6 +217,8 @@ const ARMS = {
   // `toolscript-hint` has the bench hint file, `toolscript-playbook` the skill folders of bench/playbooks/ in its cwd.
   'toolscript-hint': toolscriptArm('toolscript-hint'),
   'toolscript-playbook': toolscriptArm('toolscript-playbook'),
+  // The facts of the bench hint as one local skill (no program, no hint file): does a tested program beat the same facts?
+  'toolscript-hintskill': toolscriptArm('toolscript-hintskill'),
 }
 
 const readJsonl = file =>
@@ -728,7 +731,7 @@ builds = resolved.builds
 // In dontAsk mode a tool that is not allowed is refused, and a skill call is a tool call. The skill tool is the only difference from
 // the other benches, and arms without a skill folder never list it.
 if (armIds.includes('toolscript-playbook'))
-  for (const a of ['toolscript', 'toolscript-hint', 'toolscript-playbook'])
+  for (const a of ['toolscript', 'toolscript-hint', 'toolscript-playbook', 'toolscript-hintskill'])
     if (armIds.includes(a)) ARMS[a].allowed = [...ARMS[a].allowed, 'Skill']
 const out = path.resolve(opts.out ?? path.join(ROOT, 'runs', new Date().toISOString().replace(/[:.]/g, '-')))
 const resultsFile = path.join(out, 'results.jsonl')
@@ -799,7 +802,7 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
   // The skills of the cwd: only the arm with playbooks has any, copied fresh before each run, and no other arm keeps a .claude folder.
   fs.rmSync(path.join(cwdOf(arm), '.claude'), { recursive: true, force: true })
   const skills = skillsFolderOf(arm, cwdOf(arm))
-  if (skills !== undefined) fs.cpSync(path.join(REPO, 'bench', 'playbooks'), skills, { recursive: true })
+  if (skills !== undefined) fs.cpSync(skillSourceOf(arm), skills, { recursive: true })
   let result
   try {
     result = await drive({ term, bash, claude: opts.claude ?? 'claude.exe', arm, argv, prompt: task.prompt, dir })

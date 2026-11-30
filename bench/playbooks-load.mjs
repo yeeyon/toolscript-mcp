@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { PLAYBOOK_NAMES, childEnv, entryEnv, readBuild, toolscriptEntry } from './arms.mjs'
+import { childEnv, entryEnv, readBuild, skillSourceOf, toolscriptEntry } from './arms.mjs'
 import { forgetRuns } from './forget.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -24,6 +24,7 @@ const { values: opts } = parseArgs({
     bash: { type: 'string' },
     'setting-sources': { type: 'string' },
     'allow-skill': { type: 'boolean' },
+    arm: { type: 'string' },
   },
 })
 const req = createRequire(path.join(path.resolve(opts['pty-dir'] ?? path.join(os.tmpdir(), 'ptytry')), 'package.json'))
@@ -36,13 +37,19 @@ const bash = [
 ].find(c => c && fs.existsSync(c))
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
+// The arm whose cwd is tested: toolscript-playbook (the 4 playbooks) or toolscript-hintskill (bench-hints). The other arm's skills
+// must not be listed.
+const arm = opts.arm ?? 'toolscript-playbook'
+const skillNames = a => fs.readdirSync(skillSourceOf(a))
+const NAMES = skillNames(arm)
+const OTHER_NAMES = skillNames(arm === 'toolscript-playbook' ? 'toolscript-hintskill' : 'toolscript-playbook')
 const root = path.resolve(opts.root ?? 'C:/tsbench-load')
 const cwd = path.join(root, 'cwd')
 const run = path.join(root, 'run')
 fs.rmSync(root, { recursive: true, force: true })
 fs.mkdirSync(path.join(run, 'home', 'AppData', 'Roaming'), { recursive: true })
 fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true })
-fs.cpSync(path.join(REPO, 'bench', 'playbooks'), path.join(cwd, '.claude', 'skills'), { recursive: true })
+fs.cpSync(skillSourceOf(arm), path.join(cwd, '.claude', 'skills'), { recursive: true })
 
 // The MCP entry of the arm toolscript-playbook: the head build, the bench fake server, a fresh home.
 const build = readBuild(REPO)
@@ -58,7 +65,7 @@ const mcp = path.join(run, 'mcp.json')
 fs.writeFileSync(
   mcp,
   JSON.stringify({
-    mcpServers: { toolscript: toolscriptEntry(build, config, entryEnv('toolscript-playbook', path.join(run, 'home'))) },
+    mcpServers: { toolscript: toolscriptEntry(build, config, entryEnv(arm, path.join(run, 'home'))) },
   }),
 )
 const allowed = [
@@ -141,9 +148,11 @@ try {
   await until(s => /for shortcuts|don't ask on/.test(s) && s.includes('❯'), 90_000, 'the input box')
   await sleep(3000)
   // Each name alone, as a prefix after the slash: the menu lists a skill whose name matches. Ctrl-U clears the input line.
-  for (const name of PLAYBOOK_NAMES) {
-    const s = await type(`/${name}`, s => s.includes(name))
-    results.push([`/${name}`, s.includes(name), 'listed'])
+  // A menu line holds the name and then its description; the echo of the typed text holds the name alone.
+  const listedIn = (s, name) => new RegExp(`/${name}\\s{2,}\\S`).test(s)
+  for (const name of NAMES) {
+    const s = await type(`/${name}`, s => listedIn(s, name) || /No commands match/.test(s))
+    results.push([`/${name}`, listedIn(s, name), 'listed'])
     child.write('\x15')
     await sleep(500)
   }
@@ -151,14 +160,16 @@ try {
   const own = fs.existsSync(path.join(os.homedir(), '.claude', 'skills'))
     ? fs.readdirSync(path.join(os.homedir(), '.claude', 'skills'))
     : []
-  for (const name of own.filter(n => !PLAYBOOK_NAMES.includes(n))) {
+  for (const name of [...OTHER_NAMES, ...own.filter(n => !NAMES.includes(n))]) {
     child.write(`/${name}`)
     await sleep(1200)
     const s = screen()
     shots.push([`/${name}`, s])
-    // The typed text itself is on the screen, so count a menu line only: a line with the name and no slash in front.
-    const listed = s.split('\n').some(l => l.includes(name) && !l.includes(`/${name}`))
-    results.push([`/${name} (operator skill)`, !listed, 'not listed'])
+    results.push([
+      `/${name} (${OTHER_NAMES.includes(name) ? 'skill of the other arm' : 'operator skill'})`,
+      !listedIn(s, name),
+      'not listed',
+    ])
     child.write('\x15')
     await sleep(500)
   }

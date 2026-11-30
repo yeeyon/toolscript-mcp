@@ -10,8 +10,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { PLAYBOOK_OF, homeEnv, readBuild, toolscriptEntry } from './arms.mjs'
-import { HIGHEST_ALL, OLD_PAYMENTS_ERRORS, POC_TASKS, TASKS } from './data.mjs'
+import { HINT_SKILL, PLAYBOOK_OF, homeEnv, readBuild, toolscriptEntry } from './arms.mjs'
+import { BENCH_HINT, HIGHEST_ALL, OLD_PAYMENTS_ERRORS, POC_TASKS, TASKS } from './data.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const { head } = parseArgs({ options: { head: { type: 'string' } } }).values
@@ -131,6 +131,20 @@ for (const [taskId, name] of Object.entries(PLAYBOOK_OF)) {
   if (problems.length > 0) failed++
   console.log(
     `${problems.length === 0 ? 'PASS' : 'FAIL'} ${taskId} (${name}): ${verdict}${problems.map(p => `\n  - ${p}`).join('')}`,
+  )
+}
+// The skill of the hint-as-skill arm holds the facts of BENCH_HINT, bullet for bullet, and no program.
+{
+  const skill = fs.readFileSync(path.join(REPO, 'bench', 'hintskill', HINT_SKILL, 'SKILL.md'), 'utf8')
+  const bullets = BENCH_HINT.split('\n').filter(l => l.startsWith('- '))
+  const problems = [
+    ...bullets.filter(b => !skill.includes(b)).map(b => `missing bullet: ${b.slice(0, 40)}`),
+    ...(skill.includes('```') || /call\(/.test(skill) ? ['holds a program'] : []),
+    ...(new RegExp(`^name: ${HINT_SKILL}$`, 'm').test(skill) ? [] : ['frontmatter name differs']),
+  ]
+  if (problems.length > 0) failed++
+  console.log(
+    `${problems.length === 0 ? 'PASS' : 'FAIL'} ${HINT_SKILL}: the ${bullets.length} bullets of BENCH_HINT, no program${problems.map(p => `\n  - ${p}`).join('')}`,
   )
 }
 fs.rmSync(tmp, { recursive: true, force: true })
