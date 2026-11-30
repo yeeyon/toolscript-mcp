@@ -100,7 +100,8 @@ test('a shared link through a broker', async () => {
   BrokerTransport.prototype.send = send
 })
 
-// With no variable and with `auto` the Workspace link is never probed: the same fixture (048).
+// With no protocol option (every link legacy) and with `auto` (the default host) the Workspace link is never probed:
+// the same fixture (048).
 for (const protocol of [undefined, (): 'auto' => 'auto'])
   test(`the built-in Workspace${protocol === undefined ? '' : ', with auto'}`, async t => {
     const sends: Sends = { first: undefined, methods: [] }
