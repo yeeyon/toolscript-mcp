@@ -123,59 +123,61 @@ const AUTO = { TOOLSCRIPT_PROTOCOL: 'auto' }
 const cases = []
 const test = (name, fn) => cases.push([name, fn])
 
-test('a modern client finds the bundled Jira hint through the extension and through resources, with equal bytes', async () => {
-  const host = start(CONFIGS.jira, { env: AUTO })
-  try {
-    const found = ok(await host.client.discover())
-    assert.deepEqual(Object.keys(found.capabilities).sort(), ['extensions', 'resources', 'tools'])
-    assert.deepEqual(found.capabilities.extensions, { [SKILLS_ID]: {} })
-    const listed = ok(await host.client.request('skills/list', {}))
-    assert.equal(listed.ttlMs, 0)
-    assert.equal(listed.cacheScope, 'private')
-    const jira = listed.skills.find(s => s.frontmatter.name.includes('jira'))
-    assert.ok(jira, JSON.stringify(listed.skills.map(s => s.frontmatter.name)))
-    assert.match(jira.uri, /^skill:\/\/toolscript\/[a-z0-9-]+\/SKILL\.md$/)
-    assert.deepEqual(
-      jira.resources.map(r => r.uri),
-      [jira.uri],
-      'one file for each skill',
-    )
-    const got = ok(await host.client.request('skills/get', { uri: jira.uri }))
-    assert.deepEqual(got.skill, jira)
-    const resources = ok(await host.client.request('resources/list', {})).resources
-    assert.deepEqual(
-      resources.map(r => [r.uri, r.name, r.description]),
-      listed.skills.map(s => [s.uri, s.frontmatter.name, s.frontmatter.description]),
-      'resources/list holds the same URIs, names and descriptions and nothing else',
-    )
-    const read = ok(await host.client.request('resources/read', { uri: jira.uri })).contents
-    assert.equal(read.length, 1)
-    assert.equal(read[0].uri, jira.uri)
-    const text = read[0].text
-    assert.equal(
-      jira.resources[0].digest.replace(/^sha256:/, ''),
-      sha(text),
-      'the digest is of the bytes that are read',
-    )
-    assert.equal(jira.resources[0].size, Buffer.byteLength(text))
-    assert.ok(text.includes('cloudId'), 'the text is the hint')
-    // The cap of S1: names and descriptions together.
-    const chars = listed.skills.reduce((n, s) => n + s.frontmatter.name.length + s.frontmatter.description.length, 0)
-    assert.ok(chars <= 1000, `${chars} characters of names and descriptions`)
-    assert.ok(!listed.skills.some(s => 'allowed-tools' in s.frontmatter), 'no allowed-tools')
-    // No path or home folder in any answer, and SERVED is still two tools.
-    const everything = JSON.stringify([found, listed, resources, read])
-    assert.ok(!everything.includes(host.home) && !/[A-Za-z]:\\|\/Users\//.test(everything), 'no path in an answer')
-    const tools = ok(await host.client.request('tools/list', {})).tools
-    assert.deepEqual(
-      tools.map(t => t.name),
-      ['run_code', 'search_tools'],
-    )
-    onlyJsonRpc(host)
-  } finally {
-    await host.close()
-  }
-})
+// Each case runs with the variable `auto` and with no variable (the default is `auto`, 048).
+for (const env of [AUTO, {}])
+  test(`a modern client finds the bundled Jira hint through the extension and through resources, with equal bytes${env === AUTO ? '' : ', with no variable'}`, async () => {
+    const host = start(CONFIGS.jira, { env })
+    try {
+      const found = ok(await host.client.discover())
+      assert.deepEqual(Object.keys(found.capabilities).sort(), ['extensions', 'resources', 'tools'])
+      assert.deepEqual(found.capabilities.extensions, { [SKILLS_ID]: {} })
+      const listed = ok(await host.client.request('skills/list', {}))
+      assert.equal(listed.ttlMs, 0)
+      assert.equal(listed.cacheScope, 'private')
+      const jira = listed.skills.find(s => s.frontmatter.name.includes('jira'))
+      assert.ok(jira, JSON.stringify(listed.skills.map(s => s.frontmatter.name)))
+      assert.match(jira.uri, /^skill:\/\/toolscript\/[a-z0-9-]+\/SKILL\.md$/)
+      assert.deepEqual(
+        jira.resources.map(r => r.uri),
+        [jira.uri],
+        'one file for each skill',
+      )
+      const got = ok(await host.client.request('skills/get', { uri: jira.uri }))
+      assert.deepEqual(got.skill, jira)
+      const resources = ok(await host.client.request('resources/list', {})).resources
+      assert.deepEqual(
+        resources.map(r => [r.uri, r.name, r.description]),
+        listed.skills.map(s => [s.uri, s.frontmatter.name, s.frontmatter.description]),
+        'resources/list holds the same URIs, names and descriptions and nothing else',
+      )
+      const read = ok(await host.client.request('resources/read', { uri: jira.uri })).contents
+      assert.equal(read.length, 1)
+      assert.equal(read[0].uri, jira.uri)
+      const text = read[0].text
+      assert.equal(
+        jira.resources[0].digest.replace(/^sha256:/, ''),
+        sha(text),
+        'the digest is of the bytes that are read',
+      )
+      assert.equal(jira.resources[0].size, Buffer.byteLength(text))
+      assert.ok(text.includes('cloudId'), 'the text is the hint')
+      // The cap of S1: names and descriptions together.
+      const chars = listed.skills.reduce((n, s) => n + s.frontmatter.name.length + s.frontmatter.description.length, 0)
+      assert.ok(chars <= 1000, `${chars} characters of names and descriptions`)
+      assert.ok(!listed.skills.some(s => 'allowed-tools' in s.frontmatter), 'no allowed-tools')
+      // No path or home folder in any answer, and SERVED is still two tools.
+      const everything = JSON.stringify([found, listed, resources, read])
+      assert.ok(!everything.includes(host.home) && !/[A-Za-z]:\\|\/Users\//.test(everything), 'no path in an answer')
+      const tools = ok(await host.client.request('tools/list', {})).tools
+      assert.deepEqual(
+        tools.map(t => t.name),
+        ['run_code', 'search_tools'],
+      )
+      onlyJsonRpc(host)
+    } finally {
+      await host.close()
+    }
+  })
 
 test('a hint file in the temp HOME shows at the next skills/list, and is gone when it is removed', async () => {
   const host = start(CONFIGS.jira, { env: AUTO })
@@ -355,7 +357,6 @@ NO_SKILLS(
   () => start(CONFIGS.jira, { env: AUTO }),
   'initialize',
 )
-NO_SKILLS('legacy (no variable): no skills', () => start(CONFIGS.jira), 'initialize')
 NO_SKILLS(
   'TOOLSCRIPT_PROTOCOL=legacy: no skills',
   () => start(CONFIGS.jira, { env: { TOOLSCRIPT_PROTOCOL: 'legacy' } }),
@@ -364,7 +365,7 @@ NO_SKILLS(
 
 test('on legacy and with TOOLSCRIPT_SKILLS=0 no skill file is read', async () => {
   // A hint file that cannot be read as UTF-8 would make S1 log a line: none is logged, so none was opened.
-  for (const env of [{}, { TOOLSCRIPT_PROTOCOL: 'legacy' }, { ...AUTO, TOOLSCRIPT_SKILLS: '0' }]) {
+  for (const env of [{ TOOLSCRIPT_PROTOCOL: 'legacy' }, { ...AUTO, TOOLSCRIPT_SKILLS: '0' }]) {
     const host = start(CONFIGS.jira, { env, setup: BAD })
     try {
       if (env.TOOLSCRIPT_PROTOCOL === 'auto') ok(await host.client.discover())

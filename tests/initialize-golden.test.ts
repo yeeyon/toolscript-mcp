@@ -100,42 +100,44 @@ test('a shared link through a broker', async () => {
   BrokerTransport.prototype.send = send
 })
 
-test('the built-in Workspace', async t => {
-  const sends: Sends = { first: undefined, methods: [] }
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(ROOT, 'ws-')))
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(ROOT, 'wh-')))
-  const binding = await bindWorkspace({
-    workspace: { roots: [{ path: root, write: false }], exclude: [], skip: [] },
-    start: root,
-    home,
-    configFile: path.join(home, 'c.json'),
-    log: () => {},
+// With no variable and with `auto` the Workspace link is never probed: the same fixture (048).
+for (const protocol of [undefined, (): 'auto' => 'auto'])
+  test(`the built-in Workspace${protocol === undefined ? '' : ', with auto'}`, async t => {
+    const sends: Sends = { first: undefined, methods: [] }
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(ROOT, 'ws-')))
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(ROOT, 'wh-')))
+    const binding = await bindWorkspace({
+      workspace: { roots: [{ path: root, write: false }], exclude: [], skip: [] },
+      start: root,
+      home,
+      configFile: path.join(home, 'c.json'),
+      log: () => {},
+    })
+    if (!binding.ok) return void t.skip(binding.reason)
+    closers.push(() => binding.bound.provider.close())
+    const link = linkOf(binding)
+    assert.ok(link.ok)
+    const servers = new Map<ServerKey, ServerConfig>([
+      [WORKSPACE_KEY as ServerKey, { kind: 'workspace', untrusted: true }],
+    ])
+    const watched = {
+      ok: true as const,
+      serve: async () => {
+        const transport = await link.serve()
+        const send = transport.send.bind(transport)
+        transport.send = (message, options) => {
+          watch(sends, message)
+          return send(message, options)
+        }
+        return transport
+      },
+    }
+    const downstream = connectAll(servers, '0', () => {}, { workspace: watched, home, ...(protocol && { protocol }) })
+    closers.push(() => downstream.close())
+    await downstream.settled
+    assert.equal(downstream.states()[0]?.status, 'connected')
+    settle('workspace', sends)
   })
-  if (!binding.ok) return void t.skip(binding.reason)
-  closers.push(() => binding.bound.provider.close())
-  const link = linkOf(binding)
-  assert.ok(link.ok)
-  const servers = new Map<ServerKey, ServerConfig>([
-    [WORKSPACE_KEY as ServerKey, { kind: 'workspace', untrusted: true }],
-  ])
-  const watched = {
-    ok: true as const,
-    serve: async () => {
-      const transport = await link.serve()
-      const send = transport.send.bind(transport)
-      transport.send = (message, options) => {
-        watch(sends, message)
-        return send(message, options)
-      }
-      return transport
-    },
-  }
-  const downstream = connectAll(servers, '0', () => {}, { workspace: watched, home })
-  closers.push(() => downstream.close())
-  await downstream.settled
-  assert.equal(downstream.states()[0]?.status, 'connected')
-  settle('workspace', sends)
-})
 
 const NAMES = ['accept', 'content-type', 'mcp-protocol-version', 'mcp-session-id', 'authorization']
 

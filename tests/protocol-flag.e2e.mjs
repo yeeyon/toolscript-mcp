@@ -2,8 +2,9 @@
 //
 //   node tests/protocol-flag.e2e.mjs
 //
-// Case 1: `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto` (also with a server in `TOOLSCRIPT_LEGACY_SERVERS`) give the same bytes:
-//   one direct, one lazy, one shared and one HTTP link get the same first message, and `initialize` (version masked),
+// Case 1: `TOOLSCRIPT_PROTOCOL` `legacy`, unset (which is `auto`, 048) and `auto` (also with a server in `TOOLSCRIPT_LEGACY_SERVERS`) give the same
+//   bytes upstream, and the `legacy` row sends the first message of 1.0.5 to one direct, one lazy, one shared and one HTTP link, while
+//   a probing link opens with `server/discover`. `initialize` (version masked),
 //   `tools/list`, the instructions and the empty `search_tools` result have the same SHA-256.
 // Case 2: what a downstream server may not ask (#93). During a call, a direct and a shared stdio server send `roots/list`,
 //   `elicitation/create` and `sampling/createMessage`. Each gets an error, and the program sees the result of the server.
@@ -227,7 +228,7 @@ const PINNED_FIRSTS = {
 }
 
 // The third item: the links whose child first gets server/discover. The host probes a direct and a lazy server and an HTTP one (PR 10);
-// the broker probes a shared one (PR 12), the host never does. A link in the list and any link on unset or legacy never
+// the broker probes a shared one (PR 12), the host never does. A link in the list and any link on `legacy` never
 // probe, and send the first message of 1.0.5. Unset is `auto` (decision 048): the same probes as the `auto` row.
 const MODES = [
   ['legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }, []],
