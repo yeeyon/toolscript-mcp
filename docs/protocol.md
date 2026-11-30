@@ -44,7 +44,7 @@ With `auto`, the default, toolscript-mcp sends `server/discover` first to each d
 - The 3 seconds run from the start of the process. A slow `npx` entry, for example one that downloads its package, can be probed late: the wait ends before the server is up, the attempt closes, and the link connects again with the old protocol, with one more start. Add the key of such a server to `TOOLSCRIPT_LEGACY_SERVERS`, or pin the package so that it starts fast.
 - Shared servers, the built-in Workspace and the servers in `TOOLSCRIPT_LEGACY_SERVERS` are never asked.
 
-Run [`doctor`](cli.md#doctor) or `npx -y toolscript-mcp tools <server>` to see the result. The `protocol` line shows the host value. Each server line ends with `2026-07-28` or `the old protocol`. After a fallback, the line also names the cause.
+Run [`doctor`](cli.md#doctor) or `npx -y toolscript-mcp tools <server>` to see the result. The `protocol` line shows the host value when a variable is set. Each server line ends with `2026-07-28` or `the old protocol`. After a fallback, the line also names the cause.
 
 ## Approval on a 2026-07-28 connection
 

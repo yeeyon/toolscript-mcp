@@ -5,5 +5,5 @@
 - To keep one server on the old protocol, put its key in `TOOLSCRIPT_LEGACY_SERVERS=<key>` and leave the rest on `auto`.
 - What `auto` does: a client that opens with `server/discover` gets a 2026-07-28 session, with Skills and approval by `input_required`; a client that
   opens with `initialize` gets the session of 1.0.5. Each direct, lazy or HTTP server is asked `server/discover` first (3 s at most) and any server
-  that does not answer it gets the old protocol on one more start, so a silent server starts 3 s later and a slow `npx` entry can be probed late.
+  that does not answer it gets the old protocol on one more start (stdio) or one more request (HTTP), so a silent server starts 3 s later and a slow `npx` entry can be probed late.
   Sharing, lazy start and `TOOLSCRIPT_SKILLS` keep their defaults. `doctor` and `tools` name the protocol of each link.
