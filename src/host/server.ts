@@ -151,8 +151,8 @@ const HANDLERS: Record<ServedName, Handler> = {
   search_tools: async (args, { downstream, shapes, canAsk, workspaceWait }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
-    await downstream.settled
-    await workspaceWait?.()
+    // The two waits run together: the bound on the Workspace counts from now (the settle of the roots), not after the first wait.
+    await Promise.all([downstream.settled, workspaceWait?.()])
     await downstream.retry()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
@@ -197,7 +197,7 @@ export type HostHooks = {
 /**
  * The longest wait of a modern search for the bind of the Workspace, counted from the roots round that settled the roots. The roots of a
  * modern connection settle in the retry of the first served call, which can come after the first wait of the downstream (FIRST_WAIT_MS,
- * 10 s): the bind and the in-memory connect then still have to run. Under FIRST_WAIT_MS, so a search is never slower than the first one.
+ * 10 s): the bind and the in-memory connect then still have to run. Under FIRST_WAIT_MS, and it runs beside the first wait, so a search waits for the longer of the two and never their sum.
  */
 export const WORKSPACE_WAIT_MS = 5_000
 
@@ -305,13 +305,15 @@ export const createHost = (
       : undefined
 
   // One wait for the process: a Workspace attempt that still hangs after it is shown as connecting, and no later search waits for it.
-  let workspaceWaited = false
+  // Every search that comes while it runs awaits the same promise, so the wait is bounded and paid once.
+  let workspaceWaiting: Promise<void> | undefined
   const waitWorkspace = async (): Promise<void> => {
-    if (workspaceWaited) return
     const key = WORKSPACE_KEY as ServerKey
-    if (!downstream.states().some(s => s.key === key && s.status === 'connecting')) return
-    workspaceWaited = true
-    await downstream.settledFor([key], hooks.workspaceWaitMs ?? WORKSPACE_WAIT_MS)
+    if (workspaceWaiting === undefined) {
+      if (!downstream.states().some(s => s.key === key && s.status === 'connecting')) return
+      workspaceWaiting = downstream.settledFor([key], hooks.workspaceWaitMs ?? WORKSPACE_WAIT_MS)
+    }
+    await workspaceWaiting
   }
 
   const make = (era: Era): HostServer => {

@@ -250,6 +250,35 @@ describe('the first search of a modern connection, after the first wait', () => 
     }
   })
 
+  test('case 5: two searches in flight during a held bind both wait for it, with one wait', async () => {
+    const s = await start({ hold: true, workspaceWaitMs: 600_000 })
+    await open(s)
+    const state = roundOf(await search(s))
+    const a = search(s, retry(state, [{ uri: uri(s.project) }]))
+    const b = search(s)
+    while (s.calls.length === 0) await sleep(5)
+    s.release()
+    for (const found of [textOf(await a), textOf(await b)]) {
+      assert.match(found, /workspace: 5 tools: diff, list/)
+      assert.doesNotMatch(found, /still connecting/)
+    }
+    assert.equal(s.calls.length, 1, 'the second search awaited the same wait, and started none')
+  })
+
+  test('case 5: a bind released inside the bound is waited for, and the search lists the Workspace', async () => {
+    // A bound that the test never reaches: only the release of the bind can end the wait.
+    const s = await start({ hold: true, workspaceWaitMs: 600_000 })
+    await open(s)
+    const state = roundOf(await search(s))
+    const found = search(s, retry(state, [{ uri: uri(s.project) }]))
+    // The search is in its wait once it asked for the Workspace attempt.
+    while (s.calls.length === 0) await sleep(5)
+    s.release()
+    const text = textOf(await found)
+    assert.match(text, /workspace: 5 tools: diff, list/)
+    assert.doesNotMatch(text, /still connecting/)
+  })
+
   test('case 6: a server that hangs is never waited for after the first wait', async () => {
     const hang = { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1e6)'] }
     const s = await start({ servers: { hang } })
@@ -258,6 +287,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     const found = textOf(await search(s, retry(state, [{ uri: uri(s.project) }])))
     assert.match(found, /workspace: 5 tools: diff, list/)
     assert.match(found, /hang: still connecting/)
+    assert.ok(s.calls.length > 0, 'the Workspace attempt was waited for')
     assert.ok(
       s.calls.every(c => c.keys.length === 1 && c.keys[0] === 'workspace'),
       'only the Workspace attempt is ever waited for: the hung server is not',
