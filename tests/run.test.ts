@@ -3347,6 +3347,35 @@ describe('workspace', () => {
     assert.ok(!fine.text.includes('stopped early'), fine.text)
   })
 
+  test('a Promise.all of a file search, a folder search and a read returns all three, wrapped, and a cut file search is counted', async t => {
+    const r = await rig(t, { policy: [] })
+    if (r === undefined) return
+    fs.writeFileSync(path.join(r.root, 'src', 'three.ts'), 'hit\nhit\nhit\n')
+    const out = await r.run(
+      'const [a, b, c] = await Promise.all([call("mcp__workspace__search", { query: "maxAttempts", path: "src/retry.ts" }), call("mcp__workspace__search", { query: "maxAttempts", path: "src" }), call("mcp__workspace__read", { path: "src/retry.ts" })])\nreturn [a, b, c.size]',
+    )
+    assert.equal(out.isError, false, out.text)
+    const inside = hostMark(out.text)?.inside
+    assert.ok(inside !== undefined, out.text)
+    const [a, b, size] = JSON.parse(inside)
+    assert.deepEqual(a.matches, b.matches)
+    assert.equal(a.matches.length, 1)
+    assert.equal(a.matches[0].path, 'src/retry.ts')
+    assert.equal(a.filesScanned, 1)
+    assert.equal(size, 'export const maxAttempts: 3\n'.length)
+    const cut = await r.run(
+      'return await call("mcp__workspace__search", { query: "hit", path: "src/three.ts", maxMatches: 1 })',
+    )
+    assert.equal(cut.isError, false, cut.text)
+    assert.equal(JSON.parse(hostMark(cut.text)!.inside).truncated, true, cut.text)
+    assert.ok(
+      cut.text.includes(
+        'mcp__workspace__search: 1 of 1 calls stopped early (truncated). Their results are partial: give a narrower path or include, or raise maxMatches.',
+      ),
+      cut.text,
+    )
+  })
+
   test('a Promise.all of searches where a call did not start returns, is no error, and the footer counts it apart from the cut ones', async t => {
     // A call limit no more than 2 s above the walk limit gives a queue wait of 0: a search that finds the one walk slot taken
     // answers at once as not started. The walk keeps the 10 s limit of the product, far above the hold and the walk of this tree.

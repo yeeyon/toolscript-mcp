@@ -504,8 +504,9 @@ describe('a folder path with a final slash', () => {
       )
     }
     const names = ['.git', '.env', 'a.txt', 'missing', ...(linked ? ['lnk'] : [])]
+    // `a.txt` is a file: `list` refuses it, `search` takes it (the file cases are in workspace-search-file.test.ts).
     for (const tool of ['list', 'search'])
-      for (const name of names) {
+      for (const name of names.filter(n => tool === 'list' || n !== 'a.txt')) {
         const args = (p: string) => (tool === 'search' ? { query: 'needle', path: p } : { path: p })
         assert.equal(codeOf(await rig.fail(tool, args(`${name}/`))), codeOf(await rig.fail(tool, args(name))), name)
       }
@@ -1566,7 +1567,8 @@ describe('names that the volume opens but does not list (Linux)', () => {
     const kind = async (tool: string, args: Record<string, unknown>) => codeOf(await rig.fail(tool, args))
     // A file alias as a folder, a folder alias as a file, and a write over a folder.
     assert.equal(await kind('list', { path: 'ALONGF~1.TXT' }), 'not-folder')
-    assert.equal(await kind('search', { query: 'x', path: 'ALONGF~1.TXT' }), 'not-folder')
+    // `search` takes a file in `path` now: the alias of a file is searched.
+    assert.equal((await rig.call('search', { query: 'x', path: 'ALONGF~1.TXT' })).filesScanned, 1)
     assert.equal(await kind('read', { path: 'MYDOCS~1' }), 'not-file')
     assert.equal(
       await kind('edit', { path: 'MYDOCS~1', expectedHash: sha(Buffer.from('x')), edits: [{ old: 'x', new: 'y' }] }),

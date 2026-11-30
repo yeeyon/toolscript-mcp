@@ -584,7 +584,7 @@ export const WORKSPACE_TOOLS = {
           description: 'The text to find, on one line. An array of texts is one walk for all of them.',
         },
         path: pathArg(
-          'The folder to search, relative to the workspace root. Default ".". Name the smallest folder that holds what you look for.',
+          'A folder or one file to search, relative to the workspace root. Default ".". Name the smallest folder or the file that holds what you look for.',
         ),
         include: {
           type: 'array',
