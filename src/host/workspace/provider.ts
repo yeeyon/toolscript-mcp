@@ -46,7 +46,7 @@ import {
   type WriteInput,
 } from '../../core/workspace.ts'
 import { ignored, parseIgnore, startsClear } from '../../core/ignore.ts'
-import { readCapped, type Confined, type Dir, type Kind } from './confined.ts'
+import { readCapped, type Confined, type Dir, type Kind, type Opened } from './confined.ts'
 import type { TaskRunner } from './task.ts'
 import { createLocker, lockKey, type Hold, type LockerOptions } from './write.ts'
 
@@ -425,7 +425,77 @@ export const createProvider = (options: ProviderOptions): Provider => {
     let truncated = false
     let scanned = 0
     let skipped = 0
-    const dir = await folder(start)
+    type Seen = 'skip' | 'none' | { readonly parts: readonly string[]; readonly text: string }
+    /** The text of an opened file for the search, or why it is skipped. The handle is closed here. */
+    const seenOf = async (opened: Opened): Promise<Seen> => {
+      try {
+        if (excluded(opened.parts)) return 'none'
+        const bytes =
+          opened.size > LIMITS.searchFileBytes ? undefined : await readCapped(opened.handle, LIMITS.searchFileBytes)
+        const text = bytes === undefined ? 'binary' : decoded(bytes)
+        return typeof text === 'string' ? 'skip' : { parts: opened.parts, text: text.text }
+      } finally {
+        await opened.handle.close().catch(() => {})
+      }
+    }
+    const consume = (seen: Seen): boolean => {
+      if (seen === 'none') return true
+      if (seen === 'skip') {
+        skipped++
+        return true
+      }
+      scanned++
+      const path = showPath(seen.parts)
+      const lines = seen.text.split('\n')
+      for (let i = 0; i < lines.length; i++) {
+        const raw = lines[i]!.endsWith('\r') ? lines[i]!.slice(0, -1) : lines[i]!
+        const line = input.ignoreCase ? lowered(raw) : raw
+        for (let t = 0; t < needles.length; t++) {
+          const needle = needles[t]!
+          if (over[t]) continue
+          for (let at = line.indexOf(needle); at >= 0; at = line.indexOf(needle, at + needle.length)) {
+            if (taken[t]! >= input.maxMatches) {
+              over[t] = true
+              truncated = true
+              break
+            }
+            taken[t]!++
+            const shown = raw.slice(0, LIMITS.lineChars)
+            matches.push(
+              typeof input.query === 'string'
+                ? { path, line: i + 1, column: at + 1, text: shown, term: t }
+                : { path, line: i + 1, column: at + 1, text: shown, query: written[t]!, term: t },
+            )
+          }
+        }
+        if (over.every(Boolean)) return false
+      }
+      return true
+    }
+    const result = () => {
+      matches.sort((a, b) => byText(a.path, b.path) || a.line - b.line || a.column - b.column || a.term - b.term)
+      return { matches: matches.map(({ term: _, ...match }) => match), truncated, filesScanned: scanned, skipped }
+    }
+    let dir: Dir
+    try {
+      dir = await folder(start)
+    } catch (err) {
+      if (start.length === 0 || !(err instanceof WorkspaceError) || err.code !== 'not-folder') throw err
+      // A path that names a file: the one file is searched, opened as `read` opens it. A path below a file, or that is gone,
+      // answers as the folder open did.
+      const opened = await confined.file(start).catch((second: unknown) => {
+        if (second instanceof WorkspaceError && (second.code === 'not-folder' || second.code === 'not-found')) throw err
+        throw second
+      })
+      const refused = excluded(opened.parts)
+      if (refused || !inList(opened.parts)) {
+        await opened.handle.close().catch(() => {})
+        if (refused) throw excludedError()
+        return result()
+      }
+      consume(await seenOf(opened))
+      return result()
+    }
     try {
       cancelled(signal)
       if (includeUnreachable(input.include, dir.parts))
@@ -433,22 +503,12 @@ export const createProvider = (options: ProviderOptions): Provider => {
       const hides = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
       // answers are taken in the order of the walk, so the matches, the counts and the cut do not depend on the timing.
-      type Seen = 'skip' | 'none' | { readonly parts: readonly string[]; readonly text: string }
       const load = async (parent: Dir, name: string): Promise<Seen> => {
         const opened = await parent.openFile(name).catch((err: unknown) => {
           if (err instanceof WorkspaceError && err.code !== 'cancelled' && err.code !== 'root-changed') return undefined
           throw err
         })
-        if (opened === undefined) return 'skip'
-        try {
-          if (excluded(opened.parts)) return 'none'
-          const bytes =
-            opened.size > LIMITS.searchFileBytes ? undefined : await readCapped(opened.handle, LIMITS.searchFileBytes)
-          const text = bytes === undefined ? 'binary' : decoded(bytes)
-          return typeof text === 'string' ? 'skip' : { parts: opened.parts, text: text.text }
-        } finally {
-          await opened.handle.close().catch(() => {})
-        }
+        return opened === undefined ? 'skip' : seenOf(opened)
       }
       const pending: Promise<{ seen: Seen } | { error: unknown }>[] = []
       let stopped = false
@@ -464,40 +524,6 @@ export const createProvider = (options: ProviderOptions): Provider => {
           }
           if (!consume(done.seen)) stopped = true
         }
-      }
-      const consume = (seen: Seen): boolean => {
-        if (seen === 'none') return true
-        if (seen === 'skip') {
-          skipped++
-          return true
-        }
-        scanned++
-        const path = showPath(seen.parts)
-        const lines = seen.text.split('\n')
-        for (let i = 0; i < lines.length; i++) {
-          const raw = lines[i]!.endsWith('\r') ? lines[i]!.slice(0, -1) : lines[i]!
-          const line = input.ignoreCase ? lowered(raw) : raw
-          for (let t = 0; t < needles.length; t++) {
-            const needle = needles[t]!
-            if (over[t]) continue
-            for (let at = line.indexOf(needle); at >= 0; at = line.indexOf(needle, at + needle.length)) {
-              if (taken[t]! >= input.maxMatches) {
-                over[t] = true
-                truncated = true
-                break
-              }
-              taken[t]!++
-              const shown = raw.slice(0, LIMITS.lineChars)
-              matches.push(
-                typeof input.query === 'string'
-                  ? { path, line: i + 1, column: at + 1, text: shown, term: t }
-                  : { path, line: i + 1, column: at + 1, text: shown, query: written[t]!, term: t },
-              )
-            }
-          }
-          if (over.every(Boolean)) return false
-        }
-        return true
       }
       try {
         const complete = await walk(
@@ -536,8 +562,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     } finally {
       await dir.close()
     }
-    matches.sort((a, b) => byText(a.path, b.path) || a.line - b.line || a.column - b.column || a.term - b.term)
-    return { matches: matches.map(({ term: _, ...match }) => match), truncated, filesScanned: scanned, skipped }
+    return result()
   }
 
   /**

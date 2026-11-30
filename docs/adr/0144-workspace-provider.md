@@ -135,7 +135,7 @@ run_task { task: string } -> { task: string, exitCode: number | null, signal: st
 ```
 
 - `depth` is 1 to 8, default 1. `maxMatches` is 1 to 2000, default 200. `edits` holds 1 to 50 items. `query` is literal
-  text on one line, of 1 to 1000 characters. `search` takes a folder in `path`, and `stat` of a link fails with `link`
+  text on one line, of 1 to 1000 characters. `search` takes a folder or one file in `path` (a named file is searched even when `.gitignore` or `skip` hides it; the file is opened as `read` opens it, and a file over 1 MiB is skipped), and `stat` of a link fails with `link`
   (the model learns the link from `list`). `stat` of a path below a file gives `missing`.
 - `read` returns the text as it is on disk, with its line ends. A byte order mark shows only in `encoding`.
   `hash` is `sha256:` and the hex digest of the bytes of the whole file.

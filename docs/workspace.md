@@ -63,7 +63,7 @@ in its `cwd` under the entry, which can be outside a smaller root. The prompt an
 | Tool | What it does |
 | --- | --- |
 | `list` | Lists entries under a folder, sorted by path, with `depth` from 1 to 8. A link shows as `link` and is never entered. |
-| `search` | Finds literal text in the text files under a folder. It returns the path, line and column of each match. |
+| `search` | Finds literal text in the text files under a folder, or in one file that `path` names (searched even when `.gitignore` hides it). It returns the path, line and column of each match. |
 | `read` | Reads one text file with its line ends as they are. It returns the text, its encoding and the `sha256` of its bytes. |
 | `stat` | Tells if a path is a file, a folder, something else or missing. |
 | `run_task` | Runs one [named task](#named-tasks) from the config. It exists only when the entry of the root has a valid task. It asks first. |
