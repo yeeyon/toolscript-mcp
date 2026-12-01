@@ -189,29 +189,103 @@ export const ownDescription = (
   return { ok: true, text: one }
 }
 
-// The names that a function's parameters have in its signature: `({ a, b = 1 })` gives a and b.
-const parameterNames = (signature: string): { readonly object: boolean; readonly names: string[] } => {
-  const inner = signature.slice(1, -1).trim()
-  const object = inner.startsWith('{')
-  const list = object ? inner.replace(/^\{/, '').replace(/\}\s*$/, '') : inner
-  const names = list
-    .split(',')
-    .map(p =>
-      p
-        .trim()
-        .replace(/^\.\.\./, '')
-        .split(/[:=]/)[0]!
-        .trim(),
-    )
-    .filter(n => /^[A-Za-z_$][\w$]*$/.test(n))
-  return { object, names }
+// One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places
+// of its top-level commas in that text, and where the match is. Null for anything that is not sure: a regular expression (a `/`
+// that starts no comment), a template with `${`, an unbalanced or unterminated text.
+type Group = { readonly inner: string; readonly commas: readonly number[]; readonly end: number }
+const CLOSER: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' }
+const groupAt = (text: string, start: number): Group | null => {
+  const stack: string[] = []
+  const commas: number[] = []
+  let inner = ''
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '/') {
+      const next = text[i + 1]
+      if (next === '/') {
+        const nl = text.indexOf('\n', i)
+        i = nl === -1 ? text.length : nl - 1
+        inner += ' '
+        continue
+      }
+      if (next === '*') {
+        const close = text.indexOf('*/', i + 2)
+        if (close === -1) return null
+        i = close + 1
+        inner += ' '
+        continue
+      }
+      return null
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      let j = i + 1
+      while (j < text.length && text[j] !== c) {
+        if (c === '`' && text[j] === '$' && text[j + 1] === '{') return null
+        j += text[j] === '\\' ? 2 : 1
+      }
+      if (j >= text.length) return null
+      inner += text.slice(i, j + 1)
+      i = j
+      continue
+    }
+    if (c in CLOSER) {
+      stack.push(CLOSER[c]!)
+      if (stack.length > 1) inner += c
+      continue
+    }
+    if (c === ')' || c === ']' || c === '}') {
+      if (stack.pop() !== c) return null
+      if (stack.length === 0) return { inner, commas, end: i }
+      inner += c
+      continue
+    }
+    if (c === ',' && stack.length === 1) commas.push(inner.length)
+    inner += c
+  }
+  return null
 }
 
-// The one call block of a skill: the parameter names of the signature, each with … where the value goes.
+// The pieces of a group between its top-level commas, trimmed. A last empty piece (a trailing comma) is dropped; an empty one in the
+// middle is not a program, so the whole is not sure.
+const piecesOf = (g: Group): string[] | null => {
+  const cuts = [-1, ...g.commas, g.inner.length]
+  const pieces = cuts.slice(1).map((end, k) => g.inner.slice(cuts[k]! + 1, end).trim())
+  if (pieces.at(-1) === '') pieces.pop()
+  return pieces.includes('') ? null : pieces
+}
+
+// The parameters of a function's code, each as its own text, or null when the list cannot be read for sure.
+const parametersOf = (code: string): string[] | null => {
+  const head = /^async\s*(?:function\b[^(]*)?/.exec(code)?.[0]
+  if (head === undefined) return null
+  const rest = code.slice(head.length)
+  const bare = /^[A-Za-z_$][\w$]*/.exec(rest)?.[0]
+  if (bare !== undefined) return [bare]
+  const g = rest.startsWith('(') ? groupAt(rest, 0) : null
+  return g === null ? null : piecesOf(g)
+}
+
+const KEY = /^([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$]*)?\s*(?:=[\s\S]*)?$/
+
+// The argument that one parameter takes: `{ a: …, b: … }` for an object pattern of plain keys (a key may be renamed or have a
+// default, and the pattern may have one default of its own), `{}` for an empty one, and `…` for all else: a bare name, an array, a
+// nested pattern, a rest, a computed key. Every key of the pattern is in the object, none is added.
+const argumentOf = (param: string): string => {
+  if (!param.startsWith('{')) return '…'
+  const g = groupAt(param, 0)
+  const after = g === null ? '' : param.slice(g.end + 1).trim()
+  if (g === null || (after !== '' && !after.startsWith('='))) return '…'
+  const entries = piecesOf(g) ?? (g.inner.trim() === '' ? [] : null)
+  const keys = entries?.map(e => KEY.exec(e)?.[1])
+  if (keys === undefined || keys.includes(undefined)) return '…'
+  return keys.length === 0 ? '{}' : `{ ${keys.map(k => `${k}: …`).join(', ')} }`
+}
+
+// The one call block of a skill: one argument for each top-level parameter of the function, with … where a value goes. A list that
+// cannot be read for sure is one …
 const callBlock = (f: SavedFunction): string => {
-  const { object, names } = parameterNames(signatureOf(f.code))
-  const args = object ? `{ ${names.map(n => `${n}: …`).join(', ')} }` : names.map(() => '…').join(', ')
-  return `return await lib.${f.name}(${object && names.length === 0 ? '{}' : args})`
+  const params = parametersOf(f.code)
+  return `return await lib.${f.name}(${params === null ? '…' : params.map(argumentOf).join(', ')})`
 }
 
 const FENCE = '```'

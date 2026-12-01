@@ -471,17 +471,45 @@ describe('saved functions', () => {
     }
   })
 
-  test('the call block has the parameter names of the signature', () => {
+  test('the call block has one argument for each parameter, and keeps every key of a plain object pattern', () => {
     const call = (code: string) =>
       /```js\n(return await lib\.f[^\n]*)\n```/.exec(make([], [], [fn('f', code)])[0]!.text)![1]
-    assert.equal(call('async ({ jql, cloudId }) => 1'), 'return await lib.f({ jql: …, cloudId: … })')
-    assert.equal(call('async ({ a = 1, ...rest }) => 1'), 'return await lib.f({ a: …, rest: … })')
-    assert.equal(call('async () => 1'), 'return await lib.f()')
-    assert.equal(call('async ({}) => 1'), 'return await lib.f({})')
-    assert.equal(call('async id => 1'), 'return await lib.f(…)')
-    assert.equal(call('async (date) => 1'), 'return await lib.f(…)')
-    assert.equal(call('async function (id) { return 1 }'), 'return await lib.f(…)')
-    assert.equal(call('async (a, b = 2) => 1'), 'return await lib.f(…, …)')
+    const rows: [string, string][] = [
+      ['async ({ jql, cloudId }) => 1', 'return await lib.f({ jql: …, cloudId: … })'],
+      ['async () => 1', 'return await lib.f()'],
+      ['async ({}) => 1', 'return await lib.f({})'],
+      ['async id => 1', 'return await lib.f(…)'],
+      ['async (date) => 1', 'return await lib.f(…)'],
+      ['async function (id) { return 1 }', 'return await lib.f(…)'],
+      ['async (a, b = 2) => 1', 'return await lib.f(…, …)'],
+      // An object pattern: a default or a rename keeps its key, a default of the whole pattern is allowed, a trailing comma is not a key.
+      ['async ({ id, limit } = {}) => 1', 'return await lib.f({ id: …, limit: … })'],
+      ['async ({ id: x, limit = f(1, 2) }) => 1', 'return await lib.f({ id: …, limit: … })'],
+      ['async ({ a, }) => 1', 'return await lib.f({ a: … })'],
+      ["async ({ a = '),', b = `}` }) => 1", 'return await lib.f({ a: …, b: … })'],
+      ['async ({ a = [1, 2], b = (3, 4) }, c = (5, 6)) => 1', 'return await lib.f({ a: …, b: … }, …)'],
+      ['async ({ id }, [x], { n }) => 1', 'return await lib.f({ id: … }, …, { n: … })'],
+      // What is not a plain object pattern is one … for the parameter: a key is never dropped and none is made up.
+      ['async ([id]) => id', 'return await lib.f(…)'],
+      ['async ([a, b], c) => 1', 'return await lib.f(…, …)'],
+      ['async ({ a = 1, ...rest }) => 1', 'return await lib.f(…)'],
+      ['async ({ ...rest }) => 1', 'return await lib.f(…)'],
+      ['async ({ a: { b } }) => 1', 'return await lib.f(…)'],
+      ['async ({ a: [b] }) => 1', 'return await lib.f(…)'],
+      ['async ({ [k]: v }) => 1', 'return await lib.f(…)'],
+      ["async ({ 'a-b': v }) => 1", 'return await lib.f(…)'],
+      ['async (a, ...rest) => 1', 'return await lib.f(…, …)'],
+      ['async (...args) => 1', 'return await lib.f(…)'],
+      ['async (a = { b: 1, c: 2 }, d) => 1', 'return await lib.f(…, …)'],
+      // A comment in the list is not a parameter, and its commas and brackets are not read.
+      ['async (/* x, y) */ a, // z, w)\n b) => 1', 'return await lib.f(…, …)'],
+      ['async ({ a, // b, c\n d }) => 1', 'return await lib.f({ a: …, d: … })'],
+      // A list that is not sure is one …, never a guess.
+      ['async ({ a = /x,/ }) => 1', 'return await lib.f(…)'],
+      ['async ({ a = `${x}` }) => 1', 'return await lib.f(…)'],
+      ['async ({ a, , b }) => 1', 'return await lib.f(…)'],
+    ]
+    for (const [code, want] of rows) assert.equal(call(code), want, code)
   })
 
   test('code that fits is shown for reading, and code that does not is left out whole with the line that shows it', () => {
