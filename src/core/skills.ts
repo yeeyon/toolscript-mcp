@@ -6,7 +6,15 @@
 // at session start with no approval. So a name is made from a file-name stem only, a description is one fixed sentence
 // with that stem, and the text of a file reaches the body of `SKILL.md`, which the client loads after approval.
 
-import { functionsOf, signatureOf, type SavedFunction } from './functions.ts'
+import {
+  functionsOf,
+  groupAt,
+  parametersOf,
+  piecesOf,
+  signatureOf,
+  type Group,
+  type SavedFunction,
+} from './functions.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
 
 /** A skill entry as plain data: the same for the same input on every OS, with no path, date or home folder in it. */
@@ -187,82 +195,6 @@ export const ownDescription = (
   )
     return { ok: false, reason: 'its description has a tag, a backtick or a URL' }
   return { ok: true, text: one }
-}
-
-// One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places
-// of its top-level commas in that text, and where the match is. Null for anything that is not sure: a regular expression (a `/`
-// that starts no comment), a template with `${`, an unbalanced or unterminated text.
-type Group = { readonly inner: string; readonly commas: readonly number[]; readonly end: number }
-const CLOSER: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' }
-const groupAt = (text: string, start: number): Group | null => {
-  const stack: string[] = []
-  const commas: number[] = []
-  let inner = ''
-  for (let i = start; i < text.length; i++) {
-    const c = text[i]!
-    if (c === '/') {
-      const next = text[i + 1]
-      if (next === '/') {
-        const nl = text.indexOf('\n', i)
-        i = nl === -1 ? text.length : nl - 1
-        inner += ' '
-        continue
-      }
-      if (next === '*') {
-        const close = text.indexOf('*/', i + 2)
-        if (close === -1) return null
-        i = close + 1
-        inner += ' '
-        continue
-      }
-      return null
-    }
-    if (c === "'" || c === '"' || c === '`') {
-      let j = i + 1
-      while (j < text.length && text[j] !== c) {
-        if (c === '`' && text[j] === '$' && text[j + 1] === '{') return null
-        j += text[j] === '\\' ? 2 : 1
-      }
-      if (j >= text.length) return null
-      inner += text.slice(i, j + 1)
-      i = j
-      continue
-    }
-    if (c in CLOSER) {
-      stack.push(CLOSER[c]!)
-      if (stack.length > 1) inner += c
-      continue
-    }
-    if (c === ')' || c === ']' || c === '}') {
-      if (stack.pop() !== c) return null
-      if (stack.length === 0) return { inner, commas, end: i }
-      inner += c
-      continue
-    }
-    if (c === ',' && stack.length === 1) commas.push(inner.length)
-    inner += c
-  }
-  return null
-}
-
-// The pieces of a group between its top-level commas, trimmed. A last empty piece (a trailing comma) is dropped; an empty one in the
-// middle is not a program, so the whole is not sure.
-const piecesOf = (g: Group): string[] | null => {
-  const cuts = [-1, ...g.commas, g.inner.length]
-  const pieces = cuts.slice(1).map((end, k) => g.inner.slice(cuts[k]! + 1, end).trim())
-  if (pieces.at(-1) === '') pieces.pop()
-  return pieces.includes('') ? null : pieces
-}
-
-// The parameters of a function's code, each as its own text, or null when the list cannot be read for sure.
-const parametersOf = (code: string): string[] | null => {
-  const head = /^async\s*(?:function\b[^(]*)?/.exec(code)?.[0]
-  if (head === undefined) return null
-  const rest = code.slice(head.length)
-  const bare = /^[A-Za-z_$][\w$]*/.exec(rest)?.[0]
-  if (bare !== undefined) return [bare]
-  const g = rest.startsWith('(') ? groupAt(rest, 0) : null
-  return g === null ? null : piecesOf(g)
 }
 
 const KEY = /^([A-Za-z_$][\w$]*)\s*(?::\s*[A-Za-z_$][\w$]*)?\s*(?:=[\s\S]*)?$/

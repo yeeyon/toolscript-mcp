@@ -510,6 +510,8 @@ describe('saved functions', () => {
       ['async ({ a, , b }) => 1', 'return await lib.f(…)'],
     ]
     for (const [code, want] of rows) assert.equal(call(code), want, code)
+    // The signature line shows the whole list, with a default that holds a bracket.
+    assert.ok(make([], [], [fn('f', 'async ({ a = f(1) }) => 1')])[0]!.text.includes('Signature: lib.f({ a = f(1) })'))
   })
 
   test('code that fits is shown for reading, and code that does not is left out whole with the line that shows it', () => {

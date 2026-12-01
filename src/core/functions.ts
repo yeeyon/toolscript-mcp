@@ -112,9 +112,96 @@ export const usedFunctions = (code: string, functions: ReadonlyMap<string, Saved
   return [...used]
 }
 
+// One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places
+// of its top-level commas in that text, and where the match is. Null for anything that is not sure: a regular expression (a `/`
+// that starts no comment), a template with `${`, an unbalanced or unterminated text.
+export type Group = { readonly inner: string; readonly commas: readonly number[]; readonly end: number }
+const CLOSER: Readonly<Record<string, string>> = { '(': ')', '[': ']', '{': '}' }
+export const groupAt = (text: string, start: number): Group | null => {
+  const stack: string[] = []
+  const commas: number[] = []
+  let inner = ''
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '/') {
+      const next = text[i + 1]
+      if (next === '/') {
+        const nl = text.indexOf('\n', i)
+        i = nl === -1 ? text.length : nl - 1
+        inner += ' '
+        continue
+      }
+      if (next === '*') {
+        const close = text.indexOf('*/', i + 2)
+        if (close === -1) return null
+        i = close + 1
+        inner += ' '
+        continue
+      }
+      return null
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      let j = i + 1
+      while (j < text.length && text[j] !== c) {
+        if (c === '`' && text[j] === '$' && text[j + 1] === '{') return null
+        j += text[j] === '\\' ? 2 : 1
+      }
+      if (j >= text.length) return null
+      inner += text.slice(i, j + 1)
+      i = j
+      continue
+    }
+    if (c in CLOSER) {
+      stack.push(CLOSER[c]!)
+      if (stack.length > 1) inner += c
+      continue
+    }
+    if (c === ')' || c === ']' || c === '}') {
+      if (stack.pop() !== c) return null
+      if (stack.length === 0) return { inner, commas, end: i }
+      inner += c
+      continue
+    }
+    if (c === ',' && stack.length === 1) commas.push(inner.length)
+    inner += c
+  }
+  return null
+}
+
+// The pieces of a group between its top-level commas, trimmed. A last empty piece (a trailing comma) is dropped; an empty one in the
+// middle is not a program, so the whole is not sure.
+export const piecesOf = (g: Group): string[] | null => {
+  const cuts = [-1, ...g.commas, g.inner.length]
+  const pieces = cuts.slice(1).map((end, k) => g.inner.slice(cuts[k]! + 1, end).trim())
+  if (pieces.at(-1) === '') pieces.pop()
+  return pieces.includes('') ? null : pieces
+}
+
+const HEAD = /^async\s*(?:function\b[^(]*)?/
+
+// The parenthesised parameter list at the start of a function's code, as written, with the group it holds. Undefined for a bare
+// name, and for a list that cannot be read for sure.
+const listOf = (code: string): { readonly raw: string; readonly group: Group } | undefined => {
+  const head = HEAD.exec(code)?.[0]
+  if (head === undefined || code[head.length] !== '(') return undefined
+  const group = groupAt(code, head.length)
+  return group === null ? undefined : { raw: code.slice(head.length, group.end + 1), group }
+}
+
+/** The parameters of a function's code, each as its own text with no comment, or null when the list cannot be read for sure. */
+export const parametersOf = (code: string): string[] | null => {
+  const head = HEAD.exec(code)?.[0]
+  if (head === undefined) return null
+  const bare = /^[A-Za-z_$][\w$]*/.exec(code.slice(head.length))?.[0]
+  if (bare !== undefined) return [bare]
+  const listed = listOf(code)
+  return listed === undefined ? null : piecesOf(listed.group)
+}
+
 /** The parameters of a function's code, as its signature shows them: `({ jql, cloudId })`. */
 export const signatureOf = (code: string): string => {
-  const params = /^async\s*(?:function\b[^(]*)?(\([^)]*\)|[A-Za-z_$][\w$]*)/.exec(code)?.[1] ?? '(args)'
+  const params =
+    listOf(code)?.raw ?? /^async\s*(?:function\b[^(]*)?(\([^)]*\)|[A-Za-z_$][\w$]*)/.exec(code)?.[1] ?? '(args)'
   return oneLine(params.startsWith('(') ? params : `(${params})`)
 }
 

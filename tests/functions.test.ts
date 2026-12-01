@@ -74,6 +74,12 @@ describe('function files', () => {
     assert.equal(signatureOf(CODE), '({ cloudId, jql })')
     assert.equal(signatureOf('async args => args'), '(args)')
     assert.equal(signatureOf('async function all(a,\n b) {}'), '(a, b)')
+    // A default, a string or a comment with a bracket in it ends the list nowhere early.
+    assert.equal(signatureOf('async ({ a = f(1) }) => 1'), '({ a = f(1) })')
+    assert.equal(signatureOf("async ({ a = ')' }, b) => 1"), "({ a = ')' }, b)")
+    assert.equal(signatureOf('async (/* ) */ a) => 1'), '(/* ) */ a)')
+    assert.equal(signatureOf('async function f(a = g(h(1)), b) { return 1 }'), '(a = g(h(1)), b)')
+    assert.equal(signatureOf('async () => (1)'), '()')
   })
 
   test('functionsFor finds a function by a tool it calls or by a query word', () => {
