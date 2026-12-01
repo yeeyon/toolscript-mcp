@@ -339,7 +339,7 @@ To do this, run:
     npx -y toolscript-mcp skills export --to user --apply
 ```
 
-The actions are `create`, `update`, `unchanged`, `skip` with the reason, and `remove`. A function gets a skill only when its description passes the [rules of a skill description](skills.md#a-skill-for-each-saved-function). At most 8 skills and 1,000 characters of names and descriptions are written, in name order. The other functions are named as not exported. No hint file is exported.
+The actions are `create`, `update`, `unchanged`, `skip` with the reason, and `remove`. A function gets a skill only when its description passes the [rules of a skill description](skills.md#a-skill-for-each-saved-function). At most 8 skills and 1,000 characters of names and descriptions are written, in name order. The other functions are named as not exported. A description that names a server tool, such as `mcp__<server>__<tool>`, is not exported, because a repository can share the folder. No hint file is exported.
 
 What is written is one file, `<target>/toolscript-<name>/SKILL.md`, for each function. The prefix keeps the folders apart from your own skills. The file is a pointer: the description, one call block, and a line that says to run it with the `run_code` tool of toolscript-mcp. The call block names the parameters and nothing else, such as `return await lib.<name>({ a: …, b: … })`. It holds no code, no default value and no path, because a repository can share the folder. The code stays in the function folder, where the policy checks each call. A changed function needs no new approval of a second copy.
 
@@ -354,6 +354,12 @@ The commands never overwrite and never remove what they did not write:
 - A function that is gone, or that lost its own skill, gets a `remove` in the next `export`.
 - `remove` deletes each file with the hash of the manifest. It then removes the folder only when it is empty, never with a recursive delete. The manifest also names the folders that `export` made, such as `.claude/skills` of a project with no `.claude`. When no skill of ours is left, `remove` takes those folders when they are empty, deepest first, with `rmdir` only. After it, the files outside our folders are as they were before the first `export`.
 
-A second `--apply` with nothing to change writes no file. Two commands at once are safe: the second one stops at a lock file and says so. The exit code is 2 for a usage error and 1 when a step failed.
+A second `--apply` with nothing to change writes no file. Two commands at once are safe. The second one cannot take the lock file, so it stops at once, changes nothing and says so. A run reads the manifest only under that lock.
+
+Another process can block a save of the manifest, such as a scanner that holds the file open on Windows. The save is tried again for 2 seconds. If it still fails, the command undoes the change that the manifest does not record. A created file is removed, and a file that was moved aside is put back. It exits with 1 and names the manifest. Nothing is changed for that skill.
+
+An update or a removal moves the old file aside under the name `SKILL.md.<pid>.<id>.aside` for a moment. A command that was stopped at that moment can leave such a file. `export`, `remove` and `doctor` name it and never delete it. Check it, then delete it or put it back by hand.
+
+The exit code is 2 for a usage error and 1 when a step failed.
 
 On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. [Doctor](#doctor) prints a `skills-export` line when the manifest exists.

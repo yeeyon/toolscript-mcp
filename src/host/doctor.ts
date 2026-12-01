@@ -51,8 +51,8 @@ import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { functionSkills } from '../core/skills.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
-import { driftOf, driftText, exportSet } from '../core/skillsexport.ts'
-import { readDisk, readManifest } from './skillsexport.ts'
+import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
+import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
 import { loadSkills, readFunctionFiles, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
@@ -324,7 +324,8 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   // Only when `skills export` wrote a manifest: whether its skill files still match the functions. Names of folders, never a text.
   'skills-export': async ({ io }) => {
     const loaded = readManifest(io.home)
-    if (!loaded.ok) return [warn(`drift: the manifest of skills export ${loaded.reason}. Fix or delete it`)]
+    if (!loaded.ok)
+      return [warn(`drift: the manifest of skills export ${loaded.reason}. Fix or delete it, or run doctor again`)]
     if (!loaded.exists) return []
     const set = exportSet(
       readFunctionFiles(io.home, () => {}),
@@ -336,13 +337,16 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     return [...loaded.manifest].flatMap(([target, entries]) => {
       if (entries.size === 0 || !path.isAbsolute(target)) return []
       const text = driftText(driftOf(entries, current, readDisk(target), known))
+      // A file that a stopped command left: named, never deleted.
+      const left = asideLines(asidesIn(target, [...entries.keys()])).map(line => warn(line))
       if (text === undefined)
-        return [ok(`${entries.size} ${entries.size === 1 ? 'skill' : 'skills'} exported to ${target}`)]
+        return [ok(`${entries.size} ${entries.size === 1 ? 'skill' : 'skills'} exported to ${target}`), ...left]
       const command = start.ok ? skillsCommand(start.run, 'export', target, false, io.platform)?.trim() : undefined
       return [
         warn(
           `drift in ${target}: ${text}. ${command === undefined ? 'Run skills export again with --to this folder.' : `Run: ${command}`}`,
         ),
+        ...left,
       ]
     })
   },

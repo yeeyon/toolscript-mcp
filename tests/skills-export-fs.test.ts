@@ -441,8 +441,8 @@ describe('the folders that export made', () => {
 describe('a file swapped in after the check is never removed or overwritten', () => {
   const swapAt = (change: (file: string) => void) => {
     let done = false
-    testSeam.current = (_stage, file) => {
-      if (done) return
+    testSeam.current = (stage, file) => {
+      if (done || stage !== 'before-aside') return
       done = true
       change(file)
     }
@@ -518,6 +518,200 @@ describe('a file swapped in after the check is never removed or overwritten', ()
       testSeam.current = undefined
     }
     assert.equal(fs.readFileSync(path.join(r.target, 'toolscript-alpha', 'notes.txt'), 'utf8'), 'the notes')
+  })
+})
+
+describe('a manifest that cannot be saved', () => {
+  const eperm = (): never => {
+    throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+  }
+  const failSaves = (times: number) => {
+    let left = times
+    testSeam.current = stage => {
+      if (stage === 'manifest-save' && left-- > 0) eperm()
+    }
+  }
+
+  test('a save that is blocked a few times is tried again and works', async () => {
+    const r = rig()
+    r.put('alpha')
+    failSaves(3)
+    try {
+      assert.equal(await r.exportTo('--apply'), 0, r.text())
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.ok(fs.existsSync(skillFile(r, 'toolscript-alpha')))
+    assert.deepEqual(Object.keys(manifest(r)!.targets[path.resolve(r.target)]!), ['toolscript-alpha'])
+  })
+
+  test('a save that always fails undoes a create, and nothing is changed', async () => {
+    const r = rig()
+    r.put('alpha')
+    const before = { home: tree(r.home), target: tree(r.target) }
+    failSaves(Infinity)
+    try {
+      assert.equal(await r.exportTo('--apply'), 1)
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
+    assert.match(r.text(), /the manifest .* could not be written .*nothing was changed for toolscript-alpha/)
+  })
+
+  test('a save that always fails puts back a file that an update moved aside', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    r.put('alpha', 'async ({ id, more }) => id')
+    const before = { home: tree(r.home), target: tree(r.target) }
+    failSaves(Infinity)
+    try {
+      assert.equal(await r.exportTo('--apply'), 1)
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
+  })
+
+  test('a save that always fails puts back a file that a remove moved aside', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    const before = { home: tree(r.home), target: tree(r.target) }
+    failSaves(Infinity)
+    try {
+      assert.equal(await r.removeFrom('--apply'), 1)
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
+    assert.ok(r.text().includes('could not be written'))
+  })
+
+  test('a first export whose folders cannot be recorded changes nothing', async () => {
+    const r = rig()
+    r.put('alpha')
+    const before = tree(r.root)
+    failSaves(Infinity)
+    try {
+      assert.equal(await r.run('export', '--to', 'project', '--apply'), 1)
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.deepEqual(tree(r.root), before)
+  })
+
+  test('two exports at once, each with the manifest held open during the other save, leave one true state', async () => {
+    const r = rig()
+    r.put('alpha')
+    r.put('beta')
+    // Another process holds the manifest open for the first two saves, as a scanner does, then lets go: the save is tried again.
+    const held: number[] = []
+    let saves = 0
+    testSeam.current = (stage, file) => {
+      if (stage !== 'manifest-save') return
+      saves++
+      if (saves === 3) for (const fd of held.splice(0)) fs.closeSync(fd)
+      if (saves > 2 || !fs.existsSync(file)) return
+      try {
+        held.push(fs.openSync(file, 'r'))
+      } catch {
+        /* a file that cannot be opened is not held */
+      }
+    }
+    let codes: number[]
+    try {
+      const quiet = { ...r.io, print: () => {} }
+      codes = await Promise.all([
+        runSkills(['export', '--to', r.target, '--apply'], quiet, r.root),
+        runSkills(['export', '--to', r.target, '--apply'], r.io, r.root),
+      ])
+    } finally {
+      testSeam.current = undefined
+      for (const fd of held) fs.closeSync(fd)
+    }
+    assert.ok(codes.includes(0), codes.join())
+    assert.equal(
+      fs.existsSync(skillFile(r, 'toolscript-alpha')) && fs.existsSync(skillFile(r, 'toolscript-beta')),
+      true,
+    )
+    assert.deepEqual(Object.keys(manifest(r)!.targets[path.resolve(r.target)]!), [
+      'toolscript-alpha',
+      'toolscript-beta',
+    ])
+  })
+
+  test('a second command that cannot take the lock fails at once and changes nothing', async () => {
+    const r = rig()
+    r.put('alpha')
+    fs.mkdirSync(path.dirname(skillsExportFile(r.home)), { recursive: true })
+    fs.writeFileSync(`${skillsExportFile(r.home)}.lock`, '')
+    const before = { home: tree(r.home), target: tree(r.target) }
+    const started = Date.now()
+    assert.equal(await r.exportTo('--apply'), 1)
+    assert.ok(Date.now() - started < 1500, 'no wait for a lock that is held')
+    assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
+    assert.ok(r.text().includes('changed nothing'))
+  })
+})
+
+describe('a file that a stopped command left', () => {
+  const ASIDE = 'SKILL.md.4242.3f2504e0-4f89-41d3-9a0c-0305e82c3301.aside'
+
+  test('export, remove and a dry run name it and never delete it', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    const aside = path.join(r.target, 'toolscript-alpha', ASIDE)
+    fs.writeFileSync(aside, 'left behind')
+    assert.equal(await r.exportTo(), 0)
+    assert.ok(r.text().includes(`toolscript-alpha/${ASIDE}`), r.text())
+    assert.equal(await r.exportTo('--apply'), 0)
+    assert.ok(r.text().includes(ASIDE))
+    assert.equal(fs.readFileSync(aside, 'utf8'), 'left behind')
+    assert.equal(await r.removeFrom('--apply'), 0)
+    assert.ok(r.text().includes(ASIDE))
+    assert.equal(fs.readFileSync(aside, 'utf8'), 'left behind', 'the file is kept, and so is the folder that holds it')
+    assert.equal(fs.existsSync(skillFile(r, 'toolscript-alpha')), false)
+  })
+
+  test('a read that fails puts the swapped file back', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    const text = fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8')
+    let once = true
+    testSeam.current = stage => {
+      if (stage === 'read-aside' && once) {
+        once = false
+        throw new Error('EIO: the read failed')
+      }
+    }
+    try {
+      assert.equal(await r.removeFrom('--apply'), 1)
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.equal(fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8'), text)
+    assert.deepEqual(
+      Object.keys(tree(r.target)).filter(p => p.endsWith('.aside')),
+      [],
+    )
+    assert.ok(r.text().includes('failed    toolscript-alpha'))
+  })
+})
+
+describe('a description that names a server tool is not exported', () => {
+  test('it is named as not exported, with the reason, and nothing is written for it', async () => {
+    const r = rig()
+    r.put('alpha')
+    r.put('beta', 'async () => 1', 'Calls mcp__atlassian__search for the release cut of the team.')
+    assert.equal(await r.exportTo('--apply'), 0, r.text())
+    assert.ok(
+      r.text().includes('not exported: beta (its description names a server tool, and a shared folder must not)'),
+    )
+    assert.deepEqual(Object.keys(tree(r.target)).sort(), ['/toolscript-alpha', '/toolscript-alpha/SKILL.md'])
   })
 })
 

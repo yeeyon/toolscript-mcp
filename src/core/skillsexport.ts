@@ -102,6 +102,11 @@ export const exportSet = (
       notExported.push({ name: f.name, reason: f.reason ?? 'no description of its own' })
       continue
     }
+    // The folder may be shared by a repository: a description that names a tool of a server is not written there.
+    if (f.description.includes('mcp__')) {
+      notExported.push({ name: f.name, reason: 'its description names a server tool, and a shared folder must not' })
+      continue
+    }
     const folder = `${EXPORT_PREFIX}${f.skill}`
     const size = folder.length + f.description.length
     full ??=
@@ -127,6 +132,19 @@ export const exportSet = (
   }
   return { skills, notExported, chars, functions: all.map(f => f.name) }
 }
+
+// What a stopped command can leave: a file that was moved aside before it was deleted or replaced. It is never deleted by us.
+
+/** The name of such a file in the folder of a skill: `SKILL.md.<pid>.<uuid>.aside`. */
+export const ASIDE = /^SKILL\.md\.\d+\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.aside$/
+
+/** The line that names the files that a stopped command left, or none. Names only: the person checks them and deletes them by hand. */
+export const asideLines = (found: readonly { readonly folder: string; readonly name: string }[]): string[] =>
+  found.length === 0
+    ? []
+    : [
+        `found: ${found.map(f => `${f.folder}/${f.name}`).join(', ')}. A command that was stopped left ${found.length === 1 ? 'this file' : 'these files'}: ${found.length === 1 ? 'it was' : 'they were'} moved aside before a delete or an update, and ${found.length === 1 ? 'it is' : 'they are'} not deleted here. Check ${found.length === 1 ? 'it' : 'them'}, then delete or restore ${found.length === 1 ? 'it' : 'them'} by hand.`,
+      ]
 
 // The manifest
 

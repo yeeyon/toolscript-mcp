@@ -9,3 +9,8 @@
   empty folders, takes the folders that `export` made (such as `.claude/skills`) when they are empty, and leaves the tree as it was before the first export.
   A file is moved aside and hashed before it is deleted or replaced, so a file swapped in during the run is kept.
 - `doctor` has a `skills-export` line when the manifest exists: `ok`, or `drift` with the `stale`, `changed by hand`, `missing`, `orphan` and `no longer its own skill` folders.
+- A save of the manifest that another process blocks (such as a scanner on Windows) is tried again for 2 seconds. If it still fails, the command undoes the
+  change that the manifest does not record, exits with 1 and names the manifest. A second command that cannot take the lock stops at once and changes nothing.
+  A run reads the manifest only under the lock.
+- A file that a stopped command left (`SKILL.md.<pid>.<id>.aside`) is named by `export`, `remove` and `doctor`, never deleted. A description that names a server
+  tool (`mcp__`) is not exported.

@@ -23,6 +23,7 @@ import {
   type ManifestEntry,
 } from '../src/core/skillsexport.ts'
 import { SKILL_BODY_CHARS } from '../src/core/skills.ts'
+import { ASIDE, asideLines } from '../src/core/skillsexport.ts'
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex')
 const file = (name: string, description: string, code = 'async ({ id }) => id') => ({
@@ -184,6 +185,23 @@ describe('the skills that functions give', () => {
       )
       assert.match(s.text, /```js\nreturn await lib\.f\([^\n]*\)\n```/)
     }
+  })
+
+  test('a description that names a server tool is not exported, with the reason', () => {
+    const { skills, notExported } = exportSet(
+      [
+        file('good', DESCRIPTION('good')),
+        file('naming', 'Calls mcp__atlassian__search for the release cut of the team.'),
+      ],
+      sha,
+    )
+    assert.deepEqual(
+      skills.map(s => s.name),
+      ['good'],
+    )
+    assert.deepEqual(notExported, [
+      { name: 'naming', reason: 'its description names a server tool, and a shared folder must not' },
+    ])
   })
 
   test('a hint file is never part of it: only function files go in', () => {
@@ -404,6 +422,25 @@ describe('the plan of an export, one row for each action', () => {
   test('the lines show the whole description of each skill', () => {
     const lines = actionLines(planExport([a], entries(), () => ({ dir: 'missing', file: 'missing' })))
     assert.deepEqual(lines, ['  create    toolscript-a', '            description: Description of a here.'])
+  })
+})
+
+describe('the file that a stopped command leaves', () => {
+  test('the name form, and one line that names the files and says they are not deleted', () => {
+    assert.match('SKILL.md.4242.3f2504e0-4f89-41d3-9a0c-0305e82c3301.aside', ASIDE)
+    for (const name of [
+      'SKILL.md',
+      'SKILL.md.aside',
+      'SKILL.md.x.y.aside',
+      'notes.aside',
+      '../SKILL.md.1.3f2504e0-4f89-41d3-9a0c-0305e82c3301.aside',
+    ])
+      assert.doesNotMatch(name, ASIDE)
+    assert.deepEqual(asideLines([]), [])
+    const [line] = asideLines([
+      { folder: 'toolscript-a', name: 'SKILL.md.1.3f2504e0-4f89-41d3-9a0c-0305e82c3301.aside' },
+    ])
+    assert.ok(line!.includes('toolscript-a/SKILL.md.1.3f2504e0') && line!.includes('not deleted here'))
   })
 })
 

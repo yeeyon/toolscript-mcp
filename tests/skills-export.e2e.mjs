@@ -222,9 +222,12 @@ test('a cut manifest stops export and doctor says so, with nothing changed', asy
   const before = { home: tree(r.home), target: tree(r.target) }
   const run = r.cli('skills', 'export', '--to', r.target, '--apply')
   assert.equal(run.code, 1)
-  assert.match(run.text, /did not run: the manifest .* not valid JSON/)
+  assert.match(run.text, /did not run: the manifest .* is not valid: not valid JSON/)
   assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
-  assert.match(doctorLine(r) ?? '', /^warn\s+skills-export\s+drift: the manifest of skills export not valid JSON/)
+  assert.match(
+    doctorLine(r) ?? '',
+    /^warn\s+skills-export\s+drift: the manifest of skills export is not valid: not valid JSON/,
+  )
 })
 
 test('two exports at once leave the skills and the manifest true', async () => {
