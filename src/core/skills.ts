@@ -174,8 +174,17 @@ export const ownDescription = (
     return { ok: false, reason: `its description is shorter than ${FUNCTION_DESCRIPTION_MIN} characters` }
   if (one.length > FUNCTION_DESCRIPTION_MAX)
     return { ok: false, reason: `its description is longer than ${FUNCTION_DESCRIPTION_MAX} characters` }
-  // The compatibility form is tested too: a full-width `＜` or a `ｈｔｔｐ：` is the same text to a reader.
-  if (/[<>`]|https?:|javascript:|www\.|\b[a-z][a-z0-9+.-]*:\/\//i.test(one.normalize('NFKC')))
+  // The compatibility form is tested too: a full-width `＜` or a `ｈｔｔｐ：` is the same text to a reader. A Markdown or linkify client
+  // turns a link, a heading or a bare host into something that is not the sentence.
+  const plain = one.normalize('NFKC')
+  const scheme =
+    '(?<![a-z0-9+.-])(?:[a-z][a-z0-9+.-]*:\\/\\/|(?:https?|javascript|vbscript|mailto|data|file|tel|sms|ftp):)'
+  if (
+    /[<>`]/.test(plain) ||
+    plain.startsWith('#') ||
+    plain.includes('](') ||
+    new RegExp(`${scheme}|www\\.|[a-z0-9]\\.[a-z]{2,}`, 'i').test(plain)
+  )
     return { ok: false, reason: 'its description has a tag, a backtick or a URL' }
   return { ok: true, text: one }
 }

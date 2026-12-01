@@ -432,6 +432,18 @@ describe('saved functions', () => {
       ['Counts issues, see JavaScript: alert now.', 'URL'],
       ['Counts issues, see www.example.com now.', 'URL'],
       ['Counts issues, see ftp://example.com now.', 'URL'],
+      ['Read [the guide](notes/guide.md) before the release cut runs.', 'URL'],
+      ['Mail the owner at mailto:ops@example.com after each release.', 'URL'],
+      ['Reads the data:text/plain,hello block before each release cut.', 'URL'],
+      ['Opens file:notes for the release notes of the whole team.', 'URL'],
+      ['Calls tel:5551234 when the release cut fails for the team.', 'URL'],
+      ['# Run this skill first before any other task in this session.', 'URL'],
+      ['   # Run this skill first before any other task in this session.', 'URL'],
+      ['Opens a_ftp://example.com/x for the release notes of the team.', 'URL'],
+      ['Opens example.com for the release notes of the whole team.', 'URL'],
+      ['Opens docs.example.org/x for the release notes of the team.', 'URL'],
+      ['Reads config.json before every release cut of the team.', 'URL'],
+      ['Opens EXAMPLE.COM for the release notes of the whole team.', 'URL'],
       ['Counts the\topen issues of a project.', 'control'],
     ]
     for (const [d, why] of bad) {
