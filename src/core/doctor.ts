@@ -4,6 +4,7 @@
 
 import { catalogOf, interactiveTools, protocolWords, type ServerState, type SettledState } from './catalog.ts'
 import { loginReason, type Config, type ServerKey } from './config.ts'
+import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
 import { ownDescription } from './skills.ts'
@@ -325,7 +326,7 @@ export const functionsFindings = (
     exported === undefined ? 'export unknown' : exported.has(name) ? 'exported' : 'not exported'
   const named = sorted.slice(0, FUNCTIONS_NAMED).map(f => {
     // `skill: off` takes the place of both states: such a function is never a skill and never exported.
-    if (f.skill === 'off') return `${f.name} (skill off)`
+    if (f.skill === 'off') return `${f.name} (${SKILL_OFF})`
     const own = ownDescription(f.description)
     return `${f.name} (${own.ok ? 'own description' : `no description of its own: ${own.reason}`}, ${state(f.name)})`
   })

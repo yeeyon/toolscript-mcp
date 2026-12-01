@@ -65,6 +65,9 @@ export const functionTransfer = (f: Omit<SavedFunction, 'path'>): string =>
 /** The reason a file whose `skill` line is not `skill: off` is skipped. It never repeats the value. */
 export const SKILL_REASON = 'skill must be off, or leave the line out'
 
+/** The reason that `skills export` and `doctor` give for a function with `skill: off`. */
+export const SKILL_OFF = 'skill off'
+
 /** A function file as a SavedFunction, or undefined when it is not one. */
 export const parseFunction = (text: string, path: string): SavedFunction | undefined => {
   const read = parseFunctionWhy(text, path)
@@ -73,8 +76,8 @@ export const parseFunction = (text: string, path: string): SavedFunction | undef
 
 /**
  * A function file as a SavedFunction, or the reason that it is not one. `parseFunction` is this with the reason dropped. The key `skill` may be
- * absent, or once with the exact value `off`; any other value, an empty one or a second `skill` line is the reason `SKILL_REASON` (a value is
- * never taken as `off` or as absent, and never repeated). A file with another fault has that fault as its reason.
+ * absent, or once with the exact value `off`; any other value, an empty one, a second `skill` line or a key that only differs in case or
+ * by an s (`Skill`, `skills`) is the reason `SKILL_REASON` (a value is never taken as `off` or as absent, and never repeated). A file with another fault has that fault as its reason.
  */
 export const parseFunctionWhy = (
   text: string,
@@ -95,7 +98,10 @@ export const parseFunctionWhy = (
   const problem = functionError(name, description, code)
   if (problem !== undefined) return { ok: false, reason: problem }
   const skills = lines.filter(([key]) => key === 'skill')
-  if (skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off')) return { ok: false, reason: SKILL_REASON }
+  // `Skill: off` and `skills: off` are meant as the field and would leave the function with a skill: they are refused, never ignored.
+  const lookalike = lines.some(([key]) => key !== 'skill' && ['skill', 'skills'].includes(key.toLowerCase()))
+  if (lookalike || skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off'))
+    return { ok: false, reason: SKILL_REASON }
   const why = fields.get('why')
   return {
     ok: true,
