@@ -30,6 +30,12 @@
       "box": 2
     },
     {
+      "target": "tests/missing-command.test.ts",
+      "count": 40,
+      "box": 4,
+      "note": "the Windows python3 alias: a slow first start of Python on a busy runner (settled was capped at 10 s)"
+    },
+    {
       "target": "tests/oauthlock.test.ts",
       "count": 10,
       "box": 2
