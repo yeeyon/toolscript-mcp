@@ -353,3 +353,16 @@ export const turnsIn = events =>
 /** Whether a tool result says that the call ran in the background (the log decides, rule 12) or failed at a time limit. */
 export const backgroundedIn = events => events.some(e => e.results.some(r => /background/i.test(r)))
 export const limitHit = events => events.find(e => e.results.some(r => /time(d)? ?out|time limit|exceeded/i.test(r)))
+
+// ---- the trust prompt of Claude Code ("Quick safety check ... ❯ No, exit / Yes, I trust this folder") ----
+
+/**
+ * What to press on a screen: `'none'` (no trust prompt), `'enter'` (the cursor `❯` is on the line "Yes, I trust this folder"), `'down'`
+ * (the prompt is up and the cursor is on another line) or `'unreadable'` (the prompt is up and no line has the cursor). Never a fixed count.
+ */
+export const trustStep = screen => {
+  if (!screen.includes('Yes, I trust this folder')) return 'none'
+  const cursor = screen.split('\n').find(l => l.includes('❯'))
+  if (cursor === undefined) return 'unreadable'
+  return cursor.includes('Yes, I trust this folder') ? 'enter' : 'down'
+}

@@ -41,6 +41,7 @@ import {
   firstPrompt,
   idOf,
   limitHit,
+  trustStep,
   parseTranscript,
   planText,
   prompts,
@@ -52,6 +53,10 @@ import {
   verdictOf,
 } from './tasks-arms.mjs'
 
+// node-pty on Windows prints "AttachConsole failed" from its worker when a console is already gone at exit. It is harmless: ignore only that.
+process.on('uncaughtException', error => {
+  if (!/AttachConsole failed/.test(String(error?.message ?? error))) throw error
+})
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const USAGE =
@@ -222,13 +227,23 @@ const startSession = ({ args, env, cwd }) => {
   }
   s.ready = async ms => {
     const end = Date.now() + ms
+    let moves = 0
     while (Date.now() < end) {
       if (s.exited) throw new Error('claude exited while waiting for the input box')
       const sc = s.screen()
-      if (sc.includes('Yes, I trust')) {
+      const step = trustStep(sc)
+      if (step === 'down') {
+        if (++moves > 12) throw new Error('could not put the cursor on "Yes, I trust this folder"')
+        child.write('\x1b[B')
+        await sleep(400)
+        continue
+      }
+      if (step === 'enter') {
         child.write('\r')
+        moves = 0
         await sleep(1500)
-      } else if (/for shortcuts|shift\+tab to cycle|\? for/.test(sc) && sc.includes('❯')) return
+      } else if (step === 'unreadable') throw new Error('the trust prompt shows no cursor line')
+      else if (/for shortcuts|shift\+tab to cycle|\? for/.test(sc) && sc.includes('❯')) return
       await sleep(300)
     }
     throw new Error('timeout waiting for the input box')
@@ -240,9 +255,13 @@ const startSession = ({ args, env, cwd }) => {
       child.write('\x03')
       for (let i = 0; i < 20 && !s.exited; i++) await sleep(250)
     }
-    if (!s.exited) child.kill()
-    await sleep(500)
-    child.destroy?.()
+    try {
+      if (!s.exited) child.kill()
+      await sleep(500)
+      child.destroy?.()
+    } catch {
+      // node-pty on Windows throws when the console is already gone.
+    }
   }
   return s
 }

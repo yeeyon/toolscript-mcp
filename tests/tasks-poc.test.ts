@@ -21,6 +21,7 @@ import {
   planText,
   rowOf,
   toolscriptConfig,
+  trustStep,
   turnsIn,
   usageIn,
   verdictOf,
@@ -296,5 +297,24 @@ describe('the verdict', () => {
     const slow = rowsFor({}, { clear: { finalText: 'UNKNOWN' }, exit: { finalText: 'UNKNOWN' } })
     slow[1] = good('task', undefined, 300, { secondAnswerAt: 90_000 })
     assert.equal(verdictOf(slow).verdict, 'non-result')
+  })
+})
+
+describe('the trust prompt', () => {
+  const prompt = (cursor: number) =>
+    [
+      'Quick safety check: is this a project you created or one you trust?',
+      '',
+      `${cursor === 0 ? '❯' : ' '} 1. No, exit`,
+      `${cursor === 1 ? '❯' : ' '} 2. Yes, I trust this folder`,
+    ].join('\n')
+  test('the cursor on "No, exit" is a move down, on "Yes, I trust this folder" is Enter, never a fixed key', () => {
+    assert.equal(trustStep(prompt(0)), 'down')
+    assert.equal(trustStep(prompt(1)), 'enter')
+    assert.equal(trustStep(prompt(2)), 'unreadable')
+  })
+  test('the input box and an empty screen are not the prompt', () => {
+    assert.equal(trustStep('❯ \n? for shortcuts'), 'none')
+    assert.equal(trustStep(''), 'none')
   })
 })
