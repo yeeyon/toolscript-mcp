@@ -1,0 +1,1 @@
+- Update `cross-spawn` to 7.1.2 to fix a Windows command injection vulnerability (GHSA-ghv9-86vm-4v8m).
