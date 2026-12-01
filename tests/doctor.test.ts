@@ -834,6 +834,15 @@ describe('the functions line', () => {
     ])
   })
 
+  test('`skill: off` shows `skill off` in place of both states, alone and beside others', () => {
+    const off = { name: 'b', description: OWN, skill: 'off' as const }
+    assert.deepEqual(texts(functionsFindings([off], new Set(), 0)), ['info 1 saved function: b (skill off)'])
+    assert.deepEqual(texts(functionsFindings([off], undefined, 0)), ['info 1 saved function: b (skill off)'])
+    assert.deepEqual(texts(functionsFindings([fn('c', 'Short.'), off, fn('a')], new Set(['a']), 0)), [
+      `info 3 saved functions: a (own description, exported), b (skill off), c (${SHORT}, not exported)`,
+    ])
+  })
+
   test('a description of 10 and of 200 characters', () => {
     assert.equal(texts(functionsFindings([fn('a', 'x'.repeat(10))], new Set(), 0))[0]!.includes(SHORT), true)
     const long = texts(functionsFindings([fn('a', 'x'.repeat(200))], new Set(), 0))[0]!

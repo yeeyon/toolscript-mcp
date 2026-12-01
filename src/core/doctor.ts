@@ -315,7 +315,7 @@ const FUNCTIONS_NAMED = 20
  * skipped file there is no line.
  */
 export const functionsFindings = (
-  functions: readonly { readonly name: string; readonly description: string }[],
+  functions: readonly { readonly name: string; readonly description: string; readonly skill?: 'off' }[],
   exported: ReadonlySet<string> | undefined,
   skipped: number,
 ): Finding[] => {
@@ -324,6 +324,8 @@ export const functionsFindings = (
   const state = (name: string): string =>
     exported === undefined ? 'export unknown' : exported.has(name) ? 'exported' : 'not exported'
   const named = sorted.slice(0, FUNCTIONS_NAMED).map(f => {
+    // `skill: off` takes the place of both states: such a function is never a skill and never exported.
+    if (f.skill === 'off') return `${f.name} (skill off)`
     const own = ownDescription(f.description)
     return `${f.name} (${own.ok ? 'own description' : `no description of its own: ${own.reason}`}, ${state(f.name)})`
   })
