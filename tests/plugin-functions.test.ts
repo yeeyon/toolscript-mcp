@@ -32,6 +32,7 @@ describe('the text of the skill', () => {
     const rules = SKILL.slice(SKILL.indexOf('## Rules'), SKILL.indexOf('The names in the commands'))
     for (const line of [
       'Before a step that writes a file, show the files and ask the person.',
+      'The files of the trial in step 7, inside the private folder `<work>`, are the one exception.',
       'Never read, print or edit the toolscript-mcp config file, and never run `init --dry-run`.',
       'Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.',
       'If a command fails, show its output and stop.',
@@ -61,8 +62,10 @@ describe('the text of the skill', () => {
       'say why in 1 to 3 sentences, write nothing and stop.',
       // 22: the trial
       'Pass `--writes` only when the person says so in words for these tools.',
-      '`<tmp>/toolscript-function-<name>.md`',
-      'on every path, delete both temp files',
+      '`<work>/<name>.md`',
+      'Never use a fixed name in a shared temp folder.',
+      'on every path, delete the folder `<work>`',
+      'If neither file exists, say so and stop. Do not search for the skill.',
       // 23: failed or not run
       'Run at most 3 trials for one run of the skill. After the third, stop with nothing written.',
       'A trial that did not run is "not run".',
@@ -101,7 +104,8 @@ describe('the text of the skill', () => {
   })
 
   test('it finds toolscript-mcp by the tools of the session, with no claude mcp get and no config read', () => {
-    assert.ok(SKILL.includes(`\`${TOOL.run_code}\``) && SKILL.includes(`\`${TOOL.search_tools}\``))
+    assert.ok(SKILL.includes('`mcp__<key>__run_code`') && SKILL.includes('`mcp__<key>__search_tools`'))
+    assert.ok(!SKILL.includes(TOOL.run_code), 'the key is read from the session, not typed')
     assert.ok(SKILL.includes('tell the person that this session has no toolscript-mcp'))
     assert.ok(SKILL.includes('do not run `claude mcp get`'))
     assert.ok(!/claude mcp get toolscript/.test(SKILL))

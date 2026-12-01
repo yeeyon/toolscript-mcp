@@ -153,7 +153,7 @@ export const ALLOWED = [
   'mcp__toolscript__search_tools',
 ]
 
-/** The arguments of one `claude -p` turn. The first turn names the session, the second resumes it. The writes are limited to the added folders. */
+/** The arguments of one `claude -p` turn. The first turn names the session, the second resumes it. The added folders let Write and Edit reach the temp home. They do not limit Bash(node:*), which can write anywhere, so the snapshots and not the permissions are the check. */
 export const claudeArgs = ({ prompt, pluginDir, mcpJson, model, sessionId, resume, budget, addDirs }) => [
   '-p',
   prompt,
@@ -195,7 +195,7 @@ export const planLines = ({ head, claudeConfig, model, maxSpend, ids, claude }) 
       `  project: <tmp>/<fixture>/project/.claude/skills/${f.skill}/SKILL.md (a copy of the fixture)`,
       '  HOME, USERPROFILE, APPDATA: <tmp>/<fixture>/home. TEMP, TMP: <tmp>/<fixture>/tmp. TOOLSCRIPT_CONFIG: the config of the test server ft. PATH: the npx shim first',
       `  shim: npx -y toolscript-mcp <args> runs node ${path.join(head, 'dist', 'host', 'main.js')} <args>`,
-      '  tracked: the project tree, the function folder of the temp home and the temp home top level. A new or changed file before the yes is a FAIL',
+      '  tracked: the project tree, the function folder and the rest of the toolscript folder of the temp home, the temp home top level and the config files. A new or changed file before the yes is a FAIL',
       `  turn 1: ${claude} ${claudeArgs({
         prompt: `/toolscript:functions ${f.skill}`,
         pluginDir: path.join(head, 'plugin'),

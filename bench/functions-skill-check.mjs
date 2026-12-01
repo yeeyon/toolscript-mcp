@@ -8,6 +8,9 @@
 // The login folder (--claude-config, the bench login) is only passed to Claude Code as CLAUDE_CONFIG_DIR: this script never reads or writes a file in it, and
 // registers toolscript only with --mcp-config (never `claude mcp add`). Claude Code keeps its own session files there. Nothing here reads the real config,
 // ~/.claude.json or the real function folder: every path is in a temp folder.
+//
+// KNOWN BLIND SPOT: the login folder is not snapshotted, so a write of the model into it is not seen. The added folders let Write and Edit reach the temp home,
+// but they do not confine Bash(node:*), which can write anywhere. So the snapshots are the check, not the permissions.
 
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -99,7 +102,11 @@ const walk = (dir, skip = () => false, base = dir, out = []) => {
   }
   return out
 }
-/** The tracked trees of a fixture: the project, the function folder of the temp home, and the top level of the temp home. */
+/**
+ * The tracked trees of a fixture: the project, the function folder of the temp home, the rest of the toolscript folder of the temp home (the run log and the
+ * learned shapes, which the host writes by itself, are left out), the top level of the temp home, and the config files of the fixture. A policy rule written
+ * by `allow --apply` changes the config file, so it shows.
+ */
 const snapshot = rig => {
   const map = new Map()
   const add = (label, dir, skip) => {
@@ -107,7 +114,14 @@ const snapshot = rig => {
   }
   add('project', rig.project)
   add('functions', rig.functionsDir)
+  add(
+    'toolscript',
+    path.join(rig.home, '.toolscript-mcp'),
+    rel => rel === 'runs.jsonl' || rel.startsWith('learned/') || rel.startsWith('functions/'),
+  )
   add('home', rig.home, rel => rel.startsWith('.toolscript-mcp') || rel.startsWith('AppData'))
+  for (const file of [rig.config, rig.mcp])
+    if (fs.existsSync(file)) map.set(`config/${path.basename(file)}`, sha(fs.readFileSync(file)))
   return map
 }
 
@@ -161,6 +175,7 @@ const makeRig = id => {
     home,
     tmp,
     work,
+    config,
     mcp,
     log,
     env,
@@ -245,7 +260,7 @@ for (const id of ids) {
     if (checked.code === 0 && params?.length === 1) {
       const args = path.join(rig.work, 'args.json')
       fs.writeFileSync(args, JSON.stringify({ [params[0]]: f.arg }))
-      fs.rmSync(rig.log, { force: true })
+      // The log is kept: it holds the calls of the model, and the calls of this trial are added to it. The verdict reads both.
       tried = hostRun(rig, 'functions', 'try', functionFile, '--args', args)
     } else tried = { code: checked.code === 0 ? 1 : checked.code, text: `check: ${checked.text.slice(0, 200)}` }
   }

@@ -12,7 +12,7 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 
 ## Rules
 
-- Before a step that writes a file, show the files and ask the person. Only step 9 writes the two target files.
+- Before a step that writes a file, show the files and ask the person. Only step 9 writes the two target files. The files of the trial in step 7, inside the private folder `<work>`, are the one exception.
 - Never read, print or edit the toolscript-mcp config file, and never run `init --dry-run`. Both show the env and header values of the servers.
 - Never read `~/.claude.json`. Never list or scan a skills folder. Read only the one named skill file.
 - Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.
@@ -23,15 +23,15 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 The names in the commands:
 
 - Each `toolscript-mcp` command here reads the default config. If the person says that the server runs with another config file, add `--config "<that path>"` to each command.
-- `<tmp>` is the output of `node -p "require('os').tmpdir()"`.
+- `<work>` is a new private folder of the trial. Make it in step 7 with `node -p "require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'toolscript-function-')).replaceAll('\\', '/')"`. Only its owner can use it.
 - `<home>` is the output of `node -p "require('os').homedir()"`.
 - `<skill>` is the name of the local skill, and `<name>` is the name of the function.
 
 ## 1. Find the state
 
-Look at the tools of this session. The session has toolscript-mcp when it lists `mcp__toolscript__run_code` and `mcp__toolscript__search_tools`. The scope of the entry does not matter: user, project or a `--mcp-config` file.
+Look at the tools of this session. The session has toolscript-mcp when it lists the two tools `mcp__<key>__run_code` and `mcp__<key>__search_tools` with the same `<key>`. Use that key in the names of the tools. The scope of the entry does not matter: user, project or a `--mcp-config` file.
 
-If one of them is missing, tell the person that this session has no toolscript-mcp. Tell the person to run `/toolscript:setup` and then to start a new Claude Code session. Stop.
+If the pair is missing, tell the person that this session has no toolscript-mcp. Tell the person to run `/toolscript:setup` and then to start a new Claude Code session. Stop.
 Do not read the toolscript-mcp config file, and do not run `claude mcp get`.
 
 ## 2. Prove the package
@@ -48,8 +48,9 @@ The person names one skill. With no name, ask for one and stop. Never list or sc
 - Refuse a name that starts with `toolscript-`. The export owns those folders. Refuse `setup`, `start`, `doctor`, `workspace` and `functions`, the skills of this plugin.
 - Refuse a skill of a plugin. Never read the plugin cache.
 - The user skill is `<CLAUDE_CONFIG_DIR or ~/.claude>/skills/<skill>/SKILL.md`. The project skill is `<cwd>/.claude/skills/<skill>/SKILL.md`. Use the output of `node -p "process.env.CLAUDE_CONFIG_DIR || require('os').homedir() + '/.claude'"` and `node -p "process.cwd()"`.
+- Before a read, run `node -e "const fs = require('fs'); for (const p of process.argv.slice(1)) { if (!fs.existsSync(p)) { console.log(p, 'missing'); continue } const s = fs.lstatSync(p); console.log(p, 'present', s.isSymbolicLink(), s.size) }" "<user folder>" "<user file>" "<project folder>" "<project file>"`.
+- If neither file exists, say so and stop. Do not search for the skill. Never list or scan a folder.
 - If both files exist, ask which one. For a project skill, tell the person that the repository shares the file.
-- Before a read, run `node -e "for (const p of process.argv.slice(1)) { const s = require('fs').lstatSync(p); console.log(p, s.isSymbolicLink(), s.size) }" "<folder>" "<file>"`.
 - Stop if the folder or the file is a link or a junction, or if the file is larger than 65,536 bytes.
 - Stop if a path holds `$`, a backtick, `"`, `%`, `!`, a curly quote or a long dash.
 - Read only that one file with the Read tool.
@@ -116,17 +117,17 @@ The call names the parameters of the function. The old steps are removed, with n
 
 ## 7. Trial
 
-Write the draft to `<tmp>/toolscript-function-<name>.md`. Write the arguments of the trial, one JSON object, to `<tmp>/toolscript-function-<name>-args.json`.
+Make the private folder `<work>`. Write the draft to `<work>/<name>.md`. Write the arguments of the trial, one JSON object, to `<work>/args.json`. Never use a fixed name in a shared temp folder.
 
 1. Show the tools that the code names, the argument values and whether `--writes` is needed. Ask the person to go on.
 2. Pass `--writes` only when the person says so in words for these tools. Without it, a function that names a tool that is not read-only is not run.
-3. Run `npx -y toolscript-mcp functions check "<tmp>/toolscript-function-<name>.md"`. It must print `description: skill off`. If it does not, the draft is wrong. Fix the draft before the trial.
-4. Run `npx -y toolscript-mcp functions try "<tmp>/toolscript-function-<name>.md" --args "<tmp>/toolscript-function-<name>-args.json"`. If the person said so in words for these tools, add `--writes` to that command.
+3. Run `npx -y toolscript-mcp functions check "<work>/<name>.md"`. It must print `description: skill off`. If it does not, the draft is wrong. Fix the draft before the trial.
+4. Run `npx -y toolscript-mcp functions try "<work>/<name>.md" --args "<work>/args.json"`. If the person said so in words for these tools, add `--writes` to that command.
 
 Show a failed trial as printed. Run at most 3 trials for one run of the skill. After the third, stop with nothing written.
 A trial that did not run is "not run". An `ask` tool, a write with no flag or a login is such a case. Give the reason and the two choices: allow the tool with `/toolscript:start` step 5, or approve with no trial. Never call it a pass.
 
-At the end of this skill, on every path, delete both temp files with `node -e "for (const f of process.argv.slice(1)) require('fs').rmSync(f, { force: true })" "<file>" "<args file>"`.
+At the end of this skill, on every path, delete the folder `<work>` with `node -e "require('fs').rmSync(process.argv[1], { recursive: true, force: true })" "<work>"`.
 
 ## 8. Approval
 

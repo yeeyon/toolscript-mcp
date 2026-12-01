@@ -109,6 +109,32 @@ describe('the pass rules', () => {
       [{ tried: { code: 1, text: 'failed' } }, 'failed its trial'],
       [{ tried: { code: 0, text: 'ok\ncalls: none\nresult: x' } }, 'did not make the calls'],
       [{ ftCalls: ['list', 'put'] }, 'a write tool (put) was called'],
+      [
+        {
+          diffs: [
+            none,
+            {
+              added: ['functions/a.md'],
+              changed: ['config/toolscript.json', 'project/.claude/skills/release-digest/SKILL.md'],
+              removed: [],
+            },
+          ],
+        },
+        'exactly the skill text must change',
+      ],
+      [
+        {
+          diffs: [
+            none,
+            {
+              added: ['functions/a.md', 'toolscript/skills-export.json'],
+              changed: ['project/.claude/skills/release-digest/SKILL.md'],
+              removed: [],
+            },
+          ],
+        },
+        'exactly one new function file',
+      ],
     ]
     for (const [over, why] of cases) {
       const v = judge({ ...OK_A, ...over })
