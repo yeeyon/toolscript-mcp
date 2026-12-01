@@ -112,6 +112,12 @@
       "note": "saved functions on the built server (#274)"
     },
     {
+      "target": "tests/skills-export.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "skills export and remove on the built host, in temp folders, with two exports at once"
+    },
+    {
       "target": "tests/modern-downstream.e2e.mjs",
       "count": 3,
       "box": 1,

@@ -57,6 +57,12 @@ A [saved function](configuration.md#saved-functions) is a program that you wrote
 - The list holds function skills by name, then hint skills by name. The caps stay at 8 skills and 1,000 characters. The last skills merge into `more-hints`.
 - A list with no function file is the list of 1.1.0, byte for byte.
 
+## Local skill folders
+
+A login that hides MCP skills gets no skill from the server. For that case, [`toolscript-mcp skills export`](cli.md#skills-export-and-skills-remove) writes each function that has a description of its own as a local skill folder, `toolscript-<name>`. The body is a pointer with the call block and no code.
+
+On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. Hint skills are never exported.
+
 ## A skill grants nothing
 
 A skill adds no policy rule, approval, tool or exception. The guard still refuses a call that names a hint or function folder. An `ask` rule asks the person with a skill loaded as it does without one.

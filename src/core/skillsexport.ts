@@ -1,0 +1,335 @@
+// `toolscript-mcp skills export` and `skills remove` (playbook skills, slice 3), as pure data: the skills that the saved functions give
+// as local skill folders, the manifest of what was written, and the plan of each run from the files on the disk. The host
+// (`src/host/skillsexport.ts`) reads the disk, passes what it found in, and does the writes. This file reads and writes nothing and
+// imports no Node module, so the hash comes in as a parameter.
+//
+// What is written is one file, `<target>/toolscript-<name>/SKILL.md`, for each saved function that has a description of its own
+// (`ownDescription`), at most 8 and 1,000 characters of names and descriptions in name order. The body is a pointer to the function:
+// the code stays in the function folder, where the policy checks each call of it. The manifest records the SHA-256 of each file that
+// was written, and only a file with that hash is ever changed or removed.
+
+import {
+  FUNCTION_LINE,
+  SKILLS_LIST_CHARS,
+  SKILLS_MAX,
+  SKILL_NAME_CHARS,
+  exportFunctions,
+  type SkillFunctionFile,
+} from './skills.ts'
+
+/** Our folders: this prefix keeps them apart from the skills of the person. */
+export const EXPORT_PREFIX = 'toolscript-'
+
+/** The folder name of a skill: the prefix and a skill name, at most 64 characters, lower case letters, digits and single hyphens. */
+export const FOLDER = /^toolscript-[a-z0-9]+(?:-[a-z0-9]+)*$/
+
+export const SKILL_FILE = 'SKILL.md'
+
+/** The largest manifest that is read, and the largest `SKILL.md` that is hashed: more is not ours. */
+export const MANIFEST_MAX_BYTES = 65_536
+export const SKILL_FILE_MAX_BYTES = 65_536
+
+const FUNCTION_NAME = /^[A-Za-z_$][\w$]{0,39}$/
+const HEX = /^[0-9a-f]{64}$/
+
+/** A hash of a text as 64 hex digits: SHA-256, given by the host. */
+export type Sha = (text: string) => string
+
+/** The folders that `export` writes for these function files, with what it left out. */
+export type ExportSkill = {
+  readonly folder: string
+  /** The name of the function. */
+  readonly name: string
+  readonly description: string
+  /** The whole `SKILL.md`. */
+  readonly text: string
+  readonly skillSha: string
+  /** The SHA-256 of the function file that the skill came from. */
+  readonly sourceSha: string
+}
+export type NotExported = { readonly name: string; readonly reason: string }
+
+const LAST_LINE =
+  'Run it with the `run_code` tool of toolscript-mcp. With no such tool in this session, tell the person that toolscript-mcp is not connected and do the job without this skill. Never rebuild the program from memory.'
+
+/** The text of one exported skill: a pointer with the call block, and no code and no path. */
+export const skillText = (folder: string, description: string, signature: string, call: string): string =>
+  [
+    '---',
+    `name: ${folder}`,
+    // A JSON string is a double-quoted YAML scalar: it holds a colon.
+    `description: ${JSON.stringify(description)}`,
+    '---',
+    FUNCTION_LINE,
+    '',
+    `Use it when: ${description}`,
+    '',
+    signature,
+    '',
+    '```js',
+    call,
+    '```',
+    '',
+    LAST_LINE,
+    '',
+  ].join('\n')
+
+/**
+ * The skills that these function files give, and the functions left out with the reason: no description of their own, or over
+ * a cap of the list (8 skills, 1,000 characters of names and descriptions), taken in name order.
+ */
+export const exportSet = (
+  files: readonly SkillFunctionFile[],
+  sha: Sha,
+): { readonly skills: ExportSkill[]; readonly notExported: NotExported[]; readonly chars: number } => {
+  const skills: ExportSkill[] = []
+  const notExported: NotExported[] = []
+  let chars = 0
+  let full: string | undefined
+  const texts = new Map(files.map(f => [f.file, f.text]))
+  const all = exportFunctions(files, SKILL_NAME_CHARS - EXPORT_PREFIX.length).sort((a, b) =>
+    a.skill < b.skill ? -1 : a.skill > b.skill ? 1 : 0,
+  )
+  for (const f of all) {
+    if (f.description === undefined) {
+      notExported.push({ name: f.name, reason: f.reason ?? 'no description of its own' })
+      continue
+    }
+    const folder = `${EXPORT_PREFIX}${f.skill}`
+    const size = folder.length + f.description.length
+    full ??=
+      skills.length >= SKILLS_MAX
+        ? `over the cap of ${SKILLS_MAX} skills`
+        : chars + size > SKILLS_LIST_CHARS
+          ? `over the cap of ${SKILLS_LIST_CHARS.toLocaleString('en-US')} characters of names and descriptions`
+          : undefined
+    if (full !== undefined) {
+      notExported.push({ name: f.name, reason: full })
+      continue
+    }
+    chars += size
+    const text = skillText(folder, f.description, f.signature, f.call)
+    skills.push({
+      folder,
+      name: f.name,
+      description: f.description,
+      text,
+      skillSha: sha(text),
+      sourceSha: sha(texts.get(f.source) ?? ''),
+    })
+  }
+  return { skills, notExported, chars }
+}
+
+// The manifest
+
+export type ManifestEntry = {
+  /** The function that the skill came from. */
+  readonly function: string
+  /** The SHA-256 of the `SKILL.md` that was written. */
+  readonly skill: string
+  /** The SHA-256 of the function file that it came from. */
+  readonly source: string
+}
+/** For each target folder (an absolute path), the entries by folder name. */
+export type Manifest = ReadonlyMap<string, ReadonlyMap<string, ManifestEntry>>
+
+const MAX_TARGETS = 64
+const MAX_ENTRIES = 64
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/**
+ * The manifest of a text, read as untrusted: at most MANIFEST_MAX_BYTES, strict JSON, version 1, every folder name of the form of
+ * `FOLDER`, every hash 64 hex digits. Anything else is unreadable as a whole, so a cut or edited file never names a path to write.
+ * A target key is only compared with the target of a run, and never used as a path on its own.
+ */
+export const parseManifest = (text: string): { ok: true; manifest: Manifest } | { ok: false; reason: string } => {
+  if (text.length > MANIFEST_MAX_BYTES) return { ok: false, reason: `more than ${MANIFEST_MAX_BYTES} bytes` }
+  let v: unknown
+  try {
+    v = JSON.parse(text)
+  } catch {
+    return { ok: false, reason: 'not valid JSON' }
+  }
+  if (!isObject(v) || v.version !== 1 || !isObject(v.targets))
+    return { ok: false, reason: 'not the form of a manifest' }
+  const targets = Object.entries(v.targets)
+  if (targets.length > MAX_TARGETS) return { ok: false, reason: 'too many targets' }
+  const manifest = new Map<string, Map<string, ManifestEntry>>()
+  for (const [target, folders] of targets) {
+    if (target === '' || target.length > 4096 || target.includes('\0') || !isObject(folders))
+      return { ok: false, reason: 'a target is not in the form of a manifest' }
+    const entries = Object.entries(folders)
+    if (entries.length > MAX_ENTRIES) return { ok: false, reason: 'too many skills in a target' }
+    const map = new Map<string, ManifestEntry>()
+    for (const [folder, entry] of entries) {
+      if (folder.length > SKILL_NAME_CHARS || !FOLDER.test(folder) || !isObject(entry))
+        return { ok: false, reason: 'a skill is not in the form of a manifest' }
+      const { function: fn, skill, source } = entry
+      if (typeof fn !== 'string' || !FUNCTION_NAME.test(fn) || typeof skill !== 'string' || !HEX.test(skill))
+        return { ok: false, reason: 'a skill is not in the form of a manifest' }
+      if (typeof source !== 'string' || !HEX.test(source))
+        return { ok: false, reason: 'a skill is not in the form of a manifest' }
+      map.set(folder, { function: fn, skill, source })
+    }
+    manifest.set(target, map)
+  }
+  return { ok: true, manifest }
+}
+
+/** The text of a manifest: sorted, so the same entries give the same bytes. */
+export const manifestText = (manifest: Manifest): string => {
+  const sorted = <T>(m: ReadonlyMap<string, T>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const targets = Object.fromEntries(
+    sorted(manifest)
+      .filter(([, entries]) => entries.size > 0)
+      .map(([target, entries]) => [target, Object.fromEntries(sorted(entries))]),
+  )
+  return `${JSON.stringify({ version: 1, targets }, null, 2)}\n`
+}
+
+// The plan of a run
+
+/**
+ * What the host found for one folder of the target. `dir`: the folder itself. `file`: its `SKILL.md`. `sha`: the SHA-256 of the
+ * file, only for a regular file of at most SKILL_FILE_MAX_BYTES (a larger file has none, so it is never ours). `link`: a link or a
+ * junction. `other`: anything else.
+ */
+export type Disk = {
+  readonly dir: 'missing' | 'dir' | 'link' | 'other'
+  readonly file: 'missing' | 'file' | 'link' | 'other'
+  readonly sha?: string
+}
+
+export type Action =
+  | { readonly kind: 'create' | 'update' | 'unchanged'; readonly folder: string; readonly skill: ExportSkill }
+  | { readonly kind: 'remove'; readonly folder: string; readonly entry: ManifestEntry; readonly fileGone: boolean }
+  | {
+      readonly kind: 'skip'
+      readonly folder: string
+      readonly reason: string
+      readonly skill?: ExportSkill
+      readonly entry?: ManifestEntry
+    }
+
+const NOT_FOLDER = 'it is a link or not a folder'
+const NOT_FILE = 'its SKILL.md is a link or not a file'
+const BY_HAND = 'its SKILL.md was changed by hand, so it is kept'
+
+/** The removal of a skill that we wrote, or why it stays. Only a file with the hash of the manifest is ever removed. */
+export const removal = (folder: string, entry: ManifestEntry, d: Disk): Action => {
+  if (d.dir === 'missing') return { kind: 'remove', folder, entry, fileGone: true }
+  if (d.dir !== 'dir') return { kind: 'skip', folder, reason: NOT_FOLDER, entry }
+  if (d.file === 'missing') return { kind: 'remove', folder, entry, fileGone: true }
+  if (d.file !== 'file') return { kind: 'skip', folder, reason: NOT_FILE, entry }
+  return d.sha === entry.skill
+    ? { kind: 'remove', folder, entry, fileGone: false }
+    : { kind: 'skip', folder, reason: BY_HAND, entry }
+}
+
+/** The action for one wanted skill, from its manifest entry and its folder on the disk. */
+export const planOne = (skill: ExportSkill, entry: ManifestEntry | undefined, d: Disk): Action => {
+  const { folder } = skill
+  if (d.dir === 'missing') return { kind: 'create', folder, skill }
+  if (d.dir !== 'dir') return { kind: 'skip', folder, reason: NOT_FOLDER, skill }
+  if (entry === undefined) return { kind: 'skip', folder, reason: 'the folder exists and is not ours', skill }
+  if (d.file === 'missing') return { kind: 'create', folder, skill }
+  if (d.file !== 'file') return { kind: 'skip', folder, reason: NOT_FILE, skill, entry }
+  if (d.sha !== entry.skill) return { kind: 'skip', folder, reason: BY_HAND, skill, entry }
+  return { kind: skill.skillSha === entry.skill ? 'unchanged' : 'update', folder, skill }
+}
+
+/**
+ * The plan of `export`: a skill for each wanted folder (`create`, `update`, `unchanged` or `skip`), then a removal for each
+ * manifest entry that no wanted folder has. A folder that exists and is not in the manifest is the person's: `skip`. A file whose hash is
+ * not the manifest's was changed by hand: `skip`, kept.
+ */
+export const planExport = (
+  skills: readonly ExportSkill[],
+  entries: ReadonlyMap<string, ManifestEntry>,
+  disk: (folder: string) => Disk,
+): Action[] => {
+  const actions: Action[] = skills.map(skill => planOne(skill, entries.get(skill.folder), disk(skill.folder)))
+  const wanted = new Set(skills.map(s => s.folder))
+  for (const [folder, entry] of [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+    if (!wanted.has(folder)) actions.push(removal(folder, entry, disk(folder)))
+  return actions
+}
+
+/** The plan of `remove`: a removal for each entry of the target. */
+export const planRemove = (entries: ReadonlyMap<string, ManifestEntry>, disk: (folder: string) => Disk): Action[] =>
+  [...entries]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([folder, entry]) => removal(folder, entry, disk(folder)))
+
+/** True when the plan would write or delete something. */
+export const changes = (actions: readonly Action[]): boolean =>
+  actions.some(a => a.kind === 'create' || a.kind === 'update' || a.kind === 'remove')
+
+/** The lines of a plan: the action of each skill, with the whole description that loads in every session. */
+export const actionLines = (actions: readonly Action[]): string[] =>
+  actions.flatMap((a): string[] => {
+    switch (a.kind) {
+      case 'create':
+      case 'update':
+      case 'unchanged':
+        return [`  ${a.kind.padEnd(9)} ${a.folder}`, `            description: ${a.skill.description}`]
+      case 'remove':
+        return [`  remove    ${a.folder}${a.fileGone ? ' (its file is gone: only the manifest entry goes)' : ''}`]
+      case 'skip':
+        return [
+          `  skip      ${a.folder}: ${a.reason}`,
+          ...(a.skill === undefined ? [] : [`            description: ${a.skill.description}`]),
+        ]
+    }
+  })
+
+/** The lines for the functions that have no skill of their own. */
+export const notExportedLines = (notExported: readonly NotExported[]): string[] =>
+  notExported.length === 0 ? [] : [`not exported: ${notExported.map(n => `${n.name} (${n.reason})`).join(', ')}`]
+
+// Drift, for `doctor`
+
+export type Drift = {
+  /** The skill has changed since it was written: the function or the text of the export is not the one of the file. */
+  readonly stale: string[]
+  readonly changedByHand: string[]
+  readonly missing: string[]
+  /** No function gives this skill any more. */
+  readonly orphan: string[]
+}
+
+/** What differs between the manifest entries of one target and the files now. Names of folders only. */
+export const driftOf = (
+  entries: ReadonlyMap<string, ManifestEntry>,
+  current: ReadonlyMap<string, ExportSkill>,
+  disk: (folder: string) => Disk,
+): Drift => {
+  const drift = {
+    stale: [] as string[],
+    changedByHand: [] as string[],
+    missing: [] as string[],
+    orphan: [] as string[],
+  }
+  for (const [folder, entry] of [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const now = current.get(folder)
+    const d = disk(folder)
+    if (now === undefined) drift.orphan.push(folder)
+    else if (d.dir !== 'dir' || d.file === 'missing') drift.missing.push(folder)
+    else if (d.file !== 'file' || d.sha !== entry.skill) drift.changedByHand.push(folder)
+    else if (now.skillSha !== entry.skill) drift.stale.push(folder)
+  }
+  return drift
+}
+
+/** The detail of the `doctor` line for a target: `ok` text when there is no drift, else the names by kind. */
+export const driftText = (drift: Drift): string | undefined => {
+  const kinds: [string, string[]][] = [
+    ['stale', drift.stale],
+    ['changed by hand', drift.changedByHand],
+    ['missing', drift.missing],
+    ['orphan', drift.orphan],
+  ]
+  const shown = kinds.filter(([, names]) => names.length > 0)
+  return shown.length === 0 ? undefined : shown.map(([kind, names]) => `${kind}: ${names.join(', ')}`).join('; ')
+}

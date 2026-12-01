@@ -147,6 +147,10 @@ const readFolder = (dir: string, log: (line: string) => void): { file: string; t
     return text === undefined ? [] : [{ file, text }]
   })
 
+/** The `*.md` files directly in the function folder as (name, text), through the reader and limits of the skills. For `skills export`. */
+export const readFunctionFiles = (home: string, log: (line: string) => void): { file: string; text: string }[] =>
+  readFolder(functionsFolder(home), log)
+
 /** The bundled hints whose hash the list has: the package's own files, a few. */
 export const readBundledHints = (sources: SkillSources): SkillHintFile[] => {
   const log = sources.log ?? ((line: string) => console.error(line))

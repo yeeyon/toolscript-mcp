@@ -4,7 +4,7 @@
 // writes and removes one temp file, and a connect can refresh OAuth tokens, which the token store then holds.
 
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -50,7 +50,10 @@ import { createGuard } from './childguard.ts'
 import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { functionSkills } from '../core/skills.ts'
-import { loadSkills, readSkillFiles, someSkillApplies } from './skills.ts'
+import { launchWords, skillsCommand } from '../core/commands.ts'
+import { driftOf, driftText, exportSet } from '../core/skillsexport.ts'
+import { readDisk, readManifest } from './skillsexport.ts'
+import { loadSkills, readFunctionFiles, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -231,6 +234,8 @@ const staleStores = async (home: string, loaded: Loaded): Promise<Finding[]> => 
       ]
 }
 
+const exportSha = (text: string): string => createHash('sha256').update(text).digest('hex')
+
 const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   node: async ({ loaded }) => [
     nodeFinding('this Node', process.version),
@@ -314,6 +319,31 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       loadSkills(sources, targets, start.bundled).map(s => s.name),
       functionSkills({ ...readSkillFiles(sources, start.bundled), targets }),
     )
+  },
+
+  // Only when `skills export` wrote a manifest: whether its skill files still match the functions. Names of folders, never a text.
+  'skills-export': async ({ io }) => {
+    const loaded = readManifest(io.home)
+    if (!loaded.ok) return [warn(`drift: the manifest of skills export ${loaded.reason}. Fix or delete it`)]
+    if (!loaded.exists) return []
+    const set = exportSet(
+      readFunctionFiles(io.home, () => {}),
+      exportSha,
+    )
+    const current = new Map(set.skills.map(s => [s.folder, s]))
+    const start = launchWords(io.platform, io.launch)
+    return [...loaded.manifest].flatMap(([target, entries]) => {
+      if (entries.size === 0 || !path.isAbsolute(target)) return []
+      const text = driftText(driftOf(entries, current, readDisk(target)))
+      if (text === undefined)
+        return [ok(`${entries.size} ${entries.size === 1 ? 'skill' : 'skills'} exported to ${target}`)]
+      const command = start.ok ? skillsCommand(start.run, 'export', target, false, io.platform)?.trim() : undefined
+      return [
+        warn(
+          `drift in ${target}: ${text}. ${command === undefined ? 'Run skills export again with --to this folder.' : `Run: ${command}`}`,
+        ),
+      ]
+    })
   },
 
   share: async ({ loaded }) => (loaded.ok ? shareFindings(loaded.config) : []),

@@ -35,7 +35,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   functions to skill entries (`skillsOf`): which hint files apply, the name, the fixed description and the `SKILL.md` text of each
   skill, and the caps (8 skills, 1,000 characters of names and descriptions, `more-hints`). It reads no file and serves nothing. Each saved function that
   has an `ownDescription` is a skill of its own (kebab-case name, the person's description, a call block), listed before the hint skills; the others are entries of
-  `more-hints`. `functionSkills` says where each went, for `doctor`. A list with no function is the text of 1.1.0 (`tests/fixtures/skills-1.1.0.ts`).
+  `more-hints`. `functionSkills` says where each went, for `doctor`. `skillsexport.ts` (slice 3, pure) holds `skills export`: `exportSet` (the function skills as local folders `toolscript-<name>`, pointer text, 8 and 1,000 characters), the manifest (`parseManifest`, read as untrusted, `manifestText`), the plan (`planExport`, `planRemove`, `Disk`, `Action`) and the drift of `doctor` (`driftOf`). A list with no function is the text of 1.1.0 (`tests/fixtures/skills-1.1.0.ts`).
   `guard.ts` holds the guard of the folders in `guardedDirs` at each nested call: the walk of the arguments, the
   markers, the path candidates and the compare. It takes `realpath` as a parameter. `toml.ts` (the strict reader of the `[mcp_servers]` tables of a Codex `config.toml`, for `init`) and `codex.ts` (the map of a Codex server to an entry, policy rules and notes) hold the Codex import of `init`, which `src/host/codex.ts` reads for (the Codex CLI first, then `config.toml`, cwd the home folder). `commands.ts` holds the commands
   that the CLI prints for a person or an agent to run: the allowlist of names and paths (`PLAIN_NAME`, `PLAIN_PATH`),
@@ -114,6 +114,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
     `run_code` for a run of `return 1`.
+  - `skillsexport.ts`: `toolscript-mcp skills export|remove`: reads the function folder and `~/.toolscript-mcp/skills-export.json` only (no config, no client file, no server), a dry run unless `--apply`. It writes only `<target>/toolscript-<name>/SKILL.md`, the empty folder of a removed skill (`rmdir`, never recursive) and the manifest, and only a file whose SHA-256 the manifest holds. Creates are exclusive (`wx`), updates a temp file and rename after the hash check, one lock file guards the manifest. The running server never calls it. Tests: `tests/skills-export.test.ts`, `tests/skills-export-fs.test.ts` (temp HOME and target only), `tests/skills-export.e2e.mjs`.
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
   - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
     `*.md` files directly in the person's hint folder and function folder (never `pending/`, a project folder or a link; 64 files,
