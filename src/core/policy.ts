@@ -523,7 +523,8 @@ export const askText = (
     '',
     'The program:',
     program,
-    ...libs.flatMap(f => ['', `Saved function lib.${f.name}, which the program uses:`, clipped(f.code)]),
+    // A function file holds at most 8,000 characters of code (`functionError`): the person sees all of the code that runs.
+    ...libs.flatMap(f => ['', `Saved function lib.${f.name}, which runs as part of this program:`, f.code]),
   ].join('\n')
 }
 

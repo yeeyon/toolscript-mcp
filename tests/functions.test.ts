@@ -200,7 +200,9 @@ describe('the one set of functions', () => {
       {},
       [{ name: 'f', code: 'async () => call("mcp__x__y", {})' }],
     )
-    assert.ok(text.includes('Saved function lib.f, which the program uses:\nasync () => call("mcp__x__y", {})'))
+    assert.ok(
+      text.includes('Saved function lib.f, which runs as part of this program:\nasync () => call("mcp__x__y", {})'),
+    )
     const plan = planRun(
       [{ match: 'mcp__x__y', action: 'deny', index: 0 }],
       { bridges: new Set(), workspace: false },
@@ -208,6 +210,20 @@ describe('the one set of functions', () => {
       new Set(),
     )
     assert.ok(plan.kind === 'refused' && deniedReport(plan.denied).includes('- lib.f, line 3: mcp__x__y is denied'))
+  })
+
+  test('the prompt shows all of a function of 8,000 characters', () => {
+    const code = `async () => '${'x'.repeat(7960)}'`
+    const long = `${code}${' '.repeat(8000 - code.length)}`
+    const text = askText(
+      { ask: ['mcp__x__y'], interactive: [] },
+      'return 1',
+      { bridges: new Set(), workspace: false },
+      {},
+      [{ name: 'big', code: long }],
+    )
+    assert.ok(text.endsWith(long))
+    assert.equal(text.includes('more characters'), false)
   })
 
   test('foundNames is empty for an empty query', () => {

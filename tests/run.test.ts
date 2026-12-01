@@ -4137,6 +4137,25 @@ describe('saved functions', () => {
     assert.ok(r.text.includes('## A saved function failed'), r.text)
   })
 
+  test('a changed, added or removed function file shows at the next run, and a skipped file is named once', async () => {
+    const h = home()
+    put(h, 'v', 'async () => 1')
+    put(h, 'x', '', { file: 'bad.md', text: 'not a function file' })
+    const lines: string[] = []
+    const s = setup({ home: h })
+    const run = (code: string) => runCode({ ...s.ctx, log: l => lines.push(l) }, code)
+    assert.ok((await run('return await lib.v()')).text.startsWith('1'))
+    put(h, 'v', 'async () => 22222')
+    assert.ok((await run('return await lib.v()')).text.startsWith('22222'))
+    put(h, 'w', 'async () => "w"')
+    assert.ok((await run('return await lib.w()')).text.startsWith('"w"'))
+    fs.rmSync(path.join(functionsFolder(h), 'w.md'))
+    assert.ok((await run('return await lib.w()')).text.includes('lib.w is not a saved function'))
+    const named = lines.filter(l => l.includes('"bad.md"'))
+    assert.equal(named.length, 1, lines.join('\n'))
+    assert.ok(named[0]!.startsWith('toolscript-mcp: functions: skipped'), named[0])
+  })
+
   test('an error of the program itself gets no nudge', async () => {
     const h = home()
     put(h, 'add', ADD)

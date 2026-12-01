@@ -227,7 +227,7 @@ test('search_tools lists the function of its query, and is unchanged with no fun
   }
 })
 
-test('tools/list and the first search are the same with and without function files, and name no lib', async () => {
+test('tools/list is the same with and without function files, and names no lib', async () => {
   const bare = start(ALLOW)
   const withFn = start(ALLOW, { files: { add: ADD } })
   try {

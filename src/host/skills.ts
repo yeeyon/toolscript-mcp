@@ -166,15 +166,50 @@ export const readBundledHints = (sources: SkillSources): SkillHintFile[] => {
   })
 }
 
+// What a read of the function folder gave, by folder: the signature of its entries (name, size, mtime in nanoseconds, type) and the
+// functions. A read whose signature is the last one costs one readdir and one lstat for each file, and no open, no read, no parse. A
+// changed, added or removed file changes the signature, so the next read sees it.
+const functionCache = new Map<string, { readonly signature: string; readonly functions: SavedFunction[] }>()
+// A skipped file is named one time for each folder in the process, not at each run or search.
+const functionLines = new Set<string>()
+
 /**
  * The saved functions in the person's function folder, through the same reader and limits as the skills: regular files directly
- * in the folder, 64 files, 65,536 bytes, valid UTF-8. A file that is skipped gives one line on `log`, with its name and the reason.
- * The run, `search_tools` and the skills all take their functions from `functionsOf`.
+ * in the folder, 64 files, 65,536 bytes, valid UTF-8. A skipped file gives one line on `log`, with its name and the reason, one
+ * time for each folder in the process. The run, `search_tools` and the skills all take their functions from `functionsOf`.
  */
-export const readFunctions = (home: string, log: (line: string) => void): SavedFunction[] =>
-  functionsOf(readFolder(functionsFolder(home), log), (file, reason) =>
-    log(`toolscript-mcp: functions: skipped ${JSON.stringify(file)}: ${reason}`),
+export const readFunctions = (home: string, log: (line: string) => void): SavedFunction[] => {
+  const dir = functionsFolder(home)
+  const once = (line: string): void => {
+    const key = `${dir}\0${line}`
+    if (functionLines.has(key) || functionLines.size >= 1000) return
+    functionLines.add(key)
+    log(line.replace('toolscript-mcp: skills:', 'toolscript-mcp: functions:'))
+  }
+  const names = listFolder(dir, once)
+  const signature = names
+    .map(name => {
+      try {
+        const s = fs.lstatSync(path.join(dir, name), { bigint: true })
+        return `${name}:${s.size}:${s.mtimeNs}:${s.isFile()}`
+      } catch {
+        return `${name}:gone`
+      }
+    })
+    .join('\n')
+  const cached = functionCache.get(dir)
+  if (cached?.signature === signature) return cached.functions
+  const files = names.flatMap(file => {
+    const text = readText(dir, file, once)
+    return text === undefined ? [] : [{ file, text }]
+  })
+  const functions = functionsOf(files, (file, reason) =>
+    once(`toolscript-mcp: functions: skipped ${JSON.stringify(file)}: ${reason}`),
   )
+  if (functionCache.size >= 64) functionCache.clear()
+  functionCache.set(dir, { signature, functions })
+  return functions
+}
 
 /** The files that skills are made from: the bundled hints whose hash the list has, the person's hints, the person's functions. */
 export const readSkillFiles = (
