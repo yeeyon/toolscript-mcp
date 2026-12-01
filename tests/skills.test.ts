@@ -349,7 +349,7 @@ describe('saved functions', () => {
         'name: find-issue',
         'description: "Find one issue by its JQL, even a closed one."',
         '---',
-        'The person approved this program. Run it with the call below and do not retype it; it never asks for other actions.',
+        'The person approved this program. Run it with the call below and do not retype it. It never asks for other actions.',
         '',
         'Use it when: Find one issue by its JQL, even a closed one.',
         '',
@@ -423,6 +423,15 @@ describe('saved functions', () => {
       ['Counts the open issues\u200b of a project.', 'control'],
       ['Counts the open issues\u2028of a project.', 'control'],
       ['Counts the open issues\u2029of a project.', 'control'],
+      ['Counts the open issues\ue000 of a project.', 'control'],
+      ['Counts the open issues\u0378 of a project.', 'control'],
+      ['Counts the \uff1cb\uff1e open issues of a project.', 'tag'],
+      ['Counts the open issues \uff40jql\uff40 of a project.', 'backtick'],
+      ['Counts issues, see \uff48\uff54\uff54\uff50\uff1a//x now.', 'URL'],
+      ['Counts issues, see javascript:alert(1) now.', 'URL'],
+      ['Counts issues, see JavaScript: alert now.', 'URL'],
+      ['Counts issues, see www.example.com now.', 'URL'],
+      ['Counts issues, see ftp://example.com now.', 'URL'],
       ['Counts the\topen issues of a project.', 'control'],
     ]
     for (const [d, why] of bad) {
@@ -434,7 +443,7 @@ describe('saved functions', () => {
           why === 'tag' || why === 'backtick' || why === 'URL'
             ? 'tag, a backtick or a URL'
             : why === 'control'
-              ? 'control or format'
+              ? 'control, format'
               : why.split(' ').at(-1)!,
         ),
         `${why}: ${only!.reason}`,
@@ -457,8 +466,10 @@ describe('saved functions', () => {
     assert.equal(call('async ({ a = 1, ...rest }) => 1'), 'return await lib.f({ a: …, rest: … })')
     assert.equal(call('async () => 1'), 'return await lib.f()')
     assert.equal(call('async ({}) => 1'), 'return await lib.f({})')
-    assert.equal(call('async id => 1'), 'return await lib.f(id)')
-    assert.equal(call('async function (id) { return 1 }'), 'return await lib.f(id)')
+    assert.equal(call('async id => 1'), 'return await lib.f(…)')
+    assert.equal(call('async (date) => 1'), 'return await lib.f(…)')
+    assert.equal(call('async function (id) { return 1 }'), 'return await lib.f(…)')
+    assert.equal(call('async (a, b = 2) => 1'), 'return await lib.f(…, …)')
   })
 
   test('code that fits is shown for reading, and code that does not is left out whole with the line that shows it', () => {
@@ -517,6 +528,39 @@ describe('saved functions', () => {
     assert.ok(skills[1]!.text.includes('## shorty\nThe person approved this program.'))
     assert.ok(skills[1]!.description.includes('approved programs'))
     checkAll(skills)
+  })
+
+  test('a big hint never cuts a function out of more-hints, and doctor says so when more-hints is full', () => {
+    const fns = [...Array.from({ length: 8 }, (_, i) => fn(`job${i}`)), raw('zzPlain', 'Too short.')]
+    const big = hint('jira.md', Array.from({ length: 200 }, (_, i) => `- bullet ${i} ${'z'.repeat(30)}`).join('\n'))
+    const input = { hints: [big], functions: fns, targets: FAKE }
+    const skills = skillsOf(input)
+    checkAll(skills)
+    const more = skills.at(-1)!
+    assert.equal(more.name, 'more-hints')
+    assert.ok(more.text.includes('## zz-plain\n'), 'the function with no description of its own is there')
+    assert.ok(more.text.indexOf('## zz-plain') < more.text.indexOf('## jira-hints'), 'function entries come first')
+    assert.ok(more.text.includes('… [hints cut]'), 'the hint is cut, not the function')
+    const where = functionSkills(input)
+    assert.deepEqual(
+      where.find(w => w.name === 'zzPlain'),
+      {
+        name: 'zzPlain',
+        reason: 'its description is shorter than 20 characters',
+      },
+    )
+    assert.equal(
+      where.some(w => w.cut === true),
+      false,
+    )
+    // So many entries that more-hints is full: the ones left out are named as cut, and every other one is in the text.
+    const many = Array.from({ length: 60 }, (_, i) => raw(`plain${String(i).padStart(2, '0')}`, 'Short.'))
+    const skillsMany = skillsOf({ hints: [], functions: many, targets: [] })
+    const text = skillsMany.map(s => s.text).join('\n')
+    const placed = functionSkills({ hints: [], functions: many, targets: [] })
+    assert.ok(placed.some(w => w.cut === true) && placed.some(w => w.cut !== true))
+    for (const w of placed) assert.equal(text.includes(`lib.${w.name}(`), w.cut !== true, w.name)
+    for (const w of placed.filter(w => w.cut === true)) assert.equal(w.reason, 'more-hints is full')
   })
 
   test('the zero-skill rule: one function that parses is a skill, one that does not is none', () => {

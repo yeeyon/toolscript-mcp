@@ -49,7 +49,7 @@ A [saved function](configuration.md#saved-functions) is a program that you wrote
 
 - The name is the function name in kebab case. `releaseTriage` gives `release-triage`. A name that a hint skill or `more-hints` holds gets `-2`, `-3`.
 - The description is your own `description` line, word for word. It is the only text of a file that loads at the start of a session.
-- A description is taken only if it is one line of 20 to 160 characters. It has no `<`, no `>`, no backtick, no `http:` and no `https:`, and no control or format character.
+- A description is taken only if it is one line of 20 to 160 characters. It has no `<`, no `>`, no backtick and no link such as `http:`, `javascript:` or `www.`. It has no control, format or private-use character. The check reads the plain form of the text, so a full-width `<` fails too.
 - A function whose description fails has no skill of its own. It goes into `more-hints` as a heading, a signature and a call block. `doctor` names it and says why.
 - Nothing is cut. A cut sentence can lose the fact that makes the job hard.
 - The text of the skill has a fixed line, `Use it when:` and your description, the signature, and one call block such as `return await lib.releaseTriage({ release: … })`.

@@ -274,13 +274,19 @@ export const skillsMayServe = (config: Pick<Config, 'protocol' | 'skills'>): boo
 export const skillsFindings = (
   config: Pick<Config, 'protocol' | 'skills'>,
   names: readonly string[],
-  functions: readonly { readonly name: string; readonly skill?: string; readonly reason?: string }[] = [],
+  functions: readonly {
+    readonly name: string
+    readonly skill?: string
+    readonly reason?: string
+    readonly cut?: true
+  }[] = [],
 ): Finding[] => {
   const reasons = skillsOffReasons(config)
   if (reasons.length > 0) return [info(`off: ${reasons.join('; ')}`)]
   if (names.length === 0) return [info('off: no hint file and no saved function applies to a server of this config')]
   const own = functions.filter(f => f.skill !== undefined).length
-  const rest = functions.filter(f => f.skill === undefined)
+  const rest = functions.filter(f => f.skill === undefined && f.cut !== true)
+  const cut = functions.filter(f => f.cut === true)
   return [
     info(
       `on: ${names.length} ${names.length === 1 ? 'skill' : 'skills'} on a 2026-07-28 connection: ${names.join(', ')}`,
@@ -290,7 +296,7 @@ export const skillsFindings = (
       ? []
       : [
           info(
-            `functions: ${own} of ${functions.length} have a skill of their own${rest.length === 0 ? '' : `; in more-hints: ${rest.map(f => `${f.name} (${f.reason})`).join(', ')}`}`,
+            `functions: ${own} of ${functions.length} have a skill of their own${rest.length === 0 ? '' : `; in more-hints: ${rest.map(f => `${f.name} (${f.reason})`).join(', ')}`}${cut.length === 0 ? '' : `; left out of every skill, more-hints is full: ${cut.map(f => f.name).join(', ')}`}`,
           ),
         ]),
   ]

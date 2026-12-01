@@ -541,6 +541,13 @@ describe('the skills check', () => {
         'info functions: 1 of 2 have a skill of their own; in more-hints: shorty (its description is shorter than 20 characters)',
       ],
     )
+    assert.deepEqual(
+      texts(skillsFindings(auto, ['more-hints'], [{ name: 'lost', reason: 'more-hints is full', cut: true }])),
+      [
+        'info on: 1 skill on a 2026-07-28 connection: more-hints',
+        'info functions: 0 of 1 have a skill of their own; left out of every skill, more-hints is full: lost',
+      ],
+    )
     assert.equal(skillsMayServe(auto), true)
     assert.equal(skillsMayServe(configOf({ TOOLSCRIPT_PROTOCOL: 'legacy' })), false)
     assert.equal(skillsMayServe(configOf({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' })), false)
