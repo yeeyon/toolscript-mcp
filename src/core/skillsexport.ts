@@ -164,8 +164,10 @@ export type Manifest = ReadonlyMap<string, ReadonlyMap<string, ManifestEntry>>
  */
 export type Made = ReadonlyMap<string, readonly string[]>
 
+/** The limits of the reader. The writer holds to the same ones (`checkManifest`), so it never writes a manifest that a command refuses. */
 const MAX_TARGETS = 64
 const MAX_ENTRIES = 64
+const MAX_MADE = 16
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /**
@@ -213,12 +215,35 @@ export const parseManifest = (
     for (const [target, dirs] of Object.entries(v.made)) {
       const valid = (d: unknown): d is string =>
         typeof d === 'string' && d.length <= 4096 && !d.includes('\0') && /^(?:[A-Za-z]:)?[\\/]/.test(d)
-      if (!Array.isArray(dirs) || dirs.length > 16 || !dirs.every(valid) || target.length > 4096)
+      if (!Array.isArray(dirs) || dirs.length > MAX_MADE || !dirs.every(valid) || target.length > 4096)
         return { ok: false, reason: 'a folder that export made is not in the form of a manifest' }
       made.set(target, dirs)
     }
   }
   return { ok: true, manifest, made }
+}
+
+/**
+ * Why a manifest cannot be written, or undefined: it holds more than the reader takes (64 targets, 64 skills for a target, 16 made
+ * folders for a target, 64 targets with made folders, or more than MANIFEST_MAX_BYTES bytes). `parseManifest` has the same limits.
+ */
+export const checkManifest = (manifest: Manifest, made: Made = new Map()): string | undefined => {
+  const live = [...manifest].filter(([, entries]) => entries.size > 0)
+  if (live.length > MAX_TARGETS)
+    return `it would hold ${live.length} targets, more than the ${MAX_TARGETS} that a command reads`
+  for (const [, entries] of live)
+    if (entries.size > MAX_ENTRIES)
+      return `it would hold ${entries.size} skills for one target, more than the ${MAX_ENTRIES} that a command reads`
+  const folders = [...made].filter(([, dirs]) => dirs.length > 0)
+  if (folders.length > MAX_TARGETS)
+    return `it would hold ${folders.length} targets with made folders, more than the ${MAX_TARGETS} that a command reads`
+  for (const [, dirs] of folders)
+    if (dirs.length > MAX_MADE)
+      return `it would hold ${dirs.length} made folders for one target, more than the ${MAX_MADE} that a command reads`
+  const bytes = encodeURIComponent(manifestText(manifest, made)).replace(/%[0-9A-F]{2}/g, 'x').length
+  return bytes > MANIFEST_MAX_BYTES
+    ? `it would be ${bytes} bytes, more than the ${MANIFEST_MAX_BYTES} that a command reads`
+    : undefined
 }
 
 /** The text of a manifest: sorted, so the same entries give the same bytes. */

@@ -23,7 +23,7 @@ import {
   type ManifestEntry,
 } from '../src/core/skillsexport.ts'
 import { SKILL_BODY_CHARS } from '../src/core/skills.ts'
-import { ASIDE, asideLines } from '../src/core/skillsexport.ts'
+import { ASIDE, asideLines, checkManifest } from '../src/core/skillsexport.ts'
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex')
 const file = (name: string, description: string, code = 'async ({ id }) => id') => ({
@@ -422,6 +422,36 @@ describe('the plan of an export, one row for each action', () => {
   test('the lines show the whole description of each skill', () => {
     const lines = actionLines(planExport([a], entries(), () => ({ dir: 'missing', file: 'missing' })))
     assert.deepEqual(lines, ['  create    toolscript-a', '            description: Description of a here.'])
+  })
+})
+
+describe('a manifest that a later command would refuse is not written', () => {
+  const e = (n: string): ManifestEntry => ({ function: n, skill: 'a'.repeat(64), source: 'b'.repeat(64) })
+  const targets = (n: number, perTarget = 1, base = '/t') =>
+    new Map(
+      Array.from({ length: n }, (_, i) => [
+        `${base}${i}`,
+        new Map(Array.from({ length: perTarget }, (_, k) => [`toolscript-a${k}`, e('a')] as const)),
+      ]),
+    )
+
+  test('the limits of the reader are the limits of the writer', () => {
+    assert.equal(checkManifest(targets(64), new Map()), undefined)
+    assert.match(checkManifest(targets(65), new Map()) ?? '', /65 targets, more than the 64/)
+    assert.match(checkManifest(targets(1, 65), new Map()) ?? '', /65 skills for one target, more than the 64/)
+    assert.match(checkManifest(targets(40, 1, `/${'x'.repeat(3000)}`), new Map()) ?? '', /bytes, more than the 65536/)
+    const made = new Map([['/t', Array.from({ length: 17 }, (_, i) => `/t${i}`)]])
+    assert.match(checkManifest(targets(1), made) ?? '', /17 made folders for one target, more than the 16/)
+    assert.match(
+      checkManifest(targets(1), new Map(Array.from({ length: 65 }, (_, i) => [`/m${i}`, ['/x']]))) ?? '',
+      /65 targets with made folders/,
+    )
+  })
+
+  test('what it accepts, the reader accepts', () => {
+    const manifest = targets(64)
+    const text = manifestText(manifest)
+    assert.equal(parseManifest(text).ok, true)
   })
 })
 

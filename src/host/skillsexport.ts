@@ -15,6 +15,7 @@ import {
   ASIDE,
   FOLDER,
   MANIFEST_MAX_BYTES,
+  checkManifest,
   SKILL_FILE,
   SKILL_FILE_MAX_BYTES,
   actionLines,
@@ -168,6 +169,9 @@ const saveManifest = async (home: string, manifest: Manifest, made: Made): Promi
         fs.rmSync(file, { force: true })
         return
       }
+      // A manifest that the reader would refuse is never written: this throws, and the caller undoes its change.
+      const problem = checkManifest(manifest, made)
+      if (problem !== undefined) throw new Error(problem)
       fs.mkdirSync(path.dirname(file), { recursive: true })
       await writeConfig(file, manifestText(manifest, made), true)
       return
@@ -309,13 +313,23 @@ const perform = (
           const taken = takeAside(file, held ?? '')
           if (!taken.ok) return { line: `skip      ${folder}: ${taken.why}` }
           try {
+            testSeam.current?.('link-new', file)
             fs.linkSync(temp, file)
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
               fs.rmSync(taken.aside, { force: true })
               return { line: `skip      ${folder}: it changed while the command ran` }
             }
-            fs.copyFileSync(temp, file, fs.constants.COPYFILE_EXCL)
+            try {
+              testSeam.current?.('copy-new', file)
+              fs.copyFileSync(temp, file, fs.constants.COPYFILE_EXCL)
+            } catch (copyError) {
+              // The new file could not be placed. A part of it that this copy made goes (never a file that someone else put there), and
+              // the old file, which moved aside, comes back. Then the command reports the failure.
+              if ((copyError as NodeJS.ErrnoException).code !== 'EEXIST') fs.rmSync(file, { force: true })
+              putBack(file, taken.aside)
+              throw copyError
+            }
           }
           const skill = action.skill
           entries.set(folder, { function: skill.name, skill: skill.skillSha, source: skill.sourceSha })

@@ -656,6 +656,75 @@ describe('a manifest that cannot be saved', () => {
   })
 })
 
+describe('an update that cannot place the new file', () => {
+  const setup = async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    const text = fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8')
+    r.put('alpha', 'async ({ id, more }) => id')
+    return { r, text, before: { home: tree(r.home), target: tree(r.target) } }
+  }
+  const fault = (partial: boolean) => {
+    testSeam.current = (stage, file) => {
+      if (stage === 'link-new') throw Object.assign(new Error('EPERM: no hard links here'), { code: 'EPERM' })
+      if (stage === 'copy-new') {
+        if (partial) fs.writeFileSync(file, 'a partial file')
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })
+      }
+    }
+  }
+
+  for (const partial of [false, true])
+    test(`a copy that fails ${partial ? 'after it wrote a part' : 'at once'} puts the old file back`, async () => {
+      const { r, text, before } = await setup()
+      fault(partial)
+      try {
+        assert.equal(await r.exportTo('--apply'), 1)
+      } finally {
+        testSeam.current = undefined
+      }
+      assert.equal(fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8'), text)
+      assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
+      assert.ok(r.text().includes('failed    toolscript-alpha'), r.text())
+    })
+
+  test('a copy that finds a new file in the place keeps that file and names the old one', async () => {
+    const { r } = await setup()
+    testSeam.current = (stage, file) => {
+      if (stage === 'link-new') throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      if (stage === 'copy-new') {
+        fs.writeFileSync(file, 'new by hand')
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' })
+      }
+    }
+    try {
+      assert.equal(await r.exportTo('--apply'), 1)
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.equal(fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8'), 'new by hand')
+  })
+})
+
+describe('a manifest that a later command would refuse is not written', () => {
+  test('an export that would make it too big refuses, and nothing is changed', async () => {
+    const r = rig()
+    r.put('alpha')
+    const entry = { function: 'a', skill: 'a'.repeat(64), source: 'b'.repeat(64) }
+    const targets = Object.fromEntries(
+      Array.from({ length: 64 }, (_, i) => [path.join(r.root, `other${i}`), { 'toolscript-a': entry }]),
+    )
+    fs.mkdirSync(path.dirname(skillsExportFile(r.home)), { recursive: true })
+    fs.writeFileSync(skillsExportFile(r.home), JSON.stringify({ version: 1, targets }))
+    const before = { home: tree(r.home), target: tree(r.target) }
+    assert.equal(await r.exportTo('--apply'), 1)
+    assert.deepEqual({ home: tree(r.home), target: tree(r.target) }, before)
+    assert.match(r.text(), /could not be written \(.*65 targets, more than the 64/)
+    assert.ok(r.text().includes('nothing was changed for toolscript-alpha'))
+  })
+})
+
 describe('a file that a stopped command left', () => {
   const ASIDE = 'SKILL.md.4242.3f2504e0-4f89-41d3-9a0c-0305e82c3301.aside'
 
