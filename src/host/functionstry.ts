@@ -38,8 +38,8 @@ import { loadConfig, loginFor } from './start.ts'
 import { readFunctionFiles, readFunctions } from './skills.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
-const NOT_APPROVED =
-  'not approved: a name built at run time is not run by functions try, because it cannot be checked before the run. Name each tool as a literal in call(...).'
+const notApproved = (name: string): string =>
+  `not approved: a name built at run time in lib.${name} is not run by functions try, because it cannot be checked before the run. Name each tool as a literal in call(...).`
 
 export const FUNCTIONS_USAGE =
   'usage: toolscript-mcp functions check <file> [--config <path>]\n       toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]'
@@ -223,8 +223,9 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   const used = usedFunctions(program, saved).map(n => saved.get(n)!)
   // A name built at run time cannot be checked before the run, and the command cannot ask: it refuses the run, before any server is
   // connected, so not even a literal call of the same function is made.
-  if (used.some(u => buildsNames(u.code))) {
-    io.print([...report, NOT_APPROVED].join('\n'))
+  const builder = used.find(u => buildsNames(u.code))
+  if (builder !== undefined) {
+    io.print([...report, notApproved(builder.name)].join('\n'))
     return 1
   }
   const tools = [...new Set(used.flatMap(f => toolsNamed(f.code)))]

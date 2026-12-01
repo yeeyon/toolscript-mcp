@@ -5,7 +5,7 @@
 import { parseFunctionWhy, type SavedFunction } from './functions.ts'
 import { printableText, type Action } from './policy.ts'
 import { SERVER_NAME } from './tools.ts'
-import { isCallable, literalCalls } from './protocol.ts'
+import { isCallable, literalCalls, maskCode } from './protocol.ts'
 import { callBlock, ownDescription } from './skills.ts'
 
 /** The largest draft that is read, the largest arguments file, and the most characters of a result that are printed. */
@@ -24,10 +24,16 @@ export const toolsNamed = (code: string): string[] => [
   ...new Set(literalCalls(code).flatMap(c => (isCallable(c.tool, SERVER_NAME) ? [c.tool] : []))),
 ]
 
-/** True when the code holds a name that is not a literal: a name built at run time, a variable, or the `tools` object. */
+/**
+ * True when the code holds a name that is not a literal: a name built at run time, a variable, or the `tools` object. It counts on the
+ * masked code, as the check before a run reads it, so a word in a comment or a string never counts, and `tools` counts only as a use of
+ * the object, not as a key of an object literal or a property.
+ */
 export const buildsNames = (code: string): boolean => {
-  const callCount = (code.match(/(?<![\w$.])call(?![\w$])/g) ?? []).length
-  return callCount > literalCalls(code).length || /(?<![\w$.])tools(?![\w$])/.test(code)
+  const masked = maskCode(code)
+  const callCount = (masked.match(/(?<![\w$.])call(?![\w$])/g) ?? []).length
+  const usesTools = /(?<![\w$.])tools(?![\w$])/.test(masked.replace(/([{,]\s*)tools(\s*:)/g, '$1_$2'))
+  return callCount > literalCalls(code).length || usesTools
 }
 
 export type CheckReport = {

@@ -86,6 +86,35 @@ describe('the tools and the names that the code holds', () => {
     ['the tools object', 'async () => tools.a.b()', true],
     ['no call', 'async ({ a }) => a', false],
     ['one literal and one built', 'async ({ n }) => [await call("mcp__a__x", {}), await call(n, {})]', true],
+    [
+      'a comment that holds the word call',
+      'async () => {\n  // call the list once\n  return call("mcp__ft__list", {})\n}',
+      false,
+    ],
+    [
+      'a block comment with a call(',
+      'async () => {\n  /* call(name) is not used */\n  return call("mcp__ft__list", {})\n}',
+      false,
+    ],
+    [
+      'a string that holds the word call',
+      'async () => { const note = "call the list"; return [note, await call("mcp__ft__list", {})] }',
+      false,
+    ],
+    [
+      'a template with call(',
+      'async () => { const note = `call(x)`; return [note, await call("mcp__ft__list", {})] }',
+      false,
+    ],
+    ['tools as an object key', 'async ({ r }) => ({ tools: r.ids.length })', false],
+    ['tools as a property', 'async ({ r }) => r.tools.length', false],
+    ['tools in a string or a comment', 'async () => { // tools are listed\n return "tools" }', false],
+    ['the tools object used', 'async () => tools.ft.list()', true],
+    [
+      'a built name after a comment about a literal one',
+      'async ({ n }) => {\n // call("mcp__a__x")\n return call("mcp__a__" + n, {})\n}',
+      true,
+    ],
   ]
   for (const [label, code, built] of rows)
     test(label, () => {

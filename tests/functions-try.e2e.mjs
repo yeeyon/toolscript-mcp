@@ -255,8 +255,18 @@ test('a name built at run time is refused before any server is connected, also b
   const outer = r.draft('outer', fileText('outer', 'Outer.', 'async () => lib.inner()'))
   const used = r.run('try', outer, '--writes')
   assert.equal(used.code, 1, used.text)
-  assert.match(used.text, /^not approved: a name built at run time/m)
+  assert.match(used.text, /^not approved: a name built at run time in lib\.inner/m)
   assert.equal(r.calls(), 0)
+})
+
+test('a comment or a string that holds the word call, and tools as a key, do not make a function refused', async () => {
+  const r = rig()
+  const code =
+    'async () => {\n  // call the list once, tools are not used\n  const ids = await call("mcp__ft__list", {})\n  return { tools: ids.ids.length, note: "call it" }\n}'
+  const out = r.run('try', r.draft('quiet', fileText('quiet', 'Quiet.', code)))
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^names built at run time: no$/m)
+  assert.match(out.text, /^calls: mcp__ft__list x1$/m)
 })
 
 test('the write gate checks the function that runs: the first file of a name wins, as in a session', async () => {
