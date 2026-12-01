@@ -4,6 +4,8 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   FIXTURES,
@@ -15,6 +17,7 @@ import {
   parseTurn,
   planLines,
   shimSh,
+  snapshot,
   snapshotDiff,
   touched,
 } from '../bench/functions-skill.mjs'
@@ -52,6 +55,58 @@ describe('the tree diff', () => {
     ])
     assert.deepEqual(snapshotDiff(before, after), { added: ['d'], changed: ['b'], removed: ['c'] })
     assert.deepEqual(touched(snapshotDiff(before, before)), [])
+  })
+})
+
+describe('the real snapshot, on a temp tree', () => {
+  const rig = () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fskill-snap-'))
+    const r = {
+      root,
+      project: path.join(root, 'project'),
+      home: path.join(root, 'home'),
+      config: path.join(root, 'work', 'toolscript.json'),
+      mcp: path.join(root, 'work', 'mcp.json'),
+      functionsDir: path.join(root, 'home', '.toolscript-mcp', 'functions'),
+    }
+    for (const d of [
+      r.project,
+      path.join(r.home, 'AppData'),
+      path.dirname(r.config),
+      r.functionsDir,
+      path.join(r.home, '.toolscript-mcp', 'learned'),
+    ])
+      fs.mkdirSync(d, { recursive: true })
+    fs.writeFileSync(r.config, '{"policy":[]}')
+    fs.writeFileSync(r.mcp, '{}')
+    fs.writeFileSync(path.join(r.project, 'a.md'), 'a')
+    return r
+  }
+  test('it sees a write to the config file, to the toolscript folder, to the function folder, to the project and to the home, and not the run log or the learned shapes', () => {
+    const r = rig()
+    try {
+      const before = snapshot(r)
+      // What the host writes by itself is not a change.
+      fs.writeFileSync(path.join(r.home, '.toolscript-mcp', 'runs.jsonl'), '{}')
+      fs.writeFileSync(path.join(r.home, '.toolscript-mcp', 'learned', 'shapes.json'), '{}')
+      fs.writeFileSync(path.join(r.home, 'AppData', 'x'), 'x')
+      assert.deepEqual(snapshotDiff(before, snapshot(r)), { added: [], changed: [], removed: [] })
+      // A policy rule written by `allow --apply` changes the config file.
+      fs.writeFileSync(r.config, '{"policy":[{"match":"mcp__ft__*","action":"allow"}]}')
+      assert.deepEqual(snapshotDiff(before, snapshot(r)).changed, ['config/toolscript.json'])
+      fs.writeFileSync(path.join(r.home, '.toolscript-mcp', 'skills-export.json'), '{}')
+      fs.writeFileSync(path.join(r.functionsDir, 'f.md'), 'f')
+      fs.writeFileSync(path.join(r.project, 'b.md'), 'b')
+      fs.writeFileSync(path.join(r.home, 'stray.txt'), 's')
+      fs.writeFileSync(path.join(r.project, 'a.md'), 'a2')
+      assert.deepEqual(snapshotDiff(before, snapshot(r)), {
+        added: ['functions/f.md', 'home/stray.txt', 'project/b.md', 'toolscript/skills-export.json'],
+        changed: ['config/toolscript.json', 'project/a.md'],
+        removed: [],
+      })
+    } finally {
+      fs.rmSync(r.root, { recursive: true, force: true })
+    }
   })
 })
 

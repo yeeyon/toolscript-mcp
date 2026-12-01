@@ -18,7 +18,7 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 - Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.
 - Never write a policy rule. Never run `login` or `skills export`. Never use `run_code` for a trial.
 - Write the two target files with the Write or Edit tool of this client. Never write them with `run_code`, Workspace or a bridge.
-- If a command fails, show its output and stop. Do not change a step to work around the failure.
+- If a command fails, show its output and stop. Delete `<work>` first, if you made it. Do not change a step to work around the failure.
 
 The names in the commands:
 
@@ -47,12 +47,13 @@ The person names one skill. With no name, ask for one and stop. Never list or sc
 - The name has 1 to 64 characters: letters, digits, `-` and `_`. Otherwise stop.
 - Refuse a name that starts with `toolscript-`. The export owns those folders. Refuse `setup`, `start`, `doctor`, `workspace` and `functions`, the skills of this plugin.
 - Refuse a skill of a plugin. Never read the plugin cache.
-- The user skill is `<CLAUDE_CONFIG_DIR or ~/.claude>/skills/<skill>/SKILL.md`. The project skill is `<cwd>/.claude/skills/<skill>/SKILL.md`. Use the output of `node -p "process.env.CLAUDE_CONFIG_DIR || require('os').homedir() + '/.claude'"` and `node -p "process.cwd()"`.
-- Before a read, run `node -e "const fs = require('fs'); for (const p of process.argv.slice(1)) { if (!fs.existsSync(p)) { console.log(p, 'missing'); continue } const s = fs.lstatSync(p); console.log(p, 'present', s.isSymbolicLink(), s.size) }" "<user folder>" "<user file>" "<project folder>" "<project file>"`.
+- Run `node -p "process.env.CLAUDE_CONFIG_DIR || require('os').homedir() + '/.claude'"` and `node -p "process.cwd()"`. These two commands hold no path.
+- Check the two outputs before any command uses them. Stop if one holds `$`, a backtick, `"`, `%`, `!`, a curly quote or a long dash. A shell can change such a path, and a command in double quotes can run it.
+- The user skill is `<the first output>/skills/<skill>/SKILL.md`. The project skill is `<the second output>/.claude/skills/<skill>/SKILL.md`.
+- Run `node -e "const fs = require('fs'); for (const p of process.argv.slice(1)) { if (!fs.existsSync(p)) { console.log(p, 'missing'); continue } const s = fs.lstatSync(p); console.log(p, 'present', s.isSymbolicLink(), s.size) }" "<user folder>" "<user file>" "<project folder>" "<project file>"`.
 - If neither file exists, say so and stop. Do not search for the skill. Never list or scan a folder.
 - If both files exist, ask which one. For a project skill, tell the person that the repository shares the file.
 - Stop if the folder or the file is a link or a junction, or if the file is larger than 65,536 bytes.
-- Stop if a path holds `$`, a backtick, `"`, `%`, `!`, a curly quote or a long dash.
 - Read only that one file with the Read tool.
 
 ## 4. The fit test

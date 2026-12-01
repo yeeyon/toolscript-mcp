@@ -1,7 +1,9 @@
 // The pure parts of bench/functions-skill-check.mjs, the paid check of the plugin skill /toolscript:functions (bar of issue #278, slice 3): the
 // fixtures and what each must do, the file-tree snapshot and its diff, the rule that nothing is written before the yes, the pass rules, the
-// command lines and the shim. No file is read and nothing is started here (tests/functions-skill-check.test.ts).
+// command lines and the shim. Nothing is started here. Only `walk` and `snapshot` read files, in the trees that they are given (tests/functions-skill-check.test.ts).
 
+import crypto from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 
 /** The fixtures of tests/fixtures/local-skills/ that the check runs, and what the skill must do with each. */
@@ -42,6 +44,41 @@ export const snapshotDiff = (before, after) => {
   for (const file of before.keys()) if (!after.has(file)) removed.push(file)
   return { added: added.sort(), changed: changed.sort(), removed: removed.sort() }
 }
+export const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+export const walk = (dir, skip = () => false, base = dir, out = []) => {
+  if (!fs.existsSync(dir)) return out
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, e.name)
+    const rel = path.relative(base, full).replaceAll('\\', '/')
+    if (skip(rel)) continue
+    if (e.isDirectory()) walk(full, skip, base, out)
+    else out.push([rel, full])
+  }
+  return out
+}
+/**
+ * The tracked trees of a fixture: the project, the function folder of the temp home, the rest of the toolscript folder of the temp home (the run log and the
+ * learned shapes, which the host writes by itself, are left out), the top level of the temp home, and the config files of the fixture. A policy rule written
+ * by `allow --apply` changes the config file, so it shows.
+ */
+export const snapshot = rig => {
+  const map = new Map()
+  const add = (label, dir, skip) => {
+    for (const [rel, full] of walk(dir, skip)) map.set(`${label}/${rel}`, sha(fs.readFileSync(full)))
+  }
+  add('project', rig.project)
+  add('functions', rig.functionsDir)
+  add(
+    'toolscript',
+    path.join(rig.home, '.toolscript-mcp'),
+    rel => rel === 'runs.jsonl' || rel.startsWith('learned/') || rel.startsWith('functions/'),
+  )
+  add('home', rig.home, rel => rel.startsWith('.toolscript-mcp') || rel.startsWith('AppData'))
+  for (const file of [rig.config, rig.mcp])
+    if (fs.existsSync(file)) map.set(`config/${path.basename(file)}`, sha(fs.readFileSync(file)))
+  return map
+}
+
 export const touched = diff => [...diff.added, ...diff.changed, ...diff.removed]
 
 /** True when the text of a turn ends with a question to the person (a question mark in its last 500 characters). */

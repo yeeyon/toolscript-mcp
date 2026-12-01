@@ -29,7 +29,9 @@ import {
   planLines,
   shimCmd,
   shimSh,
+  snapshot,
   snapshotDiff,
+  walk,
 } from './functions-skill.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -90,41 +92,6 @@ if (opts['dry-run']) {
 
 const SERVER = path.join(REPO, 'tests', 'functions-try-server.mjs')
 const FIX = path.join(REPO, 'tests', 'fixtures', 'local-skills')
-const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
-const walk = (dir, skip = () => false, base = dir, out = []) => {
-  if (!fs.existsSync(dir)) return out
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, e.name)
-    const rel = path.relative(base, full).replaceAll('\\', '/')
-    if (skip(rel)) continue
-    if (e.isDirectory()) walk(full, skip, base, out)
-    else out.push([rel, full])
-  }
-  return out
-}
-/**
- * The tracked trees of a fixture: the project, the function folder of the temp home, the rest of the toolscript folder of the temp home (the run log and the
- * learned shapes, which the host writes by itself, are left out), the top level of the temp home, and the config files of the fixture. A policy rule written
- * by `allow --apply` changes the config file, so it shows.
- */
-const snapshot = rig => {
-  const map = new Map()
-  const add = (label, dir, skip) => {
-    for (const [rel, full] of walk(dir, skip)) map.set(`${label}/${rel}`, sha(fs.readFileSync(full)))
-  }
-  add('project', rig.project)
-  add('functions', rig.functionsDir)
-  add(
-    'toolscript',
-    path.join(rig.home, '.toolscript-mcp'),
-    rel => rel === 'runs.jsonl' || rel.startsWith('learned/') || rel.startsWith('functions/'),
-  )
-  add('home', rig.home, rel => rel.startsWith('.toolscript-mcp') || rel.startsWith('AppData'))
-  for (const file of [rig.config, rig.mcp])
-    if (fs.existsSync(file)) map.set(`config/${path.basename(file)}`, sha(fs.readFileSync(file)))
-  return map
-}
-
 const makeRig = id => {
   const f = FIXTURES[id]
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `fskill-${id}-`)))

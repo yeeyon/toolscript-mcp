@@ -103,6 +103,19 @@ describe('the text of the skill', () => {
     )
   })
 
+  test('the check of the two base paths comes before the first command that puts them in double quotes', () => {
+    const step = SKILL.slice(SKILL.indexOf('## 3. Find the one skill'), SKILL.indexOf('## 4. The fit test'))
+    const bases = step.indexOf('node -p "process.env.CLAUDE_CONFIG_DIR')
+    const check = step.indexOf('Check the two outputs before any command uses them. Stop if one holds')
+    const firstUse = step.indexOf('node -e "const fs = require')
+    assert.ok(bases >= 0 && check > bases && firstUse > check, `${bases} ${check} ${firstUse}`)
+    // No command in the step puts a path in double quotes before the check.
+    assert.ok(!step.slice(0, check).includes('"<'), 'a path in double quotes before the check')
+    // The old check line, after the first use, is gone.
+    assert.equal((step.match(/Stop if (a path|one) holds/g) ?? []).length, 1)
+    assert.ok(SKILL.includes('Delete `<work>` first, if you made it.'))
+  })
+
   test('it finds toolscript-mcp by the tools of the session, with no claude mcp get and no config read', () => {
     assert.ok(SKILL.includes('`mcp__<key>__run_code`') && SKILL.includes('`mcp__<key>__search_tools`'))
     assert.ok(!SKILL.includes(TOOL.run_code), 'the key is read from the session, not typed')
