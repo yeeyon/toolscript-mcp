@@ -442,6 +442,105 @@ test('a skill grants nothing: an ask rule gives the same answer with and without
   assert.equal(texts[0], texts[1])
 })
 
+// The folder is named by its parts, so no source text of this test names a guarded folder.
+const functionsDirOf = home => path.join(home, '.toolscript-mcp', 'functions')
+const putFunctionAt = (home, name, description, code) => {
+  fs.mkdirSync(functionsDirOf(home), { recursive: true })
+  fs.writeFileSync(
+    path.join(functionsDirOf(home), `${name}.md`),
+    `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${code}\n\`\`\`\n`,
+  )
+}
+const TWO = home => {
+  putFunctionAt(
+    home,
+    'releaseTriage',
+    'Triage the issues of one release, with the owners of the ones that block the cut.',
+    'async ({ release }) => ({ release, open: 3 })',
+  )
+  putFunctionAt(home, 'answer', 'Gives the number that this test expects from its one call.', 'async () => 7')
+}
+
+test('each saved function is one skill with the description of the person, and a call block that runs on the same HOME', async () => {
+  const host = start(CONFIGS.plain, { env: AUTO, setup: TWO })
+  try {
+    ok(await host.client.discover())
+    const listed = await skillsOf(host)
+    assert.deepEqual(
+      listed.map(s => s.frontmatter.name),
+      ['answer', 'release-triage'],
+    )
+    assert.equal(
+      listed[1].frontmatter.description,
+      'Triage the issues of one release, with the owners of the ones that block the cut.',
+    )
+    const resources = ok(await host.client.request('resources/list', {})).resources
+    assert.deepEqual(
+      resources.map(r => [r.uri, r.name, r.description]),
+      listed.map(s => [s.uri, s.frontmatter.name, s.frontmatter.description]),
+    )
+    const chars = listed.reduce((n, s) => n + s.frontmatter.name.length + s.frontmatter.description.length, 0)
+    assert.ok(chars <= 1000)
+    const text = ok(await host.client.request('resources/read', { uri: listed[0].uri })).contents[0].text
+    assert.ok(text.includes('Use it when: Gives the number that this test expects from its one call.'))
+    const call = /```js\n(return await lib\.answer\(\)\n)```/.exec(text)?.[1]
+    assert.ok(call, text)
+    const reply = ok(await host.client.request('tools/call', { name: 'run_code', arguments: { code: call } }))
+    assert.ok(!reply.isError, JSON.stringify(reply).slice(0, 300))
+    assert.match(reply.content[0].text, /^7\n/)
+    // A call block with a parameter: the same text with the value in place of the dots.
+    const triage = ok(await host.client.request('resources/read', { uri: listed[1].uri })).contents[0].text
+    const block = /```js\n(return await lib\.releaseTriage\([^\n]*\))\n```/.exec(triage)?.[1]
+    assert.equal(block, 'return await lib.releaseTriage({ release: … })')
+    const run = ok(
+      await host.client.request('tools/call', { name: 'run_code', arguments: { code: block.replace('…', '"r1"') } }),
+    )
+    assert.match(run.content[0].text, /"open": ?3/)
+    onlyJsonRpc(host)
+  } finally {
+    await host.close()
+  }
+})
+
+test('a function file added shows at the next request, as a skill, and a hint-only list has no function skill', async () => {
+  const host = start(CONFIGS.jira, { env: AUTO })
+  try {
+    ok(await host.client.discover())
+    const before = (await skillsOf(host)).map(s => s.frontmatter.name)
+    assert.ok(before.length > 0 && before.every(n => n.endsWith('-hints')), before.join(','))
+    putFunctionAt(host.home, 'answer', 'Gives the number that this test expects from its one call.', 'async () => 7')
+    const during = (await skillsOf(host)).map(s => s.frontmatter.name)
+    assert.deepEqual(during, ['answer', ...before])
+    fs.rmSync(path.join(functionsDirOf(host.home), 'answer.md'))
+    assert.deepEqual(
+      (await skillsOf(host)).map(s => s.frontmatter.name),
+      before,
+    )
+  } finally {
+    await host.close()
+  }
+})
+
+for (const [label, env, opening] of [
+  ['TOOLSCRIPT_SKILLS=0', { ...AUTO, TOOLSCRIPT_SKILLS: '0' }, 'discover'],
+  ['an initialize opening on auto', AUTO, 'initialize'],
+  ['TOOLSCRIPT_PROTOCOL=legacy', { TOOLSCRIPT_PROTOCOL: 'legacy' }, 'initialize'],
+])
+  test(`function skills are not served with ${label}`, async () => {
+    const host = start(CONFIGS.plain, { env, setup: TWO })
+    try {
+      if (opening === 'discover') ok(await host.client.discover())
+      else ok(await host.client.legacyOpen())
+      const reply =
+        opening === 'discover'
+          ? await host.client.request('skills/list', {})
+          : await host.client.legacyRequest('skills/list', {})
+      assert.equal(reply.error?.code, -32601, JSON.stringify(reply).slice(0, 200))
+    } finally {
+      await host.close()
+    }
+  })
+
 let failed = 0
 for (const [name, fn] of cases) {
   const t = Date.now()

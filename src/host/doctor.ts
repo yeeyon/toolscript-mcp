@@ -49,7 +49,8 @@ import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
 import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
-import { loadSkills, someSkillApplies } from './skills.ts'
+import { functionSkills } from '../core/skills.ts'
+import { loadSkills, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -311,6 +312,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     return skillsFindings(
       config,
       loadSkills(sources, targets, start.bundled).map(s => s.name),
+      functionSkills({ ...readSkillFiles(sources, start.bundled), targets }),
     )
   },
 
