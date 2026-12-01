@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseConfig } from '../src/core/config.ts'
 import { skillsFindings } from '../src/core/doctor.ts'
+import { SKILL_REASON } from '../src/core/functions.ts'
 import { markerLine, missLines, newCheckpoint, ONBOARD_USAGE, UNVERIFIED_LINE } from '../src/core/onboard.ts'
 import { NO_WORKSPACE_LINE } from '../src/host/workspace/rootsround.ts'
 
@@ -39,6 +40,11 @@ const config = (env: Record<string, string>) => {
 }
 
 describe('the quoted strings of the 1.1.0 docs', () => {
+  test('the reason of a skill line that is not off, in docs/skills.md and docs/configuration.md', () => {
+    assert.ok(skills.includes(`\`${SKILL_REASON}\``))
+    assert.ok(page('docs/configuration.md').includes(`\`${SKILL_REASON}\``))
+  })
+
   test('the four lines of the skills check in docs/skills.md', () => {
     const lines = [
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto' }), ['jira-hints']),

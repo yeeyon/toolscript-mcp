@@ -98,6 +98,10 @@ export const exportSet = (
     a.skill < b.skill ? -1 : a.skill > b.skill ? 1 : 0,
   )
   for (const f of all) {
+    if (f.off === true) {
+      notExported.push({ name: f.name, reason: f.reason ?? 'skill off' })
+      continue
+    }
     if (f.description === undefined) {
       notExported.push({ name: f.name, reason: f.reason ?? 'no description of its own' })
       continue

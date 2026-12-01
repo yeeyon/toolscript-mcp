@@ -8,7 +8,15 @@
 import { oneLine, transferBlock } from './hints.ts'
 
 /** A saved function, or a proposal of one (`why`, only while it is pending). */
-export type SavedFunction = { name: string; description: string; code: string; path: string; why?: string }
+export type SavedFunction = {
+  name: string
+  description: string
+  code: string
+  path: string
+  why?: string
+  /** `off`: the front matter line `skill: off`. The function runs and `search_tools` lists it, and no skill is served or exported for it. */
+  skill?: 'off'
+}
 
 const NAME = /^[A-Za-z_$][\w$]{0,39}$/
 const MAX_CODE_CHARS = 8000
@@ -31,6 +39,7 @@ export const formatFunction = (f: Omit<SavedFunction, 'path'>): string =>
     '---',
     `name: ${f.name}`,
     `description: ${oneLine(f.description)}`,
+    ...(f.skill === 'off' ? ['skill: off'] : []),
     ...(f.why === undefined ? [] : [`why: ${oneLine(f.why)}`]),
     '---',
     '',
@@ -53,23 +62,45 @@ export const functionTransfer = (f: Omit<SavedFunction, 'path'>): string =>
     '```',
   ])
 
-/** A function file as a SavedFunction, or undefined when it is not one. */
+/** The reason a file whose `skill` line is not `skill: off` is skipped. It never repeats the value. */
+export const SKILL_REASON = 'skill must be off, or leave the line out'
+
+/**
+ * A function file as a SavedFunction, or undefined when it is not one. The key `skill` may be absent, or once with the exact value `off`;
+ * any other value, an empty one or a second `skill` line makes the file no saved function (a value is never taken as `off` or as absent).
+ */
 export const parseFunction = (text: string, path: string): SavedFunction | undefined => {
   const front = /^---\n([\s\S]*?)\n---\n/.exec(text)
   if (front === null) return undefined
-  const fields = new Map(
-    front[1]!.split('\n').flatMap(line => {
-      const at = line.indexOf(':')
-      return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
-    }),
-  )
+  const lines = front[1]!.split('\n').flatMap(line => {
+    const at = line.indexOf(':')
+    return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
+  })
+  const fields = new Map(lines)
   const code = /```js\n([\s\S]*?)\n```/.exec(text.slice(front[0].length))?.[1]?.trim()
   const name = fields.get('name') ?? ''
   const description = fields.get('description') ?? ''
   if (code === undefined || functionError(name, description, code) !== undefined) return undefined
+  const skills = lines.filter(([key]) => key === 'skill')
+  if (skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off')) return undefined
   const why = fields.get('why')
-  return { name, description, code, path, ...(why === undefined ? {} : { why }) }
+  return {
+    name,
+    description,
+    code,
+    path,
+    ...(skills.length === 1 ? { skill: 'off' as const } : {}),
+    ...(why === undefined ? {} : { why }),
+  }
 }
+
+/** True when the only thing wrong with a function file is its `skill` line: the file would parse without that line. */
+const onlySkillLine = (text: string): boolean =>
+  parseFunction(text, '') === undefined &&
+  parseFunction(text.replace(/^[ \t]*skill[ \t]*:.*\n?/gm, ''), '') !== undefined
+
+/** Why a file is not a saved function: the `skill` reason when that line is the only fault, else the fixed text of 1.1.0. */
+export const notFunctionReason = (text: string): string => (onlySkillLine(text) ? SKILL_REASON : 'not a saved function')
 
 /**
  * The saved functions of some files: the files in name order, a CRLF file read as LF, the first file wins a name. A file
@@ -84,7 +115,7 @@ export const functionsOf = (
   for (const f of [...files].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))) {
     if (!f.file.endsWith('.md')) continue
     const parsed = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
-    if (parsed === undefined) skip(f.file, 'not a saved function')
+    if (parsed === undefined) skip(f.file, notFunctionReason(f.text.replace(/\r\n/g, '\n')))
     else if (byName.has(parsed.name)) skip(f.file, `the name ${parsed.name} belongs to an earlier file`)
     else byName.set(parsed.name, parsed)
   }

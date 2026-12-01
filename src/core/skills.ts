@@ -235,6 +235,8 @@ export type ExportFunction = {
   readonly description?: string
   readonly reason?: string
   readonly call: string
+  /** `skill: off`: no skill is made for it, it takes no skill name, and it is left out of the export with the reason `skill off`. */
+  readonly off?: true
 }
 
 export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: number): ExportFunction[] => {
@@ -242,6 +244,8 @@ export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: nu
   return functionsOf(files)
     .sort((a, b) => compare(a.name, b.name))
     .map((f): ExportFunction => {
+      if (f.skill === 'off')
+        return { name: f.name, source: f.path, skill: '', reason: 'skill off', call: '', off: true }
       const base = kebab(f.name)
       let n = 1
       while (used.has(fnName(base, n, maxName))) n++
@@ -263,7 +267,9 @@ type FunctionPart = Part & { readonly function: SavedFunction; readonly own: boo
 /** One part for each saved function that parses, in name order. `taken` holds the names of the hint skills and the reserved name. */
 const functionParts = (files: readonly SkillFunctionFile[], taken: ReadonlySet<string>): FunctionPart[] => {
   const used = new Set(taken)
+  // A function with `skill: off` has no skill, no entry of `more-hints` and no share of a cap; it is in no part.
   return functionsOf(files)
+    .filter(f => f.skill !== 'off')
     .sort((a, b) => compare(a.name, b.name))
     .map((f): FunctionPart => {
       const base = kebab(f.name)

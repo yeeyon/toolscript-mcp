@@ -16,6 +16,7 @@ import {
   functionsFor,
   parseFunction,
   signatureOf,
+  SKILL_REASON,
   usedFunctions,
   type SavedFunction,
 } from '../src/core/functions.ts'
@@ -234,5 +235,93 @@ describe('the one set of functions', () => {
 
   test('foundNames is empty for an empty query', () => {
     assert.deepEqual(foundNames([], '', 10), [])
+  })
+})
+
+describe('the skill field of a function file', () => {
+  const file = (lines: string[], code = CODE, name = 'searchAll') =>
+    `---\nname: ${name}\ndescription: Every issue.\n${lines.map(l => `${l}\n`).join('')}---\n\n\`\`\`js\n${code}\n\`\`\`\n`
+
+  test('no skill line: the function is as on main, with no skill key', () => {
+    const parsed = parseFunction(file([]), '/f.md')!
+    assert.deepEqual(parsed, { name: 'searchAll', description: 'Every issue.', code: CODE, path: '/f.md' })
+    assert.ok(!('skill' in parsed))
+  })
+
+  test('skill: off is read, also beside a why line and in a CRLF file', () => {
+    assert.equal(parseFunction(file(['skill: off']), '/f.md')?.skill, 'off')
+    const both = parseFunction(file(['skill: off', 'why: Weekly report.']), '/f.md')
+    assert.deepEqual(both, {
+      name: 'searchAll',
+      description: 'Every issue.',
+      code: CODE,
+      path: '/f.md',
+      skill: 'off',
+      why: 'Weekly report.',
+    })
+    const [one] = functionsOf([{ file: 'a.md', text: file(['skill: off']).replace(/\n/g, '\r\n') }])
+    assert.equal(one?.skill, 'off')
+  })
+
+  test('formatFunction writes the line after description, and the file reads back', () => {
+    const f = {
+      name: 'searchAll',
+      description: 'Every issue.',
+      code: CODE,
+      why: 'Weekly report.',
+      skill: 'off' as const,
+    }
+    const text = formatFunction(f)
+    assert.equal(
+      text,
+      `---\nname: searchAll\ndescription: Every issue.\nskill: off\nwhy: Weekly report.\n---\n\n\`\`\`js\n${CODE}\n\`\`\`\n`,
+    )
+    assert.deepEqual(parseFunction(text, '/f.md'), { ...f, path: '/f.md' })
+    assert.ok(!formatFunction({ name: 'searchAll', description: 'Every issue.', code: CODE }).includes('skill'))
+  })
+
+  test('any other value, an empty one or a second skill line is no saved function, with the fixed reason that never repeats the value', () => {
+    const bad: string[][] = [
+      ['skill: on'],
+      ['skill: Off'],
+      ['skill: OFF'],
+      ['skill: false'],
+      ['skill:'],
+      ['skill: off', 'skill: off'],
+      ['skill: on', 'skill: off'],
+      ['skill: off', 'skill: on'],
+      ['skill: SECRETVALUE'],
+    ]
+    for (const lines of bad) {
+      assert.equal(parseFunction(file(lines), '/f.md'), undefined, lines.join(' / '))
+      const reasons: string[] = []
+      assert.deepEqual(
+        functionsOf([{ file: 'a.md', text: file(lines) }], (_f, why) => reasons.push(why)),
+        [],
+      )
+      assert.deepEqual(reasons, [SKILL_REASON], lines.join(' / '))
+      assert.ok(!reasons[0]!.includes('SECRETVALUE'))
+    }
+    assert.equal(SKILL_REASON, 'skill must be off, or leave the line out')
+  })
+
+  test('a file with another fault keeps the reason of main, even with a skill line', () => {
+    for (const text of [
+      file(['skill: on'], 'not async'),
+      file(['skill: off'], 'not async'),
+      file(['skill: SECRETVALUE'], CODE, 'bad name'),
+      '---\nskill: on\n---\nno code',
+    ]) {
+      const reasons: string[] = []
+      functionsOf([{ file: 'a.md', text }], (_f, why) => reasons.push(why))
+      assert.deepEqual(reasons, ['not a saved function'])
+    }
+  })
+
+  test('a function with skill: off still runs as a saved function: it is used, found and listed with its description', () => {
+    const off = parseFunction(file(['skill: off']), '/f.md')!
+    assert.deepEqual(usedFunctions('return await lib.searchAll({})', new Map([['searchAll', off]])), ['searchAll'])
+    assert.equal(functionsFor([off], [], 'every').length, 1)
+    assert.ok(formatFunctions([off]).includes('Every issue.'))
   })
 })
