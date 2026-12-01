@@ -34,6 +34,18 @@ The table excludes two cold runs.
 These results use commit `29790a0`, fixed fake data and one model. They cover that commit in Claude Code.
 Read [bench/RESULTS-codemode.md](../bench/RESULTS-codemode.md) for the method, cold runs and limits.
 
+### Droid native Script
+
+A 2026-12-01 execution bench compares Droid 1.24.0 native Script with ToolScript 1.1.0 on Windows.
+Both paths use the same fixed demo data and program.
+All 98 execution trials and 16 raw-MCP controls pass.
+
+ToolScript has lower latency for multiple calls in that session. Native Script has lower latency for one small call.
+The raw-MCP control is faster without ToolScript, so the large gap does not establish an intrinsic execution advantage.
+The test does not measure model quality, billed tokens or cost.
+
+Read [bench/RESULTS-droid.md](../bench/RESULTS-droid.md) for the raw data, method and limits.
+
 ## toolscript-mcp and Claude Code Code Mode
 
 Claude Code 2.1.323 added Code Mode, an experimental option. With it, Claude writes JavaScript that calls its tools.
