@@ -19,6 +19,7 @@ import {
   checkLine,
   doctorExit,
   fail,
+  functionsFindings,
   info,
   lazyFindings,
   nodeFinding,
@@ -50,6 +51,7 @@ import { createGuard } from './childguard.ts'
 import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { functionSkills } from '../core/skills.ts'
+import { functionsOf } from '../core/functions.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
@@ -349,6 +351,21 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
         ...left,
       ]
     })
+  },
+
+  // Only when the function folder holds a `*.md` file. It reads the function folder and the manifest of `skills export`, nothing else.
+  functions: async ({ io }) => {
+    const lines: string[] = []
+    const files = readFunctionFiles(io.home, line => lines.push(line))
+    const skipped = lines.filter(l => !l.includes('skipped the folder')).length
+    if (files.length === 0 && skipped === 0) return []
+    let parseSkips = 0
+    const functions = functionsOf(files, () => void parseSkips++)
+    const loaded = readManifest(io.home)
+    const exported = loaded.ok
+      ? new Set([...loaded.manifest.values()].flatMap(entries => [...entries.values()].map(e => e.function)))
+      : undefined
+    return functionsFindings(functions, exported, skipped + parseSkips)
   },
 
   share: async ({ loaded }) => (loaded.ok ? shareFindings(loaded.config) : []),

@@ -162,6 +162,11 @@ checks come in this order:
 5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
    with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
    When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing`, `orphan` (no such function) or `no longer its own skill`. It also gives the command to run.
+   A `functions` line (`info`) follows only when the function folder holds a `*.md` file. It gives the number of saved functions.
+   Then each function, in name order, as `<name> (<description state>, <export state>)`. At most 20 are named, then `and N more`, then the
+   number of skipped files. The description state is `own description`, or `no description of its own` with the reason. Such a function is
+   no skill of its own and is never exported. The export state is `exported` when the manifest of `skills export` names the function.
+   Else it is `not exported`, or `export unknown` when the manifest cannot be read. The line holds names and fixed texts only.
 6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
 7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
 8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
