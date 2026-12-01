@@ -12,6 +12,7 @@ import path from 'node:path'
 import type { Config } from '../core/config.ts'
 import { BUNDLED_LIST, parseBundledList } from '../core/hints.ts'
 import { createSkillsServing, type SkillsServing } from './sdk/skills.ts'
+import { functionsOf, type SavedFunction } from '../core/functions.ts'
 import { functionsFolder, hintsFolder } from '../core/paths.ts'
 import {
   SKILL_MAX_FILES,
@@ -164,6 +165,16 @@ export const readBundledHints = (sources: SkillSources): SkillHintFile[] => {
     return [{ scope: 'bundled', file, text }]
   })
 }
+
+/**
+ * The saved functions in the person's function folder, through the same reader and limits as the skills: regular files directly
+ * in the folder, 64 files, 65,536 bytes, valid UTF-8. A file that is skipped gives one line on `log`, with its name and the reason.
+ * The run, `search_tools` and the skills all take their functions from `functionsOf`.
+ */
+export const readFunctions = (home: string, log: (line: string) => void): SavedFunction[] =>
+  functionsOf(readFolder(functionsFolder(home), log), (file, reason) =>
+    log(`toolscript-mcp: functions: skipped ${JSON.stringify(file)}: ${reason}`),
+  )
 
 /** The files that skills are made from: the bundled hints whose hash the list has, the person's hints, the person's functions. */
 export const readSkillFiles = (

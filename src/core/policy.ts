@@ -368,7 +368,10 @@ export const planRun = (
 export const deniedReport = (denied: Extract<Plan, { kind: 'refused' }>['denied']): string =>
   [
     'Error: the program did not run, because the toolscript-mcp policy denies a tool that it calls. No call was made.',
-    ...denied.map(d => `- line ${d.call.line}: ${d.call.tool} is denied by ${ruleText(d.rule)}`),
+    ...denied.map(
+      d =>
+        `- ${d.call.lib === undefined ? '' : `lib.${d.call.lib}, `}line ${d.call.line}: ${d.call.tool} is denied by ${ruleText(d.rule)}`,
+    ),
   ].join('\n')
 
 /**
@@ -474,10 +477,22 @@ const execLines = (ask: readonly string[], guards: Guards, scope: Scope): string
   ]
 }
 
-/** The message of the approval prompt: the tools, and the program they run in. */
-export const askText = ({ ask, interactive }: Asks, code: string, guards: Guards, scope: Scope = {}): string => {
+/** A saved function that the program uses: the prompt shows its code, as the code of the program. */
+export type UsedLib = { readonly name: string; readonly code: string }
+
+const clipped = (code: string): string =>
+  code.length <= 4000 ? code : `${code.slice(0, 4000)}\n… [${code.length - 4000} more characters]`
+
+/** The message of the approval prompt: the tools, and the program they run in, with the saved functions it uses. */
+export const askText = (
+  { ask, interactive }: Asks,
+  code: string,
+  guards: Guards,
+  scope: Scope = {},
+  libs: readonly UsedLib[] = [],
+): string => {
   const workspaceRoot = scope.root
-  const program = code.length <= 4000 ? code : `${code.slice(0, 4000)}\n… [${code.length - 4000} more characters]`
+  const program = clipped(code)
   const one = interactive.length === 1
   const bridged = [...new Set(ask.flatMap(t => bridgeOf(t, guards) ?? []))]
   const changes = ask.some(t => guards.workspace && workspaceClass(t) === 'write')
@@ -508,6 +523,7 @@ export const askText = ({ ask, interactive }: Asks, code: string, guards: Guards
     '',
     'The program:',
     program,
+    ...libs.flatMap(f => ['', `Saved function lib.${f.name}, which the program uses:`, clipped(f.code)]),
   ].join('\n')
 }
 

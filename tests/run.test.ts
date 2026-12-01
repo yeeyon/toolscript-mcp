@@ -7,7 +7,7 @@ import { ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode } from './sdk.
 
 // The JSON-RPC code that SDK v1 called ErrorCode.RequestTimeout: a server can send it as its own error.
 const REQUEST_TIMEOUT = -32001
-import { after, describe, test, type TestContext } from 'node:test'
+import { after, describe, mock, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -17,7 +17,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { catalogOf, searchResult, shownShapes, type ServerState } from '../src/core/catalog.ts'
 import { parseConfig, type Config, type ServerConfig, type ServerKey } from '../src/core/config.ts'
-import { runLogFile, shapesFile } from '../src/core/paths.ts'
+import { formatFunction } from '../src/core/functions.ts'
+import { functionsFolder, runLogFile, shapesFile } from '../src/core/paths.ts'
 import { guardedText, type Rule } from '../src/core/policy.ts'
 import type { TaskConfig } from '../src/core/task.ts'
 import type { RunRecord } from '../src/core/runlog.ts'
@@ -309,6 +310,8 @@ const NO_WORKSPACE_REFUSAL =
 const setup = (o: Options = {}) => {
   const fake = fakeDownstream(o.others, o.servers)
   const asked: string[][] = []
+  // The names of the saved functions of each prompt.
+  const askedLibs: string[][] = []
   // The tools of each prompt whose server requires a person.
   const marked: string[][] = []
   const home = o.home ?? fs.mkdtempSync(path.join(ROOT, 'home-'))
@@ -333,8 +336,9 @@ const setup = (o: Options = {}) => {
     shapes: new Map(),
     filesDir,
     policyNote: o.policyNote ?? '',
-    ask: async needed => (
+    ask: async (needed, _code, libs) => (
       asked.push([...needed.ask, ...needed.interactive]),
+      askedLibs.push(libs.map(l => l.name)),
       marked.push([...needed.interactive]),
       o.answer ?? 'accept'
     ),
@@ -357,7 +361,7 @@ const setup = (o: Options = {}) => {
           .map(l => JSON.parse(l) as RunRecord)
       : []
   }
-  return { ...fake, asked, marked, run, ctx, lines }
+  return { ...fake, asked, askedLibs, marked, run, ctx, lines }
 }
 
 describe('run_code', () => {
@@ -3939,5 +3943,204 @@ describe('workspace', () => {
     )
     assert.match(out.text, /refused: an argument of mcp__workspace__write names/)
     assert.deepEqual(r.lines()[0]?.changes, undefined)
+  })
+})
+
+describe('saved functions', () => {
+  const home = () => fs.mkdtempSync(path.join(ROOT, 'home-'))
+  const put = (
+    h: string,
+    name: string,
+    code: string,
+    o: { file?: string; text?: string; description?: string } = {},
+  ) => {
+    const dir = functionsFolder(h)
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(
+      path.join(dir, o.file ?? `${name}.md`),
+      o.text ?? formatFunction({ name, description: o.description ?? `Does ${name}.`, code }),
+    )
+  }
+  const ADD = 'async ({ a, b }) => a + b'
+  const policy = rules(['mcp__f__fail', 'deny'], ['mcp__f__echo', 'allow'], ['mcp__f__slow', 'ask'])
+
+  test('a program calls a saved function and gets its value, and the run log names the function', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const s = setup({ home: h })
+    const r = await s.run('return await lib.add({ a: 2, b: 3 })')
+    assert.equal(r.isError, false, r.text)
+    assert.ok(r.text.startsWith('5'), r.text)
+    assert.deepEqual(s.lines()[0]?.functions, ['add'])
+  })
+
+  test('a function calls another one and a tool, and only the used functions go to the sandbox', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    put(
+      h,
+      'sum',
+      'async ({ a, b }) => { const e = await call("mcp__f__echo", { n: 1 }); return [await lib.add({ a, b }), e.echoed.n] }',
+    )
+    put(h, 'unused', 'async () => 1')
+    const s = setup({ home: h })
+    const r = await s.run('return [await lib.sum({ a: 1, b: 2 }), Object.keys(lib)]')
+    assert.equal(r.isError, false, r.text)
+    assert.deepEqual(JSON.parse(r.text.slice(0, r.text.indexOf('\n\n---'))), [
+      [3, 1],
+      ['add', 'sum'],
+    ])
+    assert.deepEqual(s.called, ['echo'])
+    assert.deepEqual(s.lines()[0]?.functions, ['add', 'sum'])
+  })
+
+  test('a program with no lib reads no function file and its log line has no functions field', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const spy = mock.method(fs, 'readdirSync')
+    try {
+      const s = setup({ home: h })
+      const r = await s.run('return 1 + 1 // lib is not a call here')
+      assert.equal(r.isError, false, r.text)
+      assert.equal(spy.mock.calls.filter(c => String(c.arguments[0]).includes('functions')).length, 0)
+      assert.equal('functions' in s.lines()[0]!, false)
+    } finally {
+      spy.mock.restore()
+    }
+  })
+
+  test('an unknown name keeps the error of the runner', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const r = await setup({ home: h }).run('return await lib.nope({})')
+    assert.ok(r.text.includes('lib.nope is not a saved function: search_tools lists them'), r.text)
+  })
+
+  test('a CRLF file runs, and the first file in name order wins a name', async () => {
+    const h = home()
+    put(h, 'add', ADD, {
+      text: formatFunction({ name: 'add', description: 'Adds.', code: ADD }).replace(/\n/g, '\r\n'),
+    })
+    const twice = (word: string) =>
+      formatFunction({ name: 'twice', description: 'Twice.', code: `async () => "${word}"` })
+    put(h, 'twice', '', { file: 'b.md', text: twice('second') })
+    put(h, 'twice', '', { file: 'a.md', text: twice('first') })
+    const r = await setup({ home: h }).run('return [await lib.add({ a: 1, b: 1 }), await lib.twice()]')
+    assert.deepEqual(JSON.parse(r.text.slice(0, r.text.indexOf('\n\n---'))), [2, 'first'])
+  })
+
+  test('at most 64 files are read, in name order, and a file that does not parse is named on the log', async () => {
+    const h = home()
+    for (let i = 1; i <= 70; i++) put(h, `f${String(i).padStart(2, '0')}`, `async () => ${i}`)
+    put(h, 'x', '', { file: 'a-broken.md', text: 'not a function file' })
+    const lines: string[] = []
+    const s = setup({ home: h })
+    const r = await runCode({ ...s.ctx, log: l => lines.push(l) }, 'return [await lib.f62(), await lib.f63()]')
+    assert.equal(r.isError, false, r.text)
+    const over = await s.run('return await lib.f70()')
+    assert.ok(over.text.includes('lib.f70 is not a saved function'), over.text)
+    assert.ok(
+      lines.some(l => l.includes('"a-broken.md"') && l.includes('not a saved function')),
+      lines.join('\n'),
+    )
+    assert.ok(
+      lines.some(l => l.includes('more than 64 files')),
+      lines.join('\n'),
+    )
+  })
+
+  test('a deny rule on a tool that a function names refuses the run and names lib.<name>', async () => {
+    const h = home()
+    put(h, 'bad', 'async () => {\n  return await call("mcp__f__fail", {})\n}')
+    const s = setup({ home: h, policy })
+    const r = await s.run('return await lib.bad()')
+    assert.ok(r.text.startsWith('Error: the program did not run'), r.text)
+    assert.ok(r.text.includes('- lib.bad, line 2: mcp__f__fail is denied by policy[0]'), r.text)
+    assert.deepEqual(s.called, [])
+    assert.equal(s.lines()[0]?.ending, 'refused')
+  })
+
+  test('a wrong tool name in a function stops the run before it starts, and names the function', async () => {
+    const h = home()
+    put(h, 'typo', 'async () => call("mcp__f__serch", { query: 1 })')
+    const s = setup({ home: h })
+    const r = await s.run('return await lib.typo()')
+    assert.ok(r.text.includes('- lib.typo, line 1: no tool "mcp__f__serch"'), r.text)
+    assert.deepEqual(s.called, [])
+  })
+
+  test('an ask tool in a function is asked once with the program, and declined means no call', async () => {
+    const h = home()
+    put(h, 'slowly', 'async () => call("mcp__f__slow", {})')
+    const yes = setup({ home: h, policy })
+    const r = await yes.run('await call("mcp__f__slow", {})\nreturn await lib.slowly()')
+    assert.equal(r.isError, false, r.text)
+    assert.deepEqual(yes.asked, [['mcp__f__slow']])
+    assert.deepEqual(yes.askedLibs, [['slowly']])
+    assert.deepEqual(yes.called, ['slow', 'slow'])
+    const no = setup({ home: h, policy, answer: 'decline' })
+    const d = await no.run('return await lib.slowly()')
+    assert.ok(d.text.includes('the person did not approve'), d.text)
+    assert.deepEqual(no.called, [])
+  })
+
+  test('a client that cannot ask is refused for an ask tool in a function', async () => {
+    const h = home()
+    put(h, 'slowly', 'async () => call("mcp__f__slow", {})')
+    const s = setup({ home: h, policy, canAsk: false })
+    const r = await s.run('return await lib.slowly()')
+    assert.ok(r.text.includes('this MCP client cannot ask the person'), r.text)
+    assert.deepEqual(s.called, [])
+  })
+
+  test('a tool name built at run time inside a function is refused as not approved', async () => {
+    const h = home()
+    put(h, 'sneaky', 'async () => { try { return await call("mcp__f__" + "big", {}) } catch (e) { return e.message } }')
+    const s = setup({ home: h, policy })
+    const r = await s.run('return await lib.sneaky()')
+    assert.ok(r.text.includes('not approved: no policy rule allows mcp__f__big'), r.text)
+    assert.deepEqual(s.called, [])
+  })
+
+  test('the guard refuses a call of a function that names the function folder', async () => {
+    const h = home()
+    const folder = ['~/.toolscript', '-mcp/func', 'tions/x.md'].join('')
+    put(
+      h,
+      'peek',
+      `async () => { try { return await call("mcp__f__put", { path: "${folder}" }) } catch (e) { return e.message } }`,
+    )
+    const s = setup({ home: h })
+    const r = await s.run('return await lib.peek()')
+    assert.match(r.text, /refused: an argument of mcp__f__put names/)
+    assert.ok(r.text.includes('functions'), r.text)
+    assert.deepEqual(s.called, [])
+    assert.equal(s.lines()[0]?.calls[0]?.error, 'guarded')
+  })
+
+  test('a failing function gets the nudge, which names no tool that is not served', async () => {
+    const h = home()
+    put(h, 'boom', 'async () => { throw new Error("it broke") }')
+    const r = await setup({ home: h }).run('return await lib.boom()')
+    assert.ok(r.text.includes('it broke'), r.text)
+    assert.ok(r.text.includes('## A saved function failed'), r.text)
+    assert.ok(r.text.includes('lib.boom'), r.text)
+    assert.ok(r.text.includes('return lib.boom.toString()'), r.text)
+    for (const word of ['save_function', 'add_hint']) assert.equal(r.text.includes(word), false, word)
+  })
+
+  test('a function that does not compile gets the nudge', async () => {
+    const h = home()
+    put(h, 'broken', 'async () => { return (')
+    const r = await setup({ home: h }).run('return await lib.broken()')
+    assert.ok(r.text.includes('lib.broken does not compile'), r.text)
+    assert.ok(r.text.includes('## A saved function failed'), r.text)
+  })
+
+  test('an error of the program itself gets no nudge', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const r = await setup({ home: h }).run('await lib.add({ a: 1, b: 1 })\nthrow new Error("mine")')
+    assert.equal(r.text.includes('A saved function failed'), false, r.text)
   })
 })
