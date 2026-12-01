@@ -3,7 +3,7 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { formatFunction, parseFunction, parseFunctionWhy } from '../src/core/functions.ts'
+import { SKILL_REASON, formatFunction, parseFunction, parseFunctionWhy } from '../src/core/functions.ts'
 import { SERVER_NAME } from '../src/core/tools.ts'
 import {
   MAX_ARGS_BYTES,
@@ -132,20 +132,39 @@ describe('the lines of check', () => {
     assert.ok(out.includes('names built at run time: yes'))
   })
 
-  test('a function with skill off says so in place of the description verdict', () => {
-    const read = explainDraft(draft('digest', 'async () => 1'))
+  test('a function with skill off, read from its file, says so in place of the description verdict', () => {
+    const read = explainDraft(
+      formatFunction({ name: 'digest', description: 'Release digest.', code: 'async () => 1', skill: 'off' }),
+    )
     assert.ok(read.ok)
-    const out = checkLines({
-      fn: { ...read.fn, skill: 'off' } as typeof read.fn,
-      sha: 'a'.repeat(64),
-      tools: [],
-      dynamic: false,
-    })
+    assert.equal(read.fn.skill, 'off')
+    const out = checkLines({ fn: read.fn, sha: 'a'.repeat(64), tools: [], dynamic: false })
     assert.ok(out.includes('description: skill off'))
     assert.equal(
       out.some(l => l.includes('no description of its own')),
       false,
     )
+    // A long description does not change it: the verdict of ownDescription is not asked.
+    const long = explainDraft(
+      formatFunction({
+        name: 'digest',
+        description: 'Digest of one release for the team, with the owners.',
+        code: 'async () => 1',
+        skill: 'off',
+      }),
+    )
+    assert.ok(long.ok)
+    assert.ok(
+      checkLines({ fn: long.fn, sha: 'a'.repeat(64), tools: [], dynamic: false }).includes('description: skill off'),
+    )
+  })
+
+  test('a skill line other than off makes the file no function, with the fixed reason and without the value', () => {
+    for (const value of ['on', 'Off', 'false', '']) {
+      const read = explainDraft(draft('digest', 'async () => 1').replace('\n---\n', `\nskill: ${value}\n---\n`))
+      assert.equal(read.ok, false, value)
+      assert.equal(read.ok ? '' : read.reason, SKILL_REASON)
+    }
   })
 
   test('no tools is said, and the lines hold no code, no default and no description', () => {

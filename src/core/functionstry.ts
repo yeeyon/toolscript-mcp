@@ -44,8 +44,8 @@ export type CheckReport = {
  */
 export const checkLines = ({ fn, sha, tools, dynamic }: CheckReport): string[] => {
   const own = ownDescription(fn.description)
-  // A function with the front matter field `skill: off` has no skill and no description check (the field lands in its own change).
-  const off = (fn as SavedFunction & { readonly skill?: string }).skill === 'off'
+  // A function with the front matter field `skill: off` has no skill, so its description is not checked as one.
+  const off = fn.skill === 'off'
   return [
     `function: ${printableText(fn.name)}`,
     `call: ${callBlock(fn).replace(/^return await /, '')}`,
