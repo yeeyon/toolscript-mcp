@@ -170,6 +170,7 @@ export const rowOf = (cell, f) => {
     secondBeforeEnd: secondAt === undefined || endAt === undefined ? null : secondAt < endAt,
     endToAnswerS: f.finalAt === undefined || endAt === undefined ? null : round((f.finalAt - endAt) / 1000),
     correct: cancelRun ? null : answerOk,
+    lostResult: f.lostResult ?? false,
     followUp: f.followUp ?? false,
     expectedStarts,
     starts,

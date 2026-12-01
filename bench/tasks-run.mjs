@@ -237,10 +237,15 @@ const startSession = ({ args, env, cwd }) => {
       if (step === 'down') {
         if (++moves > 12) throw new Error('could not put the cursor on "Yes, I trust this folder"')
         child.write('\x1b[B')
-        await sleep(400)
+        // One key, then wait until the screen shows its effect (up to 4 s): a screen read before the redraw would send a second key
+        // that moves the cursor back to "No, exit".
+        for (let i = 0; i < 20 && trustStep(s.screen()) === 'down'; i++) await sleep(200)
         continue
       }
       if (step === 'enter') {
+        // The cursor must stay on "Yes" in a second read, so an Enter never lands on a stale or moving screen.
+        await sleep(600)
+        if (trustStep(s.screen()) !== 'enter') continue
         child.write('\r')
         moves = 0
         await sleep(1500)
@@ -403,9 +408,12 @@ const runCell = async cell => {
     }
     f.callAt = at(jobEvents(jobLog).find(l => l.event === 'start'))
     const since = () => (Date.now() - f.callAt) / 1000
+    // The exit cell ends Claude Code on purpose, and waits for the resume with it ended: only then is an end not a failure.
+    let exitOnPurpose = false
     const waitTo = async (s, label) => {
       while (since() < s) {
-        if (session.exited) throw new Error(`claude exited at ${since().toFixed(0)} s, before ${label}`)
+        if (session.exited && !exitOnPurpose)
+          throw new Error(`claude exited at ${since().toFixed(0)} s, before ${label}`)
         sample()
         await sleep(500)
       }
@@ -459,8 +467,10 @@ const runCell = async cell => {
       const mid = serverSide(processes(), session.child.pid, run)
       f.keeperLeft = null
       trace(`exit now; server side ${mid.length}`)
+      exitOnPurpose = true
       await session.stop()
       await waitTo(RESUME_AT_S, 'the resume')
+      exitOnPurpose = false
       session = startSession({ args: [...args, '--continue'], env, cwd: dirs.cwd })
       await session.ready(75_000)
       await sleep(4000)
@@ -505,6 +515,12 @@ const runCell = async cell => {
         deadline = Date.now() + 150_000
       }
       if (Date.now() > deadline) {
+        // After a /clear or a resume the model answered the recall without the number (it says UNKNOWN): the arm lost the result, a
+        // real outcome (correct false), not a run the driver could not complete.
+        if (recallSent !== undefined && !session.exited && turnEndAfter(events(), recallSent) !== undefined) {
+          f.lostResult = true
+          break
+        }
         f.error = `no answer with the number of the job within 150 s${followSent === undefined ? '' : ' of the follow-up'}`
         break
       }
