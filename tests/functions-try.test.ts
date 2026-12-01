@@ -15,6 +15,7 @@ import {
   notRun,
   resultLines,
   takenBy,
+  withoutFooter,
   toolsNamed,
   tryProgram,
   writeTools,
@@ -230,6 +231,30 @@ describe('a taken name', () => {
   })
 })
 
+describe('the footer of a run is not part of the result', () => {
+  test('the footer is cut, with the console and the note lines kept', () => {
+    assert.equal(withoutFooter('5\n\n--- 0 MCP calls ---'), '5')
+    assert.equal(
+      withoutFooter(
+        '[1,2]\n\n--- 2 MCP calls: 40 characters in, 3 out ---\n#1 mcp__x__y 20 {2 keys} -> await recall(1)',
+      ),
+      '[1,2]',
+    )
+    assert.equal(
+      withoutFooter('Error: boom\n\n--- 1 MCP call: 0 characters in, 0 out ---\n- mcp__x__y failed'),
+      'Error: boom',
+    )
+    assert.equal(withoutFooter('no footer here'), 'no footer here')
+    assert.equal(
+      withoutFooter('a\n\n--- console (1 lines) ---\nlog\n\n--- 0 MCP calls ---'),
+      'a\n\n--- console (1 lines) ---\nlog',
+    )
+  })
+  test('text of a result that holds a line like a footer is cut at the last footer only', () => {
+    assert.equal(withoutFooter('x\n\n--- 9 MCP calls ---\ny\n\n--- 0 MCP calls ---'), 'x\n\n--- 9 MCP calls ---\ny')
+  })
+})
+
 describe('the lines of a trial', () => {
   test('ok: the seconds, the calls for each tool, the result and the hash', () => {
     const out = resultLines({
@@ -270,13 +295,15 @@ describe('the lines of a trial', () => {
       ok: true,
       seconds: 1,
       calls: new Map(),
-      text: 'a\u001b[31mb\nc',
+      text: 'a\u001b[31mb\nc\r\nd',
       sha: 'd'.repeat(64),
     })
     assert.equal(
       escaped.some(l => l.includes('\u001b')),
       false,
     )
-    assert.ok(escaped.join('\n').includes('\\u001b'))
+    // A newline is a line of the output, and any other control character is shown as an escape.
+    assert.deepEqual(escaped.slice(0, 4), ['ok (1.0 s)', 'calls: none', 'result: a\\u001b[31mb', '  c\\u000d'])
+    assert.equal(escaped[4], '  d')
   })
 })

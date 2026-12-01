@@ -106,7 +106,21 @@ export const takenBy = (
   return other === undefined ? undefined : `the name ${name} is taken by the function file ${other.file}`
 }
 
-/** The lines of a trial that ran: ok or failed with the seconds, the calls for each tool, the result or the error, and the hash. */
+/**
+ * The text of a run result without the footer of the run (`--- 2 MCP calls: ... ---` and the lines of each call, and the notes that follow
+ * it). The footer is the host's text for a model, not part of the result. A line like it inside the result is kept: only the last one cuts.
+ */
+export const withoutFooter = (text: string): string => {
+  let at = -1
+  for (const m of text.matchAll(/\n\n--- \d+ MCP calls?\b/g)) at = m.index
+  return at < 0 ? text : text.slice(0, at)
+}
+
+/**
+ * The lines of a trial that ran: ok or failed with the seconds, the calls for each tool, the result or the error, and the hash. The result is
+ * the text of the run without its footer, cut at MAX_RESULT_CHARS, one output line for each line of it, each as printable text (a control
+ * character is an escape, so the output never moves the cursor), and a line after the first has two spaces before it.
+ */
 export const resultLines = (r: {
   readonly ok: boolean
   readonly seconds: number
@@ -114,15 +128,17 @@ export const resultLines = (r: {
   readonly text: string
   readonly sha: string
 }): string[] => {
-  const shown = printableText(r.text)
-  const text =
-    shown.length > MAX_RESULT_CHARS
-      ? `${shown.slice(0, MAX_RESULT_CHARS)}... (${shown.length - MAX_RESULT_CHARS} more characters)`
-      : shown
+  const whole = withoutFooter(r.text)
+  const cut =
+    whole.length > MAX_RESULT_CHARS
+      ? `${whole.slice(0, MAX_RESULT_CHARS)}... (${whole.length - MAX_RESULT_CHARS} more characters)`
+      : whole
+  const [first = '', ...more] = cut.split('\n').map(printableText)
   return [
     `${r.ok ? 'ok' : 'failed'} (${r.seconds.toFixed(1)} s)`,
     `calls: ${r.calls.size === 0 ? 'none' : [...r.calls].map(([tool, n]) => `${printableText(tool)} x${n}`).join(', ')}`,
-    `${r.ok ? 'result' : 'error'}: ${text}`,
+    `${r.ok ? 'result' : 'error'}: ${first}`,
+    ...more.map(line => `  ${line}`),
     `sha256: ${r.sha}`,
   ]
 }

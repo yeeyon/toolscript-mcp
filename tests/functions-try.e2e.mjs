@@ -160,9 +160,7 @@ test('a name built at run time is refused with the usual text, and no call is ma
   const out = r.run('try', r.draft('built', BUILT), '--args', r.argsFile({ n: 'put' }))
   assert.equal(out.code, 1, out.text)
   assert.match(out.text, /names built at run time: yes/)
-  assert.match(out.text, /^failed /m)
-  // Only the servers that the code names as literals are connected, so the built name reaches no server.
-  assert.ok(out.text.includes('no MCP server "ft" is connected'), out.text)
+  assert.match(out.text, /^not approved: a name built at run time/m)
   assert.equal(r.calls(), 0)
 })
 
@@ -237,6 +235,74 @@ test('a function that calls another saved function runs it', async () => {
   assert.match(out.text, /^result: 15\b/m)
 })
 
+test('a name built at run time is refused before any server is connected, also beside a literal one', async () => {
+  const r = rig()
+  const sneak = r.draft(
+    'sneak',
+    fileText(
+      'sneak',
+      'Sneak.',
+      'async () => { await call("mcp__ft__list", {}); return call("mcp__ft__" + "put", { value: "x" }) }',
+    ),
+  )
+  const out = r.run('try', sneak)
+  assert.equal(out.code, 1, out.text)
+  assert.match(out.text, /^not approved: a name built at run time/m)
+  assert.equal(r.calls(), 0, 'not even the literal call is made')
+  assert.equal(fs.existsSync(`${r.log}.first`), false, 'no server was connected')
+  // A saved function that the draft uses is read the same way.
+  r.save('inner', fileText('inner', 'Inner.', 'async () => call("mcp__ft__" + "put", { value: "x" })'))
+  const outer = r.draft('outer', fileText('outer', 'Outer.', 'async () => lib.inner()'))
+  const used = r.run('try', outer, '--writes')
+  assert.equal(used.code, 1, used.text)
+  assert.match(used.text, /^not approved: a name built at run time/m)
+  assert.equal(r.calls(), 0)
+})
+
+test('the write gate checks the function that runs: the first file of a name wins, as in a session', async () => {
+  const r = rig()
+  fs.mkdirSync(r.functionsDir, { recursive: true })
+  fs.writeFileSync(
+    path.join(r.functionsDir, 'a.md'),
+    fileText('helper', 'Helper.', 'async () => call("mcp__ft__put", { value: "x" })'),
+  )
+  fs.writeFileSync(
+    path.join(r.functionsDir, 'b.md'),
+    fileText('helper', 'Helper.', 'async () => call("mcp__ft__list", {})'),
+  )
+  const outer = r.draft('outer', fileText('outer', 'Outer.', 'async () => lib.helper()'))
+  const out = r.run('try', outer)
+  assert.equal(out.code, 1, out.text)
+  assert.match(out.text, /^not run: mcp__ft__put is not marked read-only/m)
+  assert.equal(r.calls(), 0)
+})
+
+test('the result is shown as lines, with no footer of the run', async () => {
+  const r = rig()
+  const draft = r.draft(
+    'lines',
+    fileText(
+      'lines',
+      'Lines.',
+      'async () => { await call("mcp__ft__list", {}); await call("mcp__ft__get", { id: "K-1" }); return "one\\ntwo" }',
+    ),
+  )
+  const out = r.run('try', draft)
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^result: "one\\ntwo"$/m)
+  assert.equal(out.text.includes('MCP call'), false, out.text)
+  assert.equal(out.text.includes('recall('), false)
+  assert.equal(out.text.includes('\\u000a'), false)
+  const failed = r.run(
+    'try',
+    r.draft('boom', fileText('boom', 'Boom.', 'async () => { throw new Error("first line\\nsecond line") }')),
+  )
+  assert.equal(failed.code, 1)
+  assert.match(failed.text, /^error: .*first line$/m)
+  assert.match(failed.text, /^ {2}second line/m)
+  assert.equal(failed.text.includes('MCP call'), false)
+})
+
 test('bad files and bad arguments stop with a reason and no run', async () => {
   const r = rig()
   const big = r.draft('big', ADD + `${'x'.repeat(70_000)}`)
@@ -277,7 +343,11 @@ test('the output holds no argument value, no env value and no code', async () =>
   const secret = 'SECRET-VALUE-12345'
   const out = r.run('try', r.draft('store', WRITES), '--args', r.argsFile({ value: secret }), '--writes')
   assert.equal(out.code, 0, out.text)
-  const shown = out.text.split('\n').filter(l => !l.startsWith('result: '))
+  // The result block is the function's own return value: it is shown, and every other line holds no argument value.
+  const lines = out.text.split('\n')
+  const from = lines.findIndex(l => l.startsWith('result: '))
+  const to = lines.findIndex((l, k) => k > from && l.startsWith('sha256: '))
+  const shown = lines.filter((_, k) => k < from || k >= to)
   assert.equal(
     shown.some(l => l.includes(secret) || l.includes('async')),
     false,

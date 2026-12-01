@@ -35,8 +35,11 @@ import type { CheckIo } from './diagnose.ts'
 import { connectAll } from './downstream.ts'
 import { runCode } from './run.ts'
 import { loadConfig, loginFor } from './start.ts'
-import { readFunctionFiles } from './skills.ts'
+import { readFunctionFiles, readFunctions } from './skills.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
+
+const NOT_APPROVED =
+  'not approved: a name built at run time is not run by functions try, because it cannot be checked before the run. Name each tool as a literal in call(...).'
 
 export const FUNCTIONS_USAGE =
   'usage: toolscript-mcp functions check <file> [--config <path>]\n       toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]'
@@ -213,15 +216,17 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   const program = tryProgram(fn.name, callArgs)
 
   // The functions that the program uses (the draft, and the saved ones that it calls): their tools decide what is connected and
-  // whether the trial may run.
-  const saved = new Map<string, SavedFunction>(
-    readFunctionFiles(io.home, () => {}).flatMap(f => {
-      const s = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
-      return s === undefined ? [] : [[s.name, s] as const]
-    }),
-  )
+  // whether the trial may run. The saved ones are the list that a session uses (`readFunctions`, the first file of a name), and the draft wins
+  // by name, as `libOf` of the run does: one resolution, so the gate checks the function that runs.
+  const saved = new Map<string, SavedFunction>(readFunctions(io.home, () => {}).map(s => [s.name, s]))
   saved.set(fn.name, fn)
   const used = usedFunctions(program, saved).map(n => saved.get(n)!)
+  // A name built at run time cannot be checked before the run, and the command cannot ask: it refuses the run, before any server is
+  // connected, so not even a literal call of the same function is made.
+  if (used.some(u => buildsNames(u.code))) {
+    io.print([...report, NOT_APPROVED].join('\n'))
+    return 1
+  }
   const tools = [...new Set(used.flatMap(f => toolsNamed(f.code)))]
   const keys = [...new Set(tools.flatMap(t => splitToolName(t)?.server ?? []))] as ServerKey[]
   const servers = new Map(keys.flatMap(k => (config.servers.has(k) ? [[k, config.servers.get(k)!] as const] : [])))
