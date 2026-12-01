@@ -271,14 +271,28 @@ export const skillsMayServe = (config: Pick<Config, 'protocol' | 'skills'>): boo
  * and no text of a file is in the line), or off with its reason. `names` is the list that S1 gives for the servers of the config,
  * read only when `skillsMayServe`.
  */
-export const skillsFindings = (config: Pick<Config, 'protocol' | 'skills'>, names: readonly string[]): Finding[] => {
+export const skillsFindings = (
+  config: Pick<Config, 'protocol' | 'skills'>,
+  names: readonly string[],
+  functions: readonly { readonly name: string; readonly skill?: string; readonly reason?: string }[] = [],
+): Finding[] => {
   const reasons = skillsOffReasons(config)
   if (reasons.length > 0) return [info(`off: ${reasons.join('; ')}`)]
   if (names.length === 0) return [info('off: no hint file and no saved function applies to a server of this config')]
+  const own = functions.filter(f => f.skill !== undefined).length
+  const rest = functions.filter(f => f.skill === undefined)
   return [
     info(
       `on: ${names.length} ${names.length === 1 ? 'skill' : 'skills'} on a 2026-07-28 connection: ${names.join(', ')}`,
     ),
+    // Function names are the person's own JavaScript names, and a reason is one of our fixed texts: no text of a file is in the line.
+    ...(functions.length === 0
+      ? []
+      : [
+          info(
+            `functions: ${own} of ${functions.length} have a skill of their own${rest.length === 0 ? '' : `; in more-hints: ${rest.map(f => `${f.name} (${f.reason})`).join(', ')}`}`,
+          ),
+        ]),
   ]
 }
 

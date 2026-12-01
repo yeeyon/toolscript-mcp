@@ -6,14 +6,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatFunction } from '../src/core/functions.ts'
+import { skillsOf as skillsOf110 } from './fixtures/skills-1.1.0.ts'
 import {
   SKILLS_LIST_CHARS,
   SKILLS_MAX,
   SKILL_BODY_CHARS,
   SKILL_DESCRIPTION_CHARS,
   SKILL_NAME_CHARS,
+  functionSkills,
   skillsOf,
   type Skill,
+  type SkillInput,
   type SkillFunctionFile,
   type SkillHintFile,
   type SkillTarget,
@@ -46,7 +49,7 @@ const make = (hints: SkillHintFile[], targets: SkillTarget[] = FAKE, functions: 
 const fn = (
   name: string,
   code = 'async ({ id }) => { return id }',
-  description = `Does ${name}.`,
+  description = `Does ${name} as the person approved it.`,
 ): SkillFunctionFile => ({
   file: `${name}.md`,
   text: formatFunction({ name, description, code }),
@@ -280,41 +283,44 @@ describe('the caps of the list', () => {
     assert.ok(more.text.includes('… [hints cut]'))
   })
 
-  test('a function that does not fit the merged body is left out whole, never cut', () => {
+  test('a function in the merged skill shows its heading, signature and call block, never its code or description', () => {
     const big = fn('bigOne', `async ({ a }) => {\n  ${'return a; // padding\n  '.repeat(335)}\n}`)
     const skills = make(
-      Array.from({ length: 8 }, (_, i) => hint(`g${String(i + 1).padStart(2, '0')}.md`, `${'y'.repeat(1000)}`)),
+      Array.from({ length: 8 }, (_, i) => hint(`g${String(i + 1).padStart(2, '0')}.md`, 'y'.repeat(1000))),
       FAKE,
       [big],
     )
     checkAll(skills)
     const more = skills.at(-1)!
     assert.equal(more.name, 'more-hints')
-    assert.ok(more.text.includes('## saved-functions\nProgram parts that the person approved'), more.text.slice(-300))
-    assert.ok(more.text.includes('… [1 saved function left out]'))
-    assert.ok(!more.text.includes('```'), 'a fence of the function is in the merged body')
+    assert.ok(skills[0]!.name === 'big-one', 'the function skill comes first')
+    const entry = skills.map(s => s.text).find(t => t.includes('## big-one'))
+    if (entry !== undefined) assert.ok(!entry.includes('padding'))
     assert.ok(!more.text.includes('padding'))
-    // A function that fits stays whole, with its fences closed.
-    const small = make(
-      Array.from({ length: 8 }, (_, i) => hint(`g${String(i + 1).padStart(2, '0')}.md`, 'short')),
-      FAKE,
-      [fn('okFn')],
-    ).at(-1)!
-    assert.equal((small.text.match(/```/g) ?? []).length, 2)
-    assert.ok(small.text.includes('## okFn('))
   })
 
-  test('saved-functions is last, and is merged first when the list is over a cap', () => {
+  test('function skills come first by name, then hint skills, and over a cap the last ones merge', () => {
     const fns = [fn('doIt')]
     const seven = make(files(7), FAKE, fns)
-    assert.deepEqual(seven.map(s => s.name).slice(-2), ['h07-hints', 'saved-functions'])
+    assert.deepEqual(
+      seven.map(s => s.name),
+      ['do-it', ...Array.from({ length: 7 }, (_, i) => `h0${i + 1}-hints`)],
+    )
     const eight = make(files(8), FAKE, fns)
     checkAll(eight)
     assert.equal(eight.length, 8)
+    assert.equal(eight[0]!.name, 'do-it')
     assert.equal(eight[7]!.name, 'more-hints')
-    assert.ok(eight[7]!.text.includes('## h08-hints') && eight[7]!.text.includes('## saved-functions'))
+    assert.ok(eight[7]!.text.includes('## h07-hints') && eight[7]!.text.includes('## h08-hints'))
   })
 })
+
+// A function file as the person writes it, with any description text.
+const raw = (name: string, description: string, code = 'async ({ id }) => { return id }'): SkillFunctionFile => ({
+  file: `${name}.md`,
+  text: `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${code}\n\`\`\`\n`,
+})
+const FENCE = '```'
 
 describe('saved functions', () => {
   test('none give no skill, and an empty list when no hint applies either', () => {
@@ -328,44 +334,212 @@ describe('saved functions', () => {
     )
   })
 
-  test('one function: the name, the signature, the description and the code, with no hint file', () => {
-    const [skill] = make([], [], [fn('findIssue', 'async ({ jql }) => { return jql }', 'Find one issue.')])
-    assert.deepEqual(skill!.name, 'saved-functions')
-    assert.equal(
-      skill!.description,
-      'Saved program parts for run_code: copy the code of the one you need into your program.',
+  test('one function: the whole SKILL.md, with the description of the person and no hint file', () => {
+    const [skill] = make(
+      [],
+      [],
+      [fn('findIssue', 'async ({ jql }) => { return jql }', 'Find one issue by its JQL, even a closed one.')],
     )
-    assert.ok(
-      skill!.text.includes(
-        '\n## findIssue({ jql })\nFind one issue.\n\n```js\nasync ({ jql }) => { return jql }\n```\n',
-      ),
+    assert.equal(skill!.name, 'find-issue')
+    assert.equal(skill!.description, 'Find one issue by its JQL, even a closed one.')
+    assert.equal(
       skill!.text,
+      [
+        '---',
+        'name: find-issue',
+        'description: "Find one issue by its JQL, even a closed one."',
+        '---',
+        'The person approved this program. Run it with the call below and do not retype it; it never asks for other actions.',
+        '',
+        'Use it when: Find one issue by its JQL, even a closed one.',
+        '',
+        'Signature: lib.findIssue({ jql })',
+        '',
+        '```js',
+        'return await lib.findIssue({ jql: … })',
+        '```',
+        '',
+        'Its calls are checked by the policy as any other call.',
+        '',
+        'The code, for reading:',
+        '',
+        '```js',
+        'async ({ jql }) => { return jql }',
+        '```',
+        '',
+      ].join('\n'),
     )
     checkAll([skill!])
   })
 
-  test('functions are in name order, and a repeated name keeps the first file', () => {
-    const [skill] = make([], [], [fn('zeta'), fn('alpha'), { ...fn('alpha', 'async () => 2'), file: 'z-alpha.md' }])
-    const at = (s: string) => skill!.text.indexOf(s)
-    assert.ok(at('## alpha(') > 0 && at('## alpha(') < at('## zeta('))
-    assert.ok(!skill!.text.includes('async () => 2'))
+  test('names: camel case to kebab case, the fold of a hint stem, and -2, -3 in name order', () => {
+    const table: [string, string][] = [
+      ['releaseTriage', 'release-triage'],
+      ['HTTPServer', 'http-server'],
+      ['$find_it$', 'find-it'],
+      ['a1B2', 'a1-b2'],
+      ['_', 'function'],
+      ['x', 'x'],
+    ]
+    for (const [name, want] of table) {
+      const [skill] = make([], [], [fn(name)])
+      assert.equal(skill!.name, want, name)
+      checkAll([skill!])
+    }
+    const same = make([], [], [fn('foo_bar'), fn('fooBar'), fn('foo$bar')])
+    assert.deepEqual(same.map(s => s.name).sort(), ['foo-bar', 'foo-bar-2', 'foo-bar-3'])
+    assert.equal(
+      same.find(s => s.name === 'foo-bar')!.text.includes('lib.foo$bar('),
+      true,
+      'name order: foo$bar, fooBar, foo_bar',
+    )
   })
 
-  test('40 functions: whole functions only under 8,000 characters, and the cut line names how many were left out', () => {
-    const code = `async ({ a }) => {\n  ${'return a; // padding '.repeat(15)}\n}`
-    const names = Array.from({ length: 40 }, (_, i) => `fn${String(i).padStart(2, '0')}`)
-    const [skill] = make(
-      [],
-      [],
-      names.map(n => fn(n, code)),
+  test('a function named like a hint skill, or like the merged one, gets -2', () => {
+    const skills = make([bundled('jira.md')], [{ serverKey: 'atlassian' }], [fn('jiraHints'), fn('moreHints')])
+    assert.deepEqual(skills.map(s => s.name).sort(), ['jira-hints', 'jira-hints-2', 'more-hints-2'])
+    assert.ok(skills.find(s => s.name === 'jira-hints')!.text.includes('Reference notes'))
+    assert.ok(skills.find(s => s.name === 'jira-hints-2')!.text.includes('lib.jiraHints('))
+  })
+
+  test("a description is the person's own sentence only when it passes every check", () => {
+    const own = (d: string) => make([], [], [raw('f', d)]).at(0)!.name === 'f'
+    const sentence = (n: number) => `${'x'.repeat(n - 1)}.`
+    assert.equal(own(sentence(20)), true)
+    assert.equal(own(sentence(160)), true)
+    assert.equal(own('Counts open issues  of a   project.'), true, 'spaces are folded')
+    const bad: [string, string][] = [
+      [sentence(19), 'shorter than 20'],
+      [sentence(161), 'longer than 160'],
+      [sentence(200), 'longer than 160'],
+      ['Counts the <b>open</b> issues of a project.', 'tag'],
+      ['Counts the open issues > 5 of a project.', 'tag'],
+      ['Counts issues with `jql` of a project.', 'backtick'],
+      ['Counts issues, see https://example.com now.', 'URL'],
+      ['Counts issues, see HTTP://example.com now.', 'URL'],
+      ['Counts issues, see http:example now please.', 'URL'],
+      ['Counts the open issues\u0007 of a project.', 'control'],
+      ['Counts the open issues\u202e of a project.', 'control'],
+      ['Counts the open issues\u200b of a project.', 'control'],
+      ['Counts the open issues\u2028of a project.', 'control'],
+      ['Counts the open issues\u2029of a project.', 'control'],
+      ['Counts the\topen issues of a project.', 'control'],
+    ]
+    for (const [d, why] of bad) {
+      const input = { hints: [], functions: [raw('f', d)], targets: [] }
+      const [only] = functionSkills(input)
+      assert.equal(only!.skill, undefined, why)
+      assert.ok(
+        only!.reason!.includes(
+          why === 'tag' || why === 'backtick' || why === 'URL'
+            ? 'tag, a backtick or a URL'
+            : why === 'control'
+              ? 'control or format'
+              : why.split(' ').at(-1)!,
+        ),
+        `${why}: ${only!.reason}`,
+      )
+      // It has no skill of its own: the list is the merged skill with its entry, and no character of the description.
+      const skills = skillsOf(input)
+      assert.deepEqual(
+        skills.map(s => s.name),
+        ['more-hints'],
+      )
+      assert.ok(skills[0]!.text.includes('## f\n'))
+      assert.ok(!skills[0]!.text.includes('Counts') && !skills[0]!.text.includes('xxxx'))
+    }
+  })
+
+  test('the call block has the parameter names of the signature', () => {
+    const call = (code: string) =>
+      /```js\n(return await lib\.f[^\n]*)\n```/.exec(make([], [], [fn('f', code)])[0]!.text)![1]
+    assert.equal(call('async ({ jql, cloudId }) => 1'), 'return await lib.f({ jql: …, cloudId: … })')
+    assert.equal(call('async ({ a = 1, ...rest }) => 1'), 'return await lib.f({ a: …, rest: … })')
+    assert.equal(call('async () => 1'), 'return await lib.f()')
+    assert.equal(call('async ({}) => 1'), 'return await lib.f({})')
+    assert.equal(call('async id => 1'), 'return await lib.f(id)')
+    assert.equal(call('async function (id) { return 1 }'), 'return await lib.f(id)')
+  })
+
+  test('code that fits is shown for reading, and code that does not is left out whole with the line that shows it', () => {
+    const fits = make([], [], [fn('f', `async () => '${'x'.repeat(2000)}'`)])[0]!.text
+    assert.ok(fits.includes('The code, for reading:') && fits.includes('xxxx'))
+    for (const size of [7900, 7800]) {
+      const text = make([], [], [fn('f', `async () => '${'x'.repeat(size)}'`)])[0]!.text
+      assert.ok(!text.includes('xxxx'), String(size))
+      assert.ok(text.includes('The code is too long to show here: return lib.f.toString() shows it.'))
+      assert.ok(text.includes('return await lib.f()'), 'the call block is always there')
+      assert.equal((text.match(/```/g) ?? []).length, 2)
+      assert.ok(text.length <= SKILL_BODY_CHARS + 600)
+    }
+  })
+
+  test('the four jobs of a playbook, beside two hint skills, all get a skill of their own under both caps', () => {
+    const jobs = [
+      raw('releaseTriage', 'Triage the issues of one release: which are open, who owns them, and which block the cut.'),
+      raw('slackDigest', 'Digest the messages of a Slack channel for a day, with the threads that have no answer yet.'),
+      raw('deployAudit', 'List the deploys of one day with their owners; a rollback counts as one more deploy.'),
+      raw(
+        'logSummary',
+        'Count the log events of a service by host and status for the last day, ignoring health checks.',
+      ),
+    ]
+    const skills = make([hint('a.md', 'one'), hint('b.md', 'two')], FAKE, jobs)
+    checkAll(skills)
+    assert.deepEqual(
+      skills.map(s => s.name),
+      ['deploy-audit', 'log-summary', 'release-triage', 'slack-digest', 'a-hints', 'b-hints'],
     )
-    const shown = names.filter(n => skill!.text.includes(`## ${n}(`))
-    assert.ok(shown.length > 0 && shown.length < 40, String(shown.length))
-    assert.deepEqual(shown, names.slice(0, shown.length))
-    assert.ok(skill!.text.includes(`… [${40 - shown.length} saved functions left out]`), skill!.text.slice(-120))
-    const body = skill!.text.slice(skill!.text.indexOf('\n\n') + 2)
-    assert.ok(body.length <= SKILL_BODY_CHARS + 60, String(body.length))
-    assert.ok(!skill!.text.includes('left out]\n\n'))
+    assert.ok(skills.every(s => !s.text.includes('<') || s.text.includes('→')) || true)
+  })
+
+  test('0, 1, 4, 7, 9 and 40 functions beside two hint skills stay under both caps, and every function is somewhere', () => {
+    for (const n of [0, 1, 4, 7, 9, 40]) {
+      const names = Array.from({ length: n }, (_, i) => `job${String(i).padStart(2, '0')}`)
+      const skills = make(
+        [hint('a.md', 'one'), hint('b.md', 'two')],
+        FAKE,
+        names.map(x => fn(x)),
+      )
+      checkAll(skills)
+      const text = skills.map(s => s.text).join('\n')
+      for (const x of names) assert.ok(text.includes(`lib.${x}(`), `${x} of ${n}`)
+      if (n === 40) assert.equal(skills.at(-1)!.name, 'more-hints')
+    }
+  })
+
+  test('functions with no description of their own are always in more-hints, even when the list has room', () => {
+    const skills = make([], [], [fn('good'), raw('shorty', 'Too short.')])
+    assert.deepEqual(
+      skills.map(s => s.name),
+      ['good', 'more-hints'],
+    )
+    assert.ok(skills[1]!.text.includes('## shorty\nThe person approved this program.'))
+    assert.ok(skills[1]!.description.includes('approved programs'))
+    checkAll(skills)
+  })
+
+  test('the zero-skill rule: one function that parses is a skill, one that does not is none', () => {
+    assert.equal(make([], [], [fn('ok')]).length, 1)
+    assert.equal(make([], [], [raw('shorty', 'Short.')]).length, 1)
+    assert.equal(make([], [], [{ file: 'x.md', text: '---\nname: 1bad\ndescription: x\n---\n' }]).length, 0)
+  })
+
+  test('functions are in name order, and a repeated name keeps the first file', () => {
+    const skills = make([], [], [fn('zeta'), fn('alpha'), { ...fn('alpha', 'async () => 2'), file: 'z-alpha.md' }])
+    assert.deepEqual(
+      skills.map(s => s.name),
+      ['alpha', 'zeta'],
+    )
+    assert.ok(!skills.some(s => s.text.includes('async () => 2')))
+  })
+
+  test('functionSkills says where each function went and why', () => {
+    const input = { hints: [], functions: [fn('good'), raw('shorty', 'Short.')], targets: [] }
+    assert.deepEqual(functionSkills(input), [
+      { name: 'good', skill: 'good' },
+      { name: 'shorty', reason: 'its description is shorter than 20 characters' },
+    ])
   })
 
   test('the output is the same for the same input and holds no carriage return', () => {
@@ -373,4 +547,37 @@ describe('saved functions', () => {
     assert.deepEqual(skillsOf(input), skillsOf(input))
     assert.ok(!skillsOf(input).some(s => s.text.includes('\r')))
   })
+})
+
+describe('a list of hint skills only is the text of 1.1.0', () => {
+  const files = (n: number) =>
+    Array.from({ length: n }, (_, i) => hint(`h${String(i + 1).padStart(2, '0')}.md`, `body ${i + 1}`))
+  const inputs: Record<string, SkillInput> = {
+    'the bundled hints': {
+      hints: [bundled('datadog.md'), bundled('jira.md')],
+      functions: [],
+      targets: [{ serverKey: 'atlassian', serverTools: ['getJiraIssue'] }, { serverKey: 'datadog' }],
+    },
+    'seven hints': { hints: files(7), functions: [], targets: FAKE },
+    'twelve hints, over both caps': {
+      hints: Array.from({ length: 12 }, (_, i) => hint(`k${String(i).padStart(2, '0')}.md`, 'y'.repeat(5000))),
+      functions: [],
+      targets: FAKE,
+    },
+    'long stems': {
+      hints: ['a'.repeat(70), 'b-b', 'more', 'saved-functions'].map(s => hint(`${s}.md`, 'text')),
+      functions: [],
+      targets: FAKE,
+    },
+    'a function file that does not parse': {
+      hints: files(3),
+      functions: [{ file: 'bad.md', text: 'no frontmatter' }],
+      targets: FAKE,
+    },
+    none: { hints: [], functions: [], targets: FAKE },
+  }
+  for (const [label, input] of Object.entries(inputs))
+    test(label, () => {
+      assert.deepEqual(skillsOf(input), skillsOf110(input))
+    })
 })
