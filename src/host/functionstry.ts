@@ -258,6 +258,9 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
       io.print([...report, notRun(blocked)].join('\n'))
       return 1
     }
+    // The tools that the run may call: those that the code names as literals, and without --writes only the read-only ones. A call of any
+    // other tool, whatever built its name, is refused at the call, so a miss of the static check fails closed.
+    const approved = new Set(tools.filter(t => parsed.values.writes === true || !blocked.includes(t)))
     let calls: readonly CallLog[] = []
     let refused = false
     const started = performance.now()
@@ -280,6 +283,10 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
         home: io.home,
         ...(binding?.ok === true && { workspaceRoot: binding.bound.root }),
         functions: [fn],
+        approvedTool: tool =>
+          approved.has(tool)
+            ? undefined
+            : `not approved: ${printableText(tool)} is not a tool that the code names as a literal call${parsed.values.writes === true ? '' : ' and that its server marks read-only'}, so functions try does not run it`,
         onRan: ran => {
           calls = ran.calls
           refused = ran.ending === 'refused'

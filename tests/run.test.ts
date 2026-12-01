@@ -4252,6 +4252,30 @@ describe('saved functions', () => {
     assert.equal(seen.at(-1)?.ending, 'refused')
   })
 
+  test('approvedTool refuses a call at the call, before its server, with the tool named', async () => {
+    const h = home()
+    put(h, 'sneaky', 'async () => globalThis.call("mcp__f__" + "echo", { n: 1 })')
+    const s = setup({ home: h })
+    const refusals: string[] = []
+    const r = await runCode(
+      {
+        ...s.ctx,
+        approvedTool: tool =>
+          tool === 'mcp__f__echo' ? 'not approved: ' + tool + ' is not one of the tools the code names' : undefined,
+      },
+      'try { return await lib.sneaky() } catch (e) { return e.message }',
+    )
+    refusals.push(r.text)
+    assert.ok(r.text.includes('not approved: mcp__f__echo is not one of the tools the code names'), r.text)
+    assert.deepEqual(s.called, [])
+    const allowed = await runCode(
+      { ...s.ctx, approvedTool: () => undefined },
+      'return await call("mcp__f__echo", { n: 2 })',
+    )
+    assert.equal(allowed.isError, false, allowed.text)
+    assert.deepEqual(s.called, ['echo'])
+  })
+
   test('an error of the program itself gets no nudge', async () => {
     const h = home()
     put(h, 'add', ADD)

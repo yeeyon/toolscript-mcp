@@ -174,6 +174,11 @@ export type RunContext = {
    * `toolscript-mcp functions try` runs from a file. They are checked and run as any saved function and grant nothing.
    */
   readonly functions?: readonly SavedFunction[]
+  /**
+   * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
+   * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
+   */
+  readonly approvedTool?: (tool: string) => string | undefined
   /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
   readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
@@ -624,6 +629,12 @@ const execute = async (
         error: `only MCP tools (mcp__<server>__<tool>) can be called, not "${tool}"`,
         code: 'invalid',
       }
+    }
+    // A caller that limits the tools of a run (`functions try`) refuses any other tool here, before its server, however the name was built.
+    const refusedTool = ctx.approvedTool?.(tool)
+    if (refusedTool !== undefined) {
+      decided.set(id, 'invalid')
+      return { ok: false, error: refusedTool, code: 'invalid' }
     }
     const check = (interactive: ReadonlySet<string>): (Reply & { code: CallError }) | undefined => {
       const decision = callDecision(config.policy, config.guards, approved, tool, interactive)

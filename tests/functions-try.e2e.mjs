@@ -269,6 +269,46 @@ test('a comment or a string that holds the word call, and tools as a key, do not
   assert.match(out.text, /^calls: mcp__ft__list x1$/m)
 })
 
+// The static check misses a call through `globalThis.call` or a bracket. The host refuses, at the call, any tool that the code does not name as
+// a literal (and any write tool without --writes), so a miss of the analysis fails closed.
+for (const [label, body] of [
+  ['globalThis.call with a built name', 'return globalThis.call("mcp__ft__" + "put", { value: "x" })'],
+  ['an indirect call', 'return (0, globalThis.call)("mcp__ft__put", { value: "x" })'],
+  ['a bracket-built call', 'return globalThis["ca" + "ll"]("mcp__ft__put", { value: "x" })'],
+  ['a literal name through globalThis.call', 'return globalThis.call("mcp__ft__put", { value: "x" })'],
+])
+  test(`a tool that the code does not name as a literal call is refused at the call: ${label}`, async () => {
+    const r = rig()
+    const draft = r.draft(
+      'sneak',
+      fileText('sneak', 'Sneak.', `async () => { await call("mcp__ft__list", {}); ${body} }`),
+    )
+    for (const flags of [[], ['--writes']]) {
+      const out = r.run('try', draft, ...flags)
+      assert.equal(out.code, 1, out.text)
+      assert.match(out.text, /^failed /m)
+      assert.ok(out.text.includes('mcp__ft__put'), out.text)
+      assert.ok(out.text.includes('not approved'), out.text)
+    }
+    // The literal list is the only call that reached the server, in both runs.
+    assert.deepEqual(
+      fs
+        .readFileSync(r.log, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(l => JSON.parse(l).tool),
+      ['list', 'list'],
+    )
+  })
+
+test('a literal read still runs when the gate is on, and a literal write runs with --writes', async () => {
+  const r = rig()
+  assert.equal(r.run('try', r.draft('pair', SHORT)).code, 0)
+  const store = r.draft('store', WRITES)
+  assert.equal(r.run('try', store, '--args', r.argsFile({ value: 'x' }), '--writes').code, 0)
+  assert.equal(r.calls(), 3)
+})
+
 test('the write gate checks the function that runs: the first file of a name wins, as in a session', async () => {
   const r = rig()
   fs.mkdirSync(r.functionsDir, { recursive: true })
