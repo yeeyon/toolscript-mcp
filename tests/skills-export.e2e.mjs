@@ -285,6 +285,20 @@ test('the functions line of doctor: none without a function file, exported after
   )
 })
 
+test('the functions line of doctor: a function with skill off shows `skill off`, before and after an export', () => {
+  const lineOf = r =>
+    r
+      .cli('doctor', '--config', r.config)
+      .text.split('\n')
+      .find(l => /^\S+\s+functions\s/.test(l))
+  const off = ANSWER.replace('description:', 'skill: off\ndescription:')
+  const r = rig({ answer: off, releaseTriage: TRIAGE })
+  const want = 'info functions 2 saved functions: answer (skill off), releaseTriage (own description, '
+  assert.equal(lineOf(r)?.replace(/\s+/g, ' '), `${want}not exported)`)
+  assert.equal(r.cli('skills', 'export', '--to', r.target, '--apply').code, 0)
+  assert.equal(lineOf(r)?.replace(/\s+/g, ' '), `${want}exported)`)
+})
+
 let failed = 0
 for (const [name, fn] of cases) {
   const t = Date.now()
