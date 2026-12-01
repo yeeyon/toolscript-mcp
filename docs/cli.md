@@ -165,7 +165,7 @@ checks come in this order:
    A `functions` line (`info`) follows only when the function folder holds a `*.md` file. It gives the number of saved functions.
    Then each function, in name order, as `<name> (<description state>, <export state>)`. At most 20 are named, then `and N more`, then the
    number of skipped files. The description state is `own description`, or `no description of its own` with the reason. Such a function is
-   no skill of its own and is never exported. The export state is `exported` when the manifest of `skills export` names the function.
+   no skill of its own, and the next `skills export` leaves it out. Until then it can still show `exported`, from an earlier export. The export state is `exported` when the manifest of `skills export` names the function.
    Else it is `not exported`, or `export unknown` when the manifest cannot be read. A function with `skill: off` shows
    `<name> (skill off)` in place of both states. The line holds names and fixed texts only.
 6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.

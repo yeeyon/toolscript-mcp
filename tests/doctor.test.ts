@@ -843,6 +843,12 @@ describe('the functions line', () => {
     ])
   })
 
+  test('a function exported earlier and cut to a short description shows both states until the next export', () => {
+    assert.deepEqual(texts(functionsFindings([fn('a', 'x'.repeat(10))], new Set(['a']), 0)), [
+      `info 1 saved function: a (${SHORT}, exported)`,
+    ])
+  })
+
   test('a description of 10 and of 200 characters', () => {
     assert.equal(texts(functionsFindings([fn('a', 'x'.repeat(10))], new Set(), 0))[0]!.includes(SHORT), true)
     const long = texts(functionsFindings([fn('a', 'x'.repeat(200))], new Set(), 0))[0]!

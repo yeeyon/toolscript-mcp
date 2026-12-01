@@ -55,7 +55,7 @@ import { functionsOf } from '../core/functions.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
-import { loadSkills, readFunctionFiles, readSkillFiles, someSkillApplies } from './skills.ts'
+import { loadSkills, readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -355,9 +355,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
 
   // Only when the function folder holds a `*.md` file. It reads the function folder and the manifest of `skills export`, nothing else.
   functions: async ({ io }) => {
-    const lines: string[] = []
-    const files = readFunctionFiles(io.home, line => lines.push(line))
-    const skipped = lines.filter(l => !l.includes('skipped the folder')).length
+    const { files, skipped } = readFunctionFolder(io.home)
     if (files.length === 0 && skipped === 0) return []
     let parseSkips = 0
     const functions = functionsOf(files, () => void parseSkips++)
