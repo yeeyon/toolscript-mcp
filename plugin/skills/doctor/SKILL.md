@@ -98,6 +98,8 @@ For each `warn` and `fail`, give the cause and the step that fixes it:
 | `run-log` | newest run | `/toolscript:start verify` shows the calls of the run and the next step. |
 | `files` | not writable | The person checks the permissions of `<home>/.toolscript-mcp`. |
 
+An `info` line `functions` lists the saved functions with the state of each. A function with `skill: off` shows as `skill off`. The line is not a problem.
+
 An `info` line about a tool that needs a person at each run is not a problem. Its server asks for the person each time,
 and no rule can replace that.
 
