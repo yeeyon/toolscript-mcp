@@ -62,6 +62,7 @@ import {
   toolscriptEntry,
 } from './arms.mjs'
 import { exportInto, functionsRan, writeFunctions } from './export-arm.mjs'
+import { verdict } from './verdict.mjs'
 import { BENCH_HINT, POC_TASKS, TASKS as BASE_TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
@@ -85,7 +86,7 @@ const PRICES = {
 const USAGE = `usage: node bench/interactive.mjs [--reps N] [--max-spend USD] [--spent USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}]
        [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto,toolscript-hint,toolscript-playbook,toolscript-hintskill,toolscript-export]
-       [--estimate-from FILE]
+       [--estimate-from FILE] [--verdict FILE|DIR]
        [--head DIR] [--base DIR] [--dry-run] [--root DIR] [--pty-dir DIR] [--bash PATH] [--claude PATH] [--out DIR]
        node bench/interactive.mjs --report DIR
 --head and --base name a build: a folder with dist/host/main.js and package.json (default head: this repo; the arm
@@ -122,6 +123,7 @@ try {
       claude: { type: 'string' },
       out: { type: 'string' },
       report: { type: 'string' },
+      verdict: { type: 'string' },
       head: { type: 'string' },
       base: { type: 'string' },
       'dry-run': { type: 'boolean' },
@@ -132,6 +134,18 @@ try {
 }
 if (opts.help) {
   console.log(USAGE)
+  process.exit(0)
+}
+
+// The verdict of the bench of playbook skills (bar rule 26) from saved rows: a results.jsonl, or a folder that holds one. No run, no spend.
+if (opts.verdict) {
+  const file = path.resolve(opts.verdict)
+  const lines = fs
+    .readFileSync(fs.statSync(file).isDirectory() ? path.join(file, 'results.jsonl') : file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+  const rows = lines.map(l => JSON.parse(l))
+  console.log(verdict(rows).lines.join('\n'))
   process.exit(0)
 }
 
