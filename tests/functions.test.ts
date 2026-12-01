@@ -292,6 +292,12 @@ describe('the skill field of a function file', () => {
       ['skill: on', 'skill: off'],
       ['skill: off', 'skill: on'],
       ['skill: SECRETVALUE'],
+      ['Skill: off'],
+      ['SKILL: off'],
+      ['skills: off'],
+      ['Skills: off'],
+      ['skill: off', 'Skill: off'],
+      ['skills:'],
     ]
     for (const lines of bad) {
       assert.equal(parseFunction(file(lines), '/f.md'), undefined, lines.join(' / '))
