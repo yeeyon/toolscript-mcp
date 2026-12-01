@@ -65,13 +65,24 @@ export const functionTransfer = (f: Omit<SavedFunction, 'path'>): string =>
 /** The reason a file whose `skill` line is not `skill: off` is skipped. It never repeats the value. */
 export const SKILL_REASON = 'skill must be off, or leave the line out'
 
-/**
- * A function file as a SavedFunction, or undefined when it is not one. The key `skill` may be absent, or once with the exact value `off`;
- * any other value, an empty one or a second `skill` line makes the file no saved function (a value is never taken as `off` or as absent).
- */
+/** A function file as a SavedFunction, or undefined when it is not one. */
 export const parseFunction = (text: string, path: string): SavedFunction | undefined => {
+  const read = parseFunctionWhy(text, path)
+  return read.ok ? read.fn : undefined
+}
+
+/**
+ * A function file as a SavedFunction, or the reason that it is not one. `parseFunction` is this with the reason dropped. The key `skill` may be
+ * absent, or once with the exact value `off`; any other value, an empty one or a second `skill` line is the reason `SKILL_REASON` (a value is
+ * never taken as `off` or as absent, and never repeated). A file with another fault has that fault as its reason.
+ */
+export const parseFunctionWhy = (
+  text: string,
+  path: string,
+): { readonly ok: true; readonly fn: SavedFunction } | { readonly ok: false; readonly reason: string } => {
   const front = /^---\n([\s\S]*?)\n---\n/.exec(text)
-  if (front === null) return undefined
+  if (front === null)
+    return { ok: false, reason: 'the file has no front matter: it starts with --- and holds name and description' }
   const lines = front[1]!.split('\n').flatMap(line => {
     const at = line.indexOf(':')
     return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
@@ -80,27 +91,24 @@ export const parseFunction = (text: string, path: string): SavedFunction | undef
   const code = /```js\n([\s\S]*?)\n```/.exec(text.slice(front[0].length))?.[1]?.trim()
   const name = fields.get('name') ?? ''
   const description = fields.get('description') ?? ''
-  if (code === undefined || functionError(name, description, code) !== undefined) return undefined
+  if (code === undefined) return { ok: false, reason: 'the file has no js code block' }
+  const problem = functionError(name, description, code)
+  if (problem !== undefined) return { ok: false, reason: problem }
   const skills = lines.filter(([key]) => key === 'skill')
-  if (skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off')) return undefined
+  if (skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off')) return { ok: false, reason: SKILL_REASON }
   const why = fields.get('why')
   return {
-    name,
-    description,
-    code,
-    path,
-    ...(skills.length === 1 ? { skill: 'off' as const } : {}),
-    ...(why === undefined ? {} : { why }),
+    ok: true,
+    fn: {
+      name,
+      description,
+      code,
+      path,
+      ...(skills.length === 1 ? { skill: 'off' as const } : {}),
+      ...(why === undefined ? {} : { why }),
+    },
   }
 }
-
-/** True when the only thing wrong with a function file is its `skill` line: the file would parse without that line. */
-const onlySkillLine = (text: string): boolean =>
-  parseFunction(text, '') === undefined &&
-  parseFunction(text.replace(/^[ \t]*skill[ \t]*:.*\n?/gm, ''), '') !== undefined
-
-/** Why a file is not a saved function: the `skill` reason when that line is the only fault, else the fixed text of 1.1.0. */
-export const notFunctionReason = (text: string): string => (onlySkillLine(text) ? SKILL_REASON : 'not a saved function')
 
 /**
  * The saved functions of some files: the files in name order, a CRLF file read as LF, the first file wins a name. A file
@@ -114,10 +122,11 @@ export const functionsOf = (
   const byName = new Map<string, SavedFunction>()
   for (const f of [...files].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))) {
     if (!f.file.endsWith('.md')) continue
-    const parsed = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
-    if (parsed === undefined) skip(f.file, notFunctionReason(f.text.replace(/\r\n/g, '\n')))
-    else if (byName.has(parsed.name)) skip(f.file, `the name ${parsed.name} belongs to an earlier file`)
-    else byName.set(parsed.name, parsed)
+    const read = parseFunctionWhy(f.text.replace(/\r\n/g, '\n'), f.file)
+    // The line on stderr stays the text of 1.1.0 for every fault but the skill line, whose reason is fixed and never repeats the value.
+    if (!read.ok) skip(f.file, read.reason === SKILL_REASON ? SKILL_REASON : 'not a saved function')
+    else if (byName.has(read.fn.name)) skip(f.file, `the name ${read.fn.name} belongs to an earlier file`)
+    else byName.set(read.fn.name, read.fn)
   }
   return [...byName.values()]
 }

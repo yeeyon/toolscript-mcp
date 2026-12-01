@@ -15,6 +15,7 @@ import {
   functionFixNudge,
   functionsFor,
   parseFunction,
+  parseFunctionWhy,
   signatureOf,
   SKILL_REASON,
   usedFunctions,
@@ -316,6 +317,20 @@ describe('the skill field of a function file', () => {
       functionsOf([{ file: 'a.md', text }], (_f, why) => reasons.push(why))
       assert.deepEqual(reasons, ['not a saved function'])
     }
+  })
+
+  test('parseFunctionWhy gives the function or the reason, and parseFunction is it with the reason dropped', () => {
+    const ok = parseFunctionWhy(file(['skill: off']), '/f.md')
+    assert.ok(ok.ok && ok.fn.skill === 'off')
+    assert.deepEqual(parseFunction(file(['skill: off']), '/f.md'), ok.ok ? ok.fn : undefined)
+    const skill = parseFunctionWhy(file(['skill: SECRETVALUE']), '/f.md')
+    assert.deepEqual(skill, { ok: false, reason: SKILL_REASON })
+    const noFront = parseFunctionWhy('no front matter', '/f.md')
+    assert.ok(!noFront.ok && noFront.reason.includes('front matter'))
+    const noCode = parseFunctionWhy('---\nname: x\ndescription: y\n---\nno code', '/f.md')
+    assert.ok(!noCode.ok && noCode.reason.includes('code block'))
+    const bad = parseFunctionWhy(file([], CODE, 'bad name'), '/f.md')
+    assert.ok(!bad.ok && bad.reason.includes('JavaScript name'))
   })
 
   test('a function with skill: off still runs as a saved function: it is used, found and listed with its description', () => {

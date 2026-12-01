@@ -7,7 +7,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
 ## Layout
 - `src/core/` holds the pure helpers, with no Node modules and no host types: `protocol.ts` (runner protocol,
   results, kept results for recall, search, model-facing text), `hints.ts` (hint files and matching), `functions.ts`
-  (saved functions: the file format, `functionsOf`, the one set of functions that the run, `search_tools` and the skills all take, `mentionsLib` and `usedFunctions`, the failure nudge, and the front matter line `skill: off`: `SavedFunction.skill`, `SKILL_REASON`, `notFunctionReason`; such a function runs and `search_tools` lists it, and no skill, `more-hints` entry or export is made for it), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
+  (saved functions: the file format, `functionsOf`, the one set of functions that the run, `search_tools` and the skills all take, `mentionsLib` and `usedFunctions`, the failure nudge, and the front matter line `skill: off`: `SavedFunction.skill`, `SKILL_REASON`, `parseFunctionWhy` (the file as a function or the reason it is not one); such a function runs and `search_tools` lists it, and no skill, `more-hints` entry or export is made for it), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
   (config parse, `${VAR}` expansion, config location, self-loop guard, the Claude Code bridges), `catalog.ts`
   (downstream tools, the `search_tools` result, argument specs from input schemas), `policy.ts` (the allow, deny and
   ask rules: the decision before a run, the check of each call and the refusal texts), `mux.ts` (the router of one
