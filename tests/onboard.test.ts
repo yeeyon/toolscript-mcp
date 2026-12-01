@@ -21,7 +21,11 @@ import {
   type Found,
 } from '../src/core/onboard.ts'
 import { parseRunLine, runLine, runRecord, type CallLog, type RunEnding } from '../src/core/runlog.ts'
-import { DEMO_COUNTS } from '../src/host/onboard.ts'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { onboardFile } from '../src/core/paths.ts'
+import { DEMO_COUNTS, ensureCheckpoint } from '../src/host/onboard.ts'
 import { OPEN_BY_AUTHOR } from '../demo/data.mjs'
 
 const ATTEMPT = '3f2b8c1e-5a4d-4e6f-8a7b-9c0d1e2f3a4b'
@@ -349,5 +353,28 @@ describe('the next step of each state', () => {
     const p = plan(found({ config: 'invalid', servers: [] }))
     assert.equal(p.exit, 1)
     assert.ok(p.lines.includes('    npx -y toolscript-mcp doctor --config "/home/u/c.json"'))
+  })
+})
+
+describe('concurrent onboard runs over a bad checkpoint', () => {
+  test("a run that saw the bad file and then lost the race to another run adopts that run's attempt", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'onboard-race-'))
+    try {
+      const file = onboardFile(home)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, '{ not a checkpoint')
+      const a = newCheckpoint(ATTEMPT, '/c.json', T0)
+      const b = newCheckpoint(OTHER, '/c.json', T0)
+      let got: Checkpoint | undefined
+      // The gap: B has read the bad file and A runs whole before B acts on what it saw.
+      const result = await ensureCheckpoint(home, b, async () => {
+        got = await ensureCheckpoint(home, a)
+      })
+      assert.equal(got?.attempt, ATTEMPT)
+      assert.equal(result.attempt, ATTEMPT, 'B must keep the attempt of A, not make a second one')
+      assert.equal(parseCheckpoint(fs.readFileSync(file, 'utf8'))?.attempt, ATTEMPT)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 })

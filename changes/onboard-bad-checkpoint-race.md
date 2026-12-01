@@ -1,0 +1,1 @@
+- `toolscript-mcp onboard`: two runs at once over an unreadable checkpoint now end with one attempt, not two.

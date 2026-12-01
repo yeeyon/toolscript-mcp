@@ -31,6 +31,7 @@ import { onboardFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { writeConfig } from './configfile.ts'
 import { readRunLog, type CheckIo } from './diagnose.ts'
+import { dropLock, takeLock } from './oauthlock.ts'
 import { projectFolders, readClient } from './init.ts'
 import { loadConfig } from './start.ts'
 
@@ -99,6 +100,49 @@ const writeCheckpoint = async (home: string, cp: Checkpoint, replace: boolean): 
       await new Promise(resolve => setTimeout(resolve, 20 + attempt * 10))
     }
   }
+}
+
+const LOCK_WAIT_MS = 10_000
+const LOCK_STALE_MS = 30_000
+
+/**
+ * The checkpoint of the attempt: `fresh` when this call made it, else the one that another onboard made first. The create is
+ * exclusive, so one attempt wins. A file that is not a checkpoint is removed only under a lock file and only after it is
+ * read again under that lock: a check and a remove with no lock between them removes the good file that a concurrent onboard
+ * made in the gap, and then both make an attempt. `beforeLock` runs in that gap, for tests.
+ */
+export const ensureCheckpoint = async (
+  home: string,
+  fresh: Checkpoint,
+  beforeLock: () => Promise<void> = async () => {},
+): Promise<Checkpoint> => {
+  const file = onboardFile(home)
+  for (let round = 0; round < 5; round++) {
+    try {
+      await writeCheckpoint(home, fresh, false)
+      return fresh
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+    }
+    const seen = await readCheckpoint(home)
+    if (seen.cp !== undefined) return seen.cp
+    if (seen.bad === undefined) continue
+    await beforeLock()
+    const held = await takeLock(
+      file,
+      Date.now() + LOCK_WAIT_MS,
+      LOCK_STALE_MS,
+      undefined,
+      'onboard runs without a lock.',
+    )
+    if (held === 'busy') throw new Error('another onboard holds the lock of the checkpoint')
+    try {
+      if ((await readCheckpoint(home)).bad !== undefined) await fs.promises.rm(file, { force: true })
+    } finally {
+      if (typeof held !== 'string') await dropLock(held)
+    }
+  }
+  throw new Error('the checkpoint keeps changing under onboard')
 }
 
 /** What Claude Code, the clients and the config say. It reads files and starts nothing. */
@@ -233,19 +277,7 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
   if (found.problems.length === 0 && start.ok) {
     try {
       if (current === undefined) {
-        const fresh = newCheckpoint(randomUUID(), file, new Date())
-        try {
-          // A bad file goes first, so the create is exclusive and one attempt wins. A concurrent onboard that already replaced it is kept.
-          if (bad !== undefined && (await readCheckpoint(io.home)).bad !== undefined)
-            await fs.promises.rm(onboardFile(io.home), { force: true })
-          await writeCheckpoint(io.home, fresh, false)
-          current = fresh
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-          // Another onboard made it first: both share its attempt.
-          current = (await readCheckpoint(io.home)).cp
-          if (current === undefined) throw new Error('the checkpoint that another onboard made cannot be read')
-        }
+        current = await ensureCheckpoint(io.home, newCheckpoint(randomUUID(), file, new Date()))
       }
     } catch (err) {
       io.print('cannot write the checkpoint: ' + errorText(err))
