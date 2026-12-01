@@ -71,7 +71,30 @@ export const parseFunction = (text: string, path: string): SavedFunction | undef
   return { name, description, code, path, ...(why === undefined ? {} : { why }) }
 }
 
+/**
+ * The saved functions of some files: the files in name order, a CRLF file read as LF, the first file wins a name. A file
+ * that is not a saved function, or whose name an earlier file has, is left out and given to `skip` with the reason. The
+ * run, search_tools and the skills all take their functions from here.
+ */
+export const functionsOf = (
+  files: readonly { readonly file: string; readonly text: string }[],
+  skip: (file: string, reason: string) => void = () => {},
+): SavedFunction[] => {
+  const byName = new Map<string, SavedFunction>()
+  for (const f of [...files].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))) {
+    if (!f.file.endsWith('.md')) continue
+    const parsed = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
+    if (parsed === undefined) skip(f.file, 'not a saved function')
+    else if (byName.has(parsed.name)) skip(f.file, `the name ${parsed.name} belongs to an earlier file`)
+    else byName.set(parsed.name, parsed)
+  }
+  return [...byName.values()]
+}
+
 const USE = /\blib\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(["'])([A-Za-z_$][\w$]*)\2\s*\])/g
+
+/** True when a program names a saved function as lib.<name>, as `usedFunctions` finds it. A program with none reads no function file. */
+export const mentionsLib = (code: string): boolean => new RegExp(USE.source).test(code)
 
 /** The names a program uses as lib.<name>, and the names those functions use in turn. */
 export const usedFunctions = (code: string, functions: ReadonlyMap<string, SavedFunction>): string[] => {
@@ -170,17 +193,30 @@ export const failedFunctions = (message: string, names: readonly string[]): stri
 export const functionFixNudge = (names: readonly string[]): string =>
   names.length === 0
     ? ''
-    : `## A saved function failed\n\nThe error comes from ${names.map(n => `lib.${n}`).join(', ')}. If its code is wrong now (a tool or its result changed), read it with return lib.<name>.toString(), fix it, and propose the fix with save_function under the same name.`
+    : `## A saved function failed\n\nThe error comes from ${names.map(n => `lib.${n}`).join(', ')}. return lib.${names[0]}.toString() shows its code. If it is wrong now (a tool or its result changed), tell the person: only they can change the function file.`
 
-/** The functions section of a search_tools result. */
-export const formatFunctions = (functions: readonly SavedFunction[]): string =>
+/** The most functions that a search_tools result lists. */
+export const SHOWN_FUNCTIONS = 10
+
+/** The most characters of function code that one program may use: the approval prompt shows all of it, so it must stay readable. */
+export const MAX_LIB_CHARS = 32_000
+
+/** The refusal of a program whose used functions hold more than MAX_LIB_CHARS characters of code. */
+export const libTooLong = (names: readonly string[], chars: number): string =>
+  `Error: the program did not run, because the saved functions that it uses (${names.map(n => `lib.${n}`).join(', ')}) hold ${chars} characters of code, more than the limit of ${MAX_LIB_CHARS}. Call fewer functions in one program. No call was made.`
+
+/** The functions section of a search_tools result: at most SHOWN_FUNCTIONS lines, then one line with the count of the rest. */
+export const formatFunctions = (functions: readonly SavedFunction[], max = SHOWN_FUNCTIONS): string =>
   functions.length === 0
     ? ''
     : [
         '## Saved functions',
         '',
         'Call them in run_code as await lib.<name>(args). The person approved each one.',
-        ...functions.map(f => `- lib.${f.name}${signatureOf(f.code)}: ${f.description}`),
+        ...functions.slice(0, max).map(f => `- lib.${f.name}${signatureOf(f.code)}: ${f.description}`),
+        ...(functions.length > max
+          ? [`… and ${functions.length - max} more: add a word of their name to the query.`]
+          : []),
       ].join('\n')
 
 export const SAVE_FUNCTION_DESCRIPTION = `Propose a program part as a saved function, for a task that comes back. Programs in later sessions then call it as await lib.<name>(args), and search_tools lists it. The function has no effect until the person reads the code and approves it.

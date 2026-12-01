@@ -7,7 +7,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
 ## Layout
 - `src/core/` holds the pure helpers, with no Node modules and no host types: `protocol.ts` (runner protocol,
   results, kept results for recall, search, model-facing text), `hints.ts` (hint files and matching), `functions.ts`
-  (saved functions), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
+  (saved functions: the file format, `functionsOf`, the one set of functions that the run, `search_tools` and the skills all take, `mentionsLib` and `usedFunctions`, the failure nudge), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
   (config parse, `${VAR}` expansion, config location, self-loop guard, the Claude Code bridges), `catalog.ts`
   (downstream tools, the `search_tools` result, argument specs from input schemas), `policy.ts` (the allow, deny and
   ask rules: the decision before a run, the check of each call and the refusal texts), `mux.ts` (the router of one
@@ -72,7 +72,9 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
-    readFile, recall and the result.
+    readFile, recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
+    reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
+    The run log line has `functions`.
   - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode

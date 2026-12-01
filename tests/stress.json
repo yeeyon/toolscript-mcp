@@ -106,6 +106,12 @@
       "note": "about 30 s a run: 20 onboard processes at once on one checkpoint, and a kill during its write (#216)"
     },
     {
+      "target": "tests/functions.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "saved functions on the built server (#274)"
+    },
+    {
       "target": "tests/modern-downstream.e2e.mjs",
       "count": 3,
       "box": 1,

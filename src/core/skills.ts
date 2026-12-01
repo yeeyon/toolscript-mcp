@@ -6,7 +6,7 @@
 // at session start with no approval. So a name is made from a file-name stem only, a description is one fixed sentence
 // with that stem, and the text of a file reaches the body of `SKILL.md`, which the client loads after approval.
 
-import { signatureOf, parseFunction, type SavedFunction } from './functions.ts'
+import { functionsOf, signatureOf } from './functions.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
 
 /** A skill entry as plain data: the same for the same input on every OS, with no path, date or home folder in it. */
@@ -148,13 +148,9 @@ const plural = (n: number): string => `${n} saved ${n === 1 ? 'function' : 'func
 
 /** The `saved-functions` skill: each function that parses, in name order, whole functions under one body cap. */
 const functionSkill = (files: readonly SkillFunctionFile[]): Part | undefined => {
-  const byName = new Map<string, SavedFunction>()
-  for (const f of [...files].sort((a, b) => compare(a.file, b.file))) {
-    const parsed = f.file.endsWith('.md') ? parseFunction(f.text.replace(/\r\n/g, '\n'), f.file) : undefined
-    if (parsed !== undefined && !byName.has(parsed.name)) byName.set(parsed.name, parsed)
-  }
-  if (byName.size === 0) return undefined
-  const blocks = [...byName.values()]
+  const functions = functionsOf(files)
+  if (functions.length === 0) return undefined
+  const blocks = functions
     .sort((a, b) => compare(a.name, b.name))
     .map(f => clean(`## ${f.name}${signatureOf(f.code)}\n${f.description}\n\n\`\`\`js\n${f.code}\n\`\`\``))
   const kept: string[] = []

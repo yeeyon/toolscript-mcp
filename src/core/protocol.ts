@@ -1245,7 +1245,7 @@ const unquote = (q: string, text: string): string => {
 }
 
 /** One call("<tool>", ...) in a program: its line and its argument names, or undefined when they are not an object literal of plain keys. */
-export type LiteralCall = { tool: string; line: number; keys: string[] | undefined }
+export type LiteralCall = { tool: string; line: number; keys: string[] | undefined; lib?: string }
 
 /** The calls of a program whose tool name is a string literal. */
 export const literalCalls = (code: string): LiteralCall[] => {
@@ -1451,7 +1451,7 @@ const knownTail = (names: readonly string[], required: readonly string[]): strin
 }
 
 /** A wrong name in a program, found before it runs. `isGuess`: from learned names, not a declaration. */
-export type CallProblem = { line: number; text: string; isGuess: boolean }
+export type CallProblem = { line: number; text: string; isGuess: boolean; lib?: string }
 
 /**
  * The wrong names in the literal calls of a program: a tool that is not
@@ -1547,7 +1547,7 @@ export const checkCalls = (
 
 /** The result of a program that did not run because of wrong names or servers that are not connected. */
 export const problemReport = (problems: readonly CallProblem[]): string => {
-  const lines = problems.map(p => `- line ${p.line}: ${p.text}`)
+  const lines = problems.map(p => `- ${p.lib === undefined ? '' : `lib.${p.lib}, `}line ${p.line}: ${p.text}`)
   const escape = problems.some(p => p.isGuess)
     ? ['If a name is right, pass the arguments as a variable: the check reads only object literals.']
     : []

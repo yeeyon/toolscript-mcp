@@ -23,7 +23,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
+import { foundNames, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
+import { formatFunctions, functionsFor } from '../core/functions.ts'
 import { policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
 import {
@@ -54,6 +55,7 @@ import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
 import { runCode, type Approval, type RunContext } from './run.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
+import { readFunctions } from './skills.ts'
 import type { Roots } from './workspace/roots.ts'
 import { createRootsRound } from './workspace/rootsround.ts'
 import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
@@ -118,7 +120,13 @@ class NeedsInput extends Error {
 /** What a stage of the approval is about: the looser policy that the file proposes, or the tools that a plan asks for. */
 type Subject =
   | { readonly kind: 'policy'; readonly policy: Policy }
-  | { readonly kind: 'tools'; readonly tools: readonly string[]; readonly policy: Policy }
+  | {
+      readonly kind: 'tools'
+      readonly tools: readonly string[]
+      /** One entry for each saved function that the program uses, with the hash of its code: a function file that changed is asked again. */
+      readonly lib?: readonly string[]
+      readonly policy: Policy
+    }
 
 type Context = {
   readonly downstream: Downstream
@@ -129,6 +137,8 @@ type Context = {
   readonly extra: Extra
   /** A modern connection only: waits (bounded, once for the process) for a Workspace attempt that is still connecting. */
   readonly workspaceWait?: () => Promise<void>
+  /** The saved-functions section of a search result for the found tool names and the query, or ''. Reads the function folder now. */
+  readonly functions: (tools: readonly string[], query: string) => string
 }
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('base64url')
@@ -148,7 +158,7 @@ const formCapability = (capabilities: unknown): boolean => {
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult>
 
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
     // The two waits run together: the bound on the Workspace counts from now (the settle of the roots), not after the first wait.
@@ -156,7 +166,9 @@ const HANDLERS: Record<ServedName, Handler> = {
     await downstream.retry()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
-    return text(searchResult(states, query, limit, await shapes(states), canAsk()))
+    const found = searchResult(states, query, limit, await shapes(states), canAsk())
+    const section = functions(foundNames(states, query, limit), query)
+    return text(section === '' ? found : `${found}\n\n${section}`)
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
 }
@@ -235,6 +247,9 @@ export const createHost = (
   // A read that sticks costs a search at most SHAPES_WAIT_MS, and the search then shows no stored shape.
   const shownNow: Context['shapes'] = async states =>
     shownShapes(states, shapes, await within(stored, SHAPES_WAIT_MS, {}), schemaHash)
+  // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
+  const functionsText: Context['functions'] = (tools, query) =>
+    formatFunctions(functionsFor(readFunctions(home, log), tools, query))
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
@@ -367,7 +382,7 @@ export const createHost = (
     const modernStage = (extra: Extra, message: string, subject: Subject): Approval | 'unanswered' => {
       const { round } = extra
       const payload = round.payload
-      const tools = toolsHash(sha, subject.kind === 'tools' ? subject.tools : [])
+      const tools = toolsHash(sha, subject.kind === 'tools' ? [...subject.tools, ...(subject.lib ?? [])] : [])
       const policyH = policyHash(sha, subject.policy)
       if (subject.kind === 'policy') round.policySeen = true
       if (payload !== undefined && payload.k === subject.kind && payload.t === tools && payload.p === policyH) {
@@ -398,14 +413,25 @@ export const createHost = (
         shapes,
         filesDir,
         policyNote: fresh.note,
-        ask: (needed, code) =>
+        ask: (needed, code, libs) =>
           elicit(
             extra,
-            askText(needed, code, config.guards, {
-              ...(workspaceRoot !== undefined && { root: workspaceRoot }),
-              ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
-            }),
-            { kind: 'tools', tools: [...needed.ask, ...needed.interactive], policy: fresh.policy },
+            askText(
+              needed,
+              code,
+              config.guards,
+              {
+                ...(workspaceRoot !== undefined && { root: workspaceRoot }),
+                ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
+              },
+              libs,
+            ),
+            {
+              kind: 'tools',
+              tools: [...needed.ask, ...needed.interactive],
+              lib: libs.map(f => `lib.${f.name}:${sha(f.code)}`),
+              policy: fresh.policy,
+            },
           ),
         canAsk: () => canAsk(extra),
         signal: AbortSignal.any([extra.signal, stopping.signal]),
@@ -478,6 +504,7 @@ export const createHost = (
           ? await HANDLERS[name](args, {
               downstream: view,
               shapes: shownNow,
+              functions: functionsText,
               canAsk: () => canAsk(extra),
               run,
               extra,
