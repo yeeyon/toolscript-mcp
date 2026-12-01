@@ -15,7 +15,7 @@ import type { CachedList } from '../src/core/lazy.ts'
 import { spawnReason, trustedSpawnError } from '../src/core/spawn.ts'
 import { ChildTransport } from '../src/host/childtransport.ts'
 import { findCommand } from '../src/host/commandfind.ts'
-import { connectAll, type Downstream, type ToolsStore } from '../src/host/downstream.ts'
+import { CONNECT_TIMEOUT_MS, connectAll, type Downstream, type ToolsStore } from '../src/host/downstream.ts'
 
 const PROBE = path.join(import.meta.dirname, 'probe-server.mjs')
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-missing-command-'))
@@ -209,9 +209,12 @@ describe('a command that cannot start', () => {
         args: ['-c', 'import toolscript_no_such_module'],
         env: {},
       }
-      const { downstream } = start([[KEY, server]])
+      // Python can take 10 s or more for its first start on a busy Windows runner (the default cap of `settled`), so this waits for the
+      // real end of the attempt: the connect timeout of one server, plus a margin. A stuck child still ends this test, as `failed`.
+      const { downstream } = start([[KEY, server]], { firstWaitMs: CONNECT_TIMEOUT_MS + 5_000 })
       await downstream.settled
       const reason = reasonOf(downstream)
+      assert.notEqual(reason, 'connecting', 'the attempt had not ended')
       assert.ok(reason !== 'connected' && !reason?.includes('its command was not found'), String(reason))
       // The traceback of the crashed Python is on stderr: today's hint to read it stays.
       assert.ok(reason?.includes('Its stderr is not shown here'), String(reason))
