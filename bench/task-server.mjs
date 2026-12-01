@@ -16,9 +16,16 @@
 // State is in this process. Every wire message that matters is also a line of BENCH_JOB_LOG (see bench/long-job.mjs), with `ev` names
 // `rpc` (method, task id, status) so the order of tasks/get calls is in the server's own clock.
 
-import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import net from 'node:net'
+import path from 'node:path'
 import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { jobLog, startJob } from './long-job.mjs'
+import { createEngine } from './task-engine.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 const MODERN = '2026-07-28'
 const VERSION = 'io.modelcontextprotocol/protocolVersion'
@@ -48,9 +55,7 @@ const LONG_JOB = {
   },
 }
 
-const tasks = new Map()
 const listeners = new Map()
-const stamp = () => new Date().toISOString()
 
 const view = task => {
   const base = {
@@ -67,8 +72,9 @@ const view = task => {
   return base
 }
 
-const settle = (task, status, fields) => {
-  Object.assign(task, { status, lastUpdatedAt: stamp() }, fields)
+// The task state is in this process (the `task` arm), or in the keeper process of bench/task-keeper.mjs when BENCH_KEEPER names a
+// folder (the `task-keeper` form of the exit cell). Both give the same three calls, as promises of a plain record.
+const notify = task => {
   for (const [listenId, ids] of listeners)
     if (ids.has(task.taskId))
       send({
@@ -77,8 +83,56 @@ const settle = (task, status, fields) => {
         params: { _meta: { 'io.modelcontextprotocol/subscriptionId': listenId }, ...view(task) },
       })
 }
+const localBackend = () => {
+  const engine = createEngine({ onSettle: notify })
+  return {
+    start: async q => engine.start(q),
+    get: async taskId => engine.get(taskId),
+    cancel: async taskId => engine.cancel(taskId),
+  }
+}
+const keeperBackend = dir => {
+  const file = path.join(dir, 'keeper.json')
+  const exchange = (port, text) =>
+    new Promise((resolve, reject) => {
+      const socket = net.connect(port, '127.0.0.1', () => socket.write(text))
+      socket.on('error', reject)
+      readline.createInterface({ input: socket }).on('line', line => {
+        socket.end()
+        resolve(JSON.parse(line))
+      })
+    })
+  const ask = async q => {
+    const send1 = exchange
+    const text = `${JSON.stringify(q)}\n`
+    const port = () => JSON.parse(fs.readFileSync(file, 'utf8')).port
+    try {
+      return await send1(port(), text)
+    } catch {
+      fs.rmSync(file, { force: true })
+    }
+    const child = spawn(process.execPath, [path.join(HERE, 'task-keeper.mjs'), dir], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    child.unref()
+    for (let i = 0; i < 50; i++) {
+      await new Promise(r => setTimeout(r, 100))
+      if (fs.existsSync(file)) return send1(port(), text)
+    }
+    throw new Error('the keeper did not start')
+  }
+  const taskOf = async q => (await ask(q)).task
+  return {
+    start: q => taskOf({ op: 'start', ...q }),
+    get: taskId => taskOf({ op: 'get', taskId }),
+    cancel: taskId => taskOf({ op: 'cancel', taskId }),
+  }
+}
+const backend = process.env.BENCH_KEEPER ? keeperBackend(process.env.BENCH_KEEPER) : localBackend()
 
-const callLongJob = msg => {
+const callLongJob = async msg => {
   const { seconds, id } = msg.params?.arguments ?? {}
   if (typeof seconds !== 'number' || typeof id !== 'string')
     return fail(msg.id, -32602, 'long_job needs seconds and id')
@@ -87,34 +141,19 @@ const callLongJob = msg => {
     jobLog('rpc', { method: 'tools/call', result: 'no-opt-in', error: -32021 })
     return missingTasks(msg.id)
   }
-  const job = startJob({ seconds, id, progress: () => {} })
   if (!modern) {
+    const job = startJob({ seconds, id, progress: () => {} })
     job.done.then(r => {
       send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: String(r.number) }] } })
     })
     return undefined
   }
-  const task = {
-    taskId: randomUUID(),
-    status: 'working',
-    statusMessage: 'The job is running.',
-    createdAt: stamp(),
-    lastUpdatedAt: stamp(),
-    job,
-  }
-  tasks.set(task.taskId, task)
-  job.done.then(r => {
-    if (r.cancelled) return settle(task, 'cancelled', { statusMessage: 'Cancelled by the client.' })
-    return settle(task, 'completed', {
-      statusMessage: 'The job ended.',
-      result: { content: [{ type: 'text', text: String(r.number) }], isError: false },
-    })
-  })
+  const task = await backend.start({ seconds, id })
   jobLog('rpc', { method: 'tools/call', result: 'task', taskId: task.taskId })
   return send({ jsonrpc: '2.0', id: msg.id, result: { resultType: 'task', ...view(task) } })
 }
 
-const modern = msg => {
+const modern = async msg => {
   const meta = msg.params?._meta ?? {}
   if (typeof meta[VERSION] !== 'string')
     return fail(msg.id, -32022, `Unsupported protocol version: no ${VERSION} in params._meta`, { supported: [MODERN] })
@@ -143,17 +182,14 @@ const modern = msg => {
         jobLog('rpc', { method: msg.method, taskId: msg.params?.taskId, error: -32021 })
         return missingTasks(msg.id)
       }
-      const task = tasks.get(msg.params?.taskId)
+      const taskId = msg.params?.taskId
+      const task = msg.method === 'tasks/cancel' ? await backend.cancel(taskId) : await backend.get(taskId)
       if (task === undefined) {
-        jobLog('rpc', { method: msg.method, taskId: msg.params?.taskId, error: -32602 })
+        jobLog('rpc', { method: msg.method, taskId, error: -32602 })
         return fail(msg.id, -32602, 'Failed to retrieve task: Task not found')
       }
       jobLog('rpc', { method: msg.method, taskId: task.taskId, status: task.status })
       if (msg.method === 'tasks/get') return ok(msg.id, view(task))
-      if (msg.method === 'tasks/cancel') {
-        task.job.cancel()
-        return ok(msg.id, {})
-      }
       return ok(msg.id, {})
     }
     case 'subscriptions/listen': {
@@ -165,7 +201,7 @@ const modern = msg => {
         method: 'notifications/subscriptions/acknowledged',
         params: {
           _meta: { 'io.modelcontextprotocol/subscriptionId': msg.id },
-          notifications: Array.isArray(ids) ? { taskIds: ids.filter(i => tasks.has(i)) } : {},
+          notifications: Array.isArray(ids) ? { taskIds: ids } : {},
         },
       })
     }
@@ -205,9 +241,9 @@ rl.on('line', raw => {
   } catch {
     return fail(null, -32700, 'Parse error')
   }
-  route(msg)
+  Promise.resolve(route(msg)).catch(e => msg.id !== undefined && fail(msg.id, -32603, String(e?.message ?? e)))
 })
 rl.on('close', () => {
-  jobLog('stdin-closed', { tasks: tasks.size })
+  jobLog('stdin-closed', {})
   process.exit(0)
 })
