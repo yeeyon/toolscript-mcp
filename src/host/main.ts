@@ -8,6 +8,7 @@
 // `toolscript-mcp allow <tool>...` allows the tools of its task.
 // `toolscript-mcp doctor` checks the whole setup.
 // `toolscript-mcp onboard` shows the next step of a first setup and checks, after a restart, that a run went through it.
+// `toolscript-mcp skills export|remove` writes or removes the saved functions as local skill folders of a client.
 // `toolscript-mcp --version` prints the package version.
 
 import { StdioServerTransport } from './sdk/server.ts'
@@ -29,6 +30,7 @@ import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
+import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
@@ -59,6 +61,7 @@ const USAGE = [
   RUNS_USAGE,
   DOCTOR_USAGE,
   ONBOARD_USAGE,
+  SKILLS_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -81,6 +84,7 @@ const COMMANDS = {
   runs: runRuns,
   doctor: runDoctor,
   onboard: runOnboard,
+  skills: runSkills,
 }
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))

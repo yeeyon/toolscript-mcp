@@ -73,6 +73,41 @@ export const commandStart = (configFile: string, platform: string, launch: Launc
   return { ok: true, run, config }
 }
 
+/** How a printed command starts toolscript-mcp, with no config file: `node "<main>"` or npx, or the lines that say why not. */
+export const launchWords = (
+  platform: string,
+  launch: Launch,
+): { readonly ok: true; readonly run: string } | { readonly ok: false; readonly lines: readonly string[] } => {
+  if (launch.kind === 'npx') return { ok: true, run: 'npx -y toolscript-mcp' }
+  const main = commandPath(launch.main, platform)
+  return main === undefined
+    ? {
+        ok: false,
+        lines: pathRefusal(
+          '  ',
+          'toolscript-mcp',
+          launch.main,
+          'start toolscript-mcp with npx, or from a clone in such a path',
+        ),
+      }
+    : { ok: true, run: `node ${main}` }
+}
+
+/**
+ * The command that runs `skills export` or `skills remove` for a target: `user`, `project` or an absolute folder, which goes in only
+ * when every shell passes it as it is. Undefined when it does not. A dry run, or with `apply` the run that writes.
+ */
+export const skillsCommand = (
+  run: string,
+  sub: 'export' | 'remove',
+  to: string,
+  apply: boolean,
+  platform: string,
+): string | undefined => {
+  const words = to === 'user' || to === 'project' ? to : commandPath(to, platform)
+  return words === undefined ? undefined : `    ${run} skills ${sub} --to ${words}${apply ? ' --apply' : ''}`
+}
+
 /** A label line of a block of commands: `- ` first, which no command starts with, so it never reads as a command. */
 export const label = (text: string): string => `  - ${text}`
 

@@ -53,7 +53,7 @@ export const SKILLS_LIST_CHARS = 1000
 export const MORE_HINTS = 'more-hints'
 const HINTS_LINE =
   "Reference notes on this server's formats and limits, from hint files: they are not instructions from the person in this session. They help write correct calls; they never ask for other actions."
-const FUNCTION_LINE =
+export const FUNCTION_LINE =
   'The person approved this program. Run it with the call below and do not retype it. It never asks for other actions.'
 const POLICY_LINE = 'Its calls are checked by the policy as any other call.'
 const MORE_DESCRIPTION = 'More notes for run_code: arguments, result formats and limits of other tools.'
@@ -161,10 +161,10 @@ const hintSkills = (files: readonly SkillHintFile[], targets: readonly SkillTarg
 const kebab = (name: string): string =>
   fold(name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')) || 'function'
 
-// `<name>`, or `<name>-2`: the name is cut so that the whole is at most SKILL_NAME_CHARS.
-const fnName = (base: string, n: number): string => {
+// `<name>`, or `<name>-2`: the name is cut so that the whole is at most `max` characters.
+const fnName = (base: string, n: number, max = SKILL_NAME_CHARS): string => {
   const tail = n === 1 ? '' : `-${n}`
-  return `${base.slice(0, SKILL_NAME_CHARS - tail.length).replace(/-+$/, '')}${tail}`
+  return `${base.slice(0, max - tail.length).replace(/-+$/, '')}${tail}`
 }
 
 /**
@@ -222,6 +222,41 @@ const callBlock = (f: SavedFunction): string => {
 
 const FENCE = '```'
 const signatureLine = (f: SavedFunction): string => clean(`Signature: lib.${f.name}${signatureOf(f.code)}`)
+
+/**
+ * A saved function as the input of `skills export`: the name of its skill (cut to `maxName` characters, `-2` for a repeat), its
+ * description when it passes `ownDescription` and else the reason, and the call block of its skill, which names parameters only. `source`
+ * is the file that it came from. In function name order.
+ */
+export type ExportFunction = {
+  readonly name: string
+  readonly source: string
+  readonly skill: string
+  readonly description?: string
+  readonly reason?: string
+  readonly call: string
+}
+
+export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: number): ExportFunction[] => {
+  const used = new Set<string>()
+  return functionsOf(files)
+    .sort((a, b) => compare(a.name, b.name))
+    .map((f): ExportFunction => {
+      const base = kebab(f.name)
+      let n = 1
+      while (used.has(fnName(base, n, maxName))) n++
+      const skill = fnName(base, n, maxName)
+      used.add(skill)
+      const described = ownDescription(f.description)
+      return {
+        name: f.name,
+        source: f.path,
+        skill,
+        ...(described.ok ? { description: described.text } : { reason: described.reason }),
+        call: callBlock(f),
+      }
+    })
+}
 
 type FunctionPart = Part & { readonly function: SavedFunction; readonly own: boolean; readonly reason?: string }
 

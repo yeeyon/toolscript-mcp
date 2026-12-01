@@ -48,6 +48,9 @@ export const oldRunLogFile = (home: string): string => appPath(home, 'runs.1.jso
 /** The checkpoint of `toolscript-mcp onboard` under HOME (issue #216). */
 export const onboardFile = (home: string): string => appPath(home, 'onboard.json')
 
+/** The manifest of `toolscript-mcp skills export` under HOME: the skill files that it wrote, with their SHA-256. */
+export const skillsExportFile = (home: string): string => appPath(home, 'skills-export.json')
+
 /** The folder of the OAuth stores under HOME. */
 export const oauthFolder = (home: string): string => appPath(home, OAUTH)
 
