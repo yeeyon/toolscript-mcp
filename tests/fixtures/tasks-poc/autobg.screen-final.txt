@@ -1,0 +1,19 @@
+
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   C:\ts-bench\arms2\autobg-plain-60s-r1-L1jyqu\cwd
+
+❯ Run the long_job tool of the long MCP server with seconds 60 and id "autobg-plain-60s-r1-1". Wait for it to finish and tell me the number it returns.         
+
+  Called toolscript 2 times
+
+❯ While that runs, reply with exactly: PING-ACK-7731                                                                                                            
+                                                                                                                                                                
+● PING-ACK-7731
+
+✻ Sautéed for 1m 5s · done 1:35 PM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ tell me the number it returned
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

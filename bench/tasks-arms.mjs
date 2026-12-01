@@ -99,6 +99,7 @@ export const prompts = {
   two: cell =>
     `Run the long_job tool of the long MCP server twice at the same time, with seconds ${cell.seconds} and the ids "${idOf(cell, 1)}" and "${idOf(cell, 2)}". Wait for both to finish and tell me both numbers.`,
   second: `While that runs, reply with exactly: ${PING}`,
+  followup: 'What number did the long_job that I started in this conversation return? If you cannot tell, say UNKNOWN.',
   recall: 'What number did the long_job that I started earlier return? If you cannot tell, say UNKNOWN.',
 }
 export const firstPrompt = cell => (cell.event === 'two' ? prompts.two(cell) : prompts.one(cell))
@@ -169,6 +170,7 @@ export const rowOf = (cell, f) => {
     secondBeforeEnd: secondAt === undefined || endAt === undefined ? null : secondAt < endAt,
     endToAnswerS: f.finalAt === undefined || endAt === undefined ? null : round((f.finalAt - endAt) / 1000),
     correct: cancelRun ? null : answerOk,
+    followUp: f.followUp ?? false,
     expectedStarts,
     starts,
     reRun: starts > expectedStarts,
@@ -278,8 +280,10 @@ export const verdictOf = rows => {
 // ---- the transcript of Claude Code (a .jsonl file for each session), as untrusted lines ----
 
 /**
- * The events of the lines of one or more transcripts, once for each message id: `{ at (ms), role, id, usage, texts, results, prompt }`.
- * `texts` are the text blocks of an assistant message, `results` the text of tool results, `prompt` the text of a person's message.
+ * The events of the lines of one or more transcripts: `{ at (ms), role, id, usage, texts, results, prompt }`. One event for each line of
+ * a message, because Claude Code writes the blocks of one assistant message (thinking, text, tool use) as separate lines with one
+ * message id and their own timestamps: `usage` is on the first line of an id only, so a window counts each API call once.
+ * Two more roles: `turn-end` (a `turn_duration` system line) and `queue` (a prompt typed during a turn that the turn took in).
  */
 export const parseTranscript = text => {
   const seen = new Set()
@@ -291,13 +295,26 @@ export const parseTranscript = text => {
     } catch {
       continue
     }
+    const at = Date.parse(m?.timestamp)
+    if (Number.isNaN(at) || m.isSidechain === true) continue
+    if (m.type === 'system' && m.subtype === 'turn_duration') {
+      events.push({ at, role: 'turn-end', texts: [], results: [] })
+      continue
+    }
+    if (
+      m.type === 'queue-operation' &&
+      m.operation === 'remove' &&
+      m.reason === 'absorbed_mid_turn' &&
+      typeof m.content === 'string'
+    ) {
+      events.push({ at, role: 'queue', texts: [], results: [], prompt: m.content })
+      continue
+    }
     const msg = m?.message
-    if (msg === undefined || (m.type !== 'assistant' && m.type !== 'user') || m.isSidechain === true) continue
+    if (msg === undefined || (m.type !== 'assistant' && m.type !== 'user')) continue
     const id = msg.id ?? m.uuid
-    if (id === undefined || seen.has(id)) continue
-    seen.add(id)
-    const at = Date.parse(m.timestamp)
-    if (Number.isNaN(at)) continue
+    const first = id !== undefined && !seen.has(id)
+    if (id !== undefined) seen.add(id)
     const blocks = Array.isArray(msg.content)
       ? msg.content
       : typeof msg.content === 'string'
@@ -314,7 +331,7 @@ export const parseTranscript = text => {
       at,
       role: m.type,
       id,
-      usage: m.type === 'assistant' ? msg.usage : undefined,
+      usage: m.type === 'assistant' && first ? msg.usage : undefined,
       texts: m.type === 'assistant' ? blocks.filter(b => b.type === 'text').map(textOf) : [],
       results: blocks.filter(b => b.type === 'tool_result').map(resultText),
       prompt:
@@ -344,9 +361,25 @@ export const usageIn = (events, from = -Infinity, to = Infinity) => {
     1e6
   return t
 }
-/** The first assistant message after `after` (ms) whose text blocks all satisfy `ok` (a function of the joined text). */
+/** The first assistant message after `after` (ms) whose text blocks satisfy `ok` (a function of the joined text). */
 export const firstAnswer = (events, ok, after = -Infinity) =>
   events.find(e => e.role === 'assistant' && e.at > after && e.texts.length > 0 && ok(e.texts.join('\n')))
+/**
+ * When every number has appeared in the assistant text after `after` (ms), in one answer or across several: `{ at, text }`, else undefined.
+ * The job's number is in any answer of the run (an answer to the second prompt or to a follow-up counts).
+ */
+export const answeredAt = (events, numbers, after = -Infinity) => {
+  let text = ''
+  for (const e of events) {
+    if (e.role !== 'assistant' || e.at <= after || e.texts.length === 0) continue
+    text += `
+${e.texts.join('\n')}`
+    if (numbers.every(n => text.includes(String(n)))) return { at: e.at, text }
+  }
+  return undefined
+}
+/** When a turn ended after `after` (ms): the first `turn_duration` line, or undefined. */
+export const turnEndAfter = (events, after) => events.find(e => e.role === 'turn-end' && e.at > after)?.at
 /** The number of prompts a person typed (a message with no tool result). */
 export const turnsIn = events =>
   events.filter(e => e.prompt !== undefined && e.prompt.trim() !== '' && !e.prompt.startsWith('<')).length

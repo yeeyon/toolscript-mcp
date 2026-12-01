@@ -1,0 +1,26 @@
+{
+  "numbers": [227395],
+  "callAt": 1796103531258,
+  "finalAt": 1796103592441,
+  "finalText": "The `long_job` task for `task-plain-60s-r1-1` finished, and it returned **227395**.",
+  "jobEndAt": 1796103591277,
+  "secondAnswerAt": 1796103553152,
+  "starts": 1,
+  "tasksGet": 13,
+  "turns": 2,
+  "backgrounded": true,
+  "apiCalls": 4,
+  "poll": {
+    "calls": 3,
+    "input": 8,
+    "cacheRead": 132264,
+    "cacheWrite": 578,
+    "output": 325,
+    "usd": 0.0156
+  },
+  "totalUsd": 0.0333,
+  "procsDuring": 2,
+  "privateBytesDuring": 32780288,
+  "keeperLeft": 0,
+  "procsLeft30s": 0
+}

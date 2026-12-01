@@ -1,0 +1,23 @@
+{
+  "numbers": [535532],
+  "callAt": 1796103266172,
+  "jobEndAt": 1796103326187,
+  "starts": 1,
+  "tasksGet": 0,
+  "turns": 1,
+  "backgrounded": false,
+  "apiCalls": 3,
+  "poll": {
+    "calls": 1,
+    "input": 2,
+    "cacheRead": 45057,
+    "cacheWrite": 280,
+    "output": 332,
+    "usd": 0.0065
+  },
+  "totalUsd": 0.0296,
+  "procsDuring": 3,
+  "privateBytesDuring": 97824768,
+  "keeperLeft": 0,
+  "procsLeft30s": 0
+}

@@ -1,0 +1,30 @@
+
+ ▐▛███▛█   Claude Code v2.1.333
+▝▜██████▀  Haiku 5.5 · Claude Team
+ ▝▝   ▝▝   C:\ts-bench\arms2\task-plain-60s-r1-i7w3SF\cwd
+
+❯ Run the long_job tool of the long MCP server with seconds 60 and id "task-plain-60s-r1-1". Wait for it to finish and tell me the number it returns.           
+
+  Called long
+
+● The long_job call for task-plain-60s-r1-1 (60 seconds) started but didn't return a number. The server moved it to the background as task kbp3vjgdy, so it's
+  still running. I'll report the number when its completion notification arrives. If you'd rather stop it, I can cancel it with TaskStop.
+
+✻ Baked for 3s · done 1:38 PM
+
+❯ While that runs, reply with exactly: PING-ACK-7731                                                                                                            
+
+● PING-ACK-7731
+
+✻ Baked for 0s · done 1:39 PM
+
+● MCP task fa23e837-7fc3-4e58-b688-f0e5bbbd760a (long/long_job) completed.
+
+● The long_job task for task-plain-60s-r1-1 finished, and it returned 227395.
+
+✻ Worked for 0s · done 1:39 PM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)

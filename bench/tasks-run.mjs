@@ -37,6 +37,7 @@ import {
   backgroundedIn,
   cellsFor,
   estimateUsd,
+  answeredAt,
   firstAnswer,
   firstPrompt,
   idOf,
@@ -48,6 +49,7 @@ import {
   rowOf,
   runEstimateUsd,
   toolscriptConfig,
+  turnEndAfter,
   turnsIn,
   usageIn,
   verdictOf,
@@ -468,24 +470,44 @@ const runCell = async cell => {
     } else {
       await waitJobEnd(cell, jobLog, since, session, sample)
     }
-    // The final answer: the first assistant text after the last prompt that holds every number of the job.
-    const deadline = Date.now() + (cell.event === 'cancel' ? 0 : 150_000)
-    const holdsAll = text => f.numbers.every(n => text.includes(String(n)))
+    // The final answer: every number of the job in the assistant text of the run (any answer counts: the second prompt may be taken into
+    // the turn of the first, and then the model never states the number). When the turn has ended after the job and the number is still
+    // not stated, or 60 s after the job end, one follow-up prompt asks for it (row.followUp). No answer in time is an incomplete run.
     const jobsNow = () => jobEvents(jobLog)
+    let deadline = Date.now() + 150_000
+    let followSent
     for (;;) {
       const evs = events()
-      const fin = firstAnswer(evs, holdsAll, recallSent ?? f.callAt)
-      const lim = limitHit(evs)
+      const fin = answeredAt(evs, f.numbers, recallSent ?? f.callAt)
       if (fin !== undefined) {
         f.finalAt = fin.at
-        f.finalText = fin.texts.join('\n')
+        f.finalText = fin.text
         break
       }
+      const lim = limitHit(evs)
       if (lim !== undefined && cell.arm === 'sync') {
         f.failedAtS = (lim.at - f.callAt) / 1000
         break
       }
-      if (Date.now() > deadline) break
+      if (cell.event === 'cancel') break
+      const ends = jobsNow().filter(l => l.event === 'end')
+      const jobEnd = ends.length === 0 ? undefined : Math.max(...ends.map(at))
+      if (
+        recallSent === undefined &&
+        followSent === undefined &&
+        jobEnd !== undefined &&
+        (turnEndAfter(evs, jobEnd) !== undefined || Date.now() > jobEnd + 60_000)
+      ) {
+        followSent = Date.now()
+        f.followUp = true
+        await session.type(prompts.followup)
+        trace('follow-up sent')
+        deadline = Date.now() + 150_000
+      }
+      if (Date.now() > deadline) {
+        f.error = `no answer with the number of the job within 150 s${followSent === undefined ? '' : ' of the follow-up'}`
+        break
+      }
       sample()
       await sleep(1000)
     }
@@ -493,6 +515,8 @@ const runCell = async cell => {
     f.jobEndAt = ends.length === 0 ? undefined : Math.max(...ends.map(at))
     const second = firstAnswer(events(), t => t.includes(PING), secondSent)
     f.secondAnswerAt = second?.at
+    if (second === undefined && f.error === undefined && (cell.event === undefined || cell.event === 'two'))
+      f.error = 'the second prompt was never answered'
     save(session, 'screen-final.txt')
   } catch (e) {
     f.error = String(e instanceof Error ? e.message : e)

@@ -21,6 +21,10 @@ import {
   planText,
   rowOf,
   toolscriptConfig,
+  answeredAt,
+  backgroundedIn,
+  firstAnswer,
+  turnEndAfter,
   trustStep,
   turnsIn,
   usageIn,
@@ -157,8 +161,11 @@ describe('task-keeper: the state survives the death of the server process, and t
     const b = start('task-server.mjs', env)
     const t1 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
     assert.equal(t1.status, 'working')
-    await sleep(4500)
-    const t2 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
+    let t2 = t1
+    for (let i = 0; i < 40 && t2.status !== 'completed'; i++) {
+      await sleep(250)
+      t2 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
+    }
     assert.equal(t2.status, 'completed')
     assert.equal(t2.result.content[0].text, String(numberOf('id-k')))
     b.child.kill()
@@ -233,7 +240,7 @@ describe('tasks-arms', () => {
       line('assistant', '2026-12-01T10:05:00Z', { id: 'm2', content: [], usage: { input_tokens: 99 } }),
     ].join('\n')
     const ev = parseTranscript(text)
-    assert.equal(ev.length, 4)
+    assert.equal(ev.length, 5)
     assert.equal(turnsIn(ev), 1)
     assert.equal(usageIn(ev).calls, 2)
     assert.equal(usageIn(ev, Date.parse('2026-12-01T10:01:00Z')).calls, 1)
@@ -316,5 +323,52 @@ describe('the trust prompt', () => {
   test('the input box and an empty screen are not the prompt', () => {
     assert.equal(trustStep('❯ \n? for shortcuts'), 'none')
     assert.equal(trustStep(''), 'none')
+  })
+})
+
+// Real transcripts of the smoke run of 2026-12-01 (Claude Code 2.1.333, Haiku, 60 s job), cut to their structure. The final screens
+// beside them show what the run looked like; the code reads the transcripts, not the screen.
+describe('the smoke transcripts', () => {
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'tasks-poc')
+  const load = (name: string) => ({
+    events: parseTranscript(fs.readFileSync(path.join(dir, `${name}.transcript.jsonl`), 'utf8')),
+    facts: JSON.parse(fs.readFileSync(path.join(dir, `${name}.facts.json`), 'utf8')),
+  })
+  const secondSent = Date.parse('2026-12-01T05:30:29.633Z')
+  test('sync: the second prompt is taken into the turn and answered after the job, so it blocked for about 63 s, and the number was never stated', () => {
+    const { events, facts } = load('sync')
+    const second = firstAnswer(events, t => t.includes('PING-ACK-7731'), secondSent)
+    assert.ok(second !== undefined, 'the answer is on a line that shares its message id with a thinking line')
+    const blocked = (second.at - facts.callAt) / 1000
+    assert.ok(blocked > 60 && blocked < 66, String(blocked))
+    assert.ok(second.at > facts.jobEndAt)
+    assert.equal(answeredAt(events, facts.numbers, facts.callAt), undefined)
+    assert.equal(turnsIn(events), 2)
+    assert.ok(turnEndAfter(events, facts.jobEndAt) !== undefined)
+    assert.equal(usageIn(events).calls, facts.apiCalls)
+    assert.equal(backgroundedIn(events), false)
+  })
+  test('autobg: the same at 60 s, and nothing was backgrounded (the log decides)', () => {
+    const { events, facts } = load('autobg')
+    assert.equal(backgroundedIn(events), false)
+    assert.ok(firstAnswer(events, t => t.includes('PING-ACK-7731'), facts.callAt) !== undefined)
+    assert.equal(answeredAt(events, facts.numbers, facts.callAt), undefined)
+  })
+  test('task: the second prompt is answered while the job runs, and the result comes with no follow-up', () => {
+    const { events, facts } = load('task')
+    const second = firstAnswer(events, t => t.includes('PING-ACK-7731'), facts.callAt)
+    assert.ok(second !== undefined && second.at < facts.jobEndAt)
+    const fin = answeredAt(events, facts.numbers, facts.callAt)
+    assert.ok(fin !== undefined && fin.at > facts.jobEndAt)
+    const row = rowOf({ key: 'k', arm: 'task', seconds: 60, event: undefined, rep: 1, jobs: 1 } as never, {
+      ...facts,
+      secondAnswerAt: second.at,
+      finalAt: fin.at,
+      finalText: fin.text,
+    })
+    assert.equal(row.correct, true)
+    assert.equal(row.secondBeforeEnd, true)
+    assert.ok(row.blockedS !== null && row.blockedS < 30)
+    assert.equal(row.followUp, false)
   })
 })
