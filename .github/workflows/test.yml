@@ -52,6 +52,7 @@ jobs:
       - run: node tests/modern-approval.e2e.mjs
       - run: node tests/skills-serve.e2e.mjs
       - run: node tests/onboard.e2e.mjs
+      - run: node tests/functions.e2e.mjs
       - run: node scripts/pack-check.mjs
 
   sandbox:
