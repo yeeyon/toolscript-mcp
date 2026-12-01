@@ -236,6 +236,17 @@ export const childEnv = (env, { codeMode, bash, client = {} }) => {
   return { ...out, ...client }
 }
 
+/**
+ * What to do with a prompt of Claude Code on this screen, to accept the option whose text is `option`: 'accept' (the cursor is on that line:
+ * press Enter), 'down' (the option shows and the cursor is elsewhere, such as "No, exit" in Claude Code 2.1.333: press Down) or 'absent' (the
+ * option is not on the screen: the driver stops and says so, it never presses Enter). The option is found by its text, never by a key count.
+ */
+export const dialogAction = (screenText, option) => {
+  const lines = String(screenText).split('\n')
+  if (!lines.some(l => l.includes(option))) return 'absent'
+  return lines.some(l => l.includes('❯') && l.includes(option)) ? 'accept' : 'down'
+}
+
 /** The home of toolscript in one run: a fresh folder, so the shapes and tool lists that one arm learns never reach another. */
 export const homeEnv = home => ({
   HOME: home,

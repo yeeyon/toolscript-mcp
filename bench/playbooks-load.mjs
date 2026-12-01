@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { childEnv, entryEnv, hasFunctions, readBuild, skillSourceOf, toolscriptEntry } from './arms.mjs'
+import { childEnv, dialogAction, entryEnv, hasFunctions, readBuild, skillSourceOf, toolscriptEntry } from './arms.mjs'
 import { FUNCTION_OF, exportInto, writeFunctions } from './export-arm.mjs'
 import { forgetRuns } from './forget.mjs'
 
@@ -128,14 +128,13 @@ const until = async (ready, ms, what) => {
     const s = screen()
     if (s.includes('Yes, I trust this folder')) {
       // The cursor starts on "No, exit": move down to the accept line, then Enter.
-      const onAccept = () =>
-        screen()
-          .split('\n')
-          .some(l => l.includes('❯') && l.includes('Yes, I trust this folder'))
-      for (let i = 0; i < 20 && !onAccept(); i++) {
+      const option = 'Yes, I trust this folder'
+      for (let i = 0; i < 20 && dialogAction(screen(), option) === 'down'; i++) {
         child.write('\x1b[B')
         await sleep(500)
       }
+      // The option is found by its text. With the cursor elsewhere, Enter would take another option ("No, exit"): stop instead.
+      if (dialogAction(screen(), option) !== 'accept') throw new Error(`could not select "${option}"\n${screen()}`)
       child.write('\r')
       await sleep(2000)
       continue

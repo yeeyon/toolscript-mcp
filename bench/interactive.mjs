@@ -46,6 +46,7 @@ import {
   buildLines,
   buildOfArm,
   childEnv,
+  dialogAction,
   clientEnvOf,
   cwdSlug,
   dryRunPlan,
@@ -495,15 +496,12 @@ const drive = async ({ term: { pty, Terminal }, bash, claude, arm, argv, prompt,
         if (!dialog[1](arm)) return fail(`prompt not allowed in arm ${arm}: ${dialog[0]}`)
         // A prompt can show before it takes keys: move down until the cursor is on the accept line, then Enter.
         const option = dialog[2] ?? dialog[0]
-        const onAccept = () =>
-          screen()
-            .split('\n')
-            .some(l => l.includes('❯') && l.includes(option))
-        for (let i = 0; i < 20 && !onAccept(); i++) {
+        // The option is found by its text: Down until the cursor is on it, never a fixed number of keys, and no Enter otherwise.
+        for (let i = 0; i < 20 && dialogAction(screen(), option) === 'down'; i++) {
           await sleep(500)
-          if (!onAccept()) child.write('\x1b[B')
+          if (dialogAction(screen(), option) === 'down') child.write('\x1b[B')
         }
-        if (!onAccept()) return fail(`could not select: ${dialog[0]}`)
+        if (dialogAction(screen(), option) !== 'accept') return fail(`could not select: ${dialog[0]}`)
         accepted.push(dialog[0])
         await keys(['\r'])
         await sleep(2000)
