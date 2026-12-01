@@ -5,9 +5,9 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.0: MCP Skills, SDK v2, the 2026-07-28 protocol.** The server runs on SDK v2. With `TOOLSCRIPT_PROTOCOL=auto`, a client of the
-2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). The default is
-`legacy`, the protocol of 1.0.5, and [Protocol](docs/protocol.md) starts with the way back. Whether Skills save tokens is not measured here. The
+**New in 1.1.0: MCP Skills, SDK v2, the 2026-07-28 protocol.** The server runs on SDK v2. By default, a client of the
+2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). Every other
+client and server gets the protocol of 1.0.5. [Protocol](docs/protocol.md) starts with the way back: `TOOLSCRIPT_PROTOCOL=legacy`. Whether Skills save tokens is not measured here. The
 measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 
 > **Install from npm.** Set it up [from npm](docs/install.md#from-npm) with `npx -y toolscript-mcp init`. Read
@@ -23,7 +23,7 @@ measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 - **Clients.** Claude Code, Claude Desktop, Cursor and Codex. See [Client setup](docs/install.md#client-setup). A manual smoke test passed in Codex CLI 0.171.0 with `codex exec`. See the [result](bench/CODEX.md#smoke-test-result).
 
 JavaScript variables do not persist between runs. A program cannot read MCP resources, and toolscript-mcp has no tool that writes a hint or a saved
-function. With `TOOLSCRIPT_PROTOCOL=auto`, hint files and saved functions are served to the client as [Skills](docs/skills.md).
+function. On a 2026-07-28 connection, hint files and saved functions are served to the client as [Skills](docs/skills.md).
 See [Roadmap](#roadmap) for the remaining work.
 
 ## Why
@@ -192,6 +192,6 @@ endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 
 MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-The package has no runtime dependency. `dist/host/main.js` holds the MCP TypeScript SDK, `@modelcontextprotocol/sdk`
-1.32.2 (MIT License), and the packages that it uses. These are under the MIT, ISC and BSD-3-Clause licences.
+The package has no runtime dependency. `dist/host/main.js` holds the MCP TypeScript SDK v2, `@modelcontextprotocol/client`,
+`server` and `core` 2.4.0 (Apache License 2.0), and the packages that they use. These are under the MIT, ISC and BSD-3-Clause licences.
 `dist/third-party-licenses.txt` holds their licence texts.

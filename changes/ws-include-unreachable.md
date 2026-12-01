@@ -1,1 +1,0 @@
-- Workspace `search` and `list` now say when no `include` glob can match under `path`: the empty result gets `includeUnreachable: true`, and the footer of the run adds one line that says the globs start at the workspace root. Nothing is walked and no call is refused.
