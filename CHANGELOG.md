@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.0
+
+1.1.0 runs on the MCP TypeScript SDK v2 and speaks the 2026-07-28 protocol by default. It adds MCP Skills and `toolscript-mcp onboard`.
+
+- **Go back.** Set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the client entry and restart the client. That is the protocol of 1.0.5, byte for byte. Removing the variable does not go back. To pin the old version, use `toolscript-mcp@1.0.5` in the entry: 1.1.0 adds no config key, so the same config and the same `~/.toolscript-mcp` folder serve both. To keep one server on the old protocol, put its key in `TOOLSCRIPT_LEGACY_SERVERS=<key>`. See [Protocol](docs/protocol.md#go-back-to-105).
+- **The 2026-07-28 protocol, by default** (`TOOLSCRIPT_PROTOCOL=auto`, decision 048).
+  - A client that opens with `server/discover`, as Claude Code does, gets a session of that protocol, with the same two tools, instructions and results. A client that opens with `initialize` gets the session of 1.0.5.
+  - Each direct, lazy or HTTP server is asked `server/discover` first, 3 s at most. Any server that does not answer it gets the old protocol on one more start (stdio) or one more request (HTTP), so a silent server starts 3 s later. A shared server is asked once by the broker, and a modern child is shared as a legacy one is. `doctor` and `tools` name the protocol of each link.
+  - An `ask` rule asks the person through `input_required`, with the same prompt as before. The answer belongs to that program, those tools and that policy, works one time and for 10 minutes, and a restart ends it. A client that did not declare elicitation in the request gets the refusal for a client that cannot ask.
+  - The built-in Workspace takes the roots of the client through `input_required`, never wider than the configured root. A client that declares no roots has no Workspace on that connection.
+  - A downstream call that a server answers with a request for input fails with `the server asked for more input before it could answer, and toolscript-mcp gives no input to a server. The call failed. Use another tool, or put the value in the arguments` and the run-log code `input-refused`.
+  - An HTTP call sends the `Mcp-Param-*` headers of the parameters that the tool's input schema marks with `x-mcp-header`, and only an output schema of type `object` is checked.
+- **MCP Skills.** On a 2026-07-28 connection, the bundled hints and the approved hint files that apply to a server of the config are served as Skills (`skills/list`, `skills/get`) and as resources (`skill://toolscript/<name>/SKILL.md`). A skill grants nothing. `TOOLSCRIPT_SKILLS=0` turns them off. `doctor` has a `skills` line. Whether Skills save tokens is not measured yet (issue #229).
+- **OAuth.** The login checks `iss` (RFC 9207) and the `issuer` of the authorization server metadata. A server whose metadata names another issuer fails at login and at each refresh with `the authorization server metadata of <url> names another issuer (<received>), so toolscript-mcp sends it no login and no token`. A new client registration sends `application_type: "native"`, and the SDK text after `Cause:` in a `[mcp-sdk]` warning is left out.
+- **`toolscript-mcp onboard`** shows the state of a first setup and one next step as ready commands. `onboard verify` says `ready` only after a run of a new session called the chosen server with every call ok. `onboard reset` removes its checkpoint, `~/.toolscript-mcp/onboard.json`.
+- **Smaller package.** The build drops the whitespace and comments of the bundles: `dist/host/main.js` 1,925,120 to 1,477,005 bytes, the packed package 499,586 to 421,987 bytes, about 1 MB less private memory for each host. A stack trace of `dist/host/main.js` now points into a few very long lines.
+- **Clearer refusals.** A guarded folder in a long text names the lines of the match, such as `(in content, line 306)`, never the text. An argument name that a tool does not have, with no near name, lists the known names, such as `(known: path)`.
+- **Workspace.** `search` takes a file in `path` and searches that one file, instead of `not-folder`. `search` and `list` mark an `include` glob that cannot match under `path` with `includeUnreachable: true` and a footer line. The first `search_tools` of a 2026-07-28 connection lists the Workspace instead of "workspace: still connecting".
+
 ## 1.0.5
 
 - `search_tools` gives an overview. An empty query lists one line for each server (its tool count and first names), and a query that is exactly a server key, or `mcp__<key>__`, lists only that server, with every name when it has more tools than `limit` (issue #208). A query that spells out a whole value of an `action`, `method` or `operation` argument, such as "update reviewers", ranks that tool first.
