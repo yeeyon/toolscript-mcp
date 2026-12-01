@@ -105,7 +105,7 @@ export const exportSet = (
       continue
     }
     if (f.description === undefined) {
-      notExported.push({ name: f.name, reason: f.reason ?? 'no description of its own' })
+      notExported.push({ name: f.name, reason: f.reason })
       continue
     }
     // The folder may be shared by a repository: a description that names a tool of a server is not written there.

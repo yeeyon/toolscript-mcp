@@ -65,6 +65,9 @@ export const functionTransfer = (f: Omit<SavedFunction, 'path'>): string =>
 /** The reason a file whose `skill` line is not `skill: off` is skipped. It never repeats the value. */
 export const SKILL_REASON = 'skill must be off, or leave the line out'
 
+/** The reason that `skills export` and `doctor` give for a function with `skill: off`. */
+export const SKILL_OFF = 'skill off'
+
 /** A function file as a SavedFunction, or undefined when it is not one. */
 export const parseFunction = (text: string, path: string): SavedFunction | undefined => {
   const read = parseFunctionWhy(text, path)

@@ -11,6 +11,7 @@ import {
   groupAt,
   parametersOf,
   piecesOf,
+  SKILL_OFF,
   signatureOf,
   type Group,
   type SavedFunction,
@@ -233,8 +234,17 @@ export type ExportFunction =
       readonly name: string
       readonly source: string
       readonly skill: string
-      readonly description?: string
-      readonly reason?: string
+      readonly description: string
+      readonly reason?: undefined
+      readonly call: string
+      readonly off?: undefined
+    }
+  | {
+      readonly name: string
+      readonly source: string
+      readonly skill: string
+      readonly description?: undefined
+      readonly reason: string
       readonly call: string
       readonly off?: undefined
     }
@@ -246,7 +256,7 @@ export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: nu
   return functionsOf(files)
     .sort((a, b) => compare(a.name, b.name))
     .map((f): ExportFunction => {
-      if (f.skill === 'off') return { off: true, name: f.name, source: f.path, reason: 'skill off' }
+      if (f.skill === 'off') return { off: true, name: f.name, source: f.path, reason: SKILL_OFF }
       const base = kebab(f.name)
       let n = 1
       while (used.has(fnName(base, n, maxName))) n++
