@@ -4060,13 +4060,25 @@ describe('saved functions', () => {
     assert.equal(s.lines()[0]?.ending, 'refused')
   })
 
-  test('a wrong tool name in a function stops the run before it starts, and names the function', async () => {
+  test('a function that names a removed tool can be read, and fails at the call with the nudge', async () => {
     const h = home()
-    put(h, 'typo', 'async () => call("mcp__f__serch", { query: 1 })')
+    put(h, 'old', 'async () => { return await call("mcp__f__serch", { query: 1 }) }')
+    put(h, 'gone', 'async () => { return await call("mcp__nowhere__x", {}) }')
     const s = setup({ home: h })
-    const r = await s.run('return await lib.typo()')
-    assert.ok(r.text.includes('- lib.typo, line 1: no tool "mcp__f__serch"'), r.text)
+    const read = await s.run('return lib.old.toString()')
+    assert.equal(read.isError, false, read.text)
+    assert.ok(read.text.includes('mcp__f__serch'), read.text)
+    const failed = await s.run('return await lib.old()')
+    assert.equal(failed.isError, true, failed.text)
+    assert.ok(failed.text.includes('no tool "mcp__f__serch"'), failed.text)
+    assert.ok(failed.text.includes('## A saved function failed') && failed.text.includes('lib.old'), failed.text)
+    const none = await s.run('return await lib.gone()')
+    assert.equal(none.isError, true, none.text)
+    assert.ok(none.text.includes('## A saved function failed') && none.text.includes('lib.gone'), none.text)
     assert.deepEqual(s.called, [])
+    // A wrong name in the program itself is still refused before the run.
+    const own = await s.run('return await call("mcp__f__serch", { query: 1 })')
+    assert.ok(own.text.startsWith('Error: the program did not run'), own.text)
   })
 
   test('an ask tool in a function is asked once with the program, and declined means no call', async () => {

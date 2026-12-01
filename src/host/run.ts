@@ -303,14 +303,15 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
     const reason = notConnected(s)
     if (reason !== undefined) down.set(s.key, reason)
   }
-  const problems = sources.flatMap(s =>
-    checkCalls(
-      literal.filter(c => c.lib === s.lib),
-      known,
-      tool => specs.get(tool),
-      {},
-      down,
-    ).map(p => (s.lib === undefined ? p : { ...p, lib: s.lib })),
+  // Only the names of the program are checked for a wrong tool or argument. A function that names a removed tool must still be
+  // read (`return lib.<name>.toString()`), which is how a failure is fixed: it fails when it runs, at the call, and the result
+  // names it. A deny rule, an ask and the guard still apply to what a function names.
+  const problems = checkCalls(
+    literal.filter(c => c.lib === undefined),
+    known,
+    tool => specs.get(tool),
+    {},
+    down,
   )
   if (problems.length > 0) return refuse(problemReport(problems))
 
@@ -328,6 +329,26 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   const approved = new Set([...plan.ask, ...plan.interactive])
   const ran = await execute(ctx, code, approved, new Set([...literal.map(c => c.tool), ...mentions]), known, lib)
   return { ...ran, result: { ...ran.result, text: withNote(ran.result.text) }, known }
+}
+
+/**
+ * The saved functions that a failed run came from. A frame in the file of a function says so. An error that a call raised has no
+ * frame of its own, so a function that names a tool whose call failed, when the program itself does not name it, counts too.
+ */
+const failedLibNames = (
+  message: string,
+  lib: readonly SavedFunction[],
+  program: string,
+  calls: readonly CallLog[],
+): string[] => {
+  const byFrame = failedFunctions(
+    message,
+    lib.map(f => f.name),
+  )
+  if (byFrame.length > 0) return byFrame
+  const own = new Set(literalCalls(program).map(c => c.tool))
+  const failed = new Set(calls.filter(c => !c.ok).map(c => c.tool))
+  return lib.filter(f => literalCalls(f.code).some(c => failed.has(c.tool) && !own.has(c.tool))).map(f => f.name)
 }
 
 /** A text that the check of a run reads: the program, or the code of a saved function that it uses. */
@@ -994,14 +1015,7 @@ const execute = async (
   const notes = [
     approvalNote([...unapproved], ctx.canAsk()),
     interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
-    outcome?.t === 'error'
-      ? functionFixNudge(
-          failedFunctions(
-            outcome.message,
-            lib.map(f => f.name),
-          ),
-        )
-      : '',
+    outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
   ]
     .filter(n => n !== '')
     .join('\n\n')
