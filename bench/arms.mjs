@@ -59,6 +59,9 @@ export const TOOLSCRIPT_ARMS = {
   'toolscript-playbook': { build: 'head', env: {}, playbook: true },
   // The same facts as the bench hint, as one local skill with no program: no hint file in the home, `bench/hintskill/` in the cwd.
   'toolscript-hintskill': { build: 'head', env: {}, hintskill: true },
+  // The bench of playbook skills (bar rule 22): the head build, the programs of the POC as saved functions in the fresh home, then the real
+  // `skills export --to project --apply` of that build into the cwd. bench/export-arm.mjs holds the files and the export.
+  'toolscript-export': { build: 'head', env: {}, functions: true },
   // The budgets of ADR 0154 section 9 on `auto` (the evidence of section 8): the head on 2026-07-28, no hint file, so no skill.
   'toolscript-auto': {
     build: 'head',
@@ -82,8 +85,11 @@ export const PLAYBOOK_OF = {
   oldlogs: 'logs-errors-on-day',
   sev1: 'sev1-ticket',
   triage: 'release-triage',
+  deploytriage: 'deploy-triage',
 }
 export const PLAYBOOK_NAMES = Object.values(PLAYBOOK_OF)
+/** True for the arm whose home holds the saved functions and whose cwd gets their export (bench/export-arm.mjs). */
+export const hasFunctions = arm => TOOLSCRIPT_ARMS[arm]?.functions === true
 /** The folder of the skills in the cwd of a run, for an arm that has playbooks, else undefined. */
 export const skillsFolderOf = (arm, cwd) =>
   TOOLSCRIPT_ARMS[arm]?.playbook === true || TOOLSCRIPT_ARMS[arm]?.hintskill === true

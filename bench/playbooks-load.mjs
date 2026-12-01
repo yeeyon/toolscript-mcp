@@ -12,7 +12,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { childEnv, entryEnv, readBuild, skillSourceOf, toolscriptEntry } from './arms.mjs'
+import { childEnv, entryEnv, hasFunctions, readBuild, skillSourceOf, toolscriptEntry } from './arms.mjs'
+import { FUNCTION_OF, exportInto, writeFunctions } from './export-arm.mjs'
 import { forgetRuns } from './forget.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -25,6 +26,7 @@ const { values: opts } = parseArgs({
     'setting-sources': { type: 'string' },
     'allow-skill': { type: 'boolean' },
     arm: { type: 'string' },
+    head: { type: 'string' },
   },
 })
 const req = createRequire(path.join(path.resolve(opts['pty-dir'] ?? path.join(os.tmpdir(), 'ptytry')), 'package.json'))
@@ -41,7 +43,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 // must not be listed.
 const arm = opts.arm ?? 'toolscript-playbook'
 const skillNames = a => fs.readdirSync(skillSourceOf(a))
-const NAMES = skillNames(arm)
+// The arm toolscript-export has no folder of skills in the repo: the real export writes them, as `toolscript-<skill>` for each function.
+const exportArm = hasFunctions(arm)
+const NAMES = exportArm ? Object.values(FUNCTION_OF).map(f => `toolscript-${f.skill}`) : skillNames(arm)
 const OTHER_NAMES = skillNames(arm === 'toolscript-playbook' ? 'toolscript-hintskill' : 'toolscript-playbook')
 const root = path.resolve(opts.root ?? 'C:/tsbench-load')
 const cwd = path.join(root, 'cwd')
@@ -49,10 +53,15 @@ const run = path.join(root, 'run')
 fs.rmSync(root, { recursive: true, force: true })
 fs.mkdirSync(path.join(run, 'home', 'AppData', 'Roaming'), { recursive: true })
 fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true })
-fs.cpSync(skillSourceOf(arm), path.join(cwd, '.claude', 'skills'), { recursive: true })
+const build = readBuild(opts.head ?? REPO)
+if (build.error) throw new Error(build.error)
+if (exportArm) {
+  writeFunctions(path.join(run, 'home'))
+  const exported = exportInto({ build, home: path.join(run, 'home'), cwd })
+  if (exported.status !== 0) throw new Error(`skills export failed: ${String(exported.stderr).slice(0, 400)}`)
+} else fs.cpSync(skillSourceOf(arm), path.join(cwd, '.claude', 'skills'), { recursive: true })
 
 // The MCP entry of the arm toolscript-playbook: the head build, the bench fake server, a fresh home.
-const build = readBuild(REPO)
 const config = path.join(run, 'toolscript.json')
 fs.writeFileSync(
   config,
