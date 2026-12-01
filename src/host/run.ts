@@ -18,7 +18,15 @@ import {
   type ServerState,
 } from '../core/catalog.ts'
 import type { Config, ServerKey } from '../core/config.ts'
-import { failedFunctions, functionFixNudge, mentionsLib, usedFunctions, type SavedFunction } from '../core/functions.ts'
+import {
+  MAX_LIB_CHARS,
+  failedFunctions,
+  functionFixNudge,
+  libTooLong,
+  mentionsLib,
+  usedFunctions,
+  type SavedFunction,
+} from '../core/functions.ts'
 import { guardFind, guardedList, resolveGuarded, type GuardForm } from '../core/guard.ts'
 import {
   approvalNote,
@@ -239,6 +247,19 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
   // code of each function that it uses (and those use) alike: a function grants nothing, and a call in it is checked as one of the program.
   const lib = mentionsLib(code) ? libOf(ctx, code) : []
+  // The prompt shows all the code that runs, so too much of it is refused before anything is asked.
+  const libChars = lib.reduce((n, f) => n + f.code.length, 0)
+  if (libChars > MAX_LIB_CHARS)
+    return refused(
+      withNote(
+        libTooLong(
+          lib.map(f => f.name),
+          libChars,
+        ),
+      ),
+      new Set(),
+      [],
+    )
   const sources: Source[] = [{ text: code }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
   const named = sources.flatMap(s => literalCalls(s.text).map(c => (s.lib === undefined ? c : { ...c, lib: s.lib })))
   const literal = named.filter(c => isCallable(c.tool, SERVER_NAME))

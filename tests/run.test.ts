@@ -4156,6 +4156,55 @@ describe('saved functions', () => {
     assert.ok(named[0]!.startsWith('toolscript-mcp: functions: skipped'), named[0])
   })
 
+  test('a function rewritten with the same length runs its new code at the next run', async () => {
+    const h = home()
+    put(h, 'one', 'async () => 1')
+    const s = setup({ home: h })
+    assert.ok((await s.run('return await lib.one()')).text.startsWith('1'))
+    put(h, 'one', 'async () => 2')
+    assert.ok((await s.run('return await lib.one()')).text.startsWith('2'))
+    put(h, 'one', 'async () => 3')
+    assert.ok((await s.run('return await lib.one()')).text.startsWith('3'))
+  })
+
+  test('a skipped file is named again when it is broken again', async () => {
+    const h = home()
+    put(h, 'x', '', { file: 'bad.md', text: 'not a function file' })
+    put(h, 'ok', 'async () => 1')
+    const lines: string[] = []
+    const s = setup({ home: h })
+    const run = () => runCode({ ...s.ctx, log: l => lines.push(l) }, 'return await lib.ok()')
+    await run()
+    await run()
+    const count = () => lines.filter(l => l.includes('"bad.md"')).length
+    assert.equal(count(), 1)
+    put(h, 'ok', '', {
+      file: 'bad.md',
+      text: formatFunction({ name: 'fixed', description: 'Fixed.', code: 'async () => 1' }),
+    })
+    await run()
+    put(h, 'x', '', { file: 'bad.md', text: 'broken again, and longer' })
+    await run()
+    assert.equal(count(), 2, lines.join('\n'))
+  })
+
+  test('functions that hold more code than one prompt can show refuse the run, and name the limit', async () => {
+    const h = home()
+    const code = (i: number) => `async () => "${'x'.repeat(7900)}${i}"`
+    for (let i = 1; i <= 5; i++) put(h, `big${i}`, code(i))
+    const s = setup({ home: h, policy: rules(['mcp__f__slow', 'ask']) })
+    const r = await s.run(
+      'await call("mcp__f__slow", {})\nreturn [await lib.big1(), await lib.big2(), await lib.big3(), await lib.big4(), await lib.big5()].length',
+    )
+    assert.ok(r.text.startsWith('Error: the program did not run'), r.text.slice(0, 200))
+    assert.ok(r.text.includes('hold 39575 characters of code, more than the limit of 32000'), r.text.slice(0, 400))
+    assert.ok(r.text.includes('Call fewer functions in one program'), r.text)
+    assert.deepEqual(s.asked, [])
+    assert.deepEqual(s.called, [])
+    const ok = await s.run('return [await lib.big1(), await lib.big2(), await lib.big3(), await lib.big4()].length')
+    assert.ok(ok.text.startsWith('4'), ok.text.slice(0, 200))
+  })
+
   test('an error of the program itself gets no nudge', async () => {
     const h = home()
     put(h, 'add', ADD)

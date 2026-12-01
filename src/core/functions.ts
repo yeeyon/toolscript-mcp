@@ -198,6 +198,13 @@ export const functionFixNudge = (names: readonly string[]): string =>
 /** The most functions that a search_tools result lists. */
 export const SHOWN_FUNCTIONS = 10
 
+/** The most characters of function code that one program may use: the approval prompt shows all of it, so it must stay readable. */
+export const MAX_LIB_CHARS = 32_000
+
+/** The refusal of a program whose used functions hold more than MAX_LIB_CHARS characters of code. */
+export const libTooLong = (names: readonly string[], chars: number): string =>
+  `Error: the program did not run, because the saved functions that it uses (${names.map(n => `lib.${n}`).join(', ')}) hold ${chars} characters of code, more than the limit of ${MAX_LIB_CHARS}. Call fewer functions in one program. No call was made.`
+
 /** The functions section of a search_tools result: at most SHOWN_FUNCTIONS lines, then one line with the count of the rest. */
 export const formatFunctions = (functions: readonly SavedFunction[], max = SHOWN_FUNCTIONS): string =>
   functions.length === 0
