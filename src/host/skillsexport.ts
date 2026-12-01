@@ -4,7 +4,7 @@
 // folder of a skill that it removed, and the manifest, and only a file whose SHA-256 the manifest holds. It prints to stderr, as `allow`
 // does. The running server never calls this file.
 
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
@@ -29,6 +29,7 @@ import {
   type Action,
   type Disk,
   type ExportSkill,
+  type Made,
   type Manifest,
   type ManifestEntry,
 } from '../core/skillsexport.ts'
@@ -95,14 +96,23 @@ export const readDisk =
   }
 
 type Loaded =
-  | { readonly ok: true; readonly manifest: Map<string, Map<string, ManifestEntry>>; readonly exists: boolean }
+  | {
+      readonly ok: true
+      readonly manifest: Map<string, Map<string, ManifestEntry>>
+      /** The folders that export made, by target. */
+      readonly made: Map<string, string[]>
+      readonly exists: boolean
+    }
   | { readonly ok: false; readonly reason: string }
+
+/** Tests only: called in the window between the hash check of a file and the change of it, so a test swaps the file there. */
+export const testSeam: { current?: (stage: string, file: string) => void } = {}
 
 /** The manifest of HOME, read as untrusted, as a mutable copy. A missing file is an empty manifest. */
 export const readManifest = (home: string): Loaded => {
   const file = skillsExportFile(home)
   const st = lstat(file)
-  if (st === undefined) return { ok: true, manifest: new Map(), exists: false }
+  if (st === undefined) return { ok: true, manifest: new Map(), made: new Map(), exists: false }
   if (!st.isFile() || st.size > MANIFEST_MAX_BYTES)
     return { ok: false, reason: `not a file of at most ${MANIFEST_MAX_BYTES} bytes` }
   let text: string
@@ -113,23 +123,46 @@ export const readManifest = (home: string): Loaded => {
   }
   const parsed = parseManifest(text)
   if (!parsed.ok) return parsed
-  return { ok: true, manifest: new Map([...parsed.manifest].map(([t, e]) => [t, new Map(e)])), exists: true }
+  return {
+    ok: true,
+    manifest: new Map([...parsed.manifest].map(([t, e]) => [t, new Map(e)])),
+    made: new Map([...parsed.made].map(([t, d]) => [t, [...d]])),
+    exists: true,
+  }
 }
 
 /** Writes the manifest, or removes its file when no skill is left, so the HOME is as before the first export. */
-const saveManifest = async (home: string, manifest: Manifest): Promise<void> => {
+const saveManifest = async (home: string, manifest: Manifest, made: Made): Promise<void> => {
   const file = skillsExportFile(home)
-  if ([...manifest.values()].every(e => e.size === 0)) {
+  if ([...manifest.values()].every(e => e.size === 0) && [...made.values()].every(d => d.length === 0)) {
     fs.rmSync(file, { force: true })
     return
   }
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  await writeConfig(file, manifestText(manifest), true)
+  await writeConfig(file, manifestText(manifest, made), true)
 }
 
 const PROJECT_NOTE = 'A repository shares .claude/skills: everyone who clones it gets these skill folders.'
 const DOUBLE_NOTE =
   'On a login that shows MCP skills, an exported skill shows twice (toolscript:<name> and toolscript-<name>). Export only where MCP skills are hidden, or set TOOLSCRIPT_SKILLS=0.'
+
+/**
+ * Moves `file` aside to a name of its own in the same folder and checks its SHA-256 there. A file with the hash `want` stays aside for the
+ * caller to delete. Any other file (swapped in after the plan, or a link) is put back and left alone. So a file that is not ours is never
+ * unlinked or overwritten, also when it was swapped in after the check of the plan.
+ */
+const takeAside = (file: string, want: string): { ok: true; aside: string } | { ok: false; why: string } => {
+  const aside = `${file}.${process.pid}.${randomUUID()}.aside`
+  testSeam.current?.('before-aside', file)
+  fs.renameSync(file, aside)
+  const st = lstat(aside)
+  if (st?.isFile() === true && st.size <= SKILL_FILE_MAX_BYTES && sha(fs.readFileSync(aside)) === want)
+    return { ok: true, aside }
+  // Put it back, unless something new is there: then it stays aside, named.
+  if (lstat(file) === undefined) fs.renameSync(aside, file)
+  else return { ok: false, why: `it changed while the command ran, and its file is kept as ${path.basename(aside)}` }
+  return { ok: false, why: 'it changed while the command ran, so it is kept' }
+}
 
 /** Runs one planned action on the disk, after checking again that the disk still says what the plan saw. Returns the result line. */
 const perform = (
@@ -188,13 +221,24 @@ const perform = (
         return { line: `created   ${folder}` }
       }
       case 'update': {
-        const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+        const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
+        const held = entries.get(folder)?.skill
         try {
           fs.writeFileSync(temp, action.skill.text, { flag: 'wx', mode: 0o644 })
-          // The hash is checked again just before the rename: a file that changed since the plan stays.
-          if (disk(folder).sha !== entries.get(folder)?.skill)
-            return { line: `skip      ${folder}: it changed while the command ran` }
-          fs.renameSync(temp, file)
+          // The old file moves aside and is hashed there: only a file that is ours leaves its place, and the new one never
+          // replaces anything that was not checked.
+          const taken = takeAside(file, held ?? '')
+          if (!taken.ok) return { line: `skip      ${folder}: ${taken.why}` }
+          try {
+            fs.linkSync(temp, file)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+              fs.rmSync(taken.aside, { force: true })
+              return { line: `skip      ${folder}: it changed while the command ran` }
+            }
+            fs.copyFileSync(temp, file, fs.constants.COPYFILE_EXCL)
+          }
+          fs.rmSync(taken.aside, { force: true })
         } finally {
           fs.rmSync(temp, { force: true })
         }
@@ -206,10 +250,15 @@ const perform = (
         return { line: `updated   ${folder}` }
       }
       case 'remove': {
-        if (!action.fileGone) fs.unlinkSync(file)
-        // Never a recursive delete: the folder goes only when it is empty now.
+        if (!action.fileGone) {
+          const taken = takeAside(file, action.entry.skill)
+          if (!taken.ok) return { line: `skip      ${folder}: ${taken.why}` }
+          fs.unlinkSync(taken.aside)
+        }
+        // Never a recursive delete: the folder goes only when it is empty now, and only a real folder.
         let kept = ''
-        if (lstat(dir)?.isDirectory() === true) {
+        const now = lstat(dir)
+        if (now?.isDirectory() === true && !now.isSymbolicLink()) {
           try {
             fs.rmdirSync(dir)
           } catch {
@@ -225,17 +274,45 @@ const perform = (
   }
 }
 
+/**
+ * Removes a folder that export made, when it is empty. Only the target or one of its parents, only a real folder (never a link), and
+ * rmdir only: a folder with anything in it stays, and a folder that was not made by us is never named here.
+ */
+const removeMade = (dir: string, target: string): string => {
+  const rel = path.relative(dir, target)
+  if (path.resolve(dir) !== dir || rel.startsWith('..') || path.isAbsolute(rel))
+    return `kept      ${dir}: not the target or a parent of it`
+  const st = lstat(dir)
+  if (st === undefined) return `removed   ${dir} (made by export, already gone)`
+  if (!st.isDirectory() || st.isSymbolicLink()) return `kept      ${dir}: it is a link or not a folder`
+  try {
+    fs.rmdirSync(dir)
+    return `removed   ${dir} (made by export)`
+  } catch {
+    return `kept      ${dir}: it is not empty`
+  }
+}
+
+const LOCK_TRIES = 20
+const LOCK_WAIT_MS = 100
+
 /** One lock for the manifest: two commands at once never both write it. The path is the manifest's with `.lock`. */
 const withLock = async <T>(home: string, run: () => Promise<T>): Promise<T | string> => {
   const lock = `${skillsExportFile(home)}.lock`
   fs.mkdirSync(path.dirname(lock), { recursive: true })
-  let fd: number
-  try {
-    fd = fs.openSync(lock, 'wx', 0o600)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-      return `another skills export or remove is running (the lock file ${lock} exists). If none is, delete that file and run again.`
-    throw error
+  // A lock that another command holds is waited for a moment (two commands at once then run one after the other). On Windows a lock
+  // that is being deleted can also refuse with EPERM, EBUSY or EACCES.
+  let fd: number | undefined
+  for (let tries = 0; fd === undefined; tries++) {
+    try {
+      fd = fs.openSync(lock, 'wx', 0o600)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EEXIST' && code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') throw error
+      if (tries >= LOCK_TRIES)
+        return `another skills export or remove is running (the lock file ${lock} exists). If none is, delete that file and run again.`
+      await new Promise(resolve => setTimeout(resolve, LOCK_WAIT_MS))
+    }
   }
   try {
     return await run()
@@ -327,9 +404,20 @@ export const runSkills = async (args: readonly string[], io: CheckIo, cwd: strin
       ? [`the target folder does not exist${target.word === undefined ? '' : ', and --apply makes it'}`]
       : []),
   ]
+  const madeNow = loaded.made.get(key) ?? []
+  // `remove` also takes the folders that `export` made, when they are empty, once no skill of ours is left in the target.
+  const hasMade = sub === 'remove' && madeNow.length > 0
+  const wouldChange = changes(actions) || hasMade
   if (!apply) {
-    io.print(lines.join('\n'))
-    if (changes(actions)) {
+    io.print(
+      [
+        ...lines,
+        ...(hasMade
+          ? [`folders that export made, removed when they are empty: ${[...madeNow].reverse().join(', ')}`]
+          : []),
+      ].join('\n'),
+    )
+    if (wouldChange) {
       const start = launchWords(io.platform, io.launch)
       const command = start.ok ? skillsCommand(start.run, sub, word, true, io.platform) : undefined
       io.print(
@@ -342,16 +430,13 @@ export const runSkills = async (args: readonly string[], io: CheckIo, cwd: strin
     }
     return 0
   }
-  if (!changes(actions)) {
+  if (!wouldChange) {
     io.print([...lines, 'nothing to change'].join('\n'))
     return 0
   }
-  if (targetStat === undefined) {
-    if (target.word === undefined) {
-      io.print([...lines, `skills ${sub} did not run: the target folder does not exist. Create it first.`].join('\n'))
-      return 1
-    }
-    if (sub === 'export') fs.mkdirSync(target.path, { recursive: true })
+  if (targetStat === undefined && target.word === undefined && sub === 'export') {
+    io.print([...lines, `skills ${sub} did not run: the target folder does not exist. Create it first.`].join('\n'))
+    return 1
   }
   const done = await withLock(io.home, async () => {
     // The manifest is read again under the lock: another command may have written it since the plan.
@@ -361,13 +446,27 @@ export const runSkills = async (args: readonly string[], io: CheckIo, cwd: strin
     again.manifest.set(key, current)
     const results: string[] = []
     let failed = false
+    if (sub === 'export' && lstat(target.path) === undefined) {
+      // The folders that the target needs and that are not there, from the top down: the manifest names them before they are made,
+      // so `remove` can take them away again.
+      const missing: string[] = []
+      for (let p = target.path; lstat(p) === undefined && !missing.includes(p); p = path.dirname(p)) missing.unshift(p)
+      again.made.set(key, [...new Set([...(again.made.get(key) ?? []), ...missing])])
+      await saveManifest(io.home, again.manifest, again.made)
+      fs.mkdirSync(target.path, { recursive: true })
+    }
     for (const action of sub === 'export' ? planExport(exported.skills, current, disk) : planRemove(current, disk)) {
       if (action.kind === 'unchanged') continue
       const { line, error } = perform(target.path, action, current, disk)
       results.push(line)
       if (error === true) failed = true
       // The manifest follows each change, so a stop in the middle leaves it true for what was done.
-      if (/^(created|updated|removed)/.test(line)) await saveManifest(io.home, again.manifest)
+      if (/^(created|updated|removed)/.test(line)) await saveManifest(io.home, again.manifest, again.made)
+    }
+    if (sub === 'remove' && current.size === 0 && (again.made.get(key)?.length ?? 0) > 0) {
+      for (const dir of [...again.made.get(key)!].reverse()) results.push(removeMade(dir, target.path))
+      again.made.delete(key)
+      await saveManifest(io.home, again.manifest, again.made)
     }
     return { results, failed }
   })

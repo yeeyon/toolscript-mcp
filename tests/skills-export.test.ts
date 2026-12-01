@@ -52,8 +52,6 @@ describe('the skills that functions give', () => {
         '',
         `Use it when: ${DESCRIPTION('releaseTriage')}`,
         '',
-        'Signature: lib.releaseTriage({ id })',
-        '',
         '```js',
         'return await lib.releaseTriage({ id: … })',
         '```',
@@ -134,6 +132,58 @@ describe('the skills that functions give', () => {
       assert.match(s.folder, FOLDER)
     }
     assert.equal(new Set(skills.map(s => s.folder)).size, skills.length)
+  })
+
+  test('the exported text names parameters only: a default, a path or a server key of the code never goes in', () => {
+    const code =
+      'async ({ release, server = "mcp__atlassian__searchJiraIssuesUsingJql", out = "C:/Users/someone/secret/notes.txt", token = "abc123" }) => release'
+    const [s] = exportSet([file('triage', DESCRIPTION('triage'), code)], sha).skills
+    assert.equal(
+      s!.text.includes('return await lib.triage({ release: …, server: …, out: …, token: … })'),
+      true,
+      s!.text,
+    )
+    for (const literal of [
+      'mcp__',
+      'atlassian',
+      'C:/',
+      'someone',
+      'secret',
+      'notes.txt',
+      'abc123',
+      '=',
+      'async',
+      'Signature',
+    ])
+      assert.equal(s!.text.includes(literal), false, literal)
+  })
+
+  test('for every shape of parameter list the exported text holds no default and no code', () => {
+    const lists = [
+      'async ({ a = "SECRET1", b = f(1, 2) }) => 1',
+      'async (a = "SECRET2", { b } = { b: "SECRET3" }) => 1',
+      'async ({ a, ...rest } = { a: "SECRET4" }) => 1',
+      "async ({ a = '),SECRET5', b = `}SECRET6` }) => 1",
+      'async ([x = "SECRET7"], y = (3, 4)) => 1',
+      'async ({ [k]: v = "SECRET8" }) => 1',
+      'async (/* SECRET9 */ a, // SECRET10\n b) => 1',
+      'async function named(a = "SECRET11") { return 1 }',
+      'async a => a',
+      'async () => "SECRET12"',
+      'async ({ a = /SECRET13,/ }) => 1',
+      'async ({ a = `${x}SECRET14` }) => 1',
+      'async ({ a, , b = "SECRET15" }) => 1',
+    ]
+    for (const code of lists) {
+      const [s] = exportSet([file('f', DESCRIPTION('f'), code)], sha).skills
+      assert.ok(s !== undefined, code)
+      assert.equal(
+        /SECRET|=|\/\*|\/\/|async|function|=>/.test(s.text.replace('toolscript-mcp', '')),
+        false,
+        `${code}: ${s.text}`,
+      )
+      assert.match(s.text, /```js\nreturn await lib\.f\([^\n]*\)\n```/)
+    }
   })
 
   test('a hint file is never part of it: only function files go in', () => {
@@ -247,6 +297,28 @@ describe('the manifest is read as untrusted', () => {
     test(label, () => {
       assert.equal(parseManifest(text).ok, false)
     })
+
+  const madeText = (made: unknown) => JSON.stringify({ version: 1, targets: {}, made })
+  for (const [label, made] of [
+    ['made that is a list', []],
+    ['made with a target that is a string', { '/t': '/t/x' }],
+    ['a made folder that is relative', { '/t': ['../x'] }],
+    ['a made folder with a NUL', { '/t': ['/t\u0000x'] }],
+    ['a made folder that is not a string', { '/t': [1] }],
+    ['more than 16 made folders', { '/t': Array.from({ length: 17 }, (_, i) => `/t${i}`) }],
+  ] as [string, unknown][])
+    test(label, () => {
+      assert.equal(parseManifest(madeText(made)).ok, false)
+    })
+
+  test('made folders read and write back', () => {
+    const read = parseManifest(madeText({ '/t': ['/a', '/a/b'] }))
+    assert.ok(read.ok)
+    assert.deepEqual(read.made.get('/t'), ['/a', '/a/b'])
+    assert.equal(parseManifest(manifestText(read.manifest, read.made)).ok, true)
+    assert.ok(manifestText(read.manifest, read.made).includes('"/a/b"'))
+    assert.equal(manifestText(new Map(), new Map()).includes('made'), false)
+  })
 
   test('a key that looks like a prototype is a plain key', () => {
     const read = parseManifest('{"version":1,"targets":{"__proto__":{}}}')
@@ -369,11 +441,24 @@ describe('the drift that doctor names', () => {
       changedByHand: ['toolscript-c'],
       missing: ['toolscript-d'],
       orphan: ['toolscript-gone'],
+      lost: [],
     })
     assert.equal(
       driftText(drift),
       'stale: toolscript-b; changed by hand: toolscript-c; missing: toolscript-d; orphan: toolscript-gone',
     )
+  })
+
+  test('a function that is still there but has no skill of its own is not an orphan', () => {
+    const drift = driftOf(
+      entries(['toolscript-gone', entry('gone', OLD)], ['toolscript-real', entry('real', OLD)]),
+      new Map(),
+      () => withFile(OLD),
+      new Set(['gone']),
+    )
+    assert.deepEqual(drift.lost, ['toolscript-gone'])
+    assert.deepEqual(drift.orphan, ['toolscript-real'])
+    assert.equal(driftText(drift), 'orphan: toolscript-real; no longer its own skill: toolscript-gone')
   })
 
   test('no drift is no text', () => {

@@ -225,8 +225,8 @@ const signatureLine = (f: SavedFunction): string => clean(`Signature: lib.${f.na
 
 /**
  * A saved function as the input of `skills export`: the name of its skill (cut to `maxName` characters, `-2` for a repeat), its
- * description when it passes `ownDescription` and else the reason, and the signature and call block of its skills. `source` is the file
- * that it came from. In function name order.
+ * description when it passes `ownDescription` and else the reason, and the call block of its skill, which names parameters only. `source`
+ * is the file that it came from. In function name order.
  */
 export type ExportFunction = {
   readonly name: string
@@ -234,7 +234,6 @@ export type ExportFunction = {
   readonly skill: string
   readonly description?: string
   readonly reason?: string
-  readonly signature: string
   readonly call: string
 }
 
@@ -254,7 +253,6 @@ export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: nu
         source: f.path,
         skill,
         ...(described.ok ? { description: described.text } : { reason: described.reason }),
-        signature: signatureLine(f),
         call: callBlock(f),
       }
     })

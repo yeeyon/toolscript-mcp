@@ -161,7 +161,7 @@ checks come in this order:
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
 5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
    with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
-   When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing` or `orphan`. It also gives the command to run.
+   When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing`, `orphan` (no such function) or `no longer its own skill`. It also gives the command to run.
 6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
 7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
 8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
@@ -341,7 +341,7 @@ To do this, run:
 
 The actions are `create`, `update`, `unchanged`, `skip` with the reason, and `remove`. A function gets a skill only when its description passes the [rules of a skill description](skills.md#a-skill-for-each-saved-function). At most 8 skills and 1,000 characters of names and descriptions are written, in name order. The other functions are named as not exported. No hint file is exported.
 
-What is written is one file, `<target>/toolscript-<name>/SKILL.md`, for each function. The prefix keeps the folders apart from your own skills. The file is a pointer: the description, the signature, one call block such as `return await lib.<name>({ ... })`, and a line that says to run it with the `run_code` tool of toolscript-mcp. It holds no code and no path. The code stays in the function folder, where the policy checks each call. A changed function needs no new approval of a second copy.
+What is written is one file, `<target>/toolscript-<name>/SKILL.md`, for each function. The prefix keeps the folders apart from your own skills. The file is a pointer: the description, one call block, and a line that says to run it with the `run_code` tool of toolscript-mcp. The call block names the parameters and nothing else, such as `return await lib.<name>({ a: …, b: … })`. It holds no code, no default value and no path, because a repository can share the folder. The code stays in the function folder, where the policy checks each call. A changed function needs no new approval of a second copy.
 
 The manifest `~/.toolscript-mcp/skills-export.json` lists each file that was written, with the SHA-256 of the file and of its function file. The command reads it as untrusted text. A manifest that is cut, larger than 64 KiB, or not in its form stops the command with nothing changed.
 
@@ -350,9 +350,9 @@ The commands never overwrite and never remove what they did not write:
 - A folder that exists and is not in the manifest is yours. The action is `skip`.
 - A file whose SHA-256 is not the one in the manifest was changed by hand. It is kept by `export` and by `remove`, and the line names it. There is no `--force`.
 - A folder or a `SKILL.md` that is a link or a junction is refused.
-- A create is exclusive. An update writes a temp file and renames it, after the hash check.
+- A create is exclusive. An update and a removal move the old file aside first and check its hash there. A file that was swapped in after the plan is put back and kept.
 - A function that is gone, or that lost its own skill, gets a `remove` in the next `export`.
-- `remove` deletes each file with the hash of the manifest. It then removes the folder only when it is empty, never with a recursive delete. After it, the files outside our folders are as they were before the first `export`.
+- `remove` deletes each file with the hash of the manifest. It then removes the folder only when it is empty, never with a recursive delete. The manifest also names the folders that `export` made, such as `.claude/skills` of a project with no `.claude`. When no skill of ours is left, `remove` takes those folders when they are empty, deepest first, with `rmdir` only. After it, the files outside our folders are as they were before the first `export`.
 
 A second `--apply` with nothing to change writes no file. Two commands at once are safe: the second one stops at a lock file and says so. The exit code is 2 for a usage error and 1 when a step failed.
 

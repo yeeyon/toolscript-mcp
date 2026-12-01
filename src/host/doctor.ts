@@ -331,10 +331,11 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       exportSha,
     )
     const current = new Map(set.skills.map(s => [s.folder, s]))
+    const known = new Set(set.functions)
     const start = launchWords(io.platform, io.launch)
     return [...loaded.manifest].flatMap(([target, entries]) => {
       if (entries.size === 0 || !path.isAbsolute(target)) return []
-      const text = driftText(driftOf(entries, current, readDisk(target)))
+      const text = driftText(driftOf(entries, current, readDisk(target), known))
       if (text === undefined)
         return [ok(`${entries.size} ${entries.size === 1 ? 'skill' : 'skills'} exported to ${target}`)]
       const command = start.ok ? skillsCommand(start.run, 'export', target, false, io.platform)?.trim() : undefined

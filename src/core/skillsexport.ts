@@ -52,8 +52,11 @@ export type NotExported = { readonly name: string; readonly reason: string }
 const LAST_LINE =
   'Run it with the `run_code` tool of toolscript-mcp. With no such tool in this session, tell the person that toolscript-mcp is not connected and do the job without this skill. Never rebuild the program from memory.'
 
-/** The text of one exported skill: a pointer with the call block, and no code and no path. */
-export const skillText = (folder: string, description: string, signature: string, call: string): string =>
+/**
+ * The text of one exported skill: a pointer with the description and the call block, which names parameters only. It holds no code,
+ * so no default of a parameter, and no path. A repository can share the folder that it goes in.
+ */
+export const skillText = (folder: string, description: string, call: string): string =>
   [
     '---',
     `name: ${folder}`,
@@ -63,8 +66,6 @@ export const skillText = (folder: string, description: string, signature: string
     FUNCTION_LINE,
     '',
     `Use it when: ${description}`,
-    '',
-    signature,
     '',
     '```js',
     call,
@@ -81,7 +82,13 @@ export const skillText = (folder: string, description: string, signature: string
 export const exportSet = (
   files: readonly SkillFunctionFile[],
   sha: Sha,
-): { readonly skills: ExportSkill[]; readonly notExported: NotExported[]; readonly chars: number } => {
+): {
+  readonly skills: ExportSkill[]
+  readonly notExported: NotExported[]
+  readonly chars: number
+  /** The names of all the functions that parse, with or without a skill. */
+  readonly functions: string[]
+} => {
   const skills: ExportSkill[] = []
   const notExported: NotExported[] = []
   let chars = 0
@@ -108,7 +115,7 @@ export const exportSet = (
       continue
     }
     chars += size
-    const text = skillText(folder, f.description, f.signature, f.call)
+    const text = skillText(folder, f.description, f.call)
     skills.push({
       folder,
       name: f.name,
@@ -118,7 +125,7 @@ export const exportSet = (
       sourceSha: sha(texts.get(f.source) ?? ''),
     })
   }
-  return { skills, notExported, chars }
+  return { skills, notExported, chars, functions: all.map(f => f.name) }
 }
 
 // The manifest
@@ -133,6 +140,11 @@ export type ManifestEntry = {
 }
 /** For each target folder (an absolute path), the entries by folder name. */
 export type Manifest = ReadonlyMap<string, ReadonlyMap<string, ManifestEntry>>
+/**
+ * For each target, the folders that `export` made for it (the target and the parents that did not exist), from the top down. `remove`
+ * removes them when they are empty, and only a folder that is the target or one of its parents.
+ */
+export type Made = ReadonlyMap<string, readonly string[]>
 
 const MAX_TARGETS = 64
 const MAX_ENTRIES = 64
@@ -143,7 +155,9 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
  * `FOLDER`, every hash 64 hex digits. Anything else is unreadable as a whole, so a cut or edited file never names a path to write.
  * A target key is only compared with the target of a run, and never used as a path on its own.
  */
-export const parseManifest = (text: string): { ok: true; manifest: Manifest } | { ok: false; reason: string } => {
+export const parseManifest = (
+  text: string,
+): { ok: true; manifest: Manifest; made: Made } | { ok: false; reason: string } => {
   if (text.length > MANIFEST_MAX_BYTES) return { ok: false, reason: `more than ${MANIFEST_MAX_BYTES} bytes` }
   let v: unknown
   try {
@@ -174,18 +188,31 @@ export const parseManifest = (text: string): { ok: true; manifest: Manifest } | 
     }
     manifest.set(target, map)
   }
-  return { ok: true, manifest }
+  const made = new Map<string, readonly string[]>()
+  if (v.made !== undefined) {
+    if (!isObject(v.made) || Object.keys(v.made).length > MAX_TARGETS)
+      return { ok: false, reason: 'not the form of a manifest' }
+    for (const [target, dirs] of Object.entries(v.made)) {
+      const valid = (d: unknown): d is string =>
+        typeof d === 'string' && d.length <= 4096 && !d.includes('\0') && /^(?:[A-Za-z]:)?[\\/]/.test(d)
+      if (!Array.isArray(dirs) || dirs.length > 16 || !dirs.every(valid) || target.length > 4096)
+        return { ok: false, reason: 'a folder that export made is not in the form of a manifest' }
+      made.set(target, dirs)
+    }
+  }
+  return { ok: true, manifest, made }
 }
 
 /** The text of a manifest: sorted, so the same entries give the same bytes. */
-export const manifestText = (manifest: Manifest): string => {
+export const manifestText = (manifest: Manifest, made: Made = new Map()): string => {
   const sorted = <T>(m: ReadonlyMap<string, T>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const targets = Object.fromEntries(
     sorted(manifest)
       .filter(([, entries]) => entries.size > 0)
       .map(([target, entries]) => [target, Object.fromEntries(sorted(entries))]),
   )
-  return `${JSON.stringify({ version: 1, targets }, null, 2)}\n`
+  const folders = Object.fromEntries(sorted(made).filter(([, dirs]) => dirs.length > 0))
+  return `${JSON.stringify({ version: 1, targets, ...(Object.keys(folders).length > 0 ? { made: folders } : {}) }, null, 2)}\n`
 }
 
 // The plan of a run
@@ -297,6 +324,8 @@ export type Drift = {
   readonly missing: string[]
   /** No function gives this skill any more. */
   readonly orphan: string[]
+  /** The function is still there, but it has no skill of its own now (its description fails, or the list is over a cap). */
+  readonly lost: string[]
 }
 
 /** What differs between the manifest entries of one target and the files now. Names of folders only. */
@@ -304,17 +333,19 @@ export const driftOf = (
   entries: ReadonlyMap<string, ManifestEntry>,
   current: ReadonlyMap<string, ExportSkill>,
   disk: (folder: string) => Disk,
+  functions: ReadonlySet<string> = new Set(),
 ): Drift => {
   const drift = {
     stale: [] as string[],
     changedByHand: [] as string[],
     missing: [] as string[],
     orphan: [] as string[],
+    lost: [] as string[],
   }
   for (const [folder, entry] of [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     const now = current.get(folder)
     const d = disk(folder)
-    if (now === undefined) drift.orphan.push(folder)
+    if (now === undefined) (functions.has(entry.function) ? drift.lost : drift.orphan).push(folder)
     else if (d.dir !== 'dir' || d.file === 'missing') drift.missing.push(folder)
     else if (d.file !== 'file' || d.sha !== entry.skill) drift.changedByHand.push(folder)
     else if (now.skillSha !== entry.skill) drift.stale.push(folder)
@@ -329,6 +360,7 @@ export const driftText = (drift: Drift): string | undefined => {
     ['changed by hand', drift.changedByHand],
     ['missing', drift.missing],
     ['orphan', drift.orphan],
+    ['no longer its own skill', drift.lost],
   ]
   const shown = kinds.filter(([, names]) => names.length > 0)
   return shown.length === 0 ? undefined : shown.map(([kind, names]) => `${kind}: ${names.join(', ')}`).join('; ')

@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { formatFunction } from '../src/core/functions.ts'
 import { functionsFolder, skillsExportFile } from '../src/core/paths.ts'
-import { runSkills, resolveTarget } from '../src/host/skillsexport.ts'
+import { runSkills, resolveTarget, testSeam } from '../src/host/skillsexport.ts'
 
 const ROOT = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-export-')))
 after(() => fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 5 }))
@@ -381,6 +381,143 @@ describe('apply', () => {
     assert.equal(await r.exportTo('--apply'), 1)
     assert.ok(r.text().includes('another skills export or remove is running'))
     assert.equal(fs.existsSync(skillFile(r, 'toolscript-gamma')), false)
+  })
+})
+
+describe('the folders that export made', () => {
+  test('remove takes the folders that export made, and the tree is as it was', async () => {
+    const r = rig()
+    r.put('alpha')
+    const before = tree(r.root)
+    assert.equal(await r.run('export', '--to', 'project', '--apply'), 0, r.text())
+    assert.ok(fs.existsSync(path.join(r.root, '.claude', 'skills', 'toolscript-alpha', 'SKILL.md')))
+    assert.equal(await r.run('remove', '--to', 'project'), 0)
+    assert.ok(r.text().includes('folders that export made'))
+    assert.ok(fs.existsSync(path.join(r.root, '.claude', 'skills')), 'a dry run removes nothing')
+    assert.equal(await r.run('remove', '--to', 'project', '--apply'), 0, r.text())
+    assert.deepEqual(tree(r.root), before)
+    assert.equal(fs.existsSync(path.join(r.root, '.claude')), false)
+  })
+
+  test('a folder of the person inside .claude stays, and so does the folder that holds it', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.run('export', '--to', 'project', '--apply')
+    fs.writeFileSync(path.join(r.root, '.claude', 'settings.json'), '{}')
+    fs.mkdirSync(path.join(r.root, '.claude', 'skills', 'mine'))
+    assert.equal(await r.run('remove', '--to', 'project', '--apply'), 0, r.text())
+    assert.ok(fs.existsSync(path.join(r.root, '.claude', 'settings.json')))
+    assert.ok(fs.existsSync(path.join(r.root, '.claude', 'skills', 'mine')))
+    assert.ok(r.text().includes('it is not empty'))
+    assert.equal(manifest(r), undefined)
+  })
+
+  test('a folder that was there before is not ours to remove', async () => {
+    const r = rig()
+    r.put('alpha')
+    fs.mkdirSync(path.join(r.root, '.claude'))
+    await r.run('export', '--to', 'project', '--apply')
+    await r.run('remove', '--to', 'project', '--apply')
+    assert.ok(fs.existsSync(path.join(r.root, '.claude')), 'only .claude/skills was made')
+    assert.equal(fs.existsSync(path.join(r.root, '.claude', 'skills')), false)
+  })
+
+  test('a made list that names a folder outside the target is never used to remove it', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.run('export', '--to', 'project', '--apply')
+    const outside = path.join(r.root, 'victim')
+    fs.mkdirSync(outside)
+    const m = JSON.parse(fs.readFileSync(skillsExportFile(r.home), 'utf8'))
+    const key = path.join(r.root, '.claude', 'skills')
+    m.made[key] = [...m.made[key], outside, r.home, r.root]
+    fs.writeFileSync(skillsExportFile(r.home), JSON.stringify(m))
+    await r.run('remove', '--to', 'project', '--apply')
+    assert.ok(fs.existsSync(outside) && fs.existsSync(r.home) && fs.existsSync(r.root))
+    assert.ok(r.text().includes('not the target or a parent of it'))
+  })
+})
+
+describe('a file swapped in after the check is never removed or overwritten', () => {
+  const swapAt = (change: (file: string) => void) => {
+    let done = false
+    testSeam.current = (_stage, file) => {
+      if (done) return
+      done = true
+      change(file)
+    }
+  }
+  const leftovers = (dir: string) => Object.keys(tree(dir)).filter(p => p.endsWith('.aside') || p.endsWith('.tmp'))
+
+  test('remove keeps a file that was swapped in', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    swapAt(file => fs.writeFileSync(file, 'swapped in'))
+    try {
+      assert.equal(await r.removeFrom('--apply'), 0, r.text())
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.equal(fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8'), 'swapped in')
+    assert.deepEqual(leftovers(r.target), [])
+    assert.ok(r.text().includes('it changed while the command ran'))
+    assert.equal(Object.keys(manifest(r)!.targets[path.resolve(r.target)]!).length, 1)
+  })
+
+  test('export keeps a file that was swapped in, and writes no new one over it', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    r.put('alpha', 'async ({ id, more }) => id')
+    swapAt(file => fs.writeFileSync(file, 'swapped in'))
+    try {
+      assert.equal(await r.exportTo('--apply'), 0, r.text())
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.equal(fs.readFileSync(skillFile(r, 'toolscript-alpha'), 'utf8'), 'swapped in')
+    assert.deepEqual(leftovers(r.target), [])
+  })
+
+  test('a link swapped in is put back and its target is not touched', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    const elsewhere = path.join(r.root, 'elsewhere.md')
+    fs.writeFileSync(elsewhere, 'elsewhere')
+    let linked = true
+    swapAt(file => {
+      fs.rmSync(file)
+      try {
+        fs.symlinkSync(elsewhere, file, 'file')
+      } catch {
+        linked = false
+        fs.writeFileSync(file, 'no link here')
+      }
+    })
+    try {
+      await r.removeFrom('--apply')
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.equal(fs.readFileSync(elsewhere, 'utf8'), 'elsewhere')
+    assert.ok(fs.existsSync(skillFile(r, 'toolscript-alpha')))
+    assert.equal(fs.lstatSync(skillFile(r, 'toolscript-alpha')).isSymbolicLink(), linked)
+    assert.deepEqual(leftovers(r.target), [])
+  })
+
+  test('a folder swapped in for ours holds its files, so rmdir leaves it', async () => {
+    const r = rig()
+    r.put('alpha')
+    await r.exportTo('--apply')
+    swapAt(() => fs.writeFileSync(path.join(r.target, 'toolscript-alpha', 'notes.txt'), 'the notes'))
+    try {
+      await r.removeFrom('--apply')
+    } finally {
+      testSeam.current = undefined
+    }
+    assert.equal(fs.readFileSync(path.join(r.target, 'toolscript-alpha', 'notes.txt'), 'utf8'), 'the notes')
   })
 })
 
