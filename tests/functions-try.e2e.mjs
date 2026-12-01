@@ -1,0 +1,304 @@
+// `toolscript-mcp functions check` and `functions try` on the built host (dist/host/main.js), in separate processes, with a temp HOME, a temp
+// config and a small server of its own (tests/functions-try-server.mjs). Run `npm run build` first.
+//
+//   node tests/functions-try.e2e.mjs
+//
+// A draft outside the function folder returns its value, a function of 12 calls counts them, an `ask` tool makes no call, a write tool is
+// not run without `--writes`, a taken name is refused, `check` starts no server, and the hash of a draft equals the hash of the same bytes
+// saved. No real config, `~/.claude.json` or function folder is read: every path is in a temp folder.
+
+import { spawnSync } from 'node:child_process'
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const MAIN = process.env.TOOLSCRIPT_E2E_MAIN || path.join(ROOT, 'dist', 'host', 'main.js')
+const SERVER = path.join(ROOT, 'tests', 'functions-try-server.mjs')
+
+const folders = []
+const tempDir = name => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `toolscript-try-e2e-${name}-`)))
+  folders.push(dir)
+  return dir
+}
+const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex')
+const fileText = (name, description, code) =>
+  `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${code}\n\`\`\`\n`
+
+const ADD = fileText('add', 'Adds.', 'async ({ a, b }) => a + b')
+const DIGEST = fileText(
+  'digest',
+  'Digest.',
+  'async () => { const { ids } = await call("mcp__ft__list", {}); const items = []; for (const id of ids) items.push(await call("mcp__ft__get", { id })); return items.length }',
+)
+const SHORT = fileText(
+  'pair',
+  'Pair.',
+  'async () => { const { ids } = await call("mcp__ft__list", {}); return await call("mcp__ft__get", { id: ids[0] }) }',
+)
+const WRITES = fileText('store', 'Store.', 'async ({ value }) => call("mcp__ft__put", { value })')
+const BUILT = fileText('built', 'Built.', 'async ({ n }) => call("mcp__ft__" + n, {})')
+
+/** A rig: a temp HOME (its function folder is named by its parts, so no source text names a guarded folder), a config of the test server and a log. */
+const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false } = {}) => {
+  const home = tempDir('home')
+  fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
+  const work = tempDir('work')
+  const log = path.join(work, 'calls.jsonl')
+  const config = path.join(work, 'config.json')
+  fs.writeFileSync(
+    config,
+    JSON.stringify({
+      mcpServers: {
+        ft: down
+          ? { command: path.join(work, 'no-such-command'), args: [] }
+          : { command: process.execPath, args: [SERVER], env: { FT_LOG: log } },
+      },
+      policy,
+    }),
+  )
+  const env = { ...process.env }
+  for (const name of Object.keys(env)) if (name.startsWith('TOOLSCRIPT_') || name.startsWith('CLAUDE')) delete env[name]
+  Object.assign(env, {
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    TMPDIR: work,
+    TEMP: work,
+    TMP: work,
+    TOOLSCRIPT_SHARE: '0',
+  })
+  const functionsDir = path.join(home, '.toolscript-mcp', 'functions')
+  const run = (...args) => {
+    const started = Date.now()
+    const r = spawnSync(process.execPath, [MAIN, 'functions', ...args, '--config', config], {
+      env,
+      cwd: work,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 120_000,
+    })
+    return { code: r.status, text: `${r.stdout}${r.stderr}`, ms: Date.now() - started }
+  }
+  const draft = (name, text) => {
+    const file = path.join(work, `${name}.md`)
+    fs.writeFileSync(file, text)
+    return file
+  }
+  const argsFile = value => {
+    const file = path.join(work, 'args.json')
+    fs.writeFileSync(file, JSON.stringify(value))
+    return file
+  }
+  const save = (name, text) => {
+    fs.mkdirSync(functionsDir, { recursive: true })
+    const file = path.join(functionsDir, `${name}.md`)
+    fs.writeFileSync(file, text)
+    return file
+  }
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0)
+  return { home, work, log, config, run, draft, argsFile, save, calls, functionsDir }
+}
+
+const cases = []
+const test = (name, fn) => cases.push([name, fn])
+
+test('a draft outside the function folder returns its value, with the hash of the file', async () => {
+  const r = rig()
+  const file = r.draft('add', ADD)
+  const out = r.run('try', file, '--args', r.argsFile({ a: 2, b: 3 }))
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^ok \(\d+\.\d s\)$/m)
+  assert.match(out.text, /^result: 5\b/m)
+  assert.match(out.text, /^calls: none$/m)
+  assert.ok(out.text.includes(`sha256: ${sha(fs.readFileSync(file))}`))
+  assert.ok(!out.text.includes('async'), 'no code on the output')
+  assert.ok(!fs.existsSync(r.functionsDir), 'no function file was written')
+})
+
+test('a function of 2 calls and one of 12 calls count their calls for each tool', async () => {
+  const r = rig()
+  const two = r.run('try', r.draft('pair', SHORT))
+  assert.equal(two.code, 0, two.text)
+  assert.match(two.text, /^calls: mcp__ft__list x1, mcp__ft__get x1$/m)
+  const twelve = r.run('try', r.draft('digest', DIGEST))
+  assert.equal(twelve.code, 0, twelve.text)
+  assert.match(twelve.text, /^calls: mcp__ft__list x1, mcp__ft__get x11$/m)
+  assert.match(twelve.text, /^result: 11\b/m)
+})
+
+test('an ask tool makes no call, and the run says that it cannot ask', async () => {
+  const r = rig([
+    { match: 'mcp__ft__get', action: 'ask' },
+    { match: 'mcp__ft__*', action: 'allow' },
+  ])
+  const out = r.run('try', r.draft('pair', SHORT))
+  assert.equal(out.code, 1, out.text)
+  assert.match(out.text, /^failed /m)
+  assert.ok(out.text.includes('cannot ask the person'), out.text)
+  assert.match(out.text, /^calls: none$/m)
+  assert.equal(r.calls(), 0)
+})
+
+test('a deny rule on a tool of the function refuses the run and names lib.<name>, with no call', async () => {
+  const r = rig([
+    { match: 'mcp__ft__get', action: 'deny' },
+    { match: 'mcp__ft__*', action: 'allow' },
+  ])
+  const out = r.run('try', r.draft('pair', SHORT))
+  assert.equal(out.code, 1, out.text)
+  assert.ok(out.text.includes('lib.pair, line 1: mcp__ft__get is denied'), out.text)
+  assert.equal(r.calls(), 0)
+})
+
+test('a name built at run time is refused with the usual text, and no call is made', async () => {
+  const r = rig()
+  const out = r.run('try', r.draft('built', BUILT), '--args', r.argsFile({ n: 'put' }))
+  assert.equal(out.code, 1, out.text)
+  assert.match(out.text, /names built at run time: yes/)
+  assert.match(out.text, /^failed /m)
+  // Only the servers that the code names as literals are connected, so the built name reaches no server.
+  assert.ok(out.text.includes('no MCP server "ft" is connected'), out.text)
+  assert.equal(r.calls(), 0)
+})
+
+test('a write tool is not run without --writes, and is run with it', async () => {
+  const r = rig()
+  const file = r.draft('store', WRITES)
+  const args = r.argsFile({ value: 'x' })
+  const refused = r.run('try', file, '--args', args)
+  assert.equal(refused.code, 1, refused.text)
+  assert.match(refused.text, /^not run: mcp__ft__put is not marked read-only by its server\..*--writes/m)
+  assert.equal(r.calls(), 0)
+  const ran = r.run('try', file, '--args', args, '--writes')
+  assert.equal(ran.code, 0, ran.text)
+  assert.match(ran.text, /^calls: mcp__ft__put x1$/m)
+  assert.equal(r.calls(), 1)
+})
+
+test('a taken name is refused, and the saved file itself checks', async () => {
+  const r = rig()
+  r.save('add', ADD)
+  const other = r.draft('other', ADD)
+  const refused = r.run('check', other)
+  assert.equal(refused.code, 1, refused.text)
+  assert.ok(refused.text.includes('the name add is taken by the function file add.md'), refused.text)
+  assert.equal(r.run('try', other, '--args', r.argsFile({ a: 1, b: 1 })).code, 1)
+  const saved = r.run('check', path.join(r.functionsDir, 'add.md'))
+  assert.equal(saved.code, 0, saved.text)
+})
+
+test('check starts no server, ends fast, and prints the decision of the policy for each tool', async () => {
+  const r = rig([
+    { match: 'mcp__ft__put', action: 'ask' },
+    { match: 'mcp__ft__get', action: 'deny' },
+    { match: 'mcp__ft__*', action: 'allow' },
+  ])
+  const file = r.draft(
+    'pair',
+    fileText(
+      'pair',
+      'Pair.',
+      'async () => [await call("mcp__ft__list", {}), await call("mcp__ft__get", {}), await call("mcp__ft__put", {})]',
+    ),
+  )
+  const out = r.run('check', file)
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^function: pair$/m)
+  assert.match(out.text, /^call: lib\.pair\(\)$/m)
+  assert.match(out.text, /^description: no description of its own: its description is shorter than 20 characters$/m)
+  assert.match(out.text, /^tools: mcp__ft__list allow, mcp__ft__get deny, mcp__ft__put ask$/m)
+  assert.match(out.text, /^names built at run time: no$/m)
+  assert.equal(fs.existsSync(`${r.log}.first`), false, 'the server never got a message')
+  assert.equal(fs.existsSync(r.log), false)
+  assert.ok(out.ms < 5000, `${out.ms} ms`)
+})
+
+test('the hash of the draft equals the hash of the same bytes saved', async () => {
+  const r = rig()
+  const file = r.draft('add', ADD)
+  const draft = r.run('check', file).text.match(/^sha256: ([0-9a-f]{64})$/m)?.[1]
+  const saved = r.save('add', fs.readFileSync(file))
+  const again = r.run('check', saved).text.match(/^sha256: ([0-9a-f]{64})$/m)?.[1]
+  assert.equal(draft, sha(fs.readFileSync(file)))
+  assert.equal(again, draft)
+})
+
+test('a function that calls another saved function runs it', async () => {
+  const r = rig()
+  r.save('add', ADD)
+  const file = r.draft('plus', fileText('plus', 'Plus.', 'async ({ a }) => lib.add({ a, b: 10 })'))
+  const out = r.run('try', file, '--args', r.argsFile({ a: 5 }))
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^result: 15\b/m)
+})
+
+test('bad files and bad arguments stop with a reason and no run', async () => {
+  const r = rig()
+  const big = r.draft('big', ADD + `${'x'.repeat(70_000)}`)
+  assert.match(r.run('check', big).text, /is \d+ bytes, more than 65536 bytes/)
+  assert.match(
+    r.run('check', r.draft('nocode', '---\nname: nocode\ndescription: x.\n---\nno code\n')).text,
+    /no js code block/,
+  )
+  assert.match(
+    r.run('check', r.draft('long', fileText('long', 'Long.', `async () => '${'x'.repeat(8000)}'`))).text,
+    /more than 8000/,
+  )
+  assert.match(r.run('check', path.join(r.work, 'missing.md')).text, /does not exist/)
+  const link = path.join(r.work, 'link.md')
+  const target = r.draft('real', ADD)
+  try {
+    fs.symlinkSync(target, link, 'file')
+    assert.match(r.run('check', link).text, /is a link, and a link is not read/)
+  } catch (error) {
+    if (error?.code !== 'EPERM') throw error
+  }
+  const file = r.draft('add', ADD)
+  assert.match(r.run('try', file, '--args', r.argsFile([1, 2])).text, /must hold one JSON object/)
+  assert.match(r.run('try', file, '--args', path.join(r.work, 'nope.json')).text, /does not exist/)
+  assert.equal(r.run('check', file, '--writes').code, 2)
+  assert.equal(r.calls(), 0)
+})
+
+test('a server that is down is named, and nothing runs', async () => {
+  const r = rig(undefined, { down: true })
+  const out = r.run('try', r.draft('pair', SHORT))
+  assert.equal(out.code, 1, out.text)
+  assert.match(out.text, /^ft: cannot connect: /m)
+})
+
+test('the output holds no argument value, no env value and no code', async () => {
+  const r = rig()
+  const secret = 'SECRET-VALUE-12345'
+  const out = r.run('try', r.draft('store', WRITES), '--args', r.argsFile({ value: secret }), '--writes')
+  assert.equal(out.code, 0, out.text)
+  const shown = out.text.split('\n').filter(l => !l.startsWith('result: '))
+  assert.equal(
+    shown.some(l => l.includes(secret) || l.includes('async')),
+    false,
+    shown.join('\n'),
+  )
+})
+
+let failed = 0
+for (const [name, fn] of cases) {
+  const t = Date.now()
+  try {
+    await fn()
+    console.log(`pass  ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`)
+  } catch (err) {
+    failed++
+    console.log(
+      `FAIL  ${name} (${((Date.now() - t) / 1000).toFixed(1)} s): ${err instanceof Error ? err.message : String(err)}`,
+    )
+  } finally {
+    for (const dir of folders.splice(0))
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+}
+process.exit(failed === 0 ? 0 : 1)

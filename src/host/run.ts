@@ -169,6 +169,13 @@ export type RunContext = {
   readonly workspaceRoot?: string
   /** The id of the pending onboarding attempt (issue #216): a program that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /**
+   * Functions that a program can call as `lib.<name>` besides the ones in the function folder, and over them by name: a draft that
+   * `toolscript-mcp functions try` runs from a file. They are checked and run as any saved function and grant nothing.
+   */
+  readonly functions?: readonly SavedFunction[]
+  /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
+  readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -217,6 +224,7 @@ const serversOf = (calls: readonly { readonly tool: string }[]): ServerKey[] =>
 export const runCode = async (ctx: RunContext, code: string): Promise<RunResult> => {
   const startedAt = performance.now()
   const { result, ending, calls, changes, functions, known: before } = await attempt(ctx, code)
+  ctx.onRan?.({ calls, ending })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
     const record = runRecord({
@@ -357,6 +365,7 @@ type Source = { readonly text: string; readonly lib?: string }
 /** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
 const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
   const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
+  for (const f of ctx.functions ?? []) all.set(f.name, f)
   return usedFunctions(code, all)
     .sort()
     .map(name => all.get(name)!)

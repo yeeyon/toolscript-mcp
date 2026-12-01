@@ -1,0 +1,298 @@
+// `toolscript-mcp functions check <file>` and `functions try <file> [--args <json file>] [--writes]` (issue #278). They read one function
+// file that they are given, the draft of a function that is not saved yet or the saved file, and print to stderr as `tools` does. They
+// write no function file and no config. `check` starts no server. `try` connects only the servers whose tools the code names as literals
+// and runs `return await lib.<name>(<args>)` once in the real sandbox, through the check before a run, the policy and the guard of
+// a session. It cannot ask a person, so a tool that needs one refuses the run with the usual text and no call is made. Without
+// `--writes`, a tool that its server does not mark read-only is not run.
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { parseArgs } from 'node:util'
+import { toolLines, type ServerState, type SettledState } from '../core/catalog.ts'
+import { configPath, loginReason, type ServerEntry, type ServerKey } from '../core/config.ts'
+import { functionsFolder } from '../core/paths.ts'
+import { parseFunction, usedFunctions, type SavedFunction } from '../core/functions.ts'
+import {
+  MAX_ARGS_BYTES,
+  MAX_DRAFT_BYTES,
+  argsFrom,
+  buildsNames,
+  checkLines,
+  explainDraft,
+  notRun,
+  resultLines,
+  takenBy,
+  toolsNamed,
+  tryProgram,
+  writeTools,
+} from '../core/functionstry.ts'
+import { decide, printableText } from '../core/policy.ts'
+import { errorText, newKept, splitToolName } from '../core/protocol.ts'
+import type { CallLog } from '../core/runlog.ts'
+import type { CheckIo } from './diagnose.ts'
+import { connectAll } from './downstream.ts'
+import { runCode } from './run.ts'
+import { loadConfig, loginFor } from './start.ts'
+import { readFunctionFiles } from './skills.ts'
+import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
+
+export const FUNCTIONS_USAGE =
+  'usage: toolscript-mcp functions check <file> [--config <path>]\n       toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]'
+
+const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/** A file that a command is given: a regular file (never a link) of at most `max` bytes, as bytes, or why not. */
+const readGiven = (
+  file: string,
+  max: number,
+  what: string,
+): { ok: true; bytes: Buffer } | { ok: false; reason: string } => {
+  let st: fs.Stats
+  try {
+    st = fs.lstatSync(file)
+  } catch {
+    return { ok: false, reason: `${what} ${printableText(file)} cannot be read: it does not exist` }
+  }
+  if (st.isSymbolicLink())
+    return { ok: false, reason: `${what} ${printableText(file)} is a link, and a link is not read` }
+  if (!st.isFile()) return { ok: false, reason: `${what} ${printableText(file)} is not a regular file` }
+  if (st.size > max)
+    return { ok: false, reason: `${what} ${printableText(file)} is ${st.size} bytes, more than ${max} bytes` }
+  try {
+    const bytes = fs.readFileSync(file)
+    return bytes.length > max
+      ? { ok: false, reason: `${what} ${printableText(file)} is more than ${max} bytes` }
+      : { ok: true, bytes }
+  } catch {
+    return { ok: false, reason: `${what} ${printableText(file)} cannot be read` }
+  }
+}
+
+const realOf = (file: string): string => {
+  try {
+    return fs.realpathSync(file)
+  } catch {
+    return path.resolve(file)
+  }
+}
+const sameFile = (a: string, b: string, platform: string): boolean =>
+  platform === 'win32' ? realOf(a).toLowerCase() === realOf(b).toLowerCase() : realOf(a) === realOf(b)
+
+/** Connects `servers` and waits until each one connected or failed. The caller closes the result. It starts no login. */
+const connectLive = async (
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  io: CheckIo,
+  file: string,
+  workspace?: WorkspaceLink,
+) => {
+  const downstream = connectAll(servers, io.version, () => {}, {
+    home: io.home,
+    login: loginFor(io.launch, file, io.env, io.platform, io.home),
+    childStderr: () => {},
+    unshown: 'functions try does not show the error text of a server, because the text is untrusted',
+    ...(workspace !== undefined && { workspace }),
+  })
+  for (;;) {
+    const states = downstream.states()
+    if (states.every((s): s is SettledState => s.status === 'connected' || s.status === 'failed'))
+      return { downstream, states }
+    await downstream.retry(states.filter(s => s.status === 'connecting').map(s => s.key))
+  }
+}
+
+/** Runs `functions check` or `functions try` with these arguments and returns the exit code. */
+export const runFunctions = async (args: readonly string[], io: CheckIo): Promise<number> => {
+  let parsed
+  try {
+    parsed = parseArgs({
+      args: [...args],
+      options: {
+        config: { type: 'string' },
+        args: { type: 'string' },
+        writes: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+      allowPositionals: true,
+    })
+  } catch (err) {
+    io.print(`${errorText(err)}\n${FUNCTIONS_USAGE}`)
+    return 2
+  }
+  const [sub, given, ...rest] = parsed.positionals
+  if (parsed.values.help) {
+    io.print(FUNCTIONS_USAGE)
+    return 0
+  }
+  if ((sub !== 'check' && sub !== 'try') || given === undefined || rest.length > 0) {
+    io.print(FUNCTIONS_USAGE)
+    return 2
+  }
+  if (sub === 'check' && (parsed.values.args !== undefined || parsed.values.writes === true)) {
+    io.print(`--args and --writes belong to functions try\n${FUNCTIONS_USAGE}`)
+    return 2
+  }
+
+  // The draft: read as untrusted, then parsed. A bad file stops the command with the reason.
+  const read = readGiven(given, MAX_DRAFT_BYTES, 'the function file')
+  if (!read.ok) {
+    io.print(read.reason)
+    return 1
+  }
+  let text: string
+  try {
+    text = UTF8.decode(read.bytes)
+  } catch {
+    io.print(`the function file ${printableText(given)} is not valid UTF-8`)
+    return 1
+  }
+  const draft = explainDraft(text)
+  if (!draft.ok) {
+    io.print(`the function file ${printableText(given)} is not a saved function: ${draft.reason}`)
+    return 1
+  }
+  const fn = draft.fn
+  const hash = sha(read.bytes)
+
+  // A name that a file of the function folder holds is taken, unless the draft is that file.
+  const dir = functionsFolder(io.home)
+  const held = readFunctionFiles(io.home, () => {}).flatMap(f => {
+    const other = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
+    return other === undefined ? [] : [{ file: f.file, name: other.name }]
+  })
+  const own = held.find(h => sameFile(given, path.join(dir, h.file), io.platform))?.file
+  const taken = takenBy(fn.name, held, own)
+  if (taken !== undefined) {
+    io.print(taken)
+    return 1
+  }
+
+  const file = configPath(parsed.values.config, io.env, io.platform, io.home)
+  const loaded = loadConfig(file, io.env, io.platform)
+  if (!loaded.ok) {
+    io.print(loaded.lines.join('\n'))
+    return 1
+  }
+  const { config } = loaded
+  const named = toolsNamed(fn.code)
+  const report = checkLines({
+    fn,
+    sha: hash,
+    tools: named.map(tool => ({ tool, action: decide(config.policy, config.guards, tool).action })),
+    dynamic: buildsNames(fn.code),
+  })
+  if (sub === 'check') {
+    io.print(report.join('\n'))
+    return 0
+  }
+
+  // The arguments: one JSON object, read as untrusted.
+  let callArgs: Record<string, unknown> = {}
+  if (parsed.values.args !== undefined) {
+    const got = readGiven(parsed.values.args, MAX_ARGS_BYTES, 'the arguments file')
+    if (!got.ok) {
+      io.print(got.reason)
+      return 1
+    }
+    let argsText: string
+    try {
+      argsText = UTF8.decode(got.bytes)
+    } catch {
+      io.print('the arguments file is not valid UTF-8')
+      return 1
+    }
+    const value = argsFrom(argsText)
+    if (!value.ok) {
+      io.print(value.reason)
+      return 1
+    }
+    callArgs = value.value
+  }
+  const program = tryProgram(fn.name, callArgs)
+
+  // The functions that the program uses (the draft, and the saved ones that it calls): their tools decide what is connected and
+  // whether the trial may run.
+  const saved = new Map<string, SavedFunction>(
+    readFunctionFiles(io.home, () => {}).flatMap(f => {
+      const s = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
+      return s === undefined ? [] : [[s.name, s] as const]
+    }),
+  )
+  saved.set(fn.name, fn)
+  const used = usedFunctions(program, saved).map(n => saved.get(n)!)
+  const tools = [...new Set(used.flatMap(f => toolsNamed(f.code)))]
+  const keys = [...new Set(tools.flatMap(t => splitToolName(t)?.server ?? []))] as ServerKey[]
+  const servers = new Map(keys.flatMap(k => (config.servers.has(k) ? [[k, config.servers.get(k)!] as const] : [])))
+
+  // The Workspace binds its root here as `tools` does: from the folder where this command runs.
+  const needsWorkspace = [...servers.values()].some(s => s.kind === 'workspace')
+  const binding = needsWorkspace ? await bindFromConfig(config, file, io) : undefined
+  const live = await connectLive(servers, io, file, binding && linkOf(binding))
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-try-'))
+  try {
+    for (const state of live.states) {
+      if (state.status !== 'failed') continue
+      const command = loginFor(io.launch, file, io.env, io.platform, io.home)(state.key)
+      io.print(
+        state.reason.startsWith(loginReason(command))
+          ? `${state.key}: needs an OAuth login. Run this command in a terminal, then run functions try again: ${command}`
+          : `${state.key}: cannot connect: ${printableText(state.reason)}`,
+      )
+      return 1
+    }
+    const marks = new Map(
+      live.states
+        .filter((s): s is Extract<ServerState, { status: 'connected' }> => s.status === 'connected')
+        .flatMap(s => toolLines(s, config.policy, config.guards).map(l => [l.name, l.hint] as const)),
+    )
+    const blocked = writeTools(tools, t => marks.get(t))
+    if (blocked.length > 0 && parsed.values.writes !== true) {
+      io.print([...report, notRun(blocked)].join('\n'))
+      return 1
+    }
+    let calls: readonly CallLog[] = []
+    let refused = false
+    const started = performance.now()
+    const result = await runCode(
+      {
+        downstream: live.downstream,
+        // A trial writes no run log.
+        config: { ...config, log: false },
+        kept: newKept(),
+        written: new Map(),
+        untrustedFiles: new Set(),
+        shapes: new Map(),
+        filesDir: path.join(scratch, 'files'),
+        policyNote: '',
+        // The command cannot ask a person: an ask rule, a tool that needs a person and a name built at run time refuse the run.
+        ask: async () => 'unsupported',
+        canAsk: () => false,
+        signal: new AbortController().signal,
+        log: () => {},
+        home: io.home,
+        ...(binding?.ok === true && { workspaceRoot: binding.bound.root }),
+        functions: [fn],
+        onRan: ran => {
+          calls = ran.calls
+          refused = ran.ending === 'refused'
+        },
+      },
+      program,
+    )
+    const counts = new Map<string, number>()
+    if (!refused) for (const c of calls) counts.set(c.tool, (counts.get(c.tool) ?? 0) + 1)
+    const seconds = (performance.now() - started) / 1000
+    io.print(
+      [...report, ...resultLines({ ok: !result.isError, seconds, calls: counts, text: result.text, sha: hash })].join(
+        '\n',
+      ),
+    )
+    return result.isError ? 1 : 0
+  } finally {
+    await live.downstream.close()
+    if (binding?.ok === true) binding.bound.provider.close()
+    fs.rmSync(scratch, { recursive: true, force: true })
+  }
+}

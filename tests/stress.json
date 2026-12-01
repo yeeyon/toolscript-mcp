@@ -118,6 +118,12 @@
       "note": "skills export and remove on the built host, in temp folders, with two exports at once"
     },
     {
+      "target": "tests/functions-try.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "functions check and try on the built host, with a small server of its own"
+    },
+    {
       "target": "tests/modern-downstream.e2e.mjs",
       "count": 3,
       "box": 1,

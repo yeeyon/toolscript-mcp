@@ -4217,6 +4217,41 @@ describe('saved functions', () => {
     assert.ok(ok.text.startsWith('4'), ok.text.slice(0, 200))
   })
 
+  test('a function in ctx.functions runs as a saved one, over the folder, and onRan gets the calls and the ending', async () => {
+    const h = home()
+    put(h, 'draft', 'async () => "from the folder"')
+    const s = setup({ home: h })
+    const seen: { tools: string[]; ending: string }[] = []
+    const draft = {
+      name: 'draft',
+      description: 'Draft.',
+      code: 'async () => call("mcp__f__echo", { n: 1 })',
+      path: 'draft.md',
+    }
+    const r = await runCode(
+      {
+        ...s.ctx,
+        functions: [draft],
+        onRan: ran => seen.push({ tools: ran.calls.map(c => c.tool), ending: ran.ending }),
+      },
+      'return await lib.draft()',
+    )
+    assert.equal(r.isError, false, r.text)
+    assert.ok(r.text.includes('echoed'), r.text)
+    assert.deepEqual(seen, [{ tools: ['mcp__f__echo'], ending: 'done' }])
+    const refused = await runCode(
+      {
+        ...s.ctx,
+        functions: [{ ...draft, code: 'async () => call("mcp__f__fail", {})' }],
+        config: { ...s.ctx.config, policy: rules(['mcp__f__fail', 'deny']) },
+        onRan: ran => seen.push({ tools: ran.calls.map(c => c.tool), ending: ran.ending }),
+      },
+      'return await lib.draft()',
+    )
+    assert.ok(refused.text.includes('lib.draft, line 1: mcp__f__fail is denied'), refused.text)
+    assert.equal(seen.at(-1)?.ending, 'refused')
+  })
+
   test('an error of the program itself gets no nudge', async () => {
     const h = home()
     put(h, 'add', ADD)

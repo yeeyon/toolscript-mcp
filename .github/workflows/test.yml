@@ -54,6 +54,7 @@ jobs:
       - run: node tests/onboard.e2e.mjs
       - run: node tests/functions.e2e.mjs
       - run: node tests/skills-export.e2e.mjs
+      - run: node tests/functions-try.e2e.mjs
       - run: node scripts/pack-check.mjs
 
   sandbox:
