@@ -14,6 +14,7 @@ import {
   SKILLS_MAX,
   SKILL_NAME_CHARS,
   exportFunctions,
+  type ExportFunction,
   type SkillFunctionFile,
 } from './skills.ts'
 
@@ -94,12 +95,13 @@ export const exportSet = (
   let chars = 0
   let full: string | undefined
   const texts = new Map(files.map(f => [f.file, f.text]))
+  const order = (f: ExportFunction): string => (f.off === true ? '' : f.skill)
   const all = exportFunctions(files, SKILL_NAME_CHARS - EXPORT_PREFIX.length).sort((a, b) =>
-    a.skill < b.skill ? -1 : a.skill > b.skill ? 1 : 0,
+    order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0,
   )
   for (const f of all) {
     if (f.off === true) {
-      notExported.push({ name: f.name, reason: f.reason ?? 'skill off' })
+      notExported.push({ name: f.name, reason: f.reason })
       continue
     }
     if (f.description === undefined) {

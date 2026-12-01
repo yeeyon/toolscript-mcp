@@ -228,24 +228,25 @@ const signatureLine = (f: SavedFunction): string => clean(`Signature: lib.${f.na
  * description when it passes `ownDescription` and else the reason, and the call block of its skill, which names parameters only. `source`
  * is the file that it came from. In function name order.
  */
-export type ExportFunction = {
-  readonly name: string
-  readonly source: string
-  readonly skill: string
-  readonly description?: string
-  readonly reason?: string
-  readonly call: string
-  /** `skill: off`: no skill is made for it, it takes no skill name, and it is left out of the export with the reason `skill off`. */
-  readonly off?: true
-}
+export type ExportFunction =
+  | {
+      readonly name: string
+      readonly source: string
+      readonly skill: string
+      readonly description?: string
+      readonly reason?: string
+      readonly call: string
+      readonly off?: undefined
+    }
+  /** `skill: off`: no skill is made for it and it takes no skill name, so it has neither a skill nor a call block. It is left out of the export with its reason. */
+  | { readonly off: true; readonly name: string; readonly source: string; readonly reason: string }
 
 export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: number): ExportFunction[] => {
   const used = new Set<string>()
   return functionsOf(files)
     .sort((a, b) => compare(a.name, b.name))
     .map((f): ExportFunction => {
-      if (f.skill === 'off')
-        return { name: f.name, source: f.path, skill: '', reason: 'skill off', call: '', off: true }
+      if (f.skill === 'off') return { off: true, name: f.name, source: f.path, reason: 'skill off' }
       const base = kebab(f.name)
       let n = 1
       while (used.has(fnName(base, n, maxName))) n++
