@@ -62,7 +62,7 @@ import {
   skillsFolderOf,
   toolscriptEntry,
 } from './arms.mjs'
-import { exportInto, functionsRan, writeFunctions } from './export-arm.mjs'
+import { exportInto, functionFields, writeFunctions } from './export-arm.mjs'
 import { verdict } from './verdict.mjs'
 import { BENCH_HINT, POC_TASKS, TASKS as BASE_TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
@@ -705,6 +705,8 @@ const remeasure = (dir, saved) =>
         seconds: r.seconds,
       }),
       accepted: r.accepted,
+      // The functions that ran are in the run log of the home that the run kept, not in the transcript.
+      ...functionFields(path.join(run, 'home')),
       // What ran is not in the transcript: it comes from the saved row (rows of older runs have none of it).
       ...(r.version !== undefined && {
         version: r.version,
@@ -868,10 +870,7 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
     accepted: result.accepted,
     ...buildFields(arm, builds, first),
     // The strict signal that a saved function ran: the `functions` field of the run log of the fresh home (bar rule 25).
-    ...(() => {
-      const functions = functionsRan(path.join(dir, 'home'))
-      return { functions, functionRan: functions.length > 0 }
-    })(),
+    ...functionFields(path.join(dir, 'home')),
   }
   for (const removed of forgetRuns([cwdOf(arm)])) console.log(`removed ${scrubHome(removed)}`)
   rows.push(row)

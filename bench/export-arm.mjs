@@ -80,6 +80,12 @@ export const functionsRan = home => {
   return [...names].sort()
 }
 
+/** The two columns of a row from the home of a run: the functions that ran, and whether any did (rule 25). */
+export const functionFields = home => {
+  const functions = functionsRan(home)
+  return { functions, functionRan: functions.length > 0 }
+}
+
 /** The call block of an exported SKILL.md (its one js block), or undefined. */
 export const callBlockOf = text => /```js\n([\s\S]*?)\n```/.exec(text)?.[1]
 
