@@ -193,5 +193,5 @@ endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 The package has no runtime dependency. `dist/host/main.js` holds the MCP TypeScript SDK v2, `@modelcontextprotocol/client`,
-`server` and `core` 2.4.0 (Apache License 2.0), and the packages that they use. These are under the MIT and ISC licences.
+`server` and `core` 2.4.0 (Apache License 2.0), and the packages that they use. These are under the MIT, ISC and BSD-3-Clause licences.
 `dist/third-party-licenses.txt` holds their licence texts.
