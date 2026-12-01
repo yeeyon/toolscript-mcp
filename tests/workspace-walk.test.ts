@@ -123,7 +123,7 @@ describe('the prune by include', () => {
     }
   })
 
-  test('with path set and no glob below it, one folder is read', async t => {
+  test('with path set and no glob below it, no folder is read and the result says so', async t => {
     const root = tree(t)
     write(root, {
       ...Object.fromEntries(Object.keys(files('f', 40)).map(k => [`svc/big/${k}`, 'hit\n'])),
@@ -133,7 +133,8 @@ describe('the prune by include', () => {
       const rig = await rigOf(t, root, { prune, limits: { searchFiles: 10 } })
       if (rig === undefined) return
       const r = await rig.call('search', { query: 'hit', path: 'svc', include: ['*.cs'] })
-      assert.deepEqual([r.matches.length, r.truncated], [0, !prune], `prune ${prune}`)
+      // No glob reaches below `svc`, so with the prune on or off the call reads nothing and says so (it is not cut).
+      assert.deepEqual([r.matches.length, r.truncated, r.includeUnreachable], [0, false, true], `prune ${prune}`)
     }
   })
 

@@ -47,6 +47,13 @@ if (process.env.MODERN_SERVER_GROW === '1')
     description: 'Adds the tool extra.',
     inputSchema: { type: 'object', properties: {} },
   })
+// MODERN_SERVER_PARAMS=1 lists the tool `t`, whose input schema declares x-mcp-header (issue #264).
+if (process.env.MODERN_SERVER_PARAMS === '1')
+  state.tools.push({
+    name: 't',
+    description: 'A declared parameter.',
+    inputSchema: { type: 'object', properties: { owner: { type: 'string', 'x-mcp-header': 'Owner' } } },
+  })
 const conn = createConn()
 
 let stdoutClosed = false

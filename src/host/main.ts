@@ -196,7 +196,7 @@ const skillsScan = skillsServing({
 // The downstream servers have started: only now does the server wait for the step, at most 2 s.
 const workspaceDown = step !== undefined && (await within<Step | undefined>(step, 2000, undefined))?.ok === false
 // The state of the process is made one time here. With `auto`, `serveStdio` calls the factory for a probe and again for the
-// connection, so the factory only makes an instance (src/host/server.ts). With `legacy` or no variable the server is wired
+// connection, so the factory only makes an instance (src/host/server.ts). With `legacy` the server is wired
 // as PR 7 left it: one instance of the legacy era on a stdio transport.
 const { make, stopRuns } = createHost(
   downstream,

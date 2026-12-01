@@ -12,6 +12,7 @@ import path from 'node:path'
 import type { Config } from '../core/config.ts'
 import { BUNDLED_LIST, parseBundledList } from '../core/hints.ts'
 import { createSkillsServing, type SkillsServing } from './sdk/skills.ts'
+import { functionsOf, type SavedFunction } from '../core/functions.ts'
 import { functionsFolder, hintsFolder } from '../core/paths.ts'
 import {
   SKILL_MAX_FILES,
@@ -163,6 +164,64 @@ export const readBundledHints = (sources: SkillSources): SkillHintFile[] => {
     }
     return [{ scope: 'bundled', file, text }]
   })
+}
+
+// What a read of the function folder gave, by folder: the signature of its entries (name, inode, size, mtime and ctime in
+// nanoseconds, type) and the functions. A read whose signature is the last one costs one readdir and one lstat for each file, and no
+// open, no read, no parse. A changed, added or removed file changes the signature, so the next read sees it.
+const functionCache = new Map<string, { readonly signature: string; readonly functions: SavedFunction[] }>()
+// A read is not kept when a file changed within this long before it: a rewrite in the same tick of the file system clock has the
+// same signature, so such a file is read again at the next read (the racy rule of git).
+const RACY_MS = 2000
+// A skipped file is named one time for each folder in the process, for the same file (name, size and mtime): a file that is
+// fixed and then broken again is named again.
+const functionLines = new Set<string>()
+
+/**
+ * The saved functions in the person's function folder, through the same reader and limits as the skills: regular files directly
+ * in the folder, 64 files, 65,536 bytes, valid UTF-8. A skipped file gives one line on `log`, with its name and the reason. The run,
+ * `search_tools` and the skills all take their functions from `functionsOf`.
+ */
+export const readFunctions = (home: string, log: (line: string) => void): SavedFunction[] => {
+  const dir = functionsFolder(home)
+  const stamps = new Map<string, string>()
+  let names: string[] = []
+  names = listFolder(dir, line => once(line))
+  const now = Date.now()
+  let racy = false
+  for (const name of names) {
+    try {
+      const s = fs.lstatSync(path.join(dir, name), { bigint: true })
+      stamps.set(name, `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.isFile()}`)
+      if (now - Number(s.mtimeNs / 1_000_000n) < RACY_MS || now - Number(s.ctimeNs / 1_000_000n) < RACY_MS) racy = true
+    } catch {
+      stamps.set(name, 'gone')
+    }
+  }
+  const signature = names.map(name => `${name}:${stamps.get(name)}`).join('\n')
+  // The line names its file as JSON, so the stamp of that file goes in the key.
+  function once(line: string): void {
+    const named = names.find(name => line.includes(JSON.stringify(name)))
+    const key = `${dir}\0${line}\0${named === undefined ? '' : stamps.get(named)}`
+    if (functionLines.has(key) || functionLines.size >= 1000) return
+    functionLines.add(key)
+    log(line.replace('toolscript-mcp: skills:', 'toolscript-mcp: functions:'))
+  }
+  const cached = functionCache.get(dir)
+  if (cached?.signature === signature) return cached.functions
+  const files = names.flatMap(file => {
+    const text = readText(dir, file, once)
+    return text === undefined ? [] : [{ file, text }]
+  })
+  const functions = functionsOf(files, (file, reason) =>
+    once(`toolscript-mcp: functions: skipped ${JSON.stringify(file)}: ${reason}`),
+  )
+  if (racy) functionCache.delete(dir)
+  else {
+    if (functionCache.size >= 64) functionCache.clear()
+    functionCache.set(dir, { signature, functions })
+  }
+  return functions
 }
 
 /** The files that skills are made from: the bundled hints whose hash the list has, the person's hints, the person's functions. */

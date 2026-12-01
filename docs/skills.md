@@ -12,7 +12,7 @@ toolscript-mcp reads only these files:
 
 - The bundled hints of the package, for Jira and Atlassian and for Datadog. It checks the SHA-256 of each file against `hints/sha256.json`.
 - The `*.md` files directly in `~/.toolscript-mcp/hints`. These are the hint files that you wrote or approved.
-- The `*.md` files directly in `~/.toolscript-mcp/functions`. They are your saved functions and make one skill, `saved-functions`.
+- The `*.md` files directly in `~/.toolscript-mcp/functions`. They are your saved functions, and each one can be a skill of its own (see [A skill for each saved function](#a-skill-for-each-saved-function)).
 
 toolscript-mcp never reads the `pending/` folder, the hint folder of a project, a link or a file in a sub-folder. It reads at most 64 files from a folder, in name order. It skips a file over 65,536 bytes and a file that is not valid UTF-8. For each skipped file it writes one line to stderr with the file name and the reason, never the text. It writes that line one time for each process.
 
@@ -43,6 +43,20 @@ The server reads the files again at each request. A hint file that you add shows
 
 Each skill is one file, `skill://toolscript/<name>/SKILL.md`. The server finds a URI in a table of the skills of that request. A URI never becomes a path.
 
+## A skill for each saved function
+
+A [saved function](configuration.md#saved-functions) is a program that you wrote and approved. Its skill tells the model to run it with one call and not to retype it.
+
+- The name is the function name in kebab case. `releaseTriage` gives `release-triage`. A name that a hint skill or `more-hints` holds gets `-2`, `-3`.
+- The description is your own `description` line, word for word. It is the only text of a file that loads at the start of a session.
+- A description is taken only if it is one line of 20 to 160 characters. It has no `<`, no `>`, no backtick and no link such as `http:`, `javascript:` or `www.`. It has no control, format or private-use character. The check reads the plain form of the text, so a full-width `<` fails too. A Markdown link, a leading `#` and a scheme such as `mailto:` fail as well. So do a host name such as `example.com` and a file name such as `config.json`. Such a function goes into `more-hints`.
+- A function whose description fails has no skill of its own. It goes into `more-hints` as a heading, a signature and a call block. `doctor` names it and says why.
+- Nothing is cut. A cut sentence can lose the fact that makes the job hard.
+- The text of the skill has a fixed line, `Use it when:` and your description, the signature, and one call block such as `return await lib.releaseTriage({ release: … })`.
+- The text then says that the policy checks the calls of the function like any call. The code follows for reading. A function that does not fit in 8,000 characters has no code in the skill, and the text says that `return lib.<name>.toString()` shows it.
+- The list holds function skills by name, then hint skills by name. The caps stay at 8 skills and 1,000 characters. The last skills merge into `more-hints`.
+- A list with no function file is the list of 1.1.0, byte for byte.
+
 ## A skill grants nothing
 
 A skill adds no policy rule, approval, tool or exception. The guard still refuses a call that names a hint or function folder. An `ask` rule asks the person with a skill loaded as it does without one.
@@ -63,7 +77,7 @@ The line has the names of the skills and never a path or the text of a file. In 
 ## Turn Skills off
 
 - Set `TOOLSCRIPT_SKILLS=0` in the entry of your client. It is an environment variable and not a config key, so a rollback to 1.0.5 reads the same config file. Another value than `0`, `1` or empty is a config error: `TOOLSCRIPT_SKILLS: must be 0 or 1`. The message does not repeat the value.
-- Set `TOOLSCRIPT_PROTOCOL=legacy`, or leave it unset. The default is `legacy`, so no connection has Skills until you set `auto`. See [Protocol](protocol.md).
+- Set `TOOLSCRIPT_PROTOCOL=legacy`. The default is `auto`, so a 2026-07-28 connection has Skills unless you set `legacy`. See [Protocol](protocol.md).
 
 A client that opens with `initialize` never gets Skills, with either value. With Skills off, the server has no `resources` and no extension, and it answers `skills/list` with the error -32601. It reads no skill file.
 

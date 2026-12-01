@@ -95,6 +95,9 @@ const results = await Promise.all(
       target: 'node22.13',
       metafile: true,
       logLevel: 'warning',
+      // Whitespace and comments only (decision of 2026-11-30, the 1.1.0 size budget): no minifySyntax, no keepNames, and every
+      // identifier keeps its name, so a stack trace names the same functions. Its line and column are columns of one long line.
+      minifyWhitespace: true,
       plugins: [oneValidator],
       // The CommonJS packages in the bundle call require() for Node built-ins.
       banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },

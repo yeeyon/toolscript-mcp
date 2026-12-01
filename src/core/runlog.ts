@@ -143,6 +143,8 @@ export type RunRecord = {
   readonly changes?: readonly AppliedChange[]
   /** The id of the onboarding attempt (`toolscript-mcp onboard`) that this run proves: its program held the marker line. */
   readonly attempt?: string
+  /** The saved functions (lib.<name>) that this run gave to the sandbox: the ones its program uses and the ones those use. */
+  readonly functions?: readonly string[]
 }
 
 /** The most applied changes that one line lists. */
@@ -187,7 +189,15 @@ export type RunInput = {
   readonly changes?: readonly AppliedChange[]
   /** Set by the caller only for a program that held the marker line of the pending attempt: the id of that attempt. */
   readonly attempt?: string
+  /** The names of the saved functions that the run gave to the sandbox, from the person's function files. */
+  readonly functions?: readonly string[]
 }
+
+/** The most function names that one line lists. */
+export const MAX_FUNCTIONS = 64
+
+/** A function name as a function file may give it (see `functionError`): other text never goes on a line. */
+const isFunctionName = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z_$][\w$]{0,39}$/.test(v)
 
 /** The shape of an attempt id: the UUID that `onboard` makes. Only such an id ever goes on a line. */
 export const isAttemptId = (v: unknown): v is string =>
@@ -214,6 +224,7 @@ export const runRecord = (input: RunInput): RunRecord => {
     }),
   )
   const omitted = input.calls.length - calls.length
+  const functions = (input.functions ?? []).filter(isFunctionName).slice(0, MAX_FUNCTIONS)
   return {
     time: input.now.toISOString(),
     id: input.id,
@@ -224,6 +235,7 @@ export const runRecord = (input: RunInput): RunRecord => {
     ...(omitted > 0 ? { omitted } : {}),
     ...(changes.length > 0 ? { changes } : {}),
     ...(isAttemptId(input.attempt) ? { attempt: input.attempt } : {}),
+    ...(functions.length > 0 ? { functions } : {}),
   }
 }
 
@@ -278,7 +290,7 @@ export const parseRunLine = (line: string): LogEntry => {
     return 'unreadable'
   }
   if (!isObject(v)) return 'unreadable'
-  const { time, id, ms, ending, chars, calls, omitted, changes, attempt } = v
+  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions } = v
   if (typeof time !== 'string' || typeof id !== 'string' || !isCount(ms) || !oneOf(RUN_ENDINGS, ending))
     return 'unreadable'
   if (!isCount(chars) || !Array.isArray(calls) || (omitted !== undefined && !isCount(omitted))) return 'unreadable'
@@ -295,6 +307,9 @@ export const parseRunLine = (line: string): LogEntry => {
     ...(read.length > 0 ? { changes: read } : {}),
     // An id that is not in the form of an attempt reads as no stamp.
     ...(isAttemptId(attempt) ? { attempt } : {}),
+    ...(Array.isArray(functions) && functions.every(isFunctionName) && functions.length > 0
+      ? { functions: functions.slice(0, MAX_FUNCTIONS) as string[] }
+      : {}),
   }
 }
 

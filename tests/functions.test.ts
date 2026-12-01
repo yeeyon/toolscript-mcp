@@ -1,7 +1,13 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { askText, deniedReport, planRun } from '../src/core/policy.ts'
+import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
+import { foundNames } from '../src/core/catalog.ts'
 import {
   codeDiff,
+  functionsOf,
+  mentionsLib,
+  SHOWN_FUNCTIONS,
   failedFunctions,
   formatFunction,
   formatFunctions,
@@ -68,6 +74,12 @@ describe('function files', () => {
     assert.equal(signatureOf(CODE), '({ cloudId, jql })')
     assert.equal(signatureOf('async args => args'), '(args)')
     assert.equal(signatureOf('async function all(a,\n b) {}'), '(a, b)')
+    // A default, a string or a comment with a bracket in it ends the list nowhere early.
+    assert.equal(signatureOf('async ({ a = f(1) }) => 1'), '({ a = f(1) })')
+    assert.equal(signatureOf("async ({ a = ')' }, b) => 1"), "({ a = ')' }, b)")
+    assert.equal(signatureOf('async (/* ) */ a) => 1'), '(/* ) */ a)')
+    assert.equal(signatureOf('async function f(a = g(h(1)), b) { return 1 }'), '(a = g(h(1)), b)')
+    assert.equal(signatureOf('async () => (1)'), '()')
   })
 
   test('functionsFor finds a function by a tool it calls or by a query word', () => {
@@ -116,5 +128,111 @@ describe('function files', () => {
     ])
     assert.equal(functionFixNudge([]), '')
     assert.ok(functionFixNudge(['page']).includes('The error comes from lib.page.'))
+  })
+
+  test('the nudge names no tool that is not served', () => {
+    const text = functionFixNudge(['page'])
+    assert.ok(text.includes('return lib.page.toString()'))
+    for (const word of ['save_function', 'add_hint']) assert.equal(text.includes(word), false)
+  })
+})
+
+describe('the one set of functions', () => {
+  const file = (name: string, code = 'async () => 1', eol = '\n') => ({
+    file: `${name}.md`,
+    text: formatFunction({ name, description: `Does ${name}.`, code }).replace(/\n/g, eol),
+  })
+
+  test('functionsOf takes files in name order, reads CRLF as LF, and the first file wins a name', () => {
+    const skipped: string[] = []
+    const found = functionsOf(
+      [
+        { ...file('twice', 'async () => "b"'), file: 'b.md' },
+        { ...file('twice', 'async () => "a"'), file: 'a.md' },
+        file('crlf', 'async () => 2', '\r\n'),
+        { file: 'broken.md', text: 'no front matter' },
+        { file: 'notes.txt', text: 'ignored' },
+      ],
+      (name, reason) => skipped.push(`${name}: ${reason}`),
+    )
+    assert.deepEqual(
+      found.map(f => [f.name, f.code]),
+      [
+        ['twice', 'async () => "a"'],
+        ['crlf', 'async () => 2'],
+      ],
+    )
+    assert.deepEqual(skipped, ['b.md: the name twice belongs to an earlier file', 'broken.md: not a saved function'])
+  })
+
+  test('mentionsLib finds lib.<name> and lib["name"] and nothing else', () => {
+    assert.equal(mentionsLib('return await lib.add({})'), true)
+    assert.equal(mentionsLib('return lib["add"]'), true)
+    assert.equal(mentionsLib('return 1 + 1'), false)
+    assert.equal(mentionsLib('const library = 1; sublib.x'), false)
+  })
+
+  test('formatFunctions lists 10 functions and the count of the rest, and nothing for none', () => {
+    const many = Array.from({ length: 13 }, (_, i) => fn(`f${i}`, 'async () => 1'))
+    const lines = formatFunctions(many).split('\n')
+    assert.equal(lines.filter(l => l.startsWith('- lib.')).length, SHOWN_FUNCTIONS)
+    assert.ok(lines.at(-1)!.startsWith('… and 3 more'))
+    assert.equal(formatFunctions([]), '')
+  })
+
+  test('the run log line holds the function names, and only names of the file format', () => {
+    const base = {
+      now: new Date(0),
+      id: 'x',
+      ms: 1,
+      ending: 'done' as const,
+      chars: 1,
+      calls: [],
+      known: new Set<string>(),
+    }
+    assert.equal('functions' in runRecord(base), false)
+    const rec = runRecord({ ...base, functions: ['add', 'bad name', 'x'.repeat(41)] })
+    assert.deepEqual(rec.functions, ['add'])
+    const read = parseRunLine(runLine(rec))
+    assert.notEqual(read, 'unreadable')
+    assert.deepEqual((read as { functions?: string[] }).functions, ['add'])
+  })
+
+  test('the prompt shows the code of a used function, and a refusal names lib.<name>', () => {
+    const text = askText(
+      { ask: ['mcp__x__y'], interactive: [] },
+      'return await lib.f()',
+      { bridges: new Set(), workspace: false },
+      {},
+      [{ name: 'f', code: 'async () => call("mcp__x__y", {})' }],
+    )
+    assert.ok(
+      text.includes('Saved function lib.f, which runs as part of this program:\nasync () => call("mcp__x__y", {})'),
+    )
+    const plan = planRun(
+      [{ match: 'mcp__x__y', action: 'deny', index: 0 }],
+      { bridges: new Set(), workspace: false },
+      [{ tool: 'mcp__x__y', line: 3, keys: [], lib: 'f' }],
+      new Set(),
+    )
+    assert.ok(plan.kind === 'refused' && deniedReport(plan.denied).includes('- lib.f, line 3: mcp__x__y is denied'))
+  })
+
+  test('the prompt shows all of a function of 8,000 characters', () => {
+    const code = `async () => '${'x'.repeat(7960)}'`
+    const long = `${code}${' '.repeat(8000 - code.length)}`
+    const text = askText(
+      { ask: ['mcp__x__y'], interactive: [] },
+      'return 1',
+      { bridges: new Set(), workspace: false },
+      {},
+      [{ name: 'big', code: long }],
+    )
+    assert.ok(text.endsWith(long))
+    assert.equal(text.includes('more characters'), false)
+  })
+
+  test('foundNames is empty for an empty query', () => {
+    assert.deepEqual(foundNames([], '', 10), [])
   })
 })

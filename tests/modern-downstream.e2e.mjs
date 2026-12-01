@@ -212,9 +212,93 @@ const legacyListCase = async () => {
   await host.close()
 }
 
+// Case 3 (048): with no variable the host value is auto, so a direct, a lazy and an HTTP link to a legacy server open with the probe
+// and then send the initialize of 1.0.5. A shared child and the Workspace are not probed by a host (the broker owns the shared link).
+const defaultCase = async () => {
+  const web = await startHttp('legacy')
+  try {
+    const home = newHome()
+    const logs = { d: path.join(tempDir('log'), 'd.log'), l: path.join(tempDir('log'), 'l.log') }
+    const pending = {
+      policy: [{ match: 'mcp__*', action: 'allow' }],
+      mcpServers: {
+        d: { command: process.execPath, args: [PEER, 'e32601'], env: { MODERN_SERVER_LOG: logs.d }, share: false },
+        l: {
+          command: process.execPath,
+          args: [PEER, 'e32601'],
+          env: { MODERN_SERVER_LOG: logs.l },
+          share: false,
+          lazy: true,
+        },
+        w: { type: 'http', url: web.url },
+      },
+    }
+    const host = await startHost(writeConfig(pending), home, {}).open()
+    for (const key of ['d', 'l', 'w']) {
+      const r = await host.run(ECHO.replace('KEY', key))
+      assert.equal(r.isError, false, `${key}: ${r.text}`)
+    }
+    const methodsOf = file =>
+      fs
+        .readFileSync(file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line).method)
+    for (const key of ['d', 'l']) {
+      const methods = methodsOf(logs[key])
+      assert.equal(methods[0], 'server/discover', `${key}: the first message is the probe: ${methods}`)
+      assert.equal(methods[1], 'initialize', `${key}: the probe is followed by the initialize of 1.0.5: ${methods}`)
+    }
+    const posts = web.requests.filter(q => q.json !== undefined).map(q => q.json.method)
+    assert.equal(posts[0], 'server/discover', `web: the first request is the probe: ${posts}`)
+    assert.equal(posts[1], 'initialize', `web: the probe is followed by the initialize of 1.0.5: ${posts}`)
+    await host.close()
+  } finally {
+    await web.close()
+  }
+}
+
+const paramHeadersCase = async () => {
+  const web = await startHttp('params')
+  try {
+    await web.control('set-tools', undefined, {
+      tools: [
+        {
+          name: 't',
+          description: 'A declared parameter.',
+          inputSchema: {
+            type: 'object',
+            properties: { owner: { type: 'string', 'x-mcp-header': 'Owner' }, repo: { type: 'string' } },
+          },
+        },
+      ],
+    })
+    const home = newHome()
+    const host = await startHost(writeConfig(peers({ w: { type: 'http', url: web.url } })), home, {
+      TOOLSCRIPT_PROTOCOL: 'auto',
+    }).open()
+    const r = await host.run(
+      'const r = await call("mcp__w__t", { owner: "octo", repo: "r" }); return JSON.stringify(r)',
+    )
+    assert.equal(r.isError, false, r.text)
+    const call = web.requests.find(q => q.json?.method === 'tools/call')
+    assert.ok(call, 'the server got a tools/call')
+    assert.equal(call.headers['mcp-param-owner'], 'octo')
+    assert.equal(call.headers['mcp-param-repo'], undefined)
+    await host.close()
+  } finally {
+    await web.close()
+  }
+}
+
 const cases = [
+  [
+    '3: with no variable (auto by default) a legacy server gets the probe and then the initialize of 1.0.5',
+    defaultCase,
+  ],
   ['1: auto serves a modern, an old, an exiting, a lazy and an HTTP server', autoCase],
   ['2: a server in TOOLSCRIPT_LEGACY_SERVERS stays on the old protocol', legacyListCase],
+  ['4: an HTTP call on a modern link sends the Mcp-Param header of an x-mcp-header parameter (#264)', paramHeadersCase],
 ]
 let failed = 0
 for (const [name, run] of cases) {

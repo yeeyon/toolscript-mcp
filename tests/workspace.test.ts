@@ -12,6 +12,7 @@ import {
   globMatches,
   globProblem,
   includeReach,
+  includeUnreachable,
   includeTest,
   isInside,
   appliedChange,
@@ -1133,5 +1134,22 @@ describe('unified diff of an edit that crosses a line boundary', () => {
     assert.equal(applyRanges('a\nb\nc\n', ranges), 'aB\nc\n')
     assert.equal(d.diff, '--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,2 @@\n-a\n-b\n+aB\n c\n')
     assert.deepEqual([d.added, d.removed], [1, 2])
+  })
+})
+
+describe('the include that can match nothing under path', () => {
+  // The decision of `list` and `search`, from the function that the provider calls.
+  const noted = (include: string[], start: string): boolean =>
+    includeUnreachable(include, start === '' ? [] : start.split('/'))
+  test('follows the table', () => {
+    for (const include of [['*.ts'], ['catalog.ts'], ['docs/**'], ['src/host/**']])
+      assert.equal(noted(include, 'src/core'), true, `${include}`)
+    for (const include of [['src/core/*.ts'], ['src/**/*.ts'], ['**/*.ts'], ['**'], ['src/core/**'], []])
+      assert.equal(noted(include, 'src/core'), false, `${include}`)
+    for (const include of [['*.ts'], ['catalog.ts'], ['docs/**'], ['a/b/c']]) assert.equal(noted(include, ''), false)
+    const sixteen = [...Array.from({ length: 15 }, (_, i) => `x${i}/*.ts`), 'src/core/*.ts']
+    assert.equal(sixteen.length, 16)
+    assert.equal(noted(sixteen, 'src/core'), false)
+    assert.equal(noted(sixteen.slice(0, 15), 'src/core'), true)
   })
 })
