@@ -194,6 +194,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     (issue #94): the permission-mode matrix (`matrix`, `cell`, `print`) and G10 of issue #63 (`g10`, two sessions on one
     broker, Windows only). It spends money on Haiku and stops at `--max-spend` (default 3 USD). Temp HOME and fixture for each cell.
   - `walks.mjs`: N parallel Workspace `search` calls on one tree, in Docker with `--cpus 1` only. Results in `RESULTS-walks.md`.
+  - `functions-skill-check.mjs` (issue #278, paid, Haiku, cap 1 USD): the plugin skill `/toolscript:functions` in headless Claude Code on the fixtures A, B and C of `tests/fixtures/local-skills/`, with a temp project and HOME, the test server `ft`, an `npx` shim for the head build and the bench login as `CLAUDE_CONFIG_DIR` (never read or written by the script; toolscript is registered by `--mcp-config` only). It snapshots the trees before the first turn and after each turn: a new or changed file before the yes is a FAIL. `--dry-run` starts nothing. The pure parts are `functions-skill.mjs` (`tests/functions-skill-check.test.ts`).
   - `workspace-bridge.mjs`: the same four questions about one temp repository through hosts with the built-in Workspace or the
     Claude Code bridge (`claude mcp serve`), driven as `run_code` calls: time, result characters, processes and private memory
     (Windows) for 1 and 6 sessions. No model, no spend. Results in `RESULTS-workspace-bridge.md`.

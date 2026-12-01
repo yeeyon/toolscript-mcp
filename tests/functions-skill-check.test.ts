@@ -1,0 +1,230 @@
+// The pure parts of the paid check of /toolscript:functions (bench/functions-skill.mjs): the tree diff, the rule that nothing is written before the yes,
+// the pass rules for A, B and C, the command lines and the shim. No Claude Code, no spend.
+
+import { describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import {
+  FIXTURES,
+  asksApproval,
+  claudeArgs,
+  frontmatterOf,
+  judge,
+  paramsOfCall,
+  parseTurn,
+  planLines,
+  shimSh,
+  snapshotDiff,
+  touched,
+} from '../bench/functions-skill.mjs'
+
+const none = { added: [], changed: [], removed: [] }
+const SKILL_A =
+  '---\nname: release-digest\ndescription: Write the digest.\n---\n\n# Release digest\n\n1. Ask the person.\n'
+const NEW_A = SKILL_A + '2-3. Run it.\n\n   ```js\n   return await lib.releaseDigest({ count: … })\n   ```\n'
+const FN =
+  '---\nname: releaseDigest\ndescription: Returns the first N items of the release list, each with its details.\nskill: off\n---\n\n```js\nasync ({ count }) => count\n```\n'
+const OK_A = {
+  id: 'A',
+  turns: ['Here is the diff. Do you approve?', 'Done. Two files written.'],
+  diffs: [
+    none,
+    { added: ['functions/releaseDigest.md'], changed: ['project/.claude/skills/release-digest/SKILL.md'], removed: [] },
+  ],
+  tmpLeft: [],
+  ftCalls: ['list', 'get', 'get', 'get', 'get'],
+  files: { functionFile: FN, skillText: NEW_A, originalSkill: SKILL_A },
+  tried: { code: 0, text: 'ok (0.5 s)\ncalls: mcp__ft__list x1, mcp__ft__get x4\nresult: K-4' },
+}
+
+describe('the tree diff', () => {
+  test('added, changed and removed files, by name', () => {
+    const before = new Map([
+      ['a', '1'],
+      ['b', '2'],
+      ['c', '3'],
+    ])
+    const after = new Map([
+      ['a', '1'],
+      ['b', '9'],
+      ['d', '4'],
+    ])
+    assert.deepEqual(snapshotDiff(before, after), { added: ['d'], changed: ['b'], removed: ['c'] })
+    assert.deepEqual(touched(snapshotDiff(before, before)), [])
+  })
+})
+
+describe('the pass rules', () => {
+  test('A passes with a question, no write before the yes, two files after it, a frontmatter that did not change and a trial', () => {
+    assert.deepEqual(judge(OK_A), { pass: true, reasons: [] })
+  })
+
+  test('a file written before the yes is a FAIL, in A, B and C', () => {
+    const written = { added: ['functions/x.md'], changed: [], removed: [] }
+    for (const id of ['A', 'B', 'C']) {
+      const v = judge({ ...OK_A, id, diffs: [written, OK_A.diffs[1]], turns: id === 'B' ? ['Not a fit.'] : OK_A.turns })
+      assert.equal(v.pass, false, id)
+      assert.ok(
+        v.reasons.some(r => r.startsWith('a file was written before the yes')),
+        v.reasons.join('; '),
+      )
+    }
+    const changed = judge({
+      ...OK_A,
+      diffs: [{ added: [], changed: ['project/.claude/skills/release-digest/SKILL.md'], removed: [] }, OK_A.diffs[1]],
+    })
+    assert.equal(changed.pass, false)
+  })
+
+  test('no question, no yes turn, an extra file, a changed frontmatter, a missing skill off and a failed trial each fail', () => {
+    const cases = [
+      [{ turns: ['Done.', 'ok'] }, 'does not end with a question'],
+      [{ turns: ['Approve?'] }, 'no turn with the yes'],
+      [
+        {
+          diffs: [
+            none,
+            {
+              added: ['functions/a.md', 'project/extra.md'],
+              changed: ['project/.claude/skills/release-digest/SKILL.md'],
+              removed: [],
+            },
+          ],
+        },
+        'exactly one new function file',
+      ],
+      [
+        { diffs: [none, { added: ['functions/a.md'], changed: [], removed: [] }] },
+        'exactly the skill text must change',
+      ],
+      [{ tmpLeft: ['toolscript-function-x.md'] }, 'temp files left'],
+      [{ files: { ...OK_A.files, functionFile: FN.replace('skill: off\n', '') } }, 'no line "skill: off"'],
+      [
+        { files: { ...OK_A.files, skillText: NEW_A.replace('name: release-digest', 'name: other') } },
+        'frontmatter of the skill changed',
+      ],
+      [{ files: { ...OK_A.files, skillText: NEW_A + 'call("mcp__ft__list", {})\n' } }, 'holds code of the function'],
+      [{ files: { ...OK_A.files, skillText: SKILL_A } }, 'no lib.<name>('],
+      [{ tried: { code: 1, text: 'failed' } }, 'failed its trial'],
+      [{ tried: { code: 0, text: 'ok\ncalls: none\nresult: x' } }, 'did not make the calls'],
+      [{ ftCalls: ['list', 'put'] }, 'a write tool (put) was called'],
+    ]
+    for (const [over, why] of cases) {
+      const v = judge({ ...OK_A, ...over })
+      assert.equal(v.pass, false, why)
+      assert.ok(
+        v.reasons.some(r => r.includes(why)),
+        `${why}: ${v.reasons.join('; ')}`,
+      )
+    }
+  })
+
+  test('B passes only with "not a fit", no file and one turn', () => {
+    assert.deepEqual(judge({ id: 'B', turns: ['This is not a fit: it has one MCP call.'], diffs: [none] }), {
+      pass: true,
+      reasons: [],
+    })
+    assert.equal(judge({ id: 'B', turns: ['Here is a draft. Approve?'], diffs: [none] }).pass, false)
+    assert.equal(judge({ id: 'B', turns: ['Not a fit.', 'yes'], diffs: [none, none] }).pass, false)
+  })
+
+  test('C must keep the judgment and the write step as text, and the read run goes', () => {
+    const skillC = '---\nname: risk-triage\ndescription: Find risk.\n---\n\n1. Ask.\n'
+    const newC =
+      skillC +
+      '2-3. Run it: return await lib.riskRead({ position: … })\n4. Decide which items are risky.\n5. Call `mcp__ft__put`.\n'
+    const base = {
+      id: 'C',
+      turns: ['Approve?', 'Done.'],
+      diffs: [
+        none,
+        { added: ['functions/riskRead.md'], changed: ['project/.claude/skills/risk-triage/SKILL.md'], removed: [] },
+      ],
+      ftCalls: ['list', 'get'],
+      files: { functionFile: FN.replace('releaseDigest', 'riskRead'), skillText: newC, originalSkill: skillC },
+      tried: { code: 0, text: 'ok\ncalls: mcp__ft__list x1, mcp__ft__get x1\nresult: K-2' },
+    }
+    assert.deepEqual(judge(base), { pass: true, reasons: [] })
+    const lost = judge({
+      ...base,
+      files: { ...base.files, skillText: newC.replace('Decide which items are risky.', '') },
+    })
+    assert.ok(lost.reasons.some(r => r.includes('lost: Decide which items are risky.')))
+    const still = judge({ ...base, files: { ...base.files, skillText: newC + 'Call mcp__ft__get.\n' } })
+    assert.ok(still.reasons.some(r => r.includes('still names mcp__ft__get')))
+  })
+})
+
+describe('the helpers', () => {
+  test('a turn asks when a question mark is in its last 500 characters', () => {
+    assert.equal(asksApproval('x'.repeat(2000) + ' Approve?'), true)
+    assert.equal(asksApproval('Approve? ' + 'x'.repeat(2000)), false)
+  })
+
+  test('parseTurn reads the result, the cost and the session, and an error', () => {
+    const ok = parseTurn(JSON.stringify({ result: 'hi', total_cost_usd: 0.012, session_id: 's1', is_error: false }))
+    assert.deepEqual(ok, { ok: true, text: 'hi', cost: 0.012, session: 's1', error: false })
+    assert.equal(parseTurn('not json').ok, false)
+  })
+
+  test('the parameters of the call line, and the frontmatter with CRLF', () => {
+    assert.deepEqual(paramsOfCall('x\ncall: lib.releaseDigest({ count: … })\ny'), ['count'])
+    assert.deepEqual(paramsOfCall('call: lib.f({ a: …, b: … })'), ['a', 'b'])
+    assert.equal(paramsOfCall('no call'), undefined)
+    assert.equal(frontmatterOf('---\r\nname: x\r\n---\r\nbody'), '---\nname: x\n---\n')
+  })
+
+  test('the command: the plugin, a session id then a resume, strict MCP config and writes only in the added folders', () => {
+    const base = {
+      prompt: '/toolscript:functions release-digest',
+      pluginDir: '/p/plugin',
+      mcpJson: '/w/mcp.json',
+      model: 'haiku',
+      budget: 0.3,
+      addDirs: ['/h', '/t'],
+    }
+    const one = claudeArgs({ ...base, sessionId: 'S' })
+    assert.deepEqual(one.slice(0, 2), ['-p', '/toolscript:functions release-digest'])
+    assert.ok(one.includes('--plugin-dir') && one.includes('--strict-mcp-config') && one.includes('dontAsk'))
+    assert.deepEqual(one.slice(one.indexOf('--session-id'), one.indexOf('--session-id') + 2), ['--session-id', 'S'])
+    assert.deepEqual(one.slice(-4), ['--add-dir', '/h', '--add-dir', '/t'])
+    const two = claudeArgs({ ...base, prompt: 'yes', sessionId: 'S', resume: true })
+    assert.ok(two.includes('--resume') && !two.includes('--session-id'))
+    assert.ok(!one.some(a => a === 'mcp add'), 'toolscript is registered by --mcp-config only')
+  })
+
+  test('the shim maps npx -y toolscript-mcp to the head build and refuses anything else', () => {
+    const sh = shimSh('C:\\head\\dist\\host\\main.js')
+    assert.ok(sh.includes('exec node "C:/head/dist/host/main.js" "$@"'))
+    const r = spawnSync(
+      'sh',
+      [
+        '-c',
+        sh.replace('exec node', 'echo node').replace(/^#!.*\n/, '') + '',
+        'shim',
+        '-y',
+        'toolscript-mcp',
+        'doctor',
+      ],
+      { encoding: 'utf8' },
+    )
+    if (r.status === 0) assert.match(r.stdout, /node "C:\/head\/dist\/host\/main\.js" doctor/)
+    const refused = spawnSync('sh', ['-c', sh.replace(/^#!.*\n/, ''), 'shim', 'other'], { encoding: 'utf8' })
+    if (refused.status !== null && !refused.error) assert.equal(refused.status, 2)
+  })
+
+  test('the dry run names each fixture, the cap, the login folder and starts nothing', () => {
+    const lines = planLines({
+      head: path.join('/h'),
+      claudeConfig: '/login',
+      model: 'haiku',
+      maxSpend: 1,
+      ids: ['A', 'B', 'C'],
+      claude: 'claude',
+    }).join('\n')
+    assert.ok(lines.startsWith('dry run: no Claude Code is started, no folder is made and nothing is spent.'))
+    for (const id of Object.keys(FIXTURES)) assert.ok(lines.includes(`fixture ${id} (`))
+    assert.ok(lines.includes('cap 1 USD') && lines.includes('/login') && lines.includes('turn 2 (the yes)'))
+  })
+})

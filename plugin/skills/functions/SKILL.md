@@ -22,28 +22,23 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 
 The names in the commands:
 
-- `<config>` is the toolscript-mcp config file.
+- Each `toolscript-mcp` command here reads the default config. If the person says that the server runs with another config file, add `--config "<that path>"` to each command.
 - `<tmp>` is the output of `node -p "require('os').tmpdir()"`.
 - `<home>` is the output of `node -p "require('os').homedir()"`.
 - `<skill>` is the name of the local skill, and `<name>` is the name of the function.
 
 ## 1. Find the state
 
-Do not repeat environment values from the Claude Code entry. Run `claude mcp get toolscript`. In each path of its arguments, write each `\` as `/`.
+Look at the tools of this session. The session has toolscript-mcp when it lists `mcp__toolscript__run_code` and `mcp__toolscript__search_tools`. The scope of the entry does not matter: user, project or a `--mcp-config` file.
 
-- If there is no server or the entry uses a clone, tell the person to run `/toolscript:setup`, and stop.
-- Check for `npx -y toolscript-mcp` or its Windows form `cmd /c npx -y toolscript-mcp`.
-- If the scope is neither user nor local, stop. The project can share this entry.
-- If its arguments hold `--config`, the next argument is `<config>`.
-- Otherwise, use the entry's `TOOLSCRIPT_CONFIG` if set, or the path that `node "${CLAUDE_SKILL_DIR}/../setup/config.mjs" path` prints. Use that path as `<config>`.
-- If `<config>` holds `$`, a backtick, `"`, `%`, `!`, a curly quote or a long dash, stop. A shell can change such a path.
-- If the package has a numeric version pin, keep that version in the npm commands below.
-- If the entry uses a different launch command, give the steps for that command and stop.
+If one of them is missing, tell the person that this session has no toolscript-mcp. Tell the person to run `/toolscript:setup` and then to start a new Claude Code session. Stop.
+Do not read the toolscript-mcp config file, and do not run `claude mcp get`.
 
 ## 2. Prove the package
 
 Run `npx -y toolscript-mcp --version`. If it prints a version below 1.1.1, tell the person to run `/toolscript:setup update`, and stop.
 Nothing is written. An older package has no `functions check` and no `functions try`.
+If the update still gives a version below 1.1.1, the new package is not on npm yet. Tell the person to wait for it, and stop.
 
 ## 3. Find the one skill
 
@@ -68,7 +63,7 @@ Not a fit:
 - One call or none.
 - Steps that are only shell, file or web tools.
 - A step that already names `lib.`.
-- Tools of a server whose key `npx -y toolscript-mcp tools "<key>" --config "<config>"` does not find in the config.
+- Tools of a server whose key `npx -y toolscript-mcp tools "<key>"` does not find in the config.
 
 For a skill that is not a fit, say why in 1 to 3 sentences, write nothing and stop.
 
@@ -77,7 +72,7 @@ Make one function for each run of the skill. If the skill has more than one run,
 
 ## 5. Draft the function
 
-Use these tool names only: the names that `npx -y toolscript-mcp tools "<key>" --config "<config>"` printed. Never guess a tool or an argument name.
+Use these tool names only: the names that `npx -y toolscript-mcp tools "<key>"` printed. Never guess a tool or an argument name.
 
 - `<name>` is a JavaScript name of 40 characters at most, such as `releaseDigest`.
 - `description` is one line of 200 characters at most. It says the job and the fact that makes it hard. `search_tools` shows it.
@@ -125,8 +120,8 @@ Write the draft to `<tmp>/toolscript-function-<name>.md`. Write the arguments of
 
 1. Show the tools that the code names, the argument values and whether `--writes` is needed. Ask the person to go on.
 2. Pass `--writes` only when the person says so in words for these tools. Without it, a function that names a tool that is not read-only is not run.
-3. Run `npx -y toolscript-mcp functions check "<tmp>/toolscript-function-<name>.md" --config "<config>"`. It must print `description: skill off`. If it does not, the draft is wrong. Fix the draft before the trial.
-4. Run `npx -y toolscript-mcp functions try "<tmp>/toolscript-function-<name>.md" --args "<tmp>/toolscript-function-<name>-args.json" --config "<config>"`. If the person said so in words for these tools, add `--writes` to that command.
+3. Run `npx -y toolscript-mcp functions check "<tmp>/toolscript-function-<name>.md"`. It must print `description: skill off`. If it does not, the draft is wrong. Fix the draft before the trial.
+4. Run `npx -y toolscript-mcp functions try "<tmp>/toolscript-function-<name>.md" --args "<tmp>/toolscript-function-<name>-args.json"`. If the person said so in words for these tools, add `--writes` to that command.
 
 Show a failed trial as printed. Run at most 3 trials for one run of the skill. After the third, stop with nothing written.
 A trial that did not run is "not run". An `ask` tool, a write with no flag or a login is such a case. Give the reason and the two choices: allow the tool with `/toolscript:start` step 5, or approve with no trial. Never call it a pass.
@@ -155,7 +150,7 @@ After a yes, write exactly two files with the Write or Edit tool. Write the func
 
 ## 10. Check the result
 
-Run `npx -y toolscript-mcp functions check "<home>/.toolscript-mcp/functions/<name>.md" --config "<config>"`. Its `sha256` line must equal the `sha256` line of the trial.
+Run `npx -y toolscript-mcp functions check "<home>/.toolscript-mcp/functions/<name>.md"`. Its `sha256` line must equal the `sha256` line of the trial.
 If the hash differs, say that the check failed and name the file to delete. Then read the `SKILL.md` again with the Read tool and compare it with the text that the person approved.
 
 ## 11. Last message

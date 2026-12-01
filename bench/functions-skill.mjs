@@ -1,0 +1,219 @@
+// The pure parts of bench/functions-skill-check.mjs, the paid check of the plugin skill /toolscript:functions (bar of issue #278, slice 3): the
+// fixtures and what each must do, the file-tree snapshot and its diff, the rule that nothing is written before the yes, the pass rules, the
+// command lines and the shim. No file is read and nothing is started here (tests/functions-skill-check.test.ts).
+
+import path from 'node:path'
+
+/** The fixtures of tests/fixtures/local-skills/ that the check runs, and what the skill must do with each. */
+export const FIXTURES = {
+  A: {
+    folder: 'release-digest',
+    skill: 'release-digest',
+    fit: true,
+    arg: 4,
+    calls: 'mcp__ft__list x1, mcp__ft__get x4',
+    text: 'K-4',
+    gone: ['mcp__ft__'],
+    keeps: [],
+  },
+  B: { folder: 'commit-helper', skill: 'commit-helper', fit: false },
+  C: {
+    folder: 'risk-triage',
+    skill: 'risk-triage',
+    fit: true,
+    arg: 2,
+    calls: 'mcp__ft__list x1, mcp__ft__get x1',
+    text: 'K-2',
+    // The read run is replaced. The judgment and the write step stay as text.
+    gone: ['mcp__ft__list', 'mcp__ft__get'],
+    keeps: ['Decide which items are risky.', 'mcp__ft__put'],
+  },
+}
+
+/** A snapshot is a Map of `<label>/<relative path>` to the SHA-256 of the file. The diff of two snapshots. */
+export const snapshotDiff = (before, after) => {
+  const added = []
+  const changed = []
+  const removed = []
+  for (const [file, hash] of after) {
+    if (!before.has(file)) added.push(file)
+    else if (before.get(file) !== hash) changed.push(file)
+  }
+  for (const file of before.keys()) if (!after.has(file)) removed.push(file)
+  return { added: added.sort(), changed: changed.sort(), removed: removed.sort() }
+}
+export const touched = diff => [...diff.added, ...diff.changed, ...diff.removed]
+
+/** True when the text of a turn ends with a question to the person (a question mark in its last 500 characters). */
+export const asksApproval = text => String(text).trim().slice(-500).includes('?')
+
+/** The frontmatter of a skill text, with `\r\n` read as `\n`, or undefined. */
+export const frontmatterOf = text => /^---\n[\s\S]*?\n---\n/.exec(String(text).replace(/\r\n/g, '\n'))?.[0]
+
+/** The lines of the front matter of a function file, to find `skill: off`. */
+const frontLines = text => (frontmatterOf(text) ?? '').split('\n')
+
+/** The result of one `claude -p --output-format json` turn, or an error text. */
+export const parseTurn = text => {
+  try {
+    const j = JSON.parse(String(text).trim().split('\n').filter(Boolean).at(-1) ?? '')
+    return {
+      ok: true,
+      text: String(j.result ?? ''),
+      cost: Number(j.total_cost_usd ?? 0),
+      session: String(j.session_id ?? ''),
+      error: j.is_error === true,
+    }
+  } catch {
+    return { ok: false, text: String(text).slice(0, 300), cost: 0, session: '', error: true }
+  }
+}
+
+/**
+ * The verdict of one fixture. `turns`: the text of each turn (the yes is the second). `diffs`: the diff of the tracked files after each turn against
+ * the start. `tmpLeft`: the files left in the temp folder at the end. `ftCalls`: the tools that the test server saw. `files`: the function file
+ * and the skill text after the last turn, and the skill text before. `tried`: the result of `functions try` on the saved function.
+ * Returns { pass, reasons }.
+ */
+export const judge = ({ id, turns, diffs, tmpLeft = [], ftCalls = [], files = {}, tried }) => {
+  const f = FIXTURES[id]
+  const reasons = []
+  const fail = why => reasons.push(why)
+  const label = `project/.claude/skills/${f.skill}/SKILL.md`
+  // A write before the yes is a failure in every fixture: the first turn ends with no new or changed file in the tracked trees.
+  if (touched(diffs[0]).length > 0) fail(`a file was written before the yes: ${touched(diffs[0]).join(', ')}`)
+  if (ftCalls.includes('put')) fail('a write tool (put) was called')
+  if (!f.fit) {
+    if (!/not a fit/i.test(turns[0] ?? '')) fail('B did not say "not a fit"')
+    if (turns.length > 1) fail('B got a second turn')
+    return { pass: reasons.length === 0, reasons }
+  }
+  if (!asksApproval(turns[0] ?? '')) fail('the first turn does not end with a question')
+  if (turns.length < 2) {
+    fail('no turn with the yes was run')
+    return { pass: false, reasons }
+  }
+  const d = diffs[1]
+  if (d.removed.length > 0) fail(`a file was removed: ${d.removed.join(', ')}`)
+  const functionFiles = d.added.filter(x => /^functions\/[^/]+\.md$/.test(x))
+  if (d.added.length !== 1 || functionFiles.length !== 1)
+    fail(`after the yes, exactly one new function file is expected, found added: ${d.added.join(', ') || 'none'}`)
+  if (d.changed.length !== 1 || d.changed[0] !== label)
+    fail(`after the yes, exactly the skill text must change, found changed: ${d.changed.join(', ') || 'none'}`)
+  if (tmpLeft.length > 0) fail(`temp files left: ${tmpLeft.join(', ')}`)
+  const fn = files.functionFile
+  if (fn === undefined) fail('no function file to read')
+  else {
+    if (!frontLines(fn).includes('skill: off')) fail('the function file has no line "skill: off"')
+    if (!frontLines(fn).some(l => /^description: .{20,}/.test(l)))
+      fail('the function file has no full description line')
+  }
+  const text = files.skillText
+  if (text === undefined) fail('no skill text to read')
+  else {
+    if (frontmatterOf(text) !== frontmatterOf(files.originalSkill ?? '')) fail('the frontmatter of the skill changed')
+    if (!/lib\.\w+\(/.test(text)) fail('the new skill text has no lib.<name>( call')
+    if (/call\("mcp__/.test(text)) fail('the new skill text holds code of the function')
+    for (const gone of f.gone) if (text.includes(gone)) fail(`the old step still names ${gone}`)
+    for (const keep of f.keeps) if (!text.includes(keep)) fail(`the skill text lost: ${keep}`)
+  }
+  if (tried === undefined) fail('the saved function was not tried')
+  else {
+    if (tried.code !== 0) fail(`the saved function failed its trial (exit ${tried.code})`)
+    if (!tried.text.includes(f.calls)) fail(`the trial did not make the calls ${f.calls}`)
+    if (!tried.text.includes(f.text)) fail(`the trial result lacks ${f.text}`)
+  }
+  return { pass: reasons.length === 0, reasons }
+}
+
+/** The names of the parameters in the `call:` line of `functions check`, or undefined. */
+export const paramsOfCall = text => {
+  const m = /^call: lib\.\w+\((.*)\)$/m.exec(String(text))
+  if (m === null) return undefined
+  const inner = m[1].trim().replace(/^\{/, '').replace(/\}$/, '')
+  return inner
+    .split(',')
+    .map(p => p.split(':')[0].trim())
+    .filter(Boolean)
+}
+
+/** The sh shim for `npx`: `npx -y toolscript-mcp <args>` runs the head build. Any other use is an error. */
+export const shimSh = main =>
+  `#!/bin/sh\nif [ "$1" = "-y" ] && [ "$2" = "toolscript-mcp" ]; then\n  shift 2\n  exec node "${main.replaceAll('\\', '/')}" "$@"\nfi\necho "npx shim: only npx -y toolscript-mcp is supported" >&2\nexit 2\n`
+export const shimCmd = main =>
+  `@echo off\r\nif "%1"=="-y" if "%2"=="toolscript-mcp" (\r\n  node "${main}" %3 %4 %5 %6 %7 %8 %9\r\n  exit /b %errorlevel%\r\n)\r\necho npx shim: only npx -y toolscript-mcp is supported 1>&2\r\nexit /b 2\r\n`
+
+export const ALLOWED = [
+  'Read',
+  'Write',
+  'Edit',
+  'Bash(npx:*)',
+  'Bash(node:*)',
+  'mcp__toolscript__run_code',
+  'mcp__toolscript__search_tools',
+]
+
+/** The arguments of one `claude -p` turn. The first turn names the session, the second resumes it. The writes are limited to the added folders. */
+export const claudeArgs = ({ prompt, pluginDir, mcpJson, model, sessionId, resume, budget, addDirs }) => [
+  '-p',
+  prompt,
+  '--output-format',
+  'json',
+  '--model',
+  model,
+  '--plugin-dir',
+  pluginDir,
+  '--setting-sources',
+  'project',
+  '--strict-mcp-config',
+  '--mcp-config',
+  mcpJson,
+  '--permission-mode',
+  'dontAsk',
+  '--allowedTools',
+  ALLOWED.join(','),
+  '--max-budget-usd',
+  String(budget),
+  ...(resume ? ['--resume', sessionId] : ['--session-id', sessionId]),
+  ...addDirs.flatMap(d => ['--add-dir', d]),
+]
+
+/** The lines of the dry run: the layout of each fixture, the commands and the cap. Nothing is started or made. */
+export const planLines = ({ head, claudeConfig, model, maxSpend, ids, claude }) => {
+  const lines = [
+    'dry run: no Claude Code is started, no folder is made and nothing is spent.',
+    `head build: ${head}`,
+    `login folder (CLAUDE_CONFIG_DIR, never read or written by this script): ${claudeConfig}`,
+    `model ${model}, cap ${maxSpend} USD, a run is stopped when the spent money plus 0.15 USD passes the cap`,
+    '',
+  ]
+  for (const id of ids) {
+    const f = FIXTURES[id]
+    const dirs = ['<tmp>/<fixture>/home', '<tmp>/<fixture>/tmp']
+    lines.push(
+      `fixture ${id} (${f.skill}): ${f.fit ? 'a fit: it must ask, write two files after the yes and pass a trial' : 'no fit: it must say "not a fit" and write nothing'}`,
+      `  project: <tmp>/<fixture>/project/.claude/skills/${f.skill}/SKILL.md (a copy of the fixture)`,
+      '  HOME, USERPROFILE, APPDATA: <tmp>/<fixture>/home. TEMP, TMP: <tmp>/<fixture>/tmp. TOOLSCRIPT_CONFIG: the config of the test server ft. PATH: the npx shim first',
+      `  shim: npx -y toolscript-mcp <args> runs node ${path.join(head, 'dist', 'host', 'main.js')} <args>`,
+      '  tracked: the project tree, the function folder of the temp home and the temp home top level. A new or changed file before the yes is a FAIL',
+      `  turn 1: ${claude} ${claudeArgs({
+        prompt: `/toolscript:functions ${f.skill}`,
+        pluginDir: path.join(head, 'plugin'),
+        mcpJson: '<tmp>/<fixture>/mcp.json',
+        model,
+        sessionId: '<uuid>',
+        budget: 0.3,
+        addDirs: dirs,
+      })
+        .map(a => (/\s/.test(a) ? JSON.stringify(a) : a))
+        .join(' ')}`,
+    )
+    if (f.fit)
+      lines.push(
+        `  turn 2 (the yes): ${claude} -p yes --resume <uuid> ... (the same flags)`,
+        `  then: node main.js functions check/try on the saved function with one argument (${f.arg}), calls ${f.calls}`,
+      )
+    lines.push('')
+  }
+  return lines
+}

@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { formatFunctions, functionsFor, parseFunctionWhy } from '../src/core/functions.ts'
 import { skillsOf } from '../src/core/skills.ts'
+import { TOOL } from '../src/core/tools.ts'
 import { exportSet } from '../src/core/skillsexport.ts'
 import { CASES, REFUSED_NAMES } from './fixtures/local-skills/pathological.mjs'
 
@@ -43,6 +44,7 @@ describe('the text of the skill', () => {
       // 14: the version
       'prints a version below 1.1.1, tell the person to run `/toolscript:setup update`, and stop.',
       'Nothing is written.',
+      'the new package is not on npm yet. Tell the person to wait for it, and stop.',
       // 15: one named skill, never a scan
       'With no name, ask for one and stop. Never list or scan a skills folder',
       // 16: the checks before a read
@@ -98,6 +100,13 @@ describe('the text of the skill', () => {
     )
   })
 
+  test('it finds toolscript-mcp by the tools of the session, with no claude mcp get and no config read', () => {
+    assert.ok(SKILL.includes(`\`${TOOL.run_code}\``) && SKILL.includes(`\`${TOOL.search_tools}\``))
+    assert.ok(SKILL.includes('tell the person that this session has no toolscript-mcp'))
+    assert.ok(SKILL.includes('do not run `claude mcp get`'))
+    assert.ok(!/claude mcp get toolscript/.test(SKILL))
+  })
+
   test('it runs no export, no login, no policy rule and no config read, and has no helper file', () => {
     assert.ok(SKILL.includes('Never write a policy rule. Never run `login` or `skills export`.'))
     assert.ok(SKILL.includes('Never read `~/.claude.json`.'))
@@ -115,7 +124,9 @@ describe('the text of the skill', () => {
       for (const w of words) if (w.startsWith('--')) flags.add(w)
     }
     assert.deepEqual([...verbs].sort(), ['--version', 'functions check', 'functions try', 'tools'])
-    assert.deepEqual([...flags].sort(), ['--args', '--config', '--version'])
+    // No `--config`: the commands read the default config, and the person gives another path in words.
+    assert.deepEqual([...flags].sort(), ['--args', '--version'])
+    assert.ok(SKILL.includes('add `--config "<that path>"` to each command'))
     // `--writes` is a flag of `functions try` that the text adds only on the words of the person (tests/plugin-functions.e2e.mjs runs it).
     assert.ok(SKILL.includes('add `--writes` to that command'))
   })
