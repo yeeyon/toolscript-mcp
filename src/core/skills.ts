@@ -11,6 +11,7 @@ import {
   groupAt,
   parametersOf,
   piecesOf,
+  SKILL_OFF,
   signatureOf,
   type Group,
   type SavedFunction,
@@ -228,20 +229,34 @@ const signatureLine = (f: SavedFunction): string => clean(`Signature: lib.${f.na
  * description when it passes `ownDescription` and else the reason, and the call block of its skill, which names parameters only. `source`
  * is the file that it came from. In function name order.
  */
-export type ExportFunction = {
-  readonly name: string
-  readonly source: string
-  readonly skill: string
-  readonly description?: string
-  readonly reason?: string
-  readonly call: string
-}
+export type ExportFunction =
+  | {
+      readonly name: string
+      readonly source: string
+      readonly skill: string
+      readonly description: string
+      readonly reason?: undefined
+      readonly call: string
+      readonly off?: undefined
+    }
+  | {
+      readonly name: string
+      readonly source: string
+      readonly skill: string
+      readonly description?: undefined
+      readonly reason: string
+      readonly call: string
+      readonly off?: undefined
+    }
+  /** `skill: off`: no skill is made for it and it takes no skill name, so it has neither a skill nor a call block. It is left out of the export with its reason. */
+  | { readonly off: true; readonly name: string; readonly source: string; readonly reason: string }
 
 export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: number): ExportFunction[] => {
   const used = new Set<string>()
   return functionsOf(files)
     .sort((a, b) => compare(a.name, b.name))
     .map((f): ExportFunction => {
+      if (f.skill === 'off') return { off: true, name: f.name, source: f.path, reason: SKILL_OFF }
       const base = kebab(f.name)
       let n = 1
       while (used.has(fnName(base, n, maxName))) n++
@@ -263,7 +278,9 @@ type FunctionPart = Part & { readonly function: SavedFunction; readonly own: boo
 /** One part for each saved function that parses, in name order. `taken` holds the names of the hint skills and the reserved name. */
 const functionParts = (files: readonly SkillFunctionFile[], taken: ReadonlySet<string>): FunctionPart[] => {
   const used = new Set(taken)
+  // A function with `skill: off` has no skill, no entry of `more-hints` and no share of a cap; it is in no part.
   return functionsOf(files)
+    .filter(f => f.skill !== 'off')
     .sort((a, b) => compare(a.name, b.name))
     .map((f): FunctionPart => {
       const base = kebab(f.name)

@@ -33,6 +33,29 @@ const file = (name: string, description: string, code = 'async ({ id }) => id') 
 const DESCRIPTION = (n: string) => `Does the ${n} job of the release cut, with the fact that makes it hard.`
 
 describe('the skills that functions give', () => {
+  test('a function with skill: off gets no folder and is named as not exported, and it takes no skill name', () => {
+    const off = {
+      file: 'releaseTriage.md',
+      text: formatFunction({
+        name: 'releaseTriage',
+        description: DESCRIPTION('x'),
+        code: 'async () => 1',
+        skill: 'off',
+      }),
+    }
+    const { skills, notExported, functions } = exportSet(
+      [off, file('release_triage', DESCRIPTION('y')), file('other', DESCRIPTION('z'))],
+      sha,
+    )
+    assert.deepEqual(
+      skills.map(s => s.folder),
+      ['toolscript-other', 'toolscript-release-triage'],
+    )
+    assert.deepEqual(notExported, [{ name: 'releaseTriage', reason: 'skill off' }])
+    assert.deepEqual([...functions].sort(), ['other', 'releaseTriage', 'release_triage'])
+    assert.ok(skills.every(s => !s.text.includes('lib.releaseTriage')))
+  })
+
   test('the four jobs of a playbook each get a folder, a pointer with the call block and no code', () => {
     const jobs = ['releaseTriage', 'slackDigest', 'deployAudit', 'logSummary'].map(n => file(n, DESCRIPTION(n)))
     const { skills, notExported } = exportSet(jobs, sha)
@@ -526,6 +549,30 @@ describe('the drift that doctor names', () => {
     assert.deepEqual(drift.lost, ['toolscript-gone'])
     assert.deepEqual(drift.orphan, ['toolscript-real'])
     assert.equal(driftText(drift), 'orphan: toolscript-real; no longer its own skill: toolscript-gone')
+  })
+
+  test('a function that was exported and then got skill: off is planned for remove, and drifts as no longer its own skill', () => {
+    const off = {
+      file: 'gone.md',
+      text: formatFunction({ name: 'gone', description: DESCRIPTION('gone'), code: 'async () => 1', skill: 'off' }),
+    }
+    const set = exportSet([off], sha)
+    assert.deepEqual(set.skills, [])
+    assert.deepEqual(set.notExported, [{ name: 'gone', reason: 'skill off' }])
+    assert.deepEqual(set.functions, ['gone'])
+    const actions = planExport(set.skills, entries(['toolscript-gone', entry('gone', OLD)]), () => withFile(OLD))
+    assert.deepEqual(
+      actions.map(a => a.kind),
+      ['remove'],
+    )
+    const drift = driftOf(
+      entries(['toolscript-gone', entry('gone', OLD)]),
+      new Map(),
+      () => withFile(OLD),
+      new Set(set.functions),
+    )
+    assert.deepEqual(drift.lost, ['toolscript-gone'])
+    assert.equal(driftText(drift), 'no longer its own skill: toolscript-gone')
   })
 
   test('no drift is no text', () => {

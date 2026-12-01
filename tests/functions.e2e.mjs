@@ -46,6 +46,8 @@ const ALLOW = [{ match: 'mcp__bench__*', action: 'allow' }]
 const fileText = (name, description, code) =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${code}\n\`\`\`\n`
 const ADD = fileText('add', 'Adds two numbers.', 'async ({ a, b }) => a + b')
+// The same function with the line `skill: off`: it runs and is listed, and no skill is served for it (tests/skills-serve.e2e.mjs).
+const ADD_OFF = ADD.replace('description: Adds two numbers.\n', 'description: Adds two numbers.\nskill: off\n')
 const DEPLOYS = code =>
   fileText(
     'deploys',
@@ -226,6 +228,31 @@ test('search_tools lists the function of its query, and is unchanged with no fun
     await withFn.close()
   }
 })
+
+for (const protocol of ['legacy', 'auto'])
+  test(`a function with skill: off returns its value and search_tools lists it with its description (${protocol})`, async () => {
+    const host = start(ALLOW, { protocol, files: { add: ADD_OFF } })
+    try {
+      let reply
+      if (protocol === 'legacy') {
+        await legacyOpen(host, { action: 'accept', content: {} })
+        reply = await legacyCall(host, 'run_code', { code: 'return await lib.add({ a: 2, b: 3 })' })
+      } else {
+        await host.client.discover()
+        reply = await host.run('return await lib.add({ a: 2, b: 3 })')
+      }
+      assert.ok(!reply.result.isError, JSON.stringify(reply).slice(0, 300))
+      assert.match(textOf(reply), /^5\n/)
+      const listed = textOf(
+        protocol === 'legacy'
+          ? await legacyCall(host, 'search_tools', { query: 'add numbers' })
+          : await host.search('add numbers'),
+      )
+      assert.ok(listed.includes('- lib.add({ a, b }): Adds two numbers.'), listed)
+    } finally {
+      await host.close()
+    }
+  })
 
 test('tools/list is the same with and without function files, and names no lib', async () => {
   const bare = start(ALLOW)

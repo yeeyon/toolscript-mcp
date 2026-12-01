@@ -55,6 +55,7 @@ A [saved function](configuration.md#saved-functions) is a program that you wrote
 - The text of the skill has a fixed line, `Use it when:` and your description, the signature, and one call block such as `return await lib.releaseTriage({ release: … })`.
 - The text then says that the policy checks the calls of the function like any call. The code follows for reading. A function that does not fit in 8,000 characters has no code in the skill, and the text says that `return lib.<name>.toString()` shows it.
 - The list holds function skills by name, then hint skills by name. The caps stay at 8 skills and 1,000 characters. The last skills merge into `more-hints`.
+- A function with the line `skill: off` has no skill, no entry in `more-hints` and no share of the two caps. Use it when a local skill of your own already calls the function as `lib.<name>`, so that skill stays the one entry point. A folder with only such functions does not turn Skills on. The function still runs, and `search_tools` lists it. [`skills export`](cli.md#skills-export-and-skills-remove) names it in the `not exported` line with the reason `skill off`, and a folder that was exported before gets `remove` at the next export. The file format and the rollback are in [Saved functions](configuration.md#saved-functions). A file whose `skill` line is not `off` is skipped with the line `skill must be off, or leave the line out`.
 - A list with no function file is the list of 1.1.0, byte for byte.
 
 ## Local skill folders

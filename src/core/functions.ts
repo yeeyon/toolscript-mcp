@@ -8,7 +8,15 @@
 import { oneLine, transferBlock } from './hints.ts'
 
 /** A saved function, or a proposal of one (`why`, only while it is pending). */
-export type SavedFunction = { name: string; description: string; code: string; path: string; why?: string }
+export type SavedFunction = {
+  name: string
+  description: string
+  code: string
+  path: string
+  why?: string
+  /** `off`: the front matter line `skill: off`. The function runs and `search_tools` lists it, and no skill is served or exported for it. */
+  skill?: 'off'
+}
 
 const NAME = /^[A-Za-z_$][\w$]{0,39}$/
 const MAX_CODE_CHARS = 8000
@@ -31,6 +39,7 @@ export const formatFunction = (f: Omit<SavedFunction, 'path'>): string =>
     '---',
     `name: ${f.name}`,
     `description: ${oneLine(f.description)}`,
+    ...(f.skill === 'off' ? ['skill: off'] : []),
     ...(f.why === undefined ? [] : [`why: ${oneLine(f.why)}`]),
     '---',
     '',
@@ -53,22 +62,58 @@ export const functionTransfer = (f: Omit<SavedFunction, 'path'>): string =>
     '```',
   ])
 
+/** The reason a file whose `skill` line is not `skill: off` is skipped. It never repeats the value. */
+export const SKILL_REASON = 'skill must be off, or leave the line out'
+
+/** The reason that `skills export` and `doctor` give for a function with `skill: off`. */
+export const SKILL_OFF = 'skill off'
+
 /** A function file as a SavedFunction, or undefined when it is not one. */
 export const parseFunction = (text: string, path: string): SavedFunction | undefined => {
+  const read = parseFunctionWhy(text, path)
+  return read.ok ? read.fn : undefined
+}
+
+/**
+ * A function file as a SavedFunction, or the reason that it is not one. `parseFunction` is this with the reason dropped. The key `skill` may be
+ * absent, or once with the exact value `off`; any other value, an empty one, a second `skill` line or a key that only differs in case or
+ * by an s (`Skill`, `skills`) is the reason `SKILL_REASON` (a value is never taken as `off` or as absent, and never repeated). A file with another fault has that fault as its reason.
+ */
+export const parseFunctionWhy = (
+  text: string,
+  path: string,
+): { readonly ok: true; readonly fn: SavedFunction } | { readonly ok: false; readonly reason: string } => {
   const front = /^---\n([\s\S]*?)\n---\n/.exec(text)
-  if (front === null) return undefined
-  const fields = new Map(
-    front[1]!.split('\n').flatMap(line => {
-      const at = line.indexOf(':')
-      return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
-    }),
-  )
+  if (front === null)
+    return { ok: false, reason: 'the file has no front matter: it starts with --- and holds name and description' }
+  const lines = front[1]!.split('\n').flatMap(line => {
+    const at = line.indexOf(':')
+    return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
+  })
+  const fields = new Map(lines)
   const code = /```js\n([\s\S]*?)\n```/.exec(text.slice(front[0].length))?.[1]?.trim()
   const name = fields.get('name') ?? ''
   const description = fields.get('description') ?? ''
-  if (code === undefined || functionError(name, description, code) !== undefined) return undefined
+  if (code === undefined) return { ok: false, reason: 'the file has no js code block' }
+  const problem = functionError(name, description, code)
+  if (problem !== undefined) return { ok: false, reason: problem }
+  const skills = lines.filter(([key]) => key === 'skill')
+  // `Skill: off` and `skills: off` are meant as the field and would leave the function with a skill: they are refused, never ignored.
+  const lookalike = lines.some(([key]) => key !== 'skill' && ['skill', 'skills'].includes(key.toLowerCase()))
+  if (lookalike || skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off'))
+    return { ok: false, reason: SKILL_REASON }
   const why = fields.get('why')
-  return { name, description, code, path, ...(why === undefined ? {} : { why }) }
+  return {
+    ok: true,
+    fn: {
+      name,
+      description,
+      code,
+      path,
+      ...(skills.length === 1 ? { skill: 'off' as const } : {}),
+      ...(why === undefined ? {} : { why }),
+    },
+  }
 }
 
 /**
@@ -83,10 +128,11 @@ export const functionsOf = (
   const byName = new Map<string, SavedFunction>()
   for (const f of [...files].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))) {
     if (!f.file.endsWith('.md')) continue
-    const parsed = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
-    if (parsed === undefined) skip(f.file, 'not a saved function')
-    else if (byName.has(parsed.name)) skip(f.file, `the name ${parsed.name} belongs to an earlier file`)
-    else byName.set(parsed.name, parsed)
+    const read = parseFunctionWhy(f.text.replace(/\r\n/g, '\n'), f.file)
+    // The line on stderr stays the text of 1.1.0 for every fault but the skill line, whose reason is fixed and never repeats the value.
+    if (!read.ok) skip(f.file, read.reason === SKILL_REASON ? SKILL_REASON : 'not a saved function')
+    else if (byName.has(read.fn.name)) skip(f.file, `the name ${read.fn.name} belongs to an earlier file`)
+    else byName.set(read.fn.name, read.fn)
   }
   return [...byName.values()]
 }
