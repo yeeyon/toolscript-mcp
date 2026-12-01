@@ -23,7 +23,7 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 The names in the commands:
 
 - Each `toolscript-mcp` command here reads the default config. If the person says that the server runs with another config file, add `--config "<that path>"` to each command.
-- `<work>` is a new private folder of the trial. Make it in step 7 with `node -p "require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'toolscript-function-')).replaceAll('\\', '/')"`. Only its owner can use it.
+- `<work>` is a new private folder of the trial. Make it in step 7 with `node -p "require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'toolscript-function-')).split(require('path').sep).join('/')"`. Only its owner can use it.
 - `<home>` is the output of `node -p "require('os').homedir()"`.
 - `<skill>` is the name of the local skill, and `<name>` is the name of the function.
 
