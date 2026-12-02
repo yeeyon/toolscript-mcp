@@ -76,7 +76,9 @@ const parseList = (raw: string): string[] => {
 type ListKey = 'servers' | 'identify' | 'tools'
 
 /** Reads a hint file. Without frontmatter, or without `servers`, `identify` and `tools`, it applies to nothing. */
-export const parseHint = (text: string, path: string, scope: HintScope): Hint => {
+export const parseHint = (raw: string, path: string, scope: HintScope): Hint => {
+  // One leading byte order mark (a file saved by Notepad) is no part of the text.
+  const text = raw.replace(/^\uFEFF/, '')
   const hint: Hint = { scope, path, servers: [], identify: [], tools: [], body: text.trim() }
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/)
   if (!m) return hint
@@ -139,7 +141,8 @@ export const withReview = (text: string, review: Review): string => {
 }
 
 /** A proposal as an active hint file: the same text without the review lines. */
-export const withoutReview = (text: string): string => {
+export const withoutReview = (raw: string): string => {
+  const text = raw.replace(/^\uFEFF/, '')
   const m = text.match(/^(---\r?\n)([\s\S]*?)(\r?\n---\r?\n?[\s\S]*)$/)
   if (!m) return text
   return `${m[1]}${m[2]!
@@ -592,7 +595,8 @@ export const findItem = (body: string, text: string): { item?: string; error?: s
 }
 
 /** A hint file's frontmatter (with its closing newline, or '') and body. */
-const splitFile = (text: string): { head: string; body: string } => {
+const splitFile = (raw: string): { head: string; body: string } => {
+  const text = raw.replace(/^\uFEFF/, '')
   const m = text.match(/^(---\r?\n[\s\S]*?\r?\n---\r?\n?)([\s\S]*)$/)
   return m ? { head: m[1]!.replace(/\n?$/, '\n'), body: m[2]! } : { head: '', body: text }
 }
