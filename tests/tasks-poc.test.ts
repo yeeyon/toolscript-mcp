@@ -288,7 +288,9 @@ describe('the verdict', () => {
   test('non-result: an incomplete run, and a task arm that blocks over 30 s', () => {
     const rows = rowsFor({}, autoLost)
     const broken = [...rows.slice(1), { ...rows[0], complete: false, error: 'driver' }]
-    assert.equal(verdictOf(broken).verdict, 'non-result')
+    const b = verdictOf(broken)
+    assert.equal(b.verdict, 'non-result')
+    assert.match(b.reasons.join(' '), /incomplete runs: sync-plain-60s-r1/)
     const slow = rowsFor({}, autoLost)
     const cell = cellsFor().find(c => c.key === 'task-plain-300s-r1')!
     slow[slow.findIndex(r => r.key === cell.key)] = good(cell, { secondAnswerAt: 90_000 })

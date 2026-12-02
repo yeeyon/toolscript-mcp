@@ -256,8 +256,6 @@ export const verdictOf = rows => {
   const autoExit = ev(done, 'autobg', 'exit')
   const taskCancel = ev(done, 'task', 'cancel')
   const autoCancel = ev(done, 'autobg', 'cancel')
-  if ([taskClear, autoClear, taskExit, autoExit, taskCancel, autoCancel].includes(undefined))
-    return { verdict: 'non-result', gains: {}, reasons: ['a cell of the event runs is missing'] }
   const taskAll = taskRows.filter(r => r.event !== 'cancel')
   const autoAll = autoRows.filter(r => r.event !== 'cancel')
   const gains = {
