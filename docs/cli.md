@@ -404,7 +404,7 @@ The draft grants nothing. It is not an allow rule and it is not an approval.
 
 `--args` names a file with one JSON object of at most 4,096 bytes. Without it, the function gets `{}`.
 
-Without `--writes`, a function that names a tool that its server does not mark read-only is not run. The line names the tools and the flag. So a trial changes nothing downstream unless you ask.
+Without `--writes`, a function that names a tool that its server does not mark read-only is not run. The line names the tools and the flag. The mark is read again at each call. A tool that its server adds or unmarks during the trial is refused at the call. So a trial changes nothing downstream unless you ask.
 
 `try` connects only the servers whose tools the code names as literals. A server that needs an OAuth login prints the login command and exits 1. It starts no login.
 

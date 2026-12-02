@@ -14,8 +14,10 @@ import {
   learnShape,
   listedNames,
   notConnected,
+  toolLines,
   type DownstreamTool,
   type ServerState,
+  type ToolHint,
 } from '../core/catalog.ts'
 import type { Config, ServerKey } from '../core/config.ts'
 import {
@@ -179,6 +181,12 @@ export type RunContext = {
    * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
    */
   readonly approvedTool?: (tool: string) => string | undefined
+  /**
+   * Limits the tools of the run by what their server marks now: gives the reason that a call of `tool` is refused, or undefined. It is
+   * checked at each nested call, after the link settled and the list was read again for a miss, with the mark of the tool in that same
+   * list, so a tool that a relist added, or that lost its read-only mark, is judged as the dispatch sees it. Absent: no limit.
+   */
+  readonly approvedLive?: (tool: string, hint: ToolHint) => string | undefined
   /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
   readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
@@ -695,6 +703,14 @@ const execute = async (
     if (!names.includes(tool)) {
       decided.set(id, 'invalid')
       return { ok: false, error: notListedText(tool, server, names), code: 'invalid' }
+    }
+    if (ctx.approvedLive !== undefined) {
+      const live = toolLines({ key: server, status: 'connected', tools: link.tools }, config.policy, config.guards)
+      const refusedLive = ctx.approvedLive(tool, live.find(l => l.name === tool)?.hint ?? '-')
+      if (refusedLive !== undefined) {
+        decided.set(id, 'invalid')
+        return { ok: false, error: refusedLive, code: 'invalid' }
+      }
     }
     const refused = check(interactiveTools([{ key: server, status: 'connected', tools: link.tools }]))
     if (refused !== undefined) return refused

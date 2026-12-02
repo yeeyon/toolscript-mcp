@@ -10,7 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
-import { toolLines, type ServerState, type SettledState } from '../core/catalog.ts'
+import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
 import { configPath, loginReason, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { functionsFolder } from '../core/paths.ts'
 import { functionsOf, usedFunctions, type SavedFunction } from '../core/functions.ts'
@@ -311,6 +311,11 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
           approved.has(tool)
             ? undefined
             : `not approved: ${printableText(tool)} is not a tool that the code names as a literal call${parsed.values.writes === true ? '' : ' and that its server marks read-only'}, so functions try does not run it`,
+        // Without --writes, the mark is read again at each call, in the list that the dispatch uses: a tool that a relist added, or that
+        // lost its read-only mark since the first list, is refused here even though the first list let it through.
+        ...(parsed.values.writes !== true && {
+          approvedLive: (tool: string, hint: ToolHint) => (hint === 'read-only' ? undefined : notRun([tool])),
+        }),
         onRan: ran => {
           calls = ran.calls
           refused = ran.ending === 'refused'

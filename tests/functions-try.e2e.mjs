@@ -44,7 +44,7 @@ const WRITES = fileText('store', 'Store.', 'async ({ value }) => call("mcp__ft__
 const BUILT = fileText('built', 'Built.', 'async ({ n }) => call("mcp__ft__" + n, {})')
 
 /** A rig: a temp HOME (its function folder is named by its parts, so no source text names a guarded folder), a config of the test server and a log. */
-const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false } = {}) => {
+const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false, serverEnv = {} } = {}) => {
   const home = tempDir('home')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
   const work = tempDir('work')
@@ -56,7 +56,7 @@ const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false
       mcpServers: {
         ft: down
           ? { command: path.join(work, 'no-such-command'), args: [] }
-          : { command: process.execPath, args: [SERVER], env: { FT_LOG: log } },
+          : { command: process.execPath, args: [SERVER], env: { FT_LOG: log, ...serverEnv } },
       },
       policy,
     }),
@@ -176,6 +176,32 @@ test('a write tool is not run without --writes, and is run with it', async () =>
   assert.equal(ran.code, 0, ran.text)
   assert.match(ran.text, /^calls: mcp__ft__put x1$/m)
   assert.equal(r.calls(), 1)
+})
+
+const LATE = fileText('late', 'Late.', 'async () => call("mcp__ft__late", {})')
+
+test('a tool that a relist adds without a mark is refused without --writes, and run with it', async () => {
+  const r = rig(undefined, { serverEnv: { FT_LATE: '1' } })
+  const file = r.draft('late', LATE)
+  const refused = r.run('try', file)
+  assert.equal(refused.code, 1, refused.text)
+  assert.match(refused.text, /not marked read-only by its server/)
+  assert.equal(r.calls(), 0, 'no call reached the server')
+  const ran = r.run('try', file, '--writes')
+  assert.equal(ran.code, 0, ran.text)
+  assert.match(ran.text, /^calls: mcp__ft__late x1$/m)
+})
+
+test('a tool that loses its read-only mark in a list change is refused without --writes, and run with it', async () => {
+  const r = rig(undefined, { serverEnv: { FT_STRIP: '1' } })
+  const file = r.draft('pair', SHORT)
+  const refused = r.run('try', file)
+  assert.equal(refused.code, 1, refused.text)
+  assert.match(refused.text, /mcp__ft__get is not marked read-only by its server/)
+  assert.equal(r.calls(), 1, 'only the list call reached the server')
+  const ran = r.run('try', file, '--writes')
+  assert.equal(ran.code, 0, ran.text)
+  assert.match(ran.text, /^calls: mcp__ft__list x1, mcp__ft__get x1$/m)
 })
 
 test('a taken name is refused, and the saved file itself checks', async () => {
