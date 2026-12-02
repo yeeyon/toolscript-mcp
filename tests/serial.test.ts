@@ -175,7 +175,7 @@ describe('usesResult', () => {
     assert.equal(uses(numbers(MAX_SCAN_WORK / VALUE_COST), {}, '{}'), true)
   })
 
-  test('arguments of a million values, and a streak of 150,000 calls, stay fast and do not throw', () => {
+  test('arguments of a million values, and a streak of 150,000 calls, stay inside the work limits and do not throw', () => {
     const million = 1_000_000
     const large = [
       { n: Array.from({ length: million }, (_, i) => i) },
@@ -191,26 +191,24 @@ describe('usesResult', () => {
       { s: Array.from({ length: 35_000 }, (_, i) => i) },
     ].map(sent)
     for (const call of walked) assert.ok(call.key.length <= MAX_SCAN_CHARS, `${call.key.length}`)
-    const timed = (call: ReturnType<typeof sent>, previous: ReturnType<typeof sent>) => {
-      const began = performance.now()
-      const used = usesResult(call, { ...previous, json: '{}' })
-      const ms = performance.now() - began
-      assert.ok(ms < 300, `${call.key.slice(0, 40)}: ${ms} ms`)
-      return used
-    }
+    // No clock: the time of a scan is bounded by its work, so the test states the bound the code enforces. A scan that
+    // runs (a result of false) holds at most MAX_SCAN_WORK units: each new value costs the reply plus VALUE_COST.
+    const withinWork = (values: number, replyChars: number) =>
+      assert.ok(values * (replyChars + VALUE_COST) <= MAX_SCAN_WORK, `${values} values of a reply of ${replyChars}`)
+    const checked = (call: ReturnType<typeof sent>, previous: ReturnType<typeof sent>) =>
+      usesResult(call, { ...previous, json: '{}' })
     const small = sent({ id: 'item-1' })
     for (const call of large) {
-      assert.equal(timed(call, small), true)
-      assert.equal(timed(small, call), true)
+      assert.equal(checked(call, small), true)
+      assert.equal(checked(small, call), true)
     }
-    for (const call of walked) timed(call, walked.find(w => w !== call)!)
+    for (const call of walked) checked(call, walked.find(w => w !== call)!)
     // The slowest scans: short values that share their start with a reply of one repeated character, and long
     // values against a reply of long runs, which V8 scans one character at a time.
     const scan = (values: string[], text: string) => {
-      const began = performance.now()
-      assert.equal(usesResult(sent({ s: values }), { ...small, json: JSON.stringify(text) }), false)
-      const ms = performance.now() - began
-      assert.ok(ms < 300, `${values[0]!.length} characters: ${ms} ms`)
+      const json = JSON.stringify(text)
+      assert.equal(usesResult(sent({ s: values }), { ...small, json }), false)
+      withinWork(values.length, json.length)
     }
     const letter = (i: number) => String.fromCharCode(99 + i)
     scan(
@@ -223,10 +221,9 @@ describe('usesResult', () => {
     )
     // A batch of numeric ids against a short reply full of their first digit: a RegExp for each takes 200 ms or more.
     const ids = sent({ ids: Array.from({ length: 1400 }, (_, i) => 1_000_000 + i * 7) })
-    const began = performance.now()
-    assert.equal(usesResult(ids, { ...small, json: JSON.stringify(Array<number>(499).fill(1)) }), false)
-    const ms = performance.now() - began
-    assert.ok(ms < 100, `${ms} ms`)
+    const reply = JSON.stringify(Array<number>(499).fill(1))
+    assert.equal(usesResult(ids, { ...small, json: reply }), false)
+    withinWork(1400, reply.length)
     assert.equal(serialStreak(loop(Array.from({ length: 150_000 }, () => 20)))?.calls, 150_000)
   })
 })

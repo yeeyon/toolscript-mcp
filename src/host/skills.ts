@@ -151,6 +151,22 @@ const readFolder = (dir: string, log: (line: string) => void): { file: string; t
 export const readFunctionFiles = (home: string, log: (line: string) => void): { file: string; text: string }[] =>
   readFolder(functionsFolder(home), log)
 
+/**
+ * The function files as `readFunctionFiles` gives them, and the number of `*.md` files in the folder that it left out (over the cap, a
+ * link, too big, not UTF-8). A folder named `x.md` is no file and is not counted, though the server's own reader (`listFolder`) lets it
+ * take a place in the cap; that reader is unchanged. A folder that cannot be read has none.
+ */
+export const readFunctionFolder = (home: string): { files: { file: string; text: string }[]; skipped: number } => {
+  const files = readFunctionFiles(home, () => {})
+  let total = 0
+  try {
+    total = fs
+      .readdirSync(functionsFolder(home), { withFileTypes: true })
+      .filter(e => e.name.endsWith('.md') && !e.isDirectory()).length
+  } catch {}
+  return { files, skipped: Math.max(0, total - files.length) }
+}
+
 /** The bundled hints whose hash the list has: the package's own files, a few. */
 export const readBundledHints = (sources: SkillSources): SkillHintFile[] => {
   const log = sources.log ?? ((line: string) => console.error(line))
