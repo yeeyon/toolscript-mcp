@@ -311,6 +311,9 @@ describe('the helpers', () => {
       lower.map(d => d.tool),
       ['Edit', 'Write'],
     )
+    // A model that is denied sends the same Edit again: a person would have said yes to the first, so the repeat is dropped.
+    const again = [...turn.denials, turn.denials[0]!]
+    assert.equal(skillDenials(again, target).length, 1)
   })
 
   test('a denied Edit applies on exactly one match, or on all with replace_all, and a Write replaces the text', () => {

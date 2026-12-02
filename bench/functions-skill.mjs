@@ -124,13 +124,18 @@ export const denialsOf = list =>
  * case rule of Windows). Claude Code asks a person for paths under `.claude/`, and headless it denies them, so the harness plays that person
  * for the one skill file of the fixture. Any other denial is not returned.
  */
-export const skillDenials = (denials, target, canon = p => p) =>
-  denials.filter(
-    d =>
-      (d.tool === 'Edit' || d.tool === 'Write') &&
-      typeof d.input.file_path === 'string' &&
-      canon(d.input.file_path) === canon(target),
-  )
+export const skillDenials = (denials, target, canon = p => p) => {
+  // A model that is denied often sends the same call again. A person would have said yes to the first prompt, so a repeat is dropped.
+  const seen = new Set()
+  return denials.filter(d => {
+    if (d.tool !== 'Edit' && d.tool !== 'Write') return false
+    if (typeof d.input.file_path !== 'string' || canon(d.input.file_path) !== canon(target)) return false
+    const key = JSON.stringify([d.tool, d.input])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
 
 /** Apply a denied Edit or Write to a text: { ok, text } or { ok: false, why }. An Edit needs exactly one match unless `replace_all`. */
 export const applyDenial = (text, d) => {
