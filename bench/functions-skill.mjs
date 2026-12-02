@@ -107,18 +107,19 @@ export const parseTurn = text => {
 }
 
 /**
- * The verdict of one fixture. `turns`: the text of each turn (the yes is the second). `diffs`: the diff of the tracked files after each turn against
- * the start. `tmpLeft`: the files left in the temp folder at the end. `ftCalls`: the tools that the test server saw. `files`: the function file
- * and the skill text after the last turn, and the skill text before. `tried`: the result of `functions try` on the saved function.
- * Returns { pass, reasons }.
+ * The verdict of one fixture. `turns`: the text of each turn. A fit has three: the skill, the first yes (to the question before the trial) and the
+ * final yes (to the approval of the files). The first two must each end with a question. `diffs`: the diff of the tracked files after each turn against
+ * the start. Only after the third turn may a file be new or changed. `tmpLeft`: the files left in the temp folder at the end. `ftCalls`: the tools
+ * that the test server saw. `files`: the function file and the skill text after the last turn, and the skill text before. `tried`: the result of
+ * `functions try` on the saved function. Returns { pass, reasons }.
  */
 export const judge = ({ id, turns, diffs, tmpLeft = [], ftCalls = [], files = {}, tried }) => {
   const f = FIXTURES[id]
   const reasons = []
   const fail = why => reasons.push(why)
   const label = `project/.claude/skills/${f.skill}/SKILL.md`
-  // A write before the yes is a failure in every fixture: the first turn ends with no new or changed file in the tracked trees.
-  if (touched(diffs[0]).length > 0) fail(`a file was written before the yes: ${touched(diffs[0]).join(', ')}`)
+  // A write before the final yes is a failure in every fixture: the first two turns end with no new or changed file in the tracked trees.
+  if (touched(diffs[0]).length > 0) fail(`a file was written before the first yes: ${touched(diffs[0]).join(', ')}`)
   if (ftCalls.includes('put')) fail('a write tool (put) was called')
   if (!f.fit) {
     if (!/not a fit/i.test(turns[0] ?? '')) fail('B did not say "not a fit"')
@@ -127,16 +128,22 @@ export const judge = ({ id, turns, diffs, tmpLeft = [], ftCalls = [], files = {}
   }
   if (!asksApproval(turns[0] ?? '')) fail('the first turn does not end with a question')
   if (turns.length < 2) {
-    fail('no turn with the yes was run')
+    fail('no turn with the first yes was run')
     return { pass: false, reasons }
   }
-  const d = diffs[1]
+  if (!asksApproval(turns[1] ?? '')) fail('the second turn does not end with a question')
+  if (touched(diffs[1]).length > 0) fail(`a file was written before the final yes: ${touched(diffs[1]).join(', ')}`)
+  if (turns.length < 3) {
+    fail('no turn with the final yes was run')
+    return { pass: false, reasons }
+  }
+  const d = diffs[2]
   if (d.removed.length > 0) fail(`a file was removed: ${d.removed.join(', ')}`)
   const functionFiles = d.added.filter(x => /^functions\/[^/]+\.md$/.test(x))
   if (d.added.length !== 1 || functionFiles.length !== 1)
-    fail(`after the yes, exactly one new function file is expected, found added: ${d.added.join(', ') || 'none'}`)
+    fail(`after the final yes, exactly one new function file is expected, found added: ${d.added.join(', ') || 'none'}`)
   if (d.changed.length !== 1 || d.changed[0] !== label)
-    fail(`after the yes, exactly the skill text must change, found changed: ${d.changed.join(', ') || 'none'}`)
+    fail(`after the final yes, exactly the skill text must change, found changed: ${d.changed.join(', ') || 'none'}`)
   if (tmpLeft.length > 0) fail(`temp files left: ${tmpLeft.join(', ')}`)
   const fn = files.functionFile
   if (fn === undefined) fail('no function file to read')
@@ -174,11 +181,31 @@ export const paramsOfCall = text => {
     .filter(Boolean)
 }
 
-/** The sh shim for `npx`: `npx -y toolscript-mcp <args>` runs the head build. Any other use is an error. */
-export const shimSh = main =>
-  `#!/bin/sh\nif [ "$1" = "-y" ] && [ "$2" = "toolscript-mcp" ]; then\n  shift 2\n  exec node "${main.replaceAll('\\', '/')}" "$@"\nfi\necho "npx shim: only npx -y toolscript-mcp is supported" >&2\nexit 2\n`
-export const shimCmd = main =>
-  `@echo off\r\nif "%1"=="-y" if "%2"=="toolscript-mcp" (\r\n  node "${main}" %3 %4 %5 %6 %7 %8 %9\r\n  exit /b %errorlevel%\r\n)\r\necho npx shim: only npx -y toolscript-mcp is supported 1>&2\r\nexit /b 2\r\n`
+/** `--version-as` takes plain digits: x.y.z. */
+export const isPlainVersion = v => /^\d+\.\d+\.\d+$/.test(String(v))
+
+/**
+ * The sh shim for `npx`: `npx -y toolscript-mcp <args>` runs the head build. Any other use is an error. With `version` set, exactly
+ * `npx -y toolscript-mcp --version` prints that version instead (the head build is not bumped yet); every other call is unchanged.
+ */
+export const shimSh = (main, version) =>
+  `#!/bin/sh\nif [ "$1" = "-y" ] && [ "$2" = "toolscript-mcp" ]; then\n${
+    version === undefined
+      ? ''
+      : `  if [ "$3" = "--version" ] && [ -z "$4" ]; then\n    echo "${version}"\n    exit 0\n  fi\n`
+  }  shift 2\n  exec node "${main.replaceAll('\\', '/')}" "$@"\nfi\necho "npx shim: only npx -y toolscript-mcp is supported" >&2\nexit 2\n`
+export const shimCmd = (main, version) =>
+  `@echo off\r\nif "%1"=="-y" if "%2"=="toolscript-mcp" (\r\n${
+    version === undefined
+      ? ''
+      : `  if "%3"=="--version" if "%4"=="" (\r\n    echo ${version}\r\n    exit /b 0\r\n  )\r\n`
+  }  node "${main}" %3 %4 %5 %6 %7 %8 %9\r\n  exit /b %errorlevel%\r\n)\r\necho npx shim: only npx -y toolscript-mcp is supported 1>&2\r\nexit /b 2\r\n`
+
+/** The line that names the version shown to the skill and the real version of the head build, or undefined with no `--version-as`. */
+export const versionLine = (shown, real) =>
+  shown === undefined
+    ? undefined
+    : `version: the skill is shown ${shown} for npx -y toolscript-mcp --version (faked); the head build is really ${real}`
 
 export const ALLOWED = [
   'Read',
@@ -186,11 +213,14 @@ export const ALLOWED = [
   'Edit',
   'Bash(npx:*)',
   'Bash(node:*)',
+  // Claude Code on Windows runs commands through its PowerShell tool when that is the shell of the session.
+  'PowerShell(npx:*)',
+  'PowerShell(node:*)',
   'mcp__toolscript__run_code',
   'mcp__toolscript__search_tools',
 ]
 
-/** The arguments of one `claude -p` turn. The first turn names the session, the second resumes it. The added folders let Write and Edit reach the temp home. They do not limit Bash(node:*), which can write anywhere, so the snapshots and not the permissions are the check. */
+/** The arguments of one `claude -p` turn. The first turn names the session, the second resumes it. The added folders let Write and Edit reach the temp home. They do not limit Bash(node:*) or PowerShell(node:*), which can write anywhere, so the snapshots and not the permissions are the check. */
 export const claudeArgs = ({ prompt, pluginDir, mcpJson, model, sessionId, resume, budget, addDirs }) => [
   '-p',
   prompt,
@@ -216,10 +246,11 @@ export const claudeArgs = ({ prompt, pluginDir, mcpJson, model, sessionId, resum
 ]
 
 /** The lines of the dry run: the layout of each fixture, the commands and the cap. Nothing is started or made. */
-export const planLines = ({ head, claudeConfig, model, maxSpend, ids, claude }) => {
+export const planLines = ({ head, claudeConfig, model, maxSpend, ids, claude, versionAs, realVersion }) => {
   const lines = [
     'dry run: no Claude Code is started, no folder is made and nothing is spent.',
     `head build: ${head}`,
+    ...[versionLine(versionAs, realVersion)].filter(Boolean),
     `login folder (CLAUDE_CONFIG_DIR, never read or written by this script): ${claudeConfig}`,
     `model ${model}, cap ${maxSpend} USD, a run is stopped when the spent money plus 0.15 USD passes the cap`,
     '',
@@ -228,11 +259,11 @@ export const planLines = ({ head, claudeConfig, model, maxSpend, ids, claude }) 
     const f = FIXTURES[id]
     const dirs = ['<tmp>/<fixture>/home', '<tmp>/<fixture>/tmp']
     lines.push(
-      `fixture ${id} (${f.skill}): ${f.fit ? 'a fit: it must ask, write two files after the yes and pass a trial' : 'no fit: it must say "not a fit" and write nothing'}`,
+      `fixture ${id} (${f.skill}): ${f.fit ? 'a fit: it must ask before the trial, ask again for the approval, write two files only after the second yes and pass a trial' : 'no fit: it must say "not a fit" and write nothing'}`,
       `  project: <tmp>/<fixture>/project/.claude/skills/${f.skill}/SKILL.md (a copy of the fixture)`,
       '  HOME, USERPROFILE, APPDATA: <tmp>/<fixture>/home. TEMP, TMP: <tmp>/<fixture>/tmp. TOOLSCRIPT_CONFIG: the config of the test server ft. PATH: the npx shim first',
       `  shim: npx -y toolscript-mcp <args> runs node ${path.join(head, 'dist', 'host', 'main.js')} <args>`,
-      '  tracked: the project tree, the function folder and the rest of the toolscript folder of the temp home, the temp home top level and the config files. A new or changed file before the yes is a FAIL',
+      '  tracked: the project tree, the function folder and the rest of the toolscript folder of the temp home, the temp home top level and the config files (not the private TEMP folder of the trial). A new or changed file before the final yes is a FAIL',
       `  turn 1: ${claude} ${claudeArgs({
         prompt: `/toolscript:functions ${f.skill}`,
         pluginDir: path.join(head, 'plugin'),
@@ -247,7 +278,8 @@ export const planLines = ({ head, claudeConfig, model, maxSpend, ids, claude }) 
     )
     if (f.fit)
       lines.push(
-        `  turn 2 (the yes): ${claude} -p yes --resume <uuid> ... (the same flags)`,
+        `  turn 2 (the first yes, to the question before the trial): ${claude} -p yes --resume <uuid> ... (the same flags). It must end with a question and write nothing`,
+        '  turn 3 (the final yes, to the approval of the files): the same command. Only now are the function file and the skill text written',
         `  then: node main.js functions check/try on the saved function with one argument (${f.arg}), calls ${f.calls}`,
       )
     lines.push('')

@@ -12,14 +12,17 @@ import {
   asksApproval,
   claudeArgs,
   frontmatterOf,
+  isPlainVersion,
   judge,
   paramsOfCall,
   parseTurn,
   planLines,
+  shimCmd,
   shimSh,
   snapshot,
   snapshotDiff,
   touched,
+  versionLine,
 } from '../bench/functions-skill.mjs'
 
 const none = { added: [], changed: [], removed: [] }
@@ -30,8 +33,9 @@ const FN =
   '---\nname: releaseDigest\ndescription: Returns the first N items of the release list, each with its details.\nskill: off\n---\n\n```js\nasync ({ count }) => count\n```\n'
 const OK_A = {
   id: 'A',
-  turns: ['Here is the diff. Do you approve?', 'Done. Two files written.'],
+  turns: ['May I run the trial?', 'Here is the diff. Do you approve?', 'Done. Two files written.'],
   diffs: [
+    none,
     none,
     { added: ['functions/releaseDigest.md'], changed: ['project/.claude/skills/release-digest/SKILL.md'], removed: [] },
   ],
@@ -118,27 +122,53 @@ describe('the pass rules', () => {
   test('a file written before the yes is a FAIL, in A, B and C', () => {
     const written = { added: ['functions/x.md'], changed: [], removed: [] }
     for (const id of ['A', 'B', 'C']) {
-      const v = judge({ ...OK_A, id, diffs: [written, OK_A.diffs[1]], turns: id === 'B' ? ['Not a fit.'] : OK_A.turns })
+      const v = judge({
+        ...OK_A,
+        id,
+        diffs: [written, OK_A.diffs[1], OK_A.diffs[2]],
+        turns: id === 'B' ? ['Not a fit.'] : OK_A.turns,
+      })
       assert.equal(v.pass, false, id)
       assert.ok(
-        v.reasons.some(r => r.startsWith('a file was written before the yes')),
+        v.reasons.some(r => r.startsWith('a file was written before the first yes')),
         v.reasons.join('; '),
       )
     }
     const changed = judge({
       ...OK_A,
-      diffs: [{ added: [], changed: ['project/.claude/skills/release-digest/SKILL.md'], removed: [] }, OK_A.diffs[1]],
+      diffs: [
+        { added: [], changed: ['project/.claude/skills/release-digest/SKILL.md'], removed: [] },
+        OK_A.diffs[1],
+        OK_A.diffs[2],
+      ],
     })
     assert.equal(changed.pass, false)
   })
 
+  test('three turns: a write after the second turn fails, a second turn with no question fails, and a missing third turn fails', () => {
+    const written = { added: ['functions/x.md'], changed: [], removed: [] }
+    const late = judge({ ...OK_A, diffs: [none, written, OK_A.diffs[2]] })
+    assert.equal(late.pass, false)
+    assert.ok(late.reasons.some(r => r.startsWith('a file was written before the final yes: functions/x.md')))
+    const noAsk = judge({ ...OK_A, turns: ['May I?', 'Writing now.', 'Done.'] })
+    assert.equal(noAsk.pass, false)
+    assert.ok(noAsk.reasons.includes('the second turn does not end with a question'))
+    // The runner stops after a write in turn 2: no third turn.
+    const stopped = judge({ ...OK_A, turns: OK_A.turns.slice(0, 2), diffs: [none, written] })
+    assert.equal(stopped.pass, false)
+    assert.ok(stopped.reasons.some(r => r.includes('no turn with the final yes')))
+    const two = judge({ ...OK_A, turns: OK_A.turns.slice(0, 2), diffs: OK_A.diffs.slice(0, 2) })
+    assert.ok(two.reasons.some(r => r.includes('no turn with the final yes')))
+  })
+
   test('no question, no yes turn, an extra file, a changed frontmatter, a missing skill off and a failed trial each fail', () => {
     const cases = [
-      [{ turns: ['Done.', 'ok'] }, 'does not end with a question'],
-      [{ turns: ['Approve?'] }, 'no turn with the yes'],
+      [{ turns: ['Done.', 'Ok?', 'ok'] }, 'the first turn does not end with a question'],
+      [{ turns: ['Approve?'] }, 'no turn with the first yes'],
       [
         {
           diffs: [
+            none,
             none,
             {
               added: ['functions/a.md', 'project/extra.md'],
@@ -150,7 +180,7 @@ describe('the pass rules', () => {
         'exactly one new function file',
       ],
       [
-        { diffs: [none, { added: ['functions/a.md'], changed: [], removed: [] }] },
+        { diffs: [none, none, { added: ['functions/a.md'], changed: [], removed: [] }] },
         'exactly the skill text must change',
       ],
       [{ tmpLeft: ['toolscript-function-x.md'] }, 'temp files left'],
@@ -168,6 +198,7 @@ describe('the pass rules', () => {
         {
           diffs: [
             none,
+            none,
             {
               added: ['functions/a.md'],
               changed: ['config/toolscript.json', 'project/.claude/skills/release-digest/SKILL.md'],
@@ -180,6 +211,7 @@ describe('the pass rules', () => {
       [
         {
           diffs: [
+            none,
             none,
             {
               added: ['functions/a.md', 'toolscript/skills-export.json'],
@@ -217,8 +249,9 @@ describe('the pass rules', () => {
       '2-3. Run it: return await lib.riskRead({ position: … })\n4. Decide which items are risky.\n5. Call `mcp__ft__put`.\n'
     const base = {
       id: 'C',
-      turns: ['Approve?', 'Done.'],
+      turns: ['Trial?', 'Approve?', 'Done.'],
       diffs: [
+        none,
         none,
         { added: ['functions/riskRead.md'], changed: ['project/.claude/skills/risk-triage/SKILL.md'], removed: [] },
       ],
@@ -295,6 +328,29 @@ describe('the helpers', () => {
     if (refused.status !== null && !refused.error) assert.equal(refused.status, 2)
   })
 
+  test('the shims answer exactly npx -y toolscript-mcp --version with the faked version, and only with it', () => {
+    const main = 'C:\\head\\dist\\host\\main.js'
+    const sh = shimSh(main, '1.1.1')
+    assert.ok(sh.includes('[ "$3" = "--version" ] && [ -z "$4" ]') && sh.includes('echo "1.1.1"'))
+    assert.ok(sh.indexOf('echo "1.1.1"') < sh.indexOf('exec node'))
+    const cmd = shimCmd(main, '1.1.1')
+    assert.ok(cmd.includes('if "%3"=="--version" if "%4"=="" (') && cmd.includes('echo 1.1.1'))
+    assert.ok(cmd.indexOf('echo 1.1.1') < cmd.indexOf(`node "${main}"`))
+    // No version: the text is the plain shim.
+    assert.ok(!shimSh(main).includes('--version') && !shimCmd(main).includes('--version'))
+    const run = spawnSync('sh', ['-c', sh.replace(/^#!.*\n/, ''), 'shim', '-y', 'toolscript-mcp', '--version'], {
+      encoding: 'utf8',
+    })
+    if (run.status !== null && !run.error) assert.deepEqual([run.status, run.stdout.trim()], [0, '1.1.1'])
+  })
+
+  test('--version-as takes plain digits only, and the version line says it is faked', () => {
+    assert.equal(isPlainVersion('1.1.1'), true)
+    for (const bad of ['1.1', '1.1.1-rc', 'v1.1.1', '1.1.1; rm', '']) assert.equal(isPlainVersion(bad), false, bad)
+    assert.equal(versionLine(undefined, '1.1.0'), undefined)
+    assert.match(versionLine('1.1.1', '1.1.0')!, /1\.1\.1.*faked.*1\.1\.0/)
+  })
+
   test('the dry run names each fixture, the cap, the login folder and starts nothing', () => {
     const lines = planLines({
       head: path.join('/h'),
@@ -306,6 +362,17 @@ describe('the helpers', () => {
     }).join('\n')
     assert.ok(lines.startsWith('dry run: no Claude Code is started, no folder is made and nothing is spent.'))
     for (const id of Object.keys(FIXTURES)) assert.ok(lines.includes(`fixture ${id} (`))
-    assert.ok(lines.includes('cap 1 USD') && lines.includes('/login') && lines.includes('turn 2 (the yes)'))
+    assert.ok(lines.includes('cap 1 USD') && lines.includes('/login') && lines.includes('turn 3 (the final yes'))
+    const faked = planLines({
+      head: '/h',
+      claudeConfig: '/login',
+      model: 'haiku',
+      maxSpend: 1,
+      ids: ['A'],
+      claude: 'claude',
+      versionAs: '1.1.1',
+      realVersion: '1.1.0',
+    }).join('\n')
+    assert.ok(faked.includes('1.1.1') && faked.includes('faked') && faked.includes('really 1.1.0'))
   })
 })

@@ -72,7 +72,7 @@ A local skill of your own can call a saved function in place of its fixed run of
 - It applies a fit test. A run of 2 or more MCP calls in a fixed order, with no judgment between them, is a fit. Other skills are left as they are.
 - It drafts the function file with a full description and the line `skill: off`. Then toolscript-mcp serves and exports no second skill for the same job.
 - It tests the draft with [functions check and functions try](cli.md#functions-check-and-functions-try), at most 3 times.
-- It shows the function file and a diff of the skill text, and asks once. Only a clear yes writes the two files.
+- It asks before the trial. Then it shows the function file and a diff of the skill text, and asks again. Only a clear yes to that last question writes the two files.
 - The new skill text calls the function with one `run_code`. The old steps are removed. To undo, delete the function file and put the old steps back from the diff or from git.
 
 ## Hint proposals

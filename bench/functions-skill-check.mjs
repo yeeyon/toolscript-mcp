@@ -10,7 +10,7 @@
 // ~/.claude.json or the real function folder: every path is in a temp folder.
 //
 // KNOWN BLIND SPOT: the login folder is not snapshotted, so a write of the model into it is not seen. The added folders let Write and Edit reach the temp home,
-// but they do not confine Bash(node:*), which can write anywhere. So the snapshots are the check, not the permissions.
+// but they do not confine Bash(node:*) or PowerShell(node:*), which can write anywhere. So the snapshots are the check, not the permissions.
 
 import { spawnSync } from 'node:child_process'
 import crypto from 'node:crypto'
@@ -22,7 +22,9 @@ import { parseArgs } from 'node:util'
 import { readBuild } from './arms.mjs'
 import {
   FIXTURES,
+  asksApproval,
   claudeArgs,
+  isPlainVersion,
   judge,
   paramsOfCall,
   parseTurn,
@@ -31,12 +33,14 @@ import {
   shimSh,
   snapshot,
   snapshotDiff,
+  touched,
+  versionLine,
   walk,
 } from './functions-skill.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const USAGE =
-  'usage: node bench/functions-skill-check.mjs [--dry-run] [--head DIR] [--claude-config DIR] [--claude PATH] [--fixtures A,B,C] [--model haiku] [--max-spend 1] [--keep]'
+  'usage: node bench/functions-skill-check.mjs [--dry-run] [--head DIR] [--claude-config DIR] [--claude PATH] [--fixtures A,B,C] [--model haiku] [--max-spend 1] [--version-as x.y.z] [--keep]'
 let opts
 try {
   opts = parseArgs({
@@ -49,6 +53,7 @@ try {
       fixtures: { type: 'string' },
       model: { type: 'string' },
       'max-spend': { type: 'string' },
+      'version-as': { type: 'string' },
       keep: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     },
@@ -65,6 +70,11 @@ const model = opts.model ?? 'haiku'
 const maxSpend = Number(opts['max-spend'] ?? 1)
 if (!Number.isFinite(maxSpend) || maxSpend < 0) {
   console.error(`--max-spend must be a number of dollars\n${USAGE}`)
+  process.exit(2)
+}
+const versionAs = opts['version-as']
+if (versionAs !== undefined && !isPlainVersion(versionAs)) {
+  console.error(`--version-as must be plain digits like 1.1.1\n${USAGE}`)
   process.exit(2)
 }
 const ids = (opts.fixtures ?? 'A,B,C').split(',')
@@ -86,7 +96,9 @@ if (!fs.existsSync(path.join(head, 'plugin', 'skills', 'functions', 'SKILL.md'))
   process.exit(2)
 }
 if (opts['dry-run']) {
-  console.log(planLines({ head, claudeConfig, model, maxSpend, ids, claude }).join('\n'))
+  console.log(
+    planLines({ head, claudeConfig, model, maxSpend, ids, claude, versionAs, realVersion: build.version }).join('\n'),
+  )
   process.exit(0)
 }
 
@@ -130,8 +142,8 @@ const makeRig = id => {
       mcpServers: { toolscript: { command: process.execPath, args: [build.main, '--config', config], env: hostEnv } },
     }),
   )
-  fs.writeFileSync(path.join(bin, 'npx'), shimSh(build.main), { mode: 0o755 })
-  fs.writeFileSync(path.join(bin, 'npx.cmd'), shimCmd(build.main))
+  fs.writeFileSync(path.join(bin, 'npx'), shimSh(build.main, versionAs), { mode: 0o755 })
+  fs.writeFileSync(path.join(bin, 'npx.cmd'), shimCmd(build.main, versionAs))
   const env = { ...process.env }
   for (const k of Object.keys(env)) if (/^(CLAUDE|TOOLSCRIPT_|MCP_)/i.test(k)) delete env[k]
   Object.assign(env, hostEnv, { CLAUDE_CONFIG_DIR: claudeConfig, PATH: `${bin}${path.delimiter}${process.env.PATH}` })
@@ -211,11 +223,16 @@ for (const id of ids) {
   turns.push(t1.text)
   diffs.push(snapshotDiff(before, snapshot(rig)))
   let error = t1.ok && !t1.error ? undefined : `turn 1 failed: ${t1.text.slice(0, 200)}`
-  if (f.fit && error === undefined && spent + EST <= maxSpend) {
-    const t2 = turn(rig, 'yes', session, true)
-    turns.push(t2.text)
+  // A fit gets two yes turns: the first to the question before the trial, the second to the final approval. Turns stop at the first one that
+  // broke a rule (a write before the final yes, or no question), and the spend guard applies before each.
+  for (let n = 2; f.fit && n <= 3 && error === undefined; n++) {
+    const prev = diffs.at(-1)
+    if (touched(prev).length > 0 || !asksApproval(turns.at(-1))) break
+    if (spent + EST > maxSpend) break
+    const t = turn(rig, 'yes', session, true)
+    turns.push(t.text)
     diffs.push(snapshotDiff(before, snapshot(rig)))
-    if (!t2.ok || t2.error) error = `turn 2 failed: ${t2.text.slice(0, 200)}`
+    if (!t.ok || t.error) error = `turn ${n} failed: ${t.text.slice(0, 200)}`
   }
   // After the last turn: the files, the trial of the saved function, the temp folder and what the test server saw.
   const added = diffs.at(-1).added.filter(x => x.startsWith('functions/'))
@@ -261,4 +278,5 @@ console.log('| fixture | verdict | cost USD | reasons |')
 console.log('|---|---|---:|---|')
 for (const r of rows) console.log(`| ${r.id} | ${r.verdict} | ${r.cost.toFixed(4)} | ${r.why.replace(/\|/g, '/')} |`)
 console.log(`spend: ${spent.toFixed(4)} USD of the cap ${maxSpend}`)
+if (versionAs !== undefined) console.log(versionLine(versionAs, build.version))
 process.exitCode = rows.every(r => r.verdict === 'PASS') ? 0 : 1

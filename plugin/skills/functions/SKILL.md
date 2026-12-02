@@ -18,7 +18,7 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 - Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.
 - Never write a policy rule. Never run `login` or `skills export`. Never use `run_code` for a trial.
 - Write the two target files with the Write or Edit tool of this client. Never write them with `run_code`, Workspace or a bridge.
-- If a command fails, show its output and stop. Delete `<work>` first, if you made it. Do not change a step to work around the failure.
+- If a command fails, show its output and stop. The commands of step 7 are the exception: they follow the rules of step 7. Delete `<work>` first, if you made it. Do not change a step to work around the failure.
 
 The names in the commands:
 

@@ -36,6 +36,7 @@ describe('the text of the skill', () => {
       'Never read, print or edit the toolscript-mcp config file, and never run `init --dry-run`.',
       'Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.',
       'If a command fails, show its output and stop.',
+      'The commands of step 7 are the exception: they follow the rules of step 7.',
     ])
       assert.ok(rules.includes(line), line)
   })
