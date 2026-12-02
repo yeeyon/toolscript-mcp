@@ -30,6 +30,7 @@ export const CHECK_NAMES = [
   'protocol',
   'skills',
   'skills-export',
+  'hints',
   'share',
   'broker',
   'lazy',

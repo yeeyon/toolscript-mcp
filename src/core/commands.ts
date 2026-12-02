@@ -108,6 +108,22 @@ export const skillsCommand = (
   return words === undefined ? undefined : `    ${run} skills ${sub} --to ${words}${apply ? ' --apply' : ''}`
 }
 
+/**
+ * The command that runs `hints list`, or `hints approve|discard <file>` for a proposal file name of `add_hint`
+ * (`<name>--<id>.md`, only lower case letters, digits, `_`, `.` and `-`, which every shell passes as it is). Undefined
+ * for any other name. A dry run, or with `apply` the run that changes the folder.
+ */
+export const hintsCommand = (
+  run: string,
+  sub: 'list' | 'approve' | 'discard',
+  file?: string,
+  apply = false,
+): string | undefined => {
+  if (sub === 'list') return `    ${run} hints list`
+  if (file === undefined || !/^[a-z0-9_.]+--[a-z0-9]{1,12}\.md$/.test(file)) return undefined
+  return `    ${run} hints ${sub} ${nameWords(file)}${apply ? ' --apply' : ''}`
+}
+
 /** A label line of a block of commands: `- ` first, which no command starts with, so it never reads as a command. */
 export const label = (text: string): string => `  - ${text}`
 

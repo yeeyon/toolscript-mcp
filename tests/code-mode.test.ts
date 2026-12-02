@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { SERVED, SERVER_NAME, TOOL, TOOL_NAMES, parseInput, registration } from '../src/core/tools.ts'
+import { SERVED, SERVER_NAME, TOOL, TOOL_NAMES, listedFor, parseInput, registration } from '../src/core/tools.ts'
 import {
   MARK,
   MAX_SHAPES_BYTES,
@@ -1104,12 +1104,12 @@ describe('output projection', () => {
 
 describe('the tool table', () => {
   test('parseInput gives each value the type of its schema', () => {
+    // add_hint has no scope: a proposal is for the user scope only, and a value of scope is dropped.
     assert.deepEqual(parseInput('add_hint', { server: ' s ', text: 1, tools: ['a', 2, 'b'], scope: 'project' }), {
       server: ' s ',
       text: '',
       why: '',
       tools: ['a', 'b'],
-      scope: 'project',
     })
     assert.equal(parseInput('search_tools', { query: 'q', limit: '5' }).limit, 5)
     for (const limit of [undefined, '', 'many', null])
@@ -1125,6 +1125,17 @@ describe('the tool table', () => {
       )
     }
     assert.deepEqual(SERVED, ['run_code', 'search_tools'])
+    // Only a modern connection of a process with Skills on lists add_hint, as a third tool.
+    assert.deepEqual(listedFor(false), ['run_code', 'search_tools'])
+    assert.deepEqual(listedFor(true), ['run_code', 'search_tools', 'add_hint'])
+    assert.deepEqual(registration('add_hint').inputSchema.required, ['server', 'text', 'why'])
+    assert.deepEqual(Object.keys(registration('add_hint').inputSchema.properties), ['server', 'text', 'why', 'tools'])
+  })
+
+  // add_hint is a deferred name in a client with tool search (decision 003): its own limit, beside the two tools of SERVED.
+  test('add_hint registers within 950 characters', () => {
+    const size = JSON.stringify(registration('add_hint')).length
+    assert.ok(size <= 950, `size ${size} is over 950`)
   })
 
   // The listed tools load in every session, so each word costs tokens in
@@ -1177,6 +1188,10 @@ describe('the tool table', () => {
   // A client with tool search (Claude Code) otherwise hides both tools until the model searches for them.
   test('each listed tool asks the client to load it without a tool search', () => {
     for (const name of SERVED) assert.deepEqual(registration(name)._meta, { 'anthropic/alwaysLoad': true })
+  })
+
+  test('add_hint asks for no load: a client with tool search shows it as a name at no context cost', () => {
+    assert.equal('_meta' in registration('add_hint'), false)
   })
 
   test('the instructions name the servers behind toolscript', () => {
@@ -1255,6 +1270,12 @@ describe('the tool table', () => {
     const instructions = serverInstructions(['bench'], NO_BRIDGES)
     const text = [...SERVED.map(n => JSON.stringify(registration(n))), instructions].join('\n')
     for (const name of SERVED) assert.ok(instructions.includes(name), `the instructions do not name ${name}`)
+    // The instructions name run_code and search_tools only: never add_hint, which a legacy connection does not list.
+    assert.ok(!instructions.includes('add_hint'), 'the instructions name add_hint')
+    // The text of add_hint names no tool that no connection lists.
+    const modern = JSON.stringify(registration('add_hint'))
+    for (const name of TOOL_NAMES.filter(n => !listedFor(true).includes(n)))
+      assert.ok(!modern.includes(name), `add_hint names ${name}`)
     for (const name of TOOL_NAMES.filter(n => !(SERVED as readonly string[]).includes(n)))
       assert.ok(!text.includes(name), `a listed tool names ${name}`)
     assert.ok(!/ToolSearch|\.claude|settings\.json/.test(text), text)

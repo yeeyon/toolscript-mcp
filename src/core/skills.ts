@@ -111,6 +111,9 @@ type Part = {
   readonly shown?: readonly string[]
 }
 
+/** The name of the hint skill of a hint file with the file-name stem `stem`, for the text of `hints approve`: `<stem>-hints`. */
+export const hintSkillName = (stem: string): string => nameOf(fold(stem), 1)
+
 const toSkill = ({ name, description, line, body }: Part): Skill => ({
   name,
   description,
