@@ -201,6 +201,12 @@ const ev = (rows, arm, event) =>
   rows.find(
     r => (r.arm === arm || (arm === 'task' && r.arm === 'task-keeper' && event === 'exit')) && r.event === event,
   )
+/** The one-line refusal of a paid run on a platform where the process table is not read (the leftover counts would be unmeasured). */
+export const platformRefusal = platform =>
+  platform === 'win32'
+    ? undefined
+    : `refused: the paid runs measure processes on Windows only (this is ${platform}); --verdict and --dry-run work everywhere`
+
 /**
  * The USD of every paid run: the sum over every line of a rows file, so a run that a later line replaced still counts toward the
  * cap. `readRows` keeps one row for each key, for the verdict only.

@@ -52,6 +52,7 @@ import {
   turnEndAfter,
   turnsIn,
   usageIn,
+  platformRefusal,
   spentUsd,
   verdictOf,
 } from './tasks-arms.mjs'
@@ -133,6 +134,11 @@ if (opts['dry-run'] || estimateUsd(cells) > maxSpend) {
 }
 
 // ---- real runs ----
+const refusal = platformRefusal(process.platform)
+if (refusal !== undefined) {
+  console.error(refusal)
+  process.exit(1)
+}
 const head = path.resolve(opts.head ?? path.join(HERE, '..'))
 const main = path.join(head, 'dist', 'host', 'main.js')
 if (cells.some(c => ARMS[c.arm].toolscript) && !fs.existsSync(main)) {

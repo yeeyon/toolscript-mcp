@@ -19,6 +19,7 @@ import {
   estimateUsd,
   parseTranscript,
   planText,
+  platformRefusal,
   rowOf,
   spentUsd,
   toolscriptConfig,
@@ -325,6 +326,17 @@ describe('the spend of the cap', () => {
       '',
     ].join('\n')
     assert.equal(spentUsd(text), 0.75)
+  })
+})
+
+describe('the platform guard', () => {
+  test('a paid run is refused outside Windows, with one line', () => {
+    assert.equal(platformRefusal('win32'), undefined)
+    for (const p of ['linux', 'darwin']) {
+      const text = platformRefusal(p)!
+      assert.match(text, /Windows only/)
+      assert.equal(text.includes('\n'), false)
+    }
   })
 })
 
