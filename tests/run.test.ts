@@ -4224,6 +4224,65 @@ describe('saved functions', () => {
     assert.ok(ok.text.startsWith('4'), ok.text.slice(0, 200))
   })
 
+  test('a function in ctx.functions runs as a saved one, over the folder, and onRan gets the calls and the ending', async () => {
+    const h = home()
+    put(h, 'draft', 'async () => "from the folder"')
+    const s = setup({ home: h })
+    const seen: { tools: string[]; ending: string }[] = []
+    const draft = {
+      name: 'draft',
+      description: 'Draft.',
+      code: 'async () => call("mcp__f__echo", { n: 1 })',
+      path: 'draft.md',
+    }
+    const r = await runCode(
+      {
+        ...s.ctx,
+        functions: [draft],
+        onRan: ran => seen.push({ tools: ran.calls.map(c => c.tool), ending: ran.ending }),
+      },
+      'return await lib.draft()',
+    )
+    assert.equal(r.isError, false, r.text)
+    assert.ok(r.text.includes('echoed'), r.text)
+    assert.deepEqual(seen, [{ tools: ['mcp__f__echo'], ending: 'done' }])
+    const refused = await runCode(
+      {
+        ...s.ctx,
+        functions: [{ ...draft, code: 'async () => call("mcp__f__fail", {})' }],
+        config: { ...s.ctx.config, policy: rules(['mcp__f__fail', 'deny']) },
+        onRan: ran => seen.push({ tools: ran.calls.map(c => c.tool), ending: ran.ending }),
+      },
+      'return await lib.draft()',
+    )
+    assert.ok(refused.text.includes('lib.draft, line 1: mcp__f__fail is denied'), refused.text)
+    assert.equal(seen.at(-1)?.ending, 'refused')
+  })
+
+  test('approvedTool refuses a call at the call, before its server, with the tool named', async () => {
+    const h = home()
+    put(h, 'sneaky', 'async () => globalThis.call("mcp__f__" + "echo", { n: 1 })')
+    const s = setup({ home: h })
+    const refusals: string[] = []
+    const r = await runCode(
+      {
+        ...s.ctx,
+        approvedTool: tool =>
+          tool === 'mcp__f__echo' ? 'not approved: ' + tool + ' is not one of the tools the code names' : undefined,
+      },
+      'try { return await lib.sneaky() } catch (e) { return e.message }',
+    )
+    refusals.push(r.text)
+    assert.ok(r.text.includes('not approved: mcp__f__echo is not one of the tools the code names'), r.text)
+    assert.deepEqual(s.called, [])
+    const allowed = await runCode(
+      { ...s.ctx, approvedTool: () => undefined },
+      'return await call("mcp__f__echo", { n: 2 })',
+    )
+    assert.equal(allowed.isError, false, allowed.text)
+    assert.deepEqual(s.called, ['echo'])
+  })
+
   test('an error of the program itself gets no nudge', async () => {
     const h = home()
     put(h, 'add', ADD)

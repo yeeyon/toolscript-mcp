@@ -139,6 +139,21 @@ describe('function files', () => {
   })
 })
 
+describe('a file with a byte order mark', () => {
+  const text = formatFunction({ name: 'add', description: 'Adds.', code: 'async ({ a }) => a' })
+  test('one leading BOM is no part of the file, for every reader of it', () => {
+    assert.deepEqual(parseFunction(`\uFEFF${text}`, '/f.md'), parseFunction(text, '/f.md'))
+    assert.deepEqual(
+      functionsOf([{ file: 'add.md', text: `\uFEFF${text.replace(/\n/g, '\r\n')}` }]).map(f => f.name),
+      ['add'],
+    )
+  })
+  test('only one BOM is dropped, and a BOM elsewhere is no front matter', () => {
+    assert.equal(parseFunction(`\uFEFF\uFEFF${text}`, '/f.md'), undefined)
+    assert.equal(parseFunction(` \uFEFF${text}`, '/f.md'), undefined)
+  })
+})
+
 describe('the one set of functions', () => {
   const file = (name: string, code = 'async () => 1', eol = '\n') => ({
     file: `${name}.md`,

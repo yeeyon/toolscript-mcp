@@ -14,8 +14,10 @@ import {
   learnShape,
   listedNames,
   notConnected,
+  toolLines,
   type DownstreamTool,
   type ServerState,
+  type ToolHint,
 } from '../core/catalog.ts'
 import type { Config, ServerKey } from '../core/config.ts'
 import {
@@ -169,6 +171,24 @@ export type RunContext = {
   readonly workspaceRoot?: string
   /** The id of the pending onboarding attempt (issue #216): a program that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /**
+   * Functions that a program can call as `lib.<name>` besides the ones in the function folder, and over them by name: a draft that
+   * `toolscript-mcp functions try` runs from a file. They are checked and run as any saved function and grant nothing.
+   */
+  readonly functions?: readonly SavedFunction[]
+  /**
+   * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
+   * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
+   */
+  readonly approvedTool?: (tool: string) => string | undefined
+  /**
+   * Limits the tools of the run by what their server marks now: gives the reason that a call of `tool` is refused, or undefined. It is
+   * checked at each nested call, after the link settled and the list was read again for a miss, with the mark of the tool in that same
+   * list, so a tool that a relist added, or that lost its read-only mark, is judged as the dispatch sees it. Absent: no limit.
+   */
+  readonly approvedLive?: (tool: string, hint: ToolHint) => string | undefined
+  /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
+  readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -217,6 +237,7 @@ const serversOf = (calls: readonly { readonly tool: string }[]): ServerKey[] =>
 export const runCode = async (ctx: RunContext, code: string): Promise<RunResult> => {
   const startedAt = performance.now()
   const { result, ending, calls, changes, functions, known: before } = await attempt(ctx, code)
+  ctx.onRan?.({ calls, ending })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
     const record = runRecord({
@@ -357,6 +378,7 @@ type Source = { readonly text: string; readonly lib?: string }
 /** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
 const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
   const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
+  for (const f of ctx.functions ?? []) all.set(f.name, f)
   return usedFunctions(code, all)
     .sort()
     .map(name => all.get(name)!)
@@ -616,6 +638,12 @@ const execute = async (
         code: 'invalid',
       }
     }
+    // A caller that limits the tools of a run (`functions try`) refuses any other tool here, before its server, however the name was built.
+    const refusedTool = ctx.approvedTool?.(tool)
+    if (refusedTool !== undefined) {
+      decided.set(id, 'invalid')
+      return { ok: false, error: refusedTool, code: 'invalid' }
+    }
     const check = (interactive: ReadonlySet<string>): (Reply & { code: CallError }) | undefined => {
       const decision = callDecision(config.policy, config.guards, approved, tool, interactive)
       decided.set(id, decision)
@@ -675,6 +703,14 @@ const execute = async (
     if (!names.includes(tool)) {
       decided.set(id, 'invalid')
       return { ok: false, error: notListedText(tool, server, names), code: 'invalid' }
+    }
+    if (ctx.approvedLive !== undefined) {
+      const live = toolLines({ key: server, status: 'connected', tools: link.tools }, config.policy, config.guards)
+      const refusedLive = ctx.approvedLive(tool, live.find(l => l.name === tool)?.hint ?? '-')
+      if (refusedLive !== undefined) {
+        decided.set(id, 'invalid')
+        return { ok: false, error: refusedLive, code: 'invalid' }
+      }
     }
     const refused = check(interactiveTools([{ key: server, status: 'connected', tools: link.tools }]))
     if (refused !== undefined) return refused
