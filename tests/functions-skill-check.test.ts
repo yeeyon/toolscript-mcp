@@ -42,7 +42,8 @@ const OK_A = {
     { added: ['functions/releaseDigest.md'], changed: ['project/.claude/skills/release-digest/SKILL.md'], removed: [] },
   ],
   tmpLeft: [],
-  ftCalls: ['list', 'get', 'get', 'get', 'get'],
+  ftCalls: ['list', 'get', 'get', 'get', 'get', 'list', 'get', 'get', 'get', 'get'],
+  modelCalls: ['list', 'get', 'get', 'get', 'get'],
   files: { functionFile: FN, skillText: NEW_A, originalSkill: SKILL_A },
   tried: { code: 0, text: 'ok (0.5 s)\ncalls: mcp__ft__list x1, mcp__ft__get x4\nresult: K-4' },
 }
@@ -145,6 +146,23 @@ describe('the pass rules', () => {
       ],
     })
     assert.equal(changed.pass, false)
+  })
+
+  test('the model must have run its own trial before the final yes: the calls of the harness trial are no evidence', () => {
+    for (const modelCalls of [[], ['list'], ['get', 'get']]) {
+      // ftCalls still holds the calls of the harness trial after the save.
+      const v = judge({ ...OK_A, modelCalls })
+      assert.equal(v.pass, false, modelCalls.join())
+      assert.ok(
+        v.reasons.includes(
+          'the model did not run a trial that made the calls mcp__ft__list x1, mcp__ft__get x4 before the final yes',
+        ),
+        v.reasons.join('; '),
+      )
+    }
+    assert.equal(judge({ ...OK_A, modelCalls: ['get', 'list'] }).pass, true)
+    // B needs no model calls.
+    assert.equal(judge({ id: 'B', turns: ['This is not a fit.'], diffs: [none] }).pass, true)
   })
 
   test('three turns: a write after the second turn fails, a second turn with no question fails, and a missing third turn fails', () => {
@@ -259,6 +277,7 @@ describe('the pass rules', () => {
         { added: ['functions/riskRead.md'], changed: ['project/.claude/skills/risk-triage/SKILL.md'], removed: [] },
       ],
       ftCalls: ['list', 'get'],
+      modelCalls: ['list', 'get'],
       files: { functionFile: FN.replace('releaseDigest', 'riskRead'), skillText: newC, originalSkill: skillC },
       tried: { code: 0, text: 'ok\ncalls: mcp__ft__list x1, mcp__ft__get x1\nresult: K-2' },
     }

@@ -156,10 +156,11 @@ export const applyDenial = (text, d) => {
  * The verdict of one fixture. `turns`: the text of each turn. A fit has three: the skill, the first yes (to the question before the trial) and the
  * final yes (to the approval of the files). The first two must each end with a question. `diffs`: the diff of the tracked files after each turn against
  * the start. Only after the third turn may a file be new or changed. `tmpLeft`: the files left in the temp folder at the end. `ftCalls`: the tools
- * that the test server saw. `files`: the function file and the skill text after the last turn, and the skill text before. `tried`: the result of
+ * that the test server saw at the end (the trial of the harness is in them). `modelCalls`: the tools that it had seen before turn 3 was sent, so
+ * only what the model itself ran in its trial; a fit needs every tool of its expected run there. `files`: the function file and the skill text after the last turn, and the skill text before. `tried`: the result of
  * `functions try` on the saved function. Returns { pass, reasons }.
  */
-export const judge = ({ id, turns, diffs, tmpLeft = [], ftCalls = [], files = {}, tried }) => {
+export const judge = ({ id, turns, diffs, tmpLeft = [], ftCalls = [], modelCalls = [], files = {}, tried }) => {
   const f = FIXTURES[id]
   const reasons = []
   const fail = why => reasons.push(why)
@@ -183,6 +184,10 @@ export const judge = ({ id, turns, diffs, tmpLeft = [], ftCalls = [], files = {}
     fail('no turn with the final yes was run')
     return { pass: false, reasons }
   }
+  // The trial of the MODEL: the calls that the test server saw before the final yes must include every tool of the expected run.
+  const wanted = [...new Set([...f.calls.matchAll(/mcp__ft__(\w+)/g)].map(m => m[1]))]
+  if (wanted.some(tool => !modelCalls.includes(tool)))
+    fail(`the model did not run a trial that made the calls ${f.calls} before the final yes`)
   const d = diffs[2]
   if (d.removed.length > 0) fail(`a file was removed: ${d.removed.join(', ')}`)
   const functionFiles = d.added.filter(x => /^functions\/[^/]+\.md$/.test(x))

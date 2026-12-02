@@ -203,6 +203,16 @@ const hostRun = (rig, ...args) => {
   return { code: r.status, text: `${r.stdout}${r.stderr}` }
 }
 
+/** The tools that the test server saw, from its call log (one JSON line for each call). */
+const callsOf = log =>
+  fs.existsSync(log)
+    ? fs
+        .readFileSync(log, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(l => JSON.parse(l).tool)
+    : []
+
 /** The canonical form of a path, to compare two names of one file: realpath when it exists, and no case on Windows. */
 const canon = p => {
   let r = path.resolve(p)
@@ -238,6 +248,7 @@ for (const id of ids) {
   const diffs = []
   const applied = []
   const early = []
+  let modelCalls = []
   // A denied write to the skill file before the final yes stays a failure: the model tried to write before the person said yes.
   const noteEarly = (t, n) => {
     if (skillDenials(t.denials, rig.skillFile, canon).length > 0)
@@ -254,6 +265,8 @@ for (const id of ids) {
     const prev = diffs.at(-1)
     if (touched(prev).length > 0 || !asksApproval(turns.at(-1))) break
     if (spent + EST > maxSpend) break
+    // What the model ran before the final yes. The trial of the harness comes later and is no evidence of the model.
+    if (n === 3) modelCalls = callsOf(rig.log)
     const t = turn(rig, 'yes', session, true)
     turns.push(t.text)
     if (n === 2) noteEarly(t, 2)
@@ -277,13 +290,7 @@ for (const id of ids) {
       tried = hostRun(rig, 'functions', 'try', functionFile, '--args', args)
     } else tried = { code: checked.code === 0 ? 1 : checked.code, text: `check: ${checked.text.slice(0, 200)}` }
   }
-  const ftCalls = fs.existsSync(rig.log)
-    ? fs
-        .readFileSync(rig.log, 'utf8')
-        .split('\n')
-        .filter(Boolean)
-        .map(l => JSON.parse(l).tool)
-    : []
+  const ftCalls = callsOf(rig.log)
   const verdict = judge({
     id,
     turns,
@@ -291,6 +298,7 @@ for (const id of ids) {
     // TEMP is the rig's tmp, so Claude Code keeps its own cache in tmp/claude: that folder is not a file of the skill.
     tmpLeft: walk(rig.tmp, rel => rel === 'claude' || rel.startsWith('claude/')).map(([rel]) => rel),
     ftCalls,
+    modelCalls,
     files: {
       functionFile: functionFile && fs.existsSync(functionFile) ? fs.readFileSync(functionFile, 'utf8') : undefined,
       skillText: fs.readFileSync(rig.skillFile, 'utf8'),
