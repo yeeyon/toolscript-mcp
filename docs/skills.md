@@ -55,7 +55,33 @@ A [saved function](configuration.md#saved-functions) is a program that you wrote
 - The text of the skill has a fixed line, `Use it when:` and your description, the signature, and one call block such as `return await lib.releaseTriage({ release: … })`.
 - The text then says that the policy checks the calls of the function like any call. The code follows for reading. A function that does not fit in 8,000 characters has no code in the skill, and the text says that `return lib.<name>.toString()` shows it.
 - The list holds function skills by name, then hint skills by name. The caps stay at 8 skills and 1,000 characters. The last skills merge into `more-hints`.
+- A function with the line `skill: off` has no skill, no entry in `more-hints` and no share of the two caps. Use it when a local skill of your own already calls the function as `lib.<name>`, so that skill stays the one entry point. A folder with only such functions does not turn Skills on. The function still runs, and `search_tools` lists it. [`skills export`](cli.md#skills-export-and-skills-remove) names it in the `not exported` line with the reason `skill off`, and a folder that was exported before gets `remove` at the next export. The file format and the rollback are in [Saved functions](configuration.md#saved-functions). A file whose `skill` line is not `off` is skipped with the line `skill must be off, or leave the line out`.
 - A list with no function file is the list of 1.1.0, byte for byte.
+
+## Local skill folders
+
+A login that hides MCP skills gets no skill from the server. For that case, [`toolscript-mcp skills export`](cli.md#skills-export-and-skills-remove) writes each function that has a description of its own as a local skill folder, `toolscript-<name>`. The body is a pointer with the call block and no code.
+
+On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. Hint skills are never exported.
+
+## Hint proposals
+
+On a 2026-07-28 connection with Skills on, the model can call `add_hint` with one fact for one server. The input has four fields:
+
+- `server`: a key of the config.
+- `text`: one line of 1 to 400 characters.
+- `why`: one line of 1 to 300 characters.
+- `tools`: optional, at most 8 names.
+
+An argument with any other name is refused, and the answer names the four. The tools go into the text of the hint, never into a file name. So a set of tools makes no skill of its own. A waiting proposal gets the flag `not connected` only when its server failed. A server that is still connecting, or asleep, gets none.
+
+The tool is listed also when no skill applies yet. It is never listed on a connection of the old protocol, with `TOOLSCRIPT_PROTOCOL=legacy` or with `TOOLSCRIPT_SKILLS=0`. There a call gets the answer of an unknown tool. The call starts no server, asks no approval and needs no roots.
+
+The proposal is one file, `~/.toolscript-mcp/hints/pending/<name>--<id>.md`. It holds the `why` and the plain checks of the text as flags, such as a link or a tool of another server. The host changes nothing else in `hints/`, and at most 32 proposals wait. A proposal is no skill. It reaches the model only after you approve it. The model is told to tell you.
+
+You read and decide with [`toolscript-mcp hints list|approve|discard`](cli.md#hints-list-approve-and-discard). `approve --apply` adds the hint, with no `why` and no flags, to a hint file. That is the file that already reaches the server, such as `jira.md` for `atlassian` (the skill `jira-hints`), else `<server>.md`, else the file that `--as <name>` names. A named file that exists must reach the server, or the command refuses. Then it removes the proposal. The skill has the hint at the next start of toolscript-mcp. The first hint file needs that restart, because the start scan decides if Skills are attached. A later hint shows at the next `skills/list`. [`doctor`](cli.md#doctor) has a `hints` line only while a proposal waits.
+
+The boundary is the permission of your client, not toolscript-mcp. A model with a shell of the client can run the `approve` command itself. It can already write `hints/` with the client's own Write tool. The guard refuses a nested call of `run_code` that names `hints/pending`.
 
 ## A skill grants nothing
 

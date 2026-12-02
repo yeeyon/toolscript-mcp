@@ -165,13 +165,13 @@ for (const env of [AUTO, {}])
       const chars = listed.skills.reduce((n, s) => n + s.frontmatter.name.length + s.frontmatter.description.length, 0)
       assert.ok(chars <= 1000, `${chars} characters of names and descriptions`)
       assert.ok(!listed.skills.some(s => 'allowed-tools' in s.frontmatter), 'no allowed-tools')
-      // No path or home folder in any answer, and SERVED is still two tools.
+      // No path or home folder in any answer. A modern connection of a process with Skills on lists add_hint as a third tool.
       const everything = JSON.stringify([found, listed, resources, read])
       assert.ok(!everything.includes(host.home) && !/[A-Za-z]:\\|\/Users\//.test(everything), 'no path in an answer')
       const tools = ok(await host.client.request('tools/list', {})).tools
       assert.deepEqual(
         tools.map(t => t.name),
-        ['run_code', 'search_tools'],
+        ['run_code', 'search_tools', 'add_hint'],
       )
       onlyJsonRpc(host)
     } finally {
@@ -444,13 +444,21 @@ test('a skill grants nothing: an ask rule gives the same answer with and without
 
 // The folder is named by its parts, so no source text of this test names a guarded folder.
 const functionsDirOf = home => path.join(home, '.toolscript-mcp', 'functions')
-const putFunctionAt = (home, name, description, code) => {
+const putFunctionAt = (home, name, description, code, extra = '') => {
   fs.mkdirSync(functionsDirOf(home), { recursive: true })
   fs.writeFileSync(
     path.join(functionsDirOf(home), `${name}.md`),
-    `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${code}\n\`\`\`\n`,
+    `---\nname: ${name}\ndescription: ${description}\n${extra}---\n\n\`\`\`js\n${code}\n\`\`\`\n`,
   )
 }
+const OFF = home =>
+  putFunctionAt(
+    home,
+    'quiet',
+    'Gives the number that a local skill of the person calls.',
+    'async () => 9',
+    'skill: off\n',
+  )
 const TWO = home => {
   putFunctionAt(
     home,
@@ -497,6 +505,55 @@ test('each saved function is one skill with the description of the person, and a
     )
     assert.match(run.content[0].text, /"open": ?3/)
     onlyJsonRpc(host)
+  } finally {
+    await host.close()
+  }
+})
+
+test('a function with skill: off is in no skill list and still runs, beside two functions with a skill', async () => {
+  const host = start(CONFIGS.plain, {
+    env: AUTO,
+    setup: home => {
+      TWO(home)
+      OFF(home)
+    },
+  })
+  try {
+    ok(await host.client.discover())
+    const listed = await skillsOf(host)
+    assert.deepEqual(
+      listed.map(s => s.frontmatter.name),
+      ['answer', 'release-triage'],
+    )
+    const resources = ok(await host.client.request('resources/list', {})).resources
+    assert.deepEqual(
+      resources.map(r => r.name),
+      ['answer', 'release-triage'],
+    )
+    for (const s of listed) {
+      const text = ok(await host.client.request('resources/read', { uri: s.uri })).contents[0].text
+      assert.ok(!text.includes('quiet'), s.uri)
+    }
+    const reply = ok(
+      await host.client.request('tools/call', { name: 'run_code', arguments: { code: 'return await lib.quiet()' } }),
+    )
+    assert.ok(!reply.isError, JSON.stringify(reply).slice(0, 300))
+    assert.match(reply.content[0].text, /^9\n/)
+  } finally {
+    await host.close()
+  }
+})
+
+test('a folder of only functions with skill: off turns Skills off: there is no skills/list', async () => {
+  const host = start(CONFIGS.plain, { env: AUTO, setup: OFF })
+  try {
+    ok(await host.client.discover())
+    const reply = await host.client.request('skills/list', {})
+    assert.equal(reply.error?.code, -32601, JSON.stringify(reply).slice(0, 200))
+    const run = ok(
+      await host.client.request('tools/call', { name: 'run_code', arguments: { code: 'return await lib.quiet()' } }),
+    )
+    assert.match(run.content[0].text, /^9\n/)
   } finally {
     await host.close()
   }

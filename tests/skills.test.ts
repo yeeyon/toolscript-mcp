@@ -161,6 +161,15 @@ describe('names and descriptions', () => {
     checkAll(skills)
   })
 
+  test('a long stem in the description is cut at a hyphen, never in the middle of a word', () => {
+    const [skill] = make([hint('atlassian.getjiraissue_searchjiraissuesusingjql.md', 'x')])
+    assert.equal(
+      skill!.description,
+      'How to call the atlassian-getjiraissue tools through run_code: arguments, result formats and limits.',
+    )
+    assert.ok(skill!.description.length <= 120)
+  })
+
   test('a 70-character stem is cut so that the name has 64 characters and the description 120 at most', () => {
     const stem = `${'a'.repeat(34)}-${'b'.repeat(35)}`
     const [skill] = make([hint(`${stem}.md`, 'x')])
@@ -632,6 +641,64 @@ describe('saved functions', () => {
     const input = { hints: [hint('jira.md', 'a\r\nb')], functions: [fn('x')], targets: FAKE }
     assert.deepEqual(skillsOf(input), skillsOf(input))
     assert.ok(!skillsOf(input).some(s => s.text.includes('\r')))
+  })
+})
+
+describe('a function with skill: off', () => {
+  const off = (name: string, description = `Does ${name}.`): SkillFunctionFile => ({
+    file: `${name}.md`,
+    text: formatFunction({ name, description, code: 'async ({ id }) => { return id }', skill: 'off' }),
+  })
+
+  test('it has no skill, no more-hints entry and no share of a cap: the list is the one without it', () => {
+    const others = [fn('alpha'), fn('beta')]
+    const hints = [hint('a.md', 'one'), hint('b.md', 'two')]
+    const withOff = make(hints, FAKE, [others[0]!, off('middle'), others[1]!])
+    assert.deepEqual(withOff, make(hints, FAKE, others))
+    assert.ok(!withOff.some(s => s.name === 'middle' || s.text.includes('middle')))
+    checkAll(withOff)
+  })
+
+  test('only such functions give no skill at all', () => {
+    assert.deepEqual(make([], [], [off('one'), off('two')]), [])
+    assert.deepEqual(functionSkills({ hints: [], functions: [off('one'), off('two')], targets: [] }), [])
+  })
+
+  test('9 functions of which 2 have the field: the 7 others fit the cap, each with its own skill', () => {
+    const files = Array.from({ length: 9 }, (_, i) => (i === 2 || i === 5 ? off(`job${i}`) : fn(`job${i}`)))
+    const skills = make([], [], files)
+    assert.deepEqual(
+      skills.map(s => s.name),
+      ['job0', 'job1', 'job3', 'job4', 'job6', 'job7', 'job8'],
+    )
+    assert.ok(!skills.some(s => s.name === 'more-hints'))
+    assert.deepEqual(
+      functionSkills({ hints: [], functions: files, targets: [] }).map(f => f.name),
+      ['job0', 'job1', 'job3', 'job4', 'job6', 'job7', 'job8'],
+    )
+  })
+
+  test('its description may be any text that the file format allows: it need not pass ownDescription', () => {
+    assert.deepEqual(
+      make([], [], [off('short', 'Hi.'), off('tagged', 'Reads <b>x</b> at http://example.com/ for the team.')]),
+      [],
+    )
+  })
+
+  test('it takes no skill name, so a function of the same kebab name beside it keeps the plain one', () => {
+    const skills = make([], [], [off('releaseTriage'), fn('release_triage')])
+    assert.equal(skills.length, 1)
+    assert.ok(!skills[0]!.text.includes('releaseTriage'))
+  })
+
+  test('a file whose skill line is not off is no function, so it gives no skill and no entry either', () => {
+    const on = { file: 'on.md', text: fn('on').text.replace('---\n\n', 'skill: on\n---\n\n') }
+    assert.ok(on.text.includes('skill: on'))
+    assert.deepEqual(make([], [], [on]), [])
+    assert.deepEqual(
+      make([hint('a.md', 'one')], FAKE, [on]),
+      skillsOf110({ hints: [hint('a.md', 'one')], functions: [], targets: FAKE }),
+    )
   })
 })
 

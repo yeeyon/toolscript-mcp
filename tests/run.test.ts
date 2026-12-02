@@ -51,6 +51,8 @@ const PANEL = Buffer.from(PANEL_BASE64, 'base64')
 // A GIF of 1 by 1 pixel. Its first bytes are ASCII, so saveFile can write text that starts as a GIF.
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
 
+let sizedHold: { need: number; seen: number; opened: Promise<void>; release: () => void } | undefined
+
 const json = (v: unknown): Result => ({ content: [{ type: 'text', text: JSON.stringify(v) }] })
 // The nonces of the untrusted wrappers that the tools wrote, so a test can check that none reaches the model.
 const toolNonces: string[] = []
@@ -172,9 +174,15 @@ const TOOLS: Record<string, Tool> = {
     await new Promise(r => setTimeout(r, 300)),
     json({ items: [1], next: `${String(args.cursor ?? 'cursor')}-next` })
   ),
-  // A reply of 240,000 digits to a call with no arguments, a small one otherwise. The check scans it, and a
-  // number such as 11 matches nowhere in it, which is the slowest scan.
-  sized: args => json(Object.keys(args).length > 0 ? { ok: 1 } : '1'.repeat(240_000)),
+  // A reply of 240,000 digits to a call with no arguments, a small one otherwise.
+  // With a hold set by a test (sizedHold), a call with arguments answers only when `need` of them have started, so the
+  // host has sent them all before any reply.
+  sized: async args => {
+    if (Object.keys(args).length === 0) return json('1'.repeat(240_000))
+    if (sizedHold !== undefined && ++sizedHold.seen >= sizedHold.need) sizedHold.release()
+    await sizedHold?.opened
+    return json({ ok: 1 })
+  },
   // Answers only when the run cancels it.
   hang: (_, signal) =>
     new Promise((_r, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled')))),
@@ -1360,32 +1368,31 @@ describe('calls of one tool one after another', () => {
     noNote(r.text)
   })
 
-  test('a Promise.all after a large reply inside the scan limits stays fast', async () => {
-    const batch =
-      'const t = Date.now()\nawait Promise.all(Array.from({ length: 100 }, (_, i) => call("mcp__f__sized", { i, n: Array.from({ length: 15 }, (_, j) => Number("1".repeat(j + 2))) })))\nreturn Date.now() - t'
-    // The same 50 calls with no large reply before them: what this runner takes for them. The bound is relative to it, so a
-    // slow or busy runner cannot fail the test, and a host that scans the large reply for each call still does. One sample
-    // of each side let runner noise decide the test, so the two sides run three times each, interleaved, and the bound
-    // compares their least times: the least time is the estimate of the floor that noise only raises.
-    const samples = async (code: string): Promise<number> => {
-      // A gap of a minute puts every call inside the window of the scan, so a host that scans the reply for each call
-      // pays for 100 scans of about 10 ms, and a host that scans once pays for one.
-      const done = await setup({ serialLimits: { gapMs: 60_000 } }).run(code)
-      assert.equal(done.isError, false, done.text)
-      return Number(/^\d+/.exec(done.text)?.[0])
+  test('a Promise.all after a large reply scans the reply for the first call only', async () => {
+    const batch = 'await Promise.all(Array.from({ length: 3 }, (_, i) => call("mcp__f__sized", { i })))\nreturn 1'
+    // A proof by count, not by time: the host reports each call whose arguments it scans against the previous reply (the
+    // onScan hook of serialLimits). Wall-clock bounds were noise here: on a shared macOS runner the same 100 calls took 73
+    // to 1471 ms, as much as the 100 scans of about 10 ms that the test had to tell apart.
+    // The tool holds its replies until all 3 calls have started, so the host has sent all 3 before it keeps any reply, and
+    // the order of the runner's messages cannot change the count. A gap of a minute puts every call inside the window of
+    // the scan: a host that scans the large reply for each call scans it 3 times, and a host that scans once scans it once.
+    const scansOfLarge = async (code: string): Promise<number[]> => {
+      const ids: number[] = []
+      const hook = (id: number, chars: number): void => void (chars > 200_000 && ids.push(id))
+      let release = (): void => {}
+      const opened = new Promise<void>(r => (release = r))
+      sizedHold = { need: 3, seen: 0, opened, release }
+      try {
+        const done = await setup({ serialLimits: { gapMs: 60_000, onScan: hook } }).run(code)
+        assert.equal(done.isError, false, done.text)
+      } finally {
+        sizedHold = undefined
+      }
+      return ids
     }
-    const base: number[] = []
-    const after: number[] = []
-    for (let round = 0; round < 3; round++) {
-      base.push(await samples(batch))
-      after.push(await samples(`await call("mcp__f__sized", {})\n${batch}`))
-    }
-    // The reply and the 16 new values are inside the scan limits, and one scan takes about 10 ms. The host scans for
-    // the first call sent after the reply only. With the gap of a minute, a host without that rule scans for each of
-    // the 100 calls, about a second more, which the bound catches.
-    const baseMs = Math.min(...base)
-    const ms = Math.min(...after)
-    assert.ok(ms < baseMs * 3 + 500, `${after.join(', ')} ms after the large reply, ${base.join(', ')} ms without it`)
+    assert.deepEqual(await scansOfLarge(batch), [], 'no large reply before the batch: nothing large to scan')
+    // Call 1 is the large reply, calls 2 to 4 are the batch: only call 2, the first sent after the reply, scans it.
+    assert.deepEqual(await scansOfLarge(`await call("mcp__f__sized", {})\n${batch}`), [2])
   })
 })
 
@@ -4215,6 +4222,65 @@ describe('saved functions', () => {
     assert.deepEqual(s.called, [])
     const ok = await s.run('return [await lib.big1(), await lib.big2(), await lib.big3(), await lib.big4()].length')
     assert.ok(ok.text.startsWith('4'), ok.text.slice(0, 200))
+  })
+
+  test('a function in ctx.functions runs as a saved one, over the folder, and onRan gets the calls and the ending', async () => {
+    const h = home()
+    put(h, 'draft', 'async () => "from the folder"')
+    const s = setup({ home: h })
+    const seen: { tools: string[]; ending: string }[] = []
+    const draft = {
+      name: 'draft',
+      description: 'Draft.',
+      code: 'async () => call("mcp__f__echo", { n: 1 })',
+      path: 'draft.md',
+    }
+    const r = await runCode(
+      {
+        ...s.ctx,
+        functions: [draft],
+        onRan: ran => seen.push({ tools: ran.calls.map(c => c.tool), ending: ran.ending }),
+      },
+      'return await lib.draft()',
+    )
+    assert.equal(r.isError, false, r.text)
+    assert.ok(r.text.includes('echoed'), r.text)
+    assert.deepEqual(seen, [{ tools: ['mcp__f__echo'], ending: 'done' }])
+    const refused = await runCode(
+      {
+        ...s.ctx,
+        functions: [{ ...draft, code: 'async () => call("mcp__f__fail", {})' }],
+        config: { ...s.ctx.config, policy: rules(['mcp__f__fail', 'deny']) },
+        onRan: ran => seen.push({ tools: ran.calls.map(c => c.tool), ending: ran.ending }),
+      },
+      'return await lib.draft()',
+    )
+    assert.ok(refused.text.includes('lib.draft, line 1: mcp__f__fail is denied'), refused.text)
+    assert.equal(seen.at(-1)?.ending, 'refused')
+  })
+
+  test('approvedTool refuses a call at the call, before its server, with the tool named', async () => {
+    const h = home()
+    put(h, 'sneaky', 'async () => globalThis.call("mcp__f__" + "echo", { n: 1 })')
+    const s = setup({ home: h })
+    const refusals: string[] = []
+    const r = await runCode(
+      {
+        ...s.ctx,
+        approvedTool: tool =>
+          tool === 'mcp__f__echo' ? 'not approved: ' + tool + ' is not one of the tools the code names' : undefined,
+      },
+      'try { return await lib.sneaky() } catch (e) { return e.message }',
+    )
+    refusals.push(r.text)
+    assert.ok(r.text.includes('not approved: mcp__f__echo is not one of the tools the code names'), r.text)
+    assert.deepEqual(s.called, [])
+    const allowed = await runCode(
+      { ...s.ctx, approvedTool: () => undefined },
+      'return await call("mcp__f__echo", { n: 2 })',
+    )
+    assert.equal(allowed.isError, false, allowed.text)
+    assert.deepEqual(s.called, ['echo'])
   })
 
   test('an error of the program itself gets no nudge', async () => {

@@ -30,6 +30,12 @@
       "box": 2
     },
     {
+      "target": "tests/missing-command.test.ts",
+      "count": 40,
+      "box": 4,
+      "note": "the Windows python3 alias: a slow first start of Python on a busy runner (settled was capped at 10 s)"
+    },
+    {
       "target": "tests/oauthlock.test.ts",
       "count": 10,
       "box": 2
@@ -110,6 +116,24 @@
       "count": 3,
       "box": 1,
       "note": "saved functions on the built server (#274)"
+    },
+    {
+      "target": "tests/hints.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "add_hint, hints list and approve in separate processes, a fresh server serving the skill, and the legacy cases"
+    },
+    {
+      "target": "tests/skills-export.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "skills export and remove on the built host, in temp folders, with two exports at once"
+    },
+    {
+      "target": "tests/functions-try.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "functions check and try on the built host, with a small server of its own"
     },
     {
       "target": "tests/modern-downstream.e2e.mjs",

@@ -22,7 +22,12 @@ export type TimedCall = {
 export type Streak = { readonly tool: string; readonly calls: number; readonly ms: number; readonly savedMs: number }
 
 /** The limits of serialStreak, SERIAL_GAP_MS and SERIAL_MIN_SAVED_MS when absent. */
-export type SerialLimits = { readonly gapMs?: number; readonly minSavedMs?: number }
+export type SerialLimits = {
+  readonly gapMs?: number
+  readonly minSavedMs?: number
+  /** Tests only: called for each call that the host checks against the previous reply (usesResult), with the id and the reply's length. */
+  readonly onScan?: (id: number, replyChars: number) => void
+}
 
 /**
  * The longest time from a reply to the next call of a loop that awaits each
