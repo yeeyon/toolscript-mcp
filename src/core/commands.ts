@@ -6,6 +6,7 @@
 
 import type { ToolLine } from './catalog.ts'
 import type { Launch } from './config.ts'
+import { PENDING_NAME } from './proposal.ts'
 import { decide, matches, printable, ruleText, shownName, type Guards, type Policy, type Rule } from './policy.ts'
 
 /**
@@ -120,7 +121,7 @@ export const hintsCommand = (
   apply = false,
 ): string | undefined => {
   if (sub === 'list') return `    ${run} hints list`
-  if (file === undefined || !/^[a-z0-9_.]+--[a-z0-9]{1,12}\.md$/.test(file)) return undefined
+  if (file === undefined || !PENDING_NAME.test(file)) return undefined
   return `    ${run} hints ${sub} ${nameWords(file)}${apply ? ' --apply' : ''}`
 }
 
