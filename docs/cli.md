@@ -399,3 +399,43 @@ A second `approve --apply` of a proposal that is gone is exit 2. A run that stop
 A hint file that another program holds open (on Windows) is not an error of the proposal: the command says that the file is in use by another program, to close it and run the command again, and that the proposal stays. It exits 1.
 
 The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a refusal, and 1 for a file error. [`doctor`](#doctor) has a `hints` line, such as `2 proposals wait: toolscript-mcp hints list`, only while a proposal waits.
+
+## functions check and functions try
+
+`toolscript-mcp functions check` and `functions try` test a [saved function](configuration.md#saved-functions) from one file before you save it. They need package 1.1.1 or later and print to stderr. They write no function file and no config.
+
+- `toolscript-mcp functions check <file> [--config <path>]` reads the file and prints what it finds. It starts no server.
+- `toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]` runs `return await lib.<name>(<args>)` once in the real sandbox, with the function taken from the file.
+
+The file is read as untrusted text. It must be a regular file, never a link, of at most 65,536 bytes of UTF-8. A `\r\n` is read as `\n`. The file is a function file with the format of [Saved functions](configuration.md#saved-functions). A file that is not exits 1 with the reason.
+
+`check` prints these lines:
+
+```text
+function: digest
+call: lib.digest({ release: … })
+description: no description of its own: its description is shorter than 20 characters
+sha256: 9f2c…
+tools: mcp__tracker__list allow, mcp__tracker__get ask
+names built at run time: no
+```
+
+The `call` line names the parameters and shows no default value. The `description` line says `skill off` for a function with that field, or whether the description is one of its own. The `sha256` line is the hash of the bytes of the file, so a draft and the same bytes saved have one hash. Each tool that the code names as a literal gets the decision of the policy. A name built at run time is named, because only an `allow` rule lets it run.
+
+A name that a file of the function folder holds is an error, unless it is the file that a session runs: the first file in name order. A file past the 64 files that the reader takes is refused, because a session never loads it. So one command checks a draft before you save it and the saved file after.
+
+`try` runs the checks of `check`, then one program. The program passes the check before a run, the policy and the guard as a program of a session does. The command cannot ask you, so these refuse the run and make no call:
+
+- A tool under an `ask` rule, and a tool that needs a person at each run.
+- A name built at run time.
+- A tool under a `deny` rule. The text names `lib.<name>`.
+
+The draft grants nothing. It is not an allow rule and it is not an approval.
+
+`--args` names a file with one JSON object of at most 4,096 bytes. Without it, the function gets `{}`.
+
+Without `--writes`, a function that names a tool that its server does not mark read-only is not run. The line names the tools and the flag. The mark is read again at each call. A tool that its server adds or unmarks during the trial is refused at the call. So a trial changes nothing downstream unless you ask.
+
+`try` connects only the servers whose tools the code names as literals. A server that needs an OAuth login prints the login command and exits 1. It starts no login.
+
+The output is `ok` or `failed` with the seconds, the calls for each tool, the result and the SHA-256 of the file. The result is shown as printable text and cut at 2,000 characters. A failure in the function gives the error text of a run. The output never holds the code, an argument value, an `env` value, a header or a token. The exit code is 0 for `ok` and 2 for a usage error. It is 1 for a check that failed, a run that failed or a run that was not made.

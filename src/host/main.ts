@@ -10,6 +10,7 @@
 // `toolscript-mcp onboard` shows the next step of a first setup and checks, after a restart, that a run went through it.
 // `toolscript-mcp skills export|remove` writes or removes the saved functions as local skill folders of a client.
 // `toolscript-mcp hints list|approve|discard` is how the person reads, approves or discards a hint that the model proposed.
+// `toolscript-mcp functions check|try <file>` checks a function file and runs it once, with no model.
 // `toolscript-mcp --version` prints the package version.
 
 import { StdioServerTransport } from './sdk/server.ts'
@@ -32,6 +33,7 @@ import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
 import { HINTS_USAGE, runHints } from './hints.ts'
+import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
@@ -65,6 +67,7 @@ const USAGE = [
   ONBOARD_USAGE,
   SKILLS_USAGE,
   HINTS_USAGE,
+  FUNCTIONS_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -89,6 +92,7 @@ const COMMANDS = {
   onboard: runOnboard,
   skills: runSkills,
   hints: runHints,
+  functions: runFunctions,
 }
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))

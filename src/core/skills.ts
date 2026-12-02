@@ -221,7 +221,7 @@ const argumentOf = (param: string): string => {
 
 // The one call block of a skill: one argument for each top-level parameter of the function, with … where a value goes. A list that
 // cannot be read for sure is one …
-const callBlock = (f: SavedFunction): string => {
+export const callBlock = (f: SavedFunction): string => {
   const params = parametersOf(f.code)
   return `return await lib.${f.name}(${params === null ? '…' : params.map(argumentOf).join(', ')})`
 }
