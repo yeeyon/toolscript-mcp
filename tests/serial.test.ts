@@ -195,14 +195,14 @@ describe('usesResult', () => {
     // runs (a result of false) holds at most MAX_SCAN_WORK units: each new value costs the reply plus VALUE_COST.
     const withinWork = (values: number, replyChars: number) =>
       assert.ok(values * (replyChars + VALUE_COST) <= MAX_SCAN_WORK, `${values} values of a reply of ${replyChars}`)
-    const timed = (call: ReturnType<typeof sent>, previous: ReturnType<typeof sent>) =>
+    const checked = (call: ReturnType<typeof sent>, previous: ReturnType<typeof sent>) =>
       usesResult(call, { ...previous, json: '{}' })
     const small = sent({ id: 'item-1' })
     for (const call of large) {
-      assert.equal(timed(call, small), true)
-      assert.equal(timed(small, call), true)
+      assert.equal(checked(call, small), true)
+      assert.equal(checked(small, call), true)
     }
-    for (const call of walked) timed(call, walked.find(w => w !== call)!)
+    for (const call of walked) checked(call, walked.find(w => w !== call)!)
     // The slowest scans: short values that share their start with a reply of one repeated character, and long
     // values against a reply of long runs, which V8 scans one character at a time.
     const scan = (values: string[], text: string) => {
