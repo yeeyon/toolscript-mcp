@@ -132,7 +132,8 @@ export const inspectPending = (
   if (flags.length > FLAGS_MAX || flags.some(f => lineProblem(f, FLAG_CHARS))) return no('its flags are not valid')
   const items = hintItems(hint.body)
   const [item] = items
-  if (items.length !== 1 || item === undefined || !item.startsWith('- ')) return no('its body is not one bullet')
+  if (items.length !== 1 || item === undefined || !item.startsWith('- ') || item.includes('\n'))
+    return no('its body is not one bullet')
   const hintText = item.slice(2).trim()
   if (lineProblem(hintText, PROPOSE_TEXT_MAX)) return no('its text is not valid')
   const target = hintFileName(server, tools)
