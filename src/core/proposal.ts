@@ -224,6 +224,9 @@ export const planApprove = (proposal: Proposal, existing: Existing, files: numbe
 
 // The answers of `add_hint`: fixed, at most 400 characters, never a path, the home folder, a config value, `text` or `why`.
 export const PENDING_FULL = `Not saved: ${PENDING_MAX} proposals already wait. Tell the person to run "toolscript-mcp hints list" and approve or discard some.`
+/** The arguments of `add_hint`: any other name is refused, not dropped. */
+export const PROPOSE_ARGUMENTS: readonly string[] = ['server', 'text', 'why', 'tools']
+export const UNKNOWN_ARGUMENT = `Refused: add_hint takes only these arguments: ${PROPOSE_ARGUMENTS.join(', ')}.`
 export const SAVE_FAILED = 'Not saved: the proposal file could not be written.'
 export const ALREADY_APPROVED = 'Not saved: that hint is already in an approved hint file.'
 export const alreadyPending = (file: string): string =>

@@ -40,11 +40,15 @@ const lstat = (file: string): fs.Stats | undefined => {
   }
 }
 
+/** A file that cannot be opened is most often one that another program holds open (Windows): say so, and that nothing changed. */
+const inUse = (file: string): string =>
+  `${file} is in use by another program, or cannot be read. Close the program that has it open, then run the command again. The proposal stays.`
+
 /** A read that cannot be done is a file error (exit 1); a file that is not taken is a refusal (exit 2). */
-const readFailure = (file: string, reason: string): Failed => ({
-  code: reason === 'it cannot be read' ? 1 : 2,
-  text: `${file} is not taken: ${reason}.`,
-})
+const readFailure = (file: string, reason: string): Failed =>
+  reason === 'it cannot be read'
+    ? { code: 1, text: inUse(file) }
+    : { code: 2, text: `${file} is not taken: ${reason}.` }
 
 /** The proposal file `file`, taken, or why not. */
 const takeProposal = (home: string, file: string): { readonly proposal: Proposal } | Failed => {
@@ -67,9 +71,7 @@ const readTarget = (home: string, name: string): Existing | Failed => {
   try {
     st = fs.lstatSync(file)
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ? { kind: 'missing' }
-      : { code: 1, text: `${name} cannot be read.` }
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'missing' } : { code: 1, text: inUse(name) }
   }
   if (!st.isFile()) return { kind: 'other' }
   const read = readRegular(file, HINT_FILE_BYTES)
@@ -169,8 +171,11 @@ const list = (io: CheckIo): number => {
   }
   if (listed.names.length > shown.length) lines.push(`and ${listed.names.length - shown.length} more`, '')
   if (taken.length > 0) {
-    lines.push('Each command below is a dry run that shows what it would do and the command that does it:')
-    for (const file of taken) lines.push(...commandLines(io, ['approve', 'discard'], file, false))
+    // One example, not two lines for each file: a person with many proposals changes only the file name.
+    lines.push(
+      'Each command is a dry run that shows what it would do and the command that does it. Here is the pair for the first proposal; use the same two commands with the file name of any other:',
+      ...commandLines(io, ['approve', 'discard'], taken[0]!, false),
+    )
   }
   io.print(lines.join('\n'))
   return 0
@@ -219,7 +224,9 @@ const approve = async (io: CheckIo, file: string, apply: boolean): Promise<numbe
           lines: [
             code === 'EEXIST'
               ? `${proposal.target} was made while the command ran, so nothing was changed. Run it again.`
-              : `hints approve failed: ${errorText(error)}. The proposal stays.`,
+              : code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
+                ? `hints approve did not finish (${code}): ${inUse(proposal.target)}`
+                : `hints approve failed: ${errorText(error)}. The proposal stays.`,
           ],
         }
       }

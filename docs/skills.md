@@ -73,6 +73,8 @@ On a 2026-07-28 connection with Skills on, the model can call `add_hint` with on
 - `why`: one line of 1 to 300 characters.
 - `tools`: optional, at most 8 names.
 
+An argument with any other name is refused, and the answer names the four. A hint that names tools goes to its own file, `<server>.<tools>.md`, and so to its own skill. A waiting proposal gets the flag `not connected` only when its server failed. A server that is still connecting, or asleep, gets none.
+
 The tool is listed also when no skill applies yet. It is never listed on a connection of the old protocol, with `TOOLSCRIPT_PROTOCOL=legacy` or with `TOOLSCRIPT_SKILLS=0`. There a call gets the answer of an unknown tool. The call starts no server, asks no approval and needs no roots.
 
 The proposal is one file, `~/.toolscript-mcp/hints/pending/<name>--<id>.md`. It holds the `why` and the plain checks of the text as flags, such as a link or a tool of another server. The host changes nothing else in `hints/`, and at most 32 proposals wait. A proposal is no skill. It reaches the model only after you approve it. The model is told to tell you.

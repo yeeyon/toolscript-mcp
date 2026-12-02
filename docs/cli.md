@@ -372,9 +372,9 @@ On a login that shows MCP skills, an exported skill shows twice, as `toolscript:
 
 ## hints list, approve and discard
 
-`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr. It reads only `~/.toolscript-mcp/hints/pending/` and the one hint file that an approval targets. It reads no config, no client file, no server and no network.
+`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads only `~/.toolscript-mcp/hints/pending/` and the one hint file that an approval targets. It reads no config, no client file, no server and no network.
 
-- `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints a dry-run command for each.
+- `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints one example pair of dry-run commands, for the first proposal. Use the same two commands with the file name of any other proposal.
 - `toolscript-mcp hints approve <file> [--apply]` adds the hint to `hints/<name>.md`. A new file is an exclusive create. A file with the same servers and tools gets one more bullet through a temp file and a rename, and every other line stays. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal.
 - `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
 
@@ -396,5 +396,7 @@ Otherwise `list` names the file and a fixed reason, never its text, and `approve
 - A new file is the 65th `*.md` of `hints/`.
 
 A second `approve --apply` of a proposal that is gone is exit 2. A run that stopped between the write and the remove adds no second bullet at the next run. One lock file keeps two of these commands from changing the folder at once. The slower one says `another hints command is running` and exits 1.
+
+A hint file that another program holds open (on Windows) is not an error of the proposal: the command says that the file is in use by another program, to close it and run the command again, and that the proposal stays. It exits 1.
 
 The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a refusal, and 1 for a file error. [`doctor`](#doctor) has a `hints` line, such as `2 proposals wait: toolscript-mcp hints list`, only while a proposal waits.

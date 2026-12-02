@@ -169,6 +169,40 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
     assert.equal((await propose(home, { text: 'the 32nd' })).isError, false)
   })
 
+  test('a duplicate of a pending hint is answered as a duplicate when 32 already wait', async () => {
+    const home = newHome()
+    for (let i = 0; i < 31; i++) putPending(home, f({ text: `fact ${i}` }), `id${String(i).padStart(4, '0')}`)
+    assert.equal((await propose(home)).isError, false)
+    assert.equal(fs.readdirSync(pendingHintsFolder(home)).length, 32)
+    const again = await propose(home)
+    assert.match(again.text, /already waits as/)
+    assert.doesNotMatch(again.text, /already wait\./)
+  })
+
+  test('an argument that add_hint does not have is refused with the known names, and nothing is written', async () => {
+    const home = newHome()
+    const r = await propose(home, { scope: 'project' })
+    assert.equal(r.isError, true)
+    assert.match(r.text, /takes only these arguments: server, text, why, tools/)
+    assert.doesNotMatch(r.text, /scope|project/)
+    assert.equal(fs.existsSync(pendingHintsFolder(home)), false)
+  })
+
+  test('only a failed server is "not connected": connecting and asleep are not', async () => {
+    const k = key('atlassian')
+    const flagged = (states: ServerState[]) => {
+      const home = newHome()
+      return propose(home, {}, states).then(() => {
+        const dir = pendingHintsFolder(home)
+        return fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]!), 'utf8').includes('is not connected')
+      })
+    }
+    assert.equal(await flagged([{ key: k, status: 'connecting' }]), false)
+    assert.equal(await flagged([{ key: k, status: 'asleep', tools: [] } as never]), false)
+    assert.equal(await flagged([{ key: k, status: 'connected', tools: [] }]), false)
+    assert.equal(await flagged([{ key: k, status: 'failed', reason: 'x' }]), true)
+  })
+
   test('the same hint already pending, or already in hints/<name>.md, is not written again', async () => {
     const home = newHome()
     assert.equal((await propose(home)).isError, false)
@@ -245,6 +279,31 @@ describe('the skill list does not change with pending/ (item 19)', () => {
     assert.equal(fs.readdirSync(pendingHintsFolder(home)).length, 32)
     assert.deepEqual(one, zero)
     assert.deepEqual(many, zero)
+  })
+})
+
+describe('the commands that hints prints', () => {
+  test('list prints one pair of dry-run commands however many proposals wait, and no line ends in a space', async () => {
+    const home = newHome()
+    const names = [0, 1, 2].map(i => putPending(home, f({ text: `fact ${i}` }), `id${i}`))
+    const listed = await cli(home, 'list')
+    assert.equal(listed.code, 0)
+    const commands = listed.text.split('\n').filter(l => / hints (approve|discard) /.test(l))
+    assert.equal(commands.length, 2)
+    const dry = [await cli(home, 'approve', names[0]!), await cli(home, 'discard', names[0]!)]
+    for (const r of [listed, ...dry]) for (const line of r.text.split('\n')) assert.equal(line, line.trimEnd(), line)
+  })
+
+  test('approve and discard with no file name print the usage line', async () => {
+    const home = newHome()
+    for (const sub of ['approve', 'discard']) {
+      for (const args of [[sub], [sub, '--apply']]) {
+        const r = await cli(home, ...args)
+        assert.equal(r.code, 2)
+        assert.match(r.text, /^usage: toolscript-mcp hints /)
+        assert.doesNotMatch(r.text, /undefined/)
+      }
+    }
   })
 })
 
@@ -545,10 +604,14 @@ describe('approve --apply (items 14 to 16)', () => {
 
 const child = (home: string, ...args: string[]): Promise<{ code: number; text: string }> =>
   new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [path.join(import.meta.dirname, 'hints-child.ts'), home, ...args], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
+    const p = spawn(
+      process.execPath,
+      ['--experimental-strip-types', '--no-warnings', path.join(import.meta.dirname, 'hints-child.ts'), home, ...args],
+      {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      },
+    )
     let out = ''
     let err = ''
     p.stdout.on('data', d => (out += d))

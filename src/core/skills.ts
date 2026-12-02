@@ -77,7 +77,9 @@ const fold = (stem: string): string =>
 const descriptionOf = (stem: string): string => {
   const sentence = (s: string) => `How to call the ${s} tools through run_code: arguments, result formats and limits.`
   const room = SKILL_DESCRIPTION_CHARS - sentence('').length
-  return sentence(stem.slice(0, room).replace(/-+$/, ''))
+  // A stem that is too long is cut at a hyphen, never in the middle of a word.
+  const cut = stem.length <= room ? stem : stem.slice(0, room).replace(/-[^-]*$/, '') || stem.slice(0, room)
+  return sentence(cut.replace(/-+$/, ''))
 }
 
 // `<stem>-hints`, or `<stem>-hints-2`: the stem is cut so that the whole is at most SKILL_NAME_CHARS.

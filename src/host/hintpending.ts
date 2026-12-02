@@ -15,7 +15,9 @@ import {
   PENDING_FULL,
   PENDING_MAX,
   PENDING_NAME,
+  PROPOSE_ARGUMENTS,
   SAVE_FAILED,
+  UNKNOWN_ARGUMENT,
   alreadyPending,
   checkProposal,
   holdsHint,
@@ -100,14 +102,15 @@ export const proposeHint = async (
   args: object,
   ctx: ProposeContext,
 ): Promise<{ readonly text: string; readonly isError: boolean }> => {
+  const unknown = Object.keys(args).some(k => !PROPOSE_ARGUMENTS.includes(k))
+  if (unknown) return { text: UNKNOWN_ARGUMENT, isError: true }
   const checked = checkProposal(parseInput('add_hint', args), ctx.keys)
   if (!checked.ok) return { text: checked.reason, isError: true }
   const { fields, fileName } = checked
   const pending = pendingHintsFolder(ctx.home)
   const listed = listMarkdown(pending)
   if (listed.kind === 'bad') return { text: SAVE_FAILED, isError: true }
-  if (listed.kind === 'ok' && listed.names.length >= PENDING_MAX) return { text: PENDING_FULL, isError: true }
-  // The same hint, already waiting or already approved.
+  // The same hint, already waiting or already approved, is answered before the cap: a full folder still says "already".
   if (listed.kind === 'ok') {
     for (const name of listed.names) {
       const read = readRegular(path.join(pending, name), PENDING_BYTES)
@@ -117,8 +120,10 @@ export const proposeHint = async (
   }
   const approved = readRegular(path.join(hintsFolder(ctx.home), fileName), HINT_FILE_BYTES)
   if (approved.ok && holdsHint(fields, approved.text)) return { text: ALREADY_APPROVED, isError: true }
-  const state = ctx.states.find(s => s.key === fields.server)
-  const connected = state?.status === 'connected' || state?.status === 'asleep'
+  if (listed.kind === 'ok' && listed.names.length >= PENDING_MAX) return { text: PENDING_FULL, isError: true }
+  // A server that is connecting or asleep is not "not connected": it connects on its first call. A failed one, or none, is.
+  const status = ctx.states.find(s => s.key === fields.server)?.status
+  const connected = status !== undefined && status !== 'failed'
   const mcpTools = ctx.states.flatMap(s =>
     s.status === 'connected' || s.status === 'asleep' ? s.tools.map(t => `mcp__${s.key}__${t.name}`) : [],
   )
