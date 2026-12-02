@@ -216,6 +216,13 @@ const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): 
       : plan.changed
         ? `${target}: one more hint`
         : `${target}: it holds the hint already, so only the proposal goes`
+    // `--as` onto an existing file that does not reach the server: the bullet would apply to nothing.
+    const misses =
+      as !== undefined &&
+      existing.kind === 'file' &&
+      reachingFiles(proposal.server, [{ scope: 'user', file: target, text: existing.text }]).length === 0
+    const missLine = `${target} does not reach ${proposal.server}, so the hint will not apply to it. Pick a file that reaches it, or a new name.`
+    if (misses && apply) return { code: 2, lines: [`hints approve did not run: ${missLine} Nothing was changed.`] }
     const skillName = hintSkillName(target.replace(/\.md$/, ''))
     const skill = `${SERVER_NAME}:${skillName}`
     if (!apply) {
@@ -229,9 +236,7 @@ const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): 
             ? [`These files reach ${proposal.server} too: ${others.join(', ')}. The first one is used.`]
             : []),
           'use --as <name> for another file',
-          LOADS,
-          'To do this, run:',
-          ...commandLines(io, ['approve'], file, true, as),
+          ...(misses ? [missLine] : [LOADS, 'To do this, run:', ...commandLines(io, ['approve'], file, true, as)]),
         ],
       }
     }

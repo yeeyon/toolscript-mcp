@@ -333,6 +333,34 @@ describe('where an approved hint goes (the rule of 2026-12-02)', () => {
     assert.match(fs.readFileSync(path.join(hintsFolder(home), 'team-notes.md'), 'utf8'), /\n- Another fact\.\n$/)
   })
 
+  test('--as onto an existing file that reaches the server is appended; one that does not is refused', async () => {
+    const home = newHome()
+    putHint(home, 'reaches.md', '---\nservers: [Atlassian]\n---\n- old\n')
+    putHint(home, 'other.md', '---\nservers: [datadog]\n---\n- old\n')
+    putHint(home, 'plain.md', '- no front matter\n')
+    const name = putPending(home, atlassian())
+    const ok = await cli(home, 'approve', name, '--as', 'reaches', '--apply')
+    assert.equal(ok.code, 0, ok.text)
+    assert.match(fs.readFileSync(path.join(hintsFolder(home), 'reaches.md'), 'utf8'), /\n- Use cloudId[^\n]*\n$/)
+    const again = putPending(home, atlassian({ text: 'More.' }), 'bbb123def456')
+    const before = snapshot(home)
+    for (const as of ['other', 'plain']) {
+      const dry = await cli(home, 'approve', again, '--as', as)
+      assert.equal(dry.code, 0, dry.text)
+      assert.ok(
+        dry.text.includes(
+          `${as}.md does not reach atlassian, so the hint will not apply to it. Pick a file that reaches it, or a new name.`,
+        ),
+        dry.text,
+      )
+      assert.ok(!dry.text.includes('--apply'), 'no command to run')
+      const applied = await cli(home, 'approve', again, '--as', as, '--apply')
+      assert.equal(applied.code, 2, applied.text)
+      assert.match(applied.text, /does not reach atlassian/)
+    }
+    assert.deepEqual(snapshot(home), before)
+  })
+
   test('a bad --as is refused with exit 2 and changes no byte', async () => {
     const home = newHome()
     const name = putPending(home, atlassian())
