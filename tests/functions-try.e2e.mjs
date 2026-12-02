@@ -44,7 +44,10 @@ const WRITES = fileText('store', 'Store.', 'async ({ value }) => call("mcp__ft__
 const BUILT = fileText('built', 'Built.', 'async ({ n }) => call("mcp__ft__" + n, {})')
 
 /** A rig: a temp HOME (its function folder is named by its parts, so no source text names a guarded folder), a config of the test server and a log. */
-const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false, serverEnv = {} } = {}) => {
+const rig = (
+  policy = [{ match: 'mcp__ft__*', action: 'allow' }],
+  { down = false, serverEnv = {}, server, runEnv = {} } = {},
+) => {
   const home = tempDir('home')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
   const work = tempDir('work')
@@ -57,6 +60,7 @@ const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false
         ft: down
           ? { command: path.join(work, 'no-such-command'), args: [] }
           : { command: process.execPath, args: [SERVER], env: { FT_LOG: log, ...serverEnv } },
+        ...(server !== undefined && { [server.key]: { command: process.execPath, args: server.args } }),
       },
       policy,
     }),
@@ -71,6 +75,7 @@ const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false
     TEMP: work,
     TMP: work,
     TOOLSCRIPT_SHARE: '0',
+    ...runEnv,
   })
   const functionsDir = path.join(home, '.toolscript-mcp', 'functions')
   const run = (...args) => {
@@ -202,6 +207,37 @@ test('a tool that loses its read-only mark in a list change is refused without -
   const ran = r.run('try', file, '--writes')
   assert.equal(ran.code, 0, ran.text)
   assert.match(ran.text, /^calls: mcp__ft__list x1, mcp__ft__get x1$/m)
+})
+
+const MODERN = fileText('modern', 'Modern.', 'async () => call("mcp__m__echo", {})')
+const modernRig = runEnv =>
+  rig(
+    [
+      { match: 'mcp__ft__*', action: 'allow' },
+      { match: 'mcp__m__*', action: 'allow' },
+    ],
+    {
+      runEnv,
+      server: { key: 'm', args: [path.join(ROOT, 'tests', 'modern-server.mjs'), 'modern'] },
+    },
+  )
+
+test('a server of the 2026-07-28 protocol only connects on auto, as a session does', async () => {
+  for (const env of [{}, { TOOLSCRIPT_PROTOCOL: 'auto' }]) {
+    const r = modernRig(env)
+    const out = r.run('try', r.draft('modern', MODERN), '--writes')
+    assert.equal(out.code, 0, out.text)
+    assert.match(out.text, /^calls: mcp__m__echo x1$/m)
+  }
+})
+
+test('TOOLSCRIPT_LEGACY_SERVERS and TOOLSCRIPT_PROTOCOL=legacy keep a trial on the old protocol, which a modern-only server refuses', async () => {
+  for (const env of [{ TOOLSCRIPT_LEGACY_SERVERS: 'm' }, { TOOLSCRIPT_PROTOCOL: 'legacy' }]) {
+    const r = modernRig(env)
+    const out = r.run('try', r.draft('modern', MODERN), '--writes')
+    assert.equal(out.code, 1, out.text)
+    assert.match(out.text, /^m: cannot connect/m)
+  }
 })
 
 test('a taken name is refused, and the saved file itself checks', async () => {

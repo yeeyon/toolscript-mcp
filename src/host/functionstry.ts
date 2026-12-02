@@ -11,7 +11,14 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
 import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
-import { configPath, loginReason, type ServerEntry, type ServerKey } from '../core/config.ts'
+import {
+  configPath,
+  loginReason,
+  protocolOf,
+  type ProtocolSwitch,
+  type ServerEntry,
+  type ServerKey,
+} from '../core/config.ts'
 import { functionsFolder } from '../core/paths.ts'
 import { functionsOf, usedFunctions, type SavedFunction } from '../core/functions.ts'
 import {
@@ -104,6 +111,7 @@ const connectLive = async (
   servers: ReadonlyMap<ServerKey, ServerEntry>,
   io: CheckIo,
   file: string,
+  protocol: ProtocolSwitch | undefined,
   workspace?: WorkspaceLink,
 ) => {
   const downstream = connectAll(servers, io.version, () => {}, {
@@ -111,6 +119,8 @@ const connectLive = async (
     login: loginFor(io.launch, file, io.env, io.platform, io.home),
     childStderr: () => {},
     unshown: 'functions try does not show the error text of a server, because the text is untrusted',
+    // A trial connects as a session does: on `auto` a link probes, and a server in TOOLSCRIPT_LEGACY_SERVERS stays on the old protocol.
+    protocol: key => protocolOf(protocol, key),
     ...(workspace !== undefined && { workspace }),
   })
   for (;;) {
@@ -259,7 +269,7 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   // The Workspace binds its root here as `tools` does: from the folder where this command runs.
   const needsWorkspace = [...servers.values()].some(s => s.kind === 'workspace')
   const binding = needsWorkspace ? await bindFromConfig(config, file, io) : undefined
-  const live = await connectLive(servers, io, file, binding && linkOf(binding))
+  const live = await connectLive(servers, io, file, config.protocol, binding && linkOf(binding))
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-try-'))
   try {
     for (const state of live.states) {

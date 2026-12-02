@@ -7,3 +7,4 @@
   guard. It cannot ask a person, so an `ask` tool, a tool that needs a person and a name built at run time refuse the run and make no call. Without
   `--writes`, a function that names a tool that its server does not mark read-only is not run. It connects only the servers that the code names, and
   starts no login. The output is `ok` or `failed`, the seconds, the calls for each tool, the result and the hash, and never the code or an argument value.
+  `try` connects as a session does: on `auto` a link probes with `server/discover`, and a server in `TOOLSCRIPT_LEGACY_SERVERS` stays on the old protocol. Without `--writes`, the read-only mark is read again at each call, so a tool that its server adds or unmarks during the trial is refused.
