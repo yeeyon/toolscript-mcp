@@ -1,5 +1,6 @@
 // `toolscript-mcp onboard` (issue #216, P0): the state of the setup, one next step, and a check that the restart worked. It
-// changes one file only, the checkpoint (`~/.toolscript-mcp/onboard.json`); every other change is a ready command of an existing
+// changes one file only, the checkpoint (`~/.toolscript-mcp/onboard.json`), and the lock files that guard it while it is replaced
+// or removed (`onboard.json.lock` and its `.claim` files, which only exist for a moment); every other change is a ready command of an existing
 // command that it prints. It starts no server and no child. It prints to stderr, as `init` and `runs` do: fixed words, server
 // keys, a scope, the path of the config and counts, never an env or header value, an argument, a URL path, a token, a tool
 // result or text of a client file or of a server.
@@ -25,6 +26,7 @@ import {
   verifyRuns,
   type Checkpoint,
   type Found,
+  type OnboardState,
   type OnboardScope,
 } from '../core/onboard.ts'
 import { onboardFile } from '../core/paths.ts'
@@ -89,7 +91,12 @@ const readCheckpoint = async (home: string): Promise<Read> => {
 
 const writeCheckpoint = async (home: string, cp: Checkpoint, replace: boolean): Promise<void> => {
   const file = onboardFile(home)
-  await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+  try {
+    await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+  } catch (err) {
+    // Not the code of the error: an EEXIST here (the folder is a file) would be read as "the checkpoint exists".
+    throw new Error('cannot make the folder of the checkpoint: ' + (err as NodeJS.ErrnoException).code)
+  }
   // Windows refuses a rename onto a file that another process has open for a moment: a replace tries again a few times.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -103,20 +110,53 @@ const writeCheckpoint = async (home: string, cp: Checkpoint, replace: boolean): 
 }
 
 const LOCK_WAIT_MS = 10_000
-const LOCK_STALE_MS = 30_000
+// The locked section is a read and a write or a remove, so a lock older than this is a killed holder (or a reused pid), and it
+// is below the wait: a waiter takes it over before it gives up.
+const LOCK_STALE_MS = 5_000
+
+/** Runs `fn` under the lock file of the checkpoint. */
+const withLock = async <T>(home: string, fn: () => Promise<T>): Promise<T> => {
+  const held = await takeLock(onboardFile(home), Date.now() + LOCK_WAIT_MS, LOCK_STALE_MS, undefined, 'onboard stops.')
+  if (held === 'busy') throw new Error('another onboard holds the lock of the checkpoint')
+  if (held === 'none') throw new Error('cannot make the lock of the checkpoint')
+  try {
+    return await fn()
+  } finally {
+    await dropLock(held)
+  }
+}
+
+/**
+ * Moves the checkpoint of `cp` to `to` and returns what is on disk after. Runs of one attempt each write from their own copy, so
+ * the file is read again under the lock and a state that another run wrote is never lowered. A file of another attempt (after
+ * a reset and a new onboard) is left as it is.
+ */
+export const advanceCheckpoint = (
+  home: string,
+  cp: Checkpoint,
+  to: OnboardState,
+  fields: Parameters<typeof advance>[2],
+): Promise<Checkpoint> =>
+  withLock(home, async () => {
+    const disk = (await readCheckpoint(home)).cp
+    if (disk !== undefined && disk.attempt !== cp.attempt) return disk
+    const base = disk ?? cp
+    const next = advance(base, to, fields, new Date())
+    if (next !== base || disk === undefined) await writeCheckpoint(home, next, true)
+    return next
+  })
 
 /**
  * The checkpoint of the attempt: `fresh` when this call made it, else the one that another onboard made first. The create is
  * exclusive, so one attempt wins. A file that is not a checkpoint is removed only under a lock file and only after it is
  * read again under that lock: a check and a remove with no lock between them removes the good file that a concurrent onboard
- * made in the gap, and then both make an attempt. `beforeLock` runs in that gap, for tests.
+ * made in the gap, and then both make an attempt. `beforeRemove` runs under the lock, between that read and the remove, for tests.
  */
 export const ensureCheckpoint = async (
   home: string,
   fresh: Checkpoint,
-  beforeLock: () => Promise<void> = async () => {},
+  beforeRemove: () => Promise<void> = async () => {},
 ): Promise<Checkpoint> => {
-  const file = onboardFile(home)
   for (let round = 0; round < 5; round++) {
     try {
       await writeCheckpoint(home, fresh, false)
@@ -127,20 +167,11 @@ export const ensureCheckpoint = async (
     const seen = await readCheckpoint(home)
     if (seen.cp !== undefined) return seen.cp
     if (seen.bad === undefined) continue
-    await beforeLock()
-    const held = await takeLock(
-      file,
-      Date.now() + LOCK_WAIT_MS,
-      LOCK_STALE_MS,
-      undefined,
-      'onboard runs without a lock.',
-    )
-    if (held === 'busy') throw new Error('another onboard holds the lock of the checkpoint')
-    try {
-      if ((await readCheckpoint(home)).bad !== undefined) await fs.promises.rm(file, { force: true })
-    } finally {
-      if (typeof held !== 'string') await dropLock(held)
-    }
+    await withLock(home, async () => {
+      if ((await readCheckpoint(home)).bad === undefined) return
+      await beforeRemove()
+      await fs.promises.rm(onboardFile(home), { force: true })
+    })
   }
   throw new Error('the checkpoint keeps changing under onboard')
 }
@@ -299,18 +330,13 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
       : []
   io.print([...note, ...plan.lines, ...extra].join('\n'))
   if (current !== undefined && plan.state !== undefined) {
-    const next = advance(
-      current,
-      plan.state,
-      {
-        ...(plan.server !== undefined && { server: plan.server }),
-        ...(plan.scope !== undefined && { scope: plan.scope }),
-      },
-      new Date(),
-    )
-    if (next !== current) {
+    const fields = {
+      ...(plan.server !== undefined && { server: plan.server }),
+      ...(plan.scope !== undefined && { scope: plan.scope }),
+    }
+    if (advance(current, plan.state, fields, new Date()) !== current) {
       try {
-        await writeCheckpoint(io.home, next, true)
+        await advanceCheckpoint(io.home, current, plan.state, fields)
       } catch (err) {
         io.print('cannot write the checkpoint: ' + errorText(err))
         return 1
@@ -363,7 +389,7 @@ const verify = async (io: CheckIo, cp: Checkpoint | undefined, note: readonly st
     return 1
   }
   try {
-    await writeCheckpoint(io.home, advance(cp, 'ready', { run: verdict.run, readyAt: verdict.time }, new Date()), true)
+    await advanceCheckpoint(io.home, cp, 'ready', { run: verdict.run, readyAt: verdict.time })
   } catch (err) {
     io.print('cannot write the checkpoint: ' + errorText(err))
     return 1

@@ -25,7 +25,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { onboardFile } from '../src/core/paths.ts'
-import { DEMO_COUNTS, ensureCheckpoint } from '../src/host/onboard.ts'
+import { advanceCheckpoint, DEMO_COUNTS, ensureCheckpoint } from '../src/host/onboard.ts'
 import { OPEN_BY_AUTHOR } from '../demo/data.mjs'
 
 const ATTEMPT = '3f2b8c1e-5a4d-4e6f-8a7b-9c0d1e2f3a4b'
@@ -357,22 +357,81 @@ describe('the next step of each state', () => {
 })
 
 describe('concurrent onboard runs over a bad checkpoint', () => {
-  test("a run that saw the bad file and then lost the race to another run adopts that run's attempt", async () => {
+  const tempHome = () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'onboard-race-'))
+    fs.mkdirSync(path.dirname(onboardFile(home)), { recursive: true })
+    return home
+  }
+
+  test('a second run that reads the bad file while the first holds the lock waits, and both end with one attempt', async () => {
+    const home = tempHome()
     try {
       const file = onboardFile(home)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
       fs.writeFileSync(file, '{ not a checkpoint')
       const a = newCheckpoint(ATTEMPT, '/c.json', T0)
       const b = newCheckpoint(OTHER, '/c.json', T0)
-      let got: Checkpoint | undefined
-      // The gap: B has read the bad file and A runs whole before B acts on what it saw.
-      const result = await ensureCheckpoint(home, b, async () => {
-        got = await ensureCheckpoint(home, a)
+      let second: Promise<Checkpoint> | undefined
+      // The gap: A has read the bad file under its lock and is about to remove it. B starts then. Without the lock B reads the bad
+      // file too and removes it as well, so each makes an attempt.
+      const first = await ensureCheckpoint(home, a, async () => {
+        second = ensureCheckpoint(home, b)
+        await new Promise(resolve => setTimeout(resolve, 300))
       })
-      assert.equal(got?.attempt, ATTEMPT)
-      assert.equal(result.attempt, ATTEMPT, 'B must keep the attempt of A, not make a second one')
+      const other = await second
+      assert.equal(first.attempt, ATTEMPT)
+      assert.equal(other?.attempt, ATTEMPT, 'B must keep the attempt of A, not make a second one')
       assert.equal(parseCheckpoint(fs.readFileSync(file, 'utf8'))?.attempt, ATTEMPT)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('an empty lock file of a killed holder is taken over in bounded time', async () => {
+    const home = tempHome()
+    try {
+      const file = onboardFile(home)
+      fs.writeFileSync(file, '{ not a checkpoint')
+      fs.writeFileSync(file + '.lock', '')
+      const old = new Date(Date.now() - 60_000)
+      fs.utimesSync(file + '.lock', old, old)
+      const started = Date.now()
+      const got = await ensureCheckpoint(home, newCheckpoint(ATTEMPT, '/c.json', T0))
+      assert.equal(got.attempt, ATTEMPT)
+      assert.ok(Date.now() - started < 5000, 'no wait for the 10 s of a live lock')
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('a folder of the checkpoint that is a file is its own error, not a checkpoint that keeps changing', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'onboard-race-'))
+    try {
+      fs.writeFileSync(path.dirname(onboardFile(home)), 'x')
+      await assert.rejects(
+        ensureCheckpoint(home, newCheckpoint(ATTEMPT, '/c.json', T0)),
+        /cannot make the folder of the checkpoint/u,
+      )
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('a run that holds an older copy never lowers the state that another run wrote', async () => {
+    const home = tempHome()
+    try {
+      const file = onboardFile(home)
+      const old = newCheckpoint(ATTEMPT, '/c.json', T0)
+      const ahead = advance(
+        advance(old, 'configured', { server: 'demo', scope: 'user' }, T0),
+        'ready',
+        { run: 'r1', readyAt: T0.toISOString() },
+        T0,
+      )
+      fs.writeFileSync(file, checkpointText(ahead))
+      const got = await advanceCheckpoint(home, old, 'configured', { server: 'other' })
+      assert.equal(got.state, 'ready')
+      assert.equal(parseCheckpoint(fs.readFileSync(file, 'utf8'))?.state, 'ready')
+      assert.equal(parseCheckpoint(fs.readFileSync(file, 'utf8'))?.server, 'demo')
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }

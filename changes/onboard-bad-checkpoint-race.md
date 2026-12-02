@@ -1,1 +1,1 @@
-- `toolscript-mcp onboard`: two runs at once over an unreadable checkpoint now end with one attempt, not two.
+- `toolscript-mcp onboard`: runs at once over an unreadable checkpoint now end with one attempt, not two, and a run never lowers a state that another run wrote. A lock file `onboard.json.lock` guards the change for a moment.
