@@ -64,6 +64,17 @@ A login that hides MCP skills gets no skill from the server. For that case, [`to
 
 On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. Hint skills are never exported.
 
+## Turn a local skill into a function
+
+A local skill of your own can call a saved function in place of its fixed run of MCP calls. In Claude Code, run `/toolscript:functions` and name the skill. The skill needs package 1.1.1 or later.
+
+- It reads only the one skill that you name, from your user folder or from the project folder. It never lists a skills folder.
+- It applies a fit test. A run of 2 or more MCP calls in a fixed order, with no judgment between them, is a fit. Other skills are left as they are.
+- It drafts the function file with a full description and the line `skill: off`. Then toolscript-mcp serves and exports no second skill for the same job.
+- It tests the draft with [functions check and functions try](cli.md#functions-check-and-functions-try), at most 3 times.
+- It asks before the trial. Then it shows the function file and a diff of the skill text, and asks again. Only a clear yes to that last question writes the two files.
+- The new skill text calls the function with one `run_code`. The old steps are removed. To undo, delete the function file and put the old steps back from the diff or from git.
+
 ## Hint proposals
 
 On a 2026-07-28 connection with Skills on, the model can call `add_hint` with one fact for one server. The input has four fields:

@@ -32,6 +32,7 @@ const USER_DOCS = [
     'plugin/skills/start/SKILL.md',
     'plugin/skills/doctor/SKILL.md',
     'plugin/skills/workspace/SKILL.md',
+    'plugin/skills/functions/SKILL.md',
   ].map(f => path.join(ROOT, f)),
 ]
 // Not written to the STE rules, but their links must keep working.

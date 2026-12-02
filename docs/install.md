@@ -68,6 +68,8 @@ with a `workspace` section. It proposes the folder where Claude Code started, ad
 extra grant: write access and one named task. It checks the root with `doctor`. After you restart Claude Code in that
 folder, `/toolscript:workspace verify` lists the folder through a program and reports a count of entries.
 
+`/toolscript:functions` turns the fixed run of MCP calls in one local skill into a [saved function](configuration.md#saved-functions). It needs package 1.1.1 or later. You name one skill, and the skill reads only that file. It drafts the function with the line `skill: off` and tests it with `functions check` and `functions try`. It shows the function file and a diff of the skill text. After your yes, it writes two files: the function file and the changed skill. toolscript-mcp then serves no skill of its own for the function, so your local skill stays the one entry point.
+
 The skills do not edit the config files of your clients. They show the lines to change. To update or uninstall
 toolscript-mcp, ask Claude again.
 
