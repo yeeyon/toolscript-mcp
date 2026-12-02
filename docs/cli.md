@@ -363,3 +363,32 @@ An update or a removal moves the old file aside under the name `SKILL.md.<pid>.<
 The exit code is 2 for a usage error and 1 when a step failed.
 
 On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. [Doctor](#doctor) prints a `skills-export` line when the manifest exists.
+
+## hints list, approve and discard
+
+`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr. It reads only `~/.toolscript-mcp/hints/pending/` and the one hint file that an approval targets. It reads no config, no client file, no server and no network.
+
+- `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints a dry-run command for each.
+- `toolscript-mcp hints approve <file> [--apply]` adds the hint to `hints/<name>.md`. A new file is an exclusive create. A file with the same servers and tools gets one more bullet through a temp file and a rename, and every other line stays. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal.
+- `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
+
+`<file>` is the file name that `list` shows, and nothing else. A separator, `..`, a drive or a path is exit 2. Without `--apply`, a command changes no byte and prints the command with `--apply`. An approved hint loads as a skill at the next start of toolscript-mcp.
+
+A proposal file is untrusted. `approve` takes it only when all of these hold:
+
+- Its name is `<name>--<id>.md`, and it is a regular file of at most 8,192 bytes in valid UTF-8.
+- It names one server and no `identify` list.
+- Its one bullet and its `why` pass the checks of `add_hint`.
+
+Otherwise `list` names the file and a fixed reason, never its text, and `approve` refuses it. `discard` works on any regular file with a matching name.
+
+`approve --apply` refuses and writes nothing in four cases:
+
+- The target applies to other servers or tools. Merge by hand, or discard the proposal.
+- The target is a link or a folder.
+- The new file is over 65,536 bytes, or its body is over 8,000 characters.
+- A new file is the 65th `*.md` of `hints/`.
+
+A second `approve --apply` of a proposal that is gone is exit 2. A run that stopped between the write and the remove adds no second bullet at the next run. One lock file keeps two of these commands from changing the folder at once. The slower one says `another hints command is running` and exits 1.
+
+The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a refusal, and 1 for a file error. [`doctor`](#doctor) has a `hints` line, such as `2 proposals wait: toolscript-mcp hints list`, only while a proposal waits.

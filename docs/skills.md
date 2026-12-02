@@ -64,6 +64,23 @@ A login that hides MCP skills gets no skill from the server. For that case, [`to
 
 On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. Hint skills are never exported.
 
+## Hint proposals
+
+On a 2026-07-28 connection with Skills on, the model can call `add_hint` with one fact for one server. The input has four fields:
+
+- `server`: a key of the config.
+- `text`: one line of 1 to 400 characters.
+- `why`: one line of 1 to 300 characters.
+- `tools`: optional, at most 8 names.
+
+The tool is listed also when no skill applies yet. It is never listed on a connection of the old protocol, with `TOOLSCRIPT_PROTOCOL=legacy` or with `TOOLSCRIPT_SKILLS=0`. There a call gets the answer of an unknown tool. The call starts no server, asks no approval and needs no roots.
+
+The proposal is one file, `~/.toolscript-mcp/hints/pending/<name>--<id>.md`. It holds the `why` and the plain checks of the text as flags, such as a link or a tool of another server. The host changes nothing else in `hints/`, and at most 32 proposals wait. A proposal is no skill. It reaches the model only after you approve it. The model is told to tell you.
+
+You read and decide with [`toolscript-mcp hints list|approve|discard`](cli.md#hints-list-approve-and-discard). `approve --apply` adds the hint to `hints/<name>.md` without the `why` and the flags, and removes the proposal. The skill `toolscript:<name>-hints` has the hint at the next start of toolscript-mcp. The first hint file needs that restart, because the start scan decides if Skills are attached. A later hint shows at the next `skills/list`. [`doctor`](cli.md#doctor) has a `hints` line only while a proposal waits.
+
+The boundary is the permission of your client, not toolscript-mcp. A model with a shell of the client can run the `approve` command itself. It can already write `hints/` with the client's own Write tool. The guard refuses a nested call of `run_code` that names `hints/pending`.
+
 ## A skill grants nothing
 
 A skill adds no policy rule, approval, tool or exception. The guard still refuses a call that names a hint or function folder. An `ask` rule asks the person with a skill loaded as it does without one.

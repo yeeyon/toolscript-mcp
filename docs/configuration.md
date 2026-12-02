@@ -353,7 +353,7 @@ read as words, as the field names of a result do in a session.
 
 Five folders under `~/.toolscript-mcp/` hold files that steer the model, or hold its secrets:
 
-- `hints/`: the hint files.
+- `hints/`: the hint files. `hints/pending/` holds the proposals of `add_hint`, one file `<name>--<id>.md` each (frontmatter `servers`, `tools`, `why`, `flags`, then one bullet). The host writes only there. See [Hint proposals](skills.md#hint-proposals).
 - `functions/`: the saved functions.
 - `learned/`: the learned result shapes and the tool lists of lazy servers.
 - `oauth/`: the OAuth tokens.

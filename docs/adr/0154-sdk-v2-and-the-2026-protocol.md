@@ -417,7 +417,7 @@ send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', cap
 - #93 -> Phase 1: roots, elicitation and sampling from a downstream server are refused with a clear reason and documented. A tool added
   and removed while the server runs is tested (on modern through `listen`). Phase 3: a downstream input request passes through as
   MRTR when the client can answer.
-- #92 -> Phase 2: hints and saved functions are served as Skills or resources, not as new tools. `SERVED` stays two.
+- #92 -> Phase 2: hints and saved functions are served as Skills or resources, not as new tools. `SERVED` stays two: a legacy connection lists those two and no other. Hint proposals (`add_hint`, listed only on a modern connection of a process with Skills on, `listedFor` in `src/core/tools.ts`) end the "stays two" for a modern connection only.
 - #90 -> first PR of Phase 3: session-qualified handles, since `requestState` and Tasks need the same nonce.
 - #91 -> Phase 4: a long command is a task (`tasks/get`, `tasks/update`, `tasks/cancel`). The synchronous path stays. Finding of PR 1:
   the task methods are "2025-11-25 wire vocabulary with no SDK runtime" in the typed surface of server 2.4.0
