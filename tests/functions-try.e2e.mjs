@@ -190,6 +190,39 @@ test('a taken name is refused, and the saved file itself checks', async () => {
   assert.equal(saved.code, 0, saved.text)
 })
 
+test('two files with one name: the first in name order checks, the other and a draft are taken by it', async () => {
+  const r = rig()
+  const a = r.save('a', fileText('x', 'First.', 'async () => 1'))
+  const b = r.save('b', fileText('x', 'Second.', 'async () => 2'))
+  const first = r.run('check', a)
+  assert.equal(first.code, 0, first.text)
+  assert.equal(r.run('try', a).code, 0)
+  const second = r.run('check', b)
+  assert.equal(second.code, 1, second.text)
+  assert.ok(second.text.includes('the name x is taken by the function file a.md'), second.text)
+  const outside = r.run('check', r.draft('x', fileText('x', 'Third.', 'async () => 3')))
+  assert.equal(outside.code, 1, outside.text)
+  assert.ok(outside.text.includes('taken by the function file a.md'), outside.text)
+})
+
+test('a function file past the cap of 64 files is not read by a session, so check refuses it', async () => {
+  const r = rig()
+  for (let i = 0; i < 64; i++) r.save(`f${String(i).padStart(2, '0')}`, fileText(`f${i}`, 'Filler.', 'async () => 1'))
+  const past = r.save('zzz', fileText('zzz', 'Past the cap.', 'async () => 1'))
+  const out = r.run('check', past)
+  assert.equal(out.code, 1, out.text)
+  assert.ok(out.text.includes('skipped by the reader'), out.text)
+  assert.ok(!out.text.includes(r.home), out.text)
+  assert.equal(r.run('check', r.save('f00', fileText('f0', 'Filler.', 'async () => 1'))).code, 0)
+})
+
+test('a file with a byte order mark checks like the same file without one', async () => {
+  const r = rig()
+  const out = r.run('check', r.draft('bom', `\uFEFF${ADD}`))
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^function: add$/m)
+})
+
 test('check starts no server, ends fast, and prints the decision of the policy for each tool', async () => {
   const r = rig([
     { match: 'mcp__ft__put', action: 'ask' },

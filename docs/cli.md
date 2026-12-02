@@ -392,7 +392,7 @@ names built at run time: no
 
 The `call` line names the parameters and shows no default value. The `description` line says `skill off` for a function with that field, or whether the description is one of its own. The `sha256` line is the hash of the bytes of the file, so a draft and the same bytes saved have one hash. Each tool that the code names as a literal gets the decision of the policy. A name built at run time is named, because only an `allow` rule lets it run.
 
-A name that a file of the function folder holds is an error, unless the file you give is that file. So one command checks a draft before you save it and the saved file after.
+A name that a file of the function folder holds is an error, unless it is the file that a session runs: the first file in name order. A file past the 64 files that the reader takes is refused, because a session never loads it. So one command checks a draft before you save it and the saved file after.
 
 `try` runs the checks of `check`, then one program. The program passes the check before a run, the policy and the guard as a program of a session does. The command cannot ask you, so these refuse the run and make no call:
 

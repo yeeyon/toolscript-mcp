@@ -83,7 +83,10 @@ export const parseFunctionWhy = (
   text: string,
   path: string,
 ): { readonly ok: true; readonly fn: SavedFunction } | { readonly ok: false; readonly reason: string } => {
-  const front = /^---\n([\s\S]*?)\n---\n/.exec(text)
+  // One leading byte order mark (U+FEFF, as Windows Notepad writes it) is no part of the text: every reader decodes with `ignoreBOM`, and
+  // every one reads a file through here, so the server, `search_tools`, the skills, `doctor`, `skills export` and `functions check` agree.
+  const whole = text.replace(/^\uFEFF/, '')
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(whole)
   if (front === null)
     return { ok: false, reason: 'the file has no front matter: it starts with --- and holds name and description' }
   const lines = front[1]!.split('\n').flatMap(line => {
@@ -91,7 +94,7 @@ export const parseFunctionWhy = (
     return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
   })
   const fields = new Map(lines)
-  const code = /```js\n([\s\S]*?)\n```/.exec(text.slice(front[0].length))?.[1]?.trim()
+  const code = /```js\n([\s\S]*?)\n```/.exec(whole.slice(front[0].length))?.[1]?.trim()
   const name = fields.get('name') ?? ''
   const description = fields.get('description') ?? ''
   if (code === undefined) return { ok: false, reason: 'the file has no js code block' }

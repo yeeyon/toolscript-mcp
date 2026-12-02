@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util'
 import { toolLines, type ServerState, type SettledState } from '../core/catalog.ts'
 import { configPath, loginReason, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { functionsFolder } from '../core/paths.ts'
-import { parseFunction, usedFunctions, type SavedFunction } from '../core/functions.ts'
+import { functionsOf, usedFunctions, type SavedFunction } from '../core/functions.ts'
 import {
   MAX_ARGS_BYTES,
   MAX_DRAFT_BYTES,
@@ -36,6 +36,7 @@ import { connectAll } from './downstream.ts'
 import { runCode } from './run.ts'
 import { loadConfig, loginFor } from './start.ts'
 import { readFunctionFiles, readFunctions } from './skills.ts'
+import { SKILL_MAX_FILES } from '../core/skills.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
 const notApproved = (name: string): string =>
@@ -159,12 +160,21 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   const fn = draft.fn
   const hash = sha(read.bytes)
 
-  // A name that a file of the function folder holds is taken, unless the draft is that file.
+  // A name that a function of the folder holds is taken, unless the draft is the file that a session runs for it: the first file in name
+  // order (`functionsOf`, the one set of functions). A file that loses a name, or that the reader skips, holds nothing.
   const dir = functionsFolder(io.home)
-  const held = readFunctionFiles(io.home, () => {}).flatMap(f => {
-    const other = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
-    return other === undefined ? [] : [{ file: f.file, name: other.name }]
-  })
+  const files = readFunctionFiles(io.home, () => {})
+  if (
+    path.extname(given) === '.md' &&
+    sameFile(path.dirname(given), dir, io.platform) &&
+    !files.some(f => sameFile(given, path.join(dir, f.file), io.platform))
+  ) {
+    io.print(
+      `the function file ${printableText(path.basename(given))} is skipped by the reader of the function folder (the folder holds more than ${SKILL_MAX_FILES} files), so a session never loads it`,
+    )
+    return 1
+  }
+  const held = functionsOf(files).map(f => ({ file: f.path, name: f.name }))
   const own = held.find(h => sameFile(given, path.join(dir, h.file), io.platform))?.file
   const taken = takenBy(fn.name, held, own)
   if (taken !== undefined) {

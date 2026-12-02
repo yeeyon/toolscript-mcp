@@ -2,7 +2,7 @@
 // that its code holds, the plan of a trial and the lines that are printed. This file reads nothing and imports no Node module. The
 // commands read one file that they are given and write no function file and no config.
 
-import { parseFunctionWhy, type SavedFunction } from './functions.ts'
+import { SKILL_OFF, parseFunctionWhy, type SavedFunction } from './functions.ts'
 import { printableText, type Action } from './policy.ts'
 import { SERVER_NAME } from './tools.ts'
 import { isCallable, literalCalls, maskCode } from './protocol.ts'
@@ -56,7 +56,7 @@ export const checkLines = ({ fn, sha, tools, dynamic }: CheckReport): string[] =
     `function: ${printableText(fn.name)}`,
     `call: ${callBlock(fn).replace(/^return await /, '')}`,
     off
-      ? 'description: skill off'
+      ? `description: ${SKILL_OFF}`
       : own.ok
         ? 'description: own description'
         : `description: no description of its own: ${own.reason}`,
