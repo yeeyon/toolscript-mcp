@@ -46,21 +46,31 @@ import {
   buildLines,
   buildOfArm,
   childEnv,
+  dialogAction,
   clientEnvOf,
   cwdSlug,
   dryRunPlan,
   entryEnv,
   firstMethodOf,
+  hasFunctions,
   hintFileOf,
   jobsOf,
   passRule,
+  playbookFields,
   resolveBuilds,
+  skillSourceOf,
+  skillsFolderOf,
   toolscriptEntry,
 } from './arms.mjs'
-import { BENCH_HINT, TASKS } from './data.mjs'
+import { exportInto, functionFields, writeFunctions } from './export-arm.mjs'
+import { verdict } from './verdict.mjs'
+import { BENCH_HINT, POC_TASKS, TASKS as BASE_TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
 import { estimate, spentSoFar } from './spend.mjs'
+
+// The tasks of the bench: the nine of data.mjs and the triage task of the playbook POC.
+const TASKS = [...BASE_TASKS, ...POC_TASKS]
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const FAKE_SERVER = path.join(REPO, 'bench', 'fake-server.mjs')
@@ -76,7 +86,8 @@ const PRICES = {
 
 const USAGE = `usage: node bench/interactive.mjs [--reps N] [--max-spend USD] [--spent USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}]
-       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto]
+       [--arms direct,codemode,toolscript,toolscript-legacy,toolscript-1.0.5,direct-lean,toolscript-lean,toolscript-noskills,toolscript-skills,toolscript-auto,toolscript-hint,toolscript-playbook,toolscript-hintskill,toolscript-export]
+       [--estimate-from FILE] [--verdict FILE|DIR]
        [--head DIR] [--base DIR] [--dry-run] [--root DIR] [--pty-dir DIR] [--bash PATH] [--claude PATH] [--out DIR]
        node bench/interactive.mjs --report DIR
 --head and --base name a build: a folder with dist/host/main.js and package.json (default head: this repo; the arm
@@ -86,7 +97,8 @@ The hint tasks (archive, oldlogs, sev1) run only when --tasks names them. --clau
 Each run starts interactive Claude Code and costs money. Before each run, the bench adds the most that a
 run of the same arm and task has cost so far, and stops when that passes --max-spend (default 5). This is an
 estimate: one run can cost more, so the total can pass the cap. The spend counts the saved runs of --out.
---spent adds money spent outside them.`
+--spent adds money spent outside them. --estimate-from FILE reads the runs of an earlier results.jsonl for the estimate only (they are
+not rows of this run, and a run that matches one still runs).`
 
 const usage = message => {
   console.error(`${message}\n${USAGE}`)
@@ -104,6 +116,7 @@ try {
       spent: { type: 'string' },
       model: { type: 'string' },
       tasks: { type: 'string' },
+      'estimate-from': { type: 'string' },
       arms: { type: 'string' },
       root: { type: 'string' },
       'pty-dir': { type: 'string' },
@@ -111,6 +124,7 @@ try {
       claude: { type: 'string' },
       out: { type: 'string' },
       report: { type: 'string' },
+      verdict: { type: 'string' },
       head: { type: 'string' },
       base: { type: 'string' },
       'dry-run': { type: 'boolean' },
@@ -121,6 +135,18 @@ try {
 }
 if (opts.help) {
   console.log(USAGE)
+  process.exit(0)
+}
+
+// The verdict of the bench of playbook skills (bar rule 26) from saved rows: a results.jsonl, or a folder that holds one. No run, no spend.
+if (opts.verdict) {
+  const file = path.resolve(opts.verdict)
+  const lines = fs
+    .readFileSync(fs.statSync(file).isDirectory() ? path.join(file, 'results.jsonl') : file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+  const rows = lines.map(l => JSON.parse(l))
+  console.log(verdict(rows).lines.join('\n'))
   process.exit(0)
 }
 
@@ -159,6 +185,8 @@ function toolscriptArm(arm) {
         fs.mkdirSync(path.dirname(hintFile), { recursive: true })
         fs.writeFileSync(hintFile, BENCH_HINT)
       }
+      // The export arm: the programs as saved functions in the fresh home (the run exports them into the cwd, after the cwd is cleaned).
+      if (hasFunctions(arm)) writeFunctions(home)
       return { toolscript: toolscriptEntry(builds[buildOfArm(arm)], config, entryEnv(arm, home)) }
     },
     allowed: ['mcp__toolscript__run_code', 'mcp__toolscript__search_tools', ...FILE_TOOLS],
@@ -207,6 +235,14 @@ const ARMS = {
   'toolscript-noskills': skillsArm('toolscript-noskills'),
   'toolscript-skills': skillsArm('toolscript-skills'),
   'toolscript-auto': toolscriptArm('toolscript-auto'),
+  // The playbook POC (decision 050). Appended last: the number of an arm in this table is its cwd name, so never reorder it.
+  // `toolscript-hint` has the bench hint file, `toolscript-playbook` the skill folders of bench/playbooks/ in its cwd.
+  'toolscript-hint': toolscriptArm('toolscript-hint'),
+  'toolscript-playbook': toolscriptArm('toolscript-playbook'),
+  // The facts of the bench hint as one local skill (no program, no hint file): does a tested program beat the same facts?
+  'toolscript-hintskill': toolscriptArm('toolscript-hintskill'),
+  // The bench of playbook skills: the same programs as saved functions, exported as local skills with the real `skills export`.
+  'toolscript-export': toolscriptArm('toolscript-export'),
 }
 
 const readJsonl = file =>
@@ -327,6 +363,10 @@ const measure = ({ task, arm, rep, main, all, calls, seconds }) => {
       b => b.is_error === true && /permission|denied|not allowed/i.test(textOf(b.content)),
     ).length,
     stillConnecting: uniqueResults.filter(b => /still connecting/i.test(textOf(b.content))).length,
+    ...playbookFields(
+      [...outerUses.values()].map(b => ({ name: b.name, input: b.input })),
+      uniqueResults.map(b => textOf(b.content)),
+    ),
     mcpCalls: calls.length,
     // Calls with the same tool and arguments as an earlier call of the run: the data was fetched again.
     repeatedCalls: calls.length - new Set(calls.map(c => JSON.stringify([c.tool, c.args]))).size,
@@ -456,15 +496,12 @@ const drive = async ({ term: { pty, Terminal }, bash, claude, arm, argv, prompt,
         if (!dialog[1](arm)) return fail(`prompt not allowed in arm ${arm}: ${dialog[0]}`)
         // A prompt can show before it takes keys: move down until the cursor is on the accept line, then Enter.
         const option = dialog[2] ?? dialog[0]
-        const onAccept = () =>
-          screen()
-            .split('\n')
-            .some(l => l.includes('❯') && l.includes(option))
-        for (let i = 0; i < 20 && !onAccept(); i++) {
+        // The option is found by its text: Down until the cursor is on it, never a fixed number of keys, and no Enter otherwise.
+        for (let i = 0; i < 20 && dialogAction(screen(), option) === 'down'; i++) {
           await sleep(500)
-          if (!onAccept()) child.write('\x1b[B')
+          if (dialogAction(screen(), option) === 'down') child.write('\x1b[B')
         }
-        if (!onAccept()) return fail(`could not select: ${dialog[0]}`)
+        if (dialogAction(screen(), option) !== 'accept') return fail(`could not select: ${dialog[0]}`)
         accepted.push(dialog[0])
         await keys(['\r'])
         await sleep(2000)
@@ -604,18 +641,37 @@ const report = all => {
         })
         .join(' | ')} |`,
     )
+  // The playbook POC columns (decision 050): runs of each arm and task, warm and cold, where the skill loaded, a program ran and a
+  // hint showed. Without them a win or a loss of a playbook arm means nothing.
+  if (rows.some(r => r.skillLoaded || r.programRan || r.functionRan || r.hintShown)) {
+    console.log(
+      `\n### Playbook columns: runs with skillLoaded / programRan / functionRan / hintShown, of all runs (cold runs too)\n`,
+    )
+    console.log(`| task | ${arms.join(' | ')} |`)
+    console.log(`|---|${arms.map(() => '---:').join('|')}|`)
+    for (const task of tasks)
+      console.log(
+        `| ${task} | ${arms
+          .map(a => {
+            const rs = of(rows, a, task)
+            const n = f => rs.filter(f).length
+            return `${n(r => r.skillLoaded)} / ${n(r => r.programRan)} / ${n(r => r.functionRan)} / ${n(r => r.hintShown)} of ${rs.length}`
+          })
+          .join(' | ')} |`,
+      )
+  }
   console.log(`\n### Every run\n`)
   console.log(
-    '| run | ok | cold | USD | API | write | read | out | ctx chars | tools (model) | inside programs | failed | s |',
+    '| run | ok | cold | USD | API | write | read | out | ctx chars | tools (model) | inside programs | failed | skill/prog/func/hint | s |',
   )
-  console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---:|')
+  console.log('|---|---|---|---:|---:|---:|---:|---:|---:|---|---|---|---|---:|')
   const names = o =>
     Object.entries(o)
       .map(([n, k]) => `${n.replace(/^mcp__(bench|toolscript)__/, '')} ${k}`)
       .join(', ')
   for (const r of rows)
     console.log(
-      `| ${r.task}-${r.arm}-${r.rep} | ${r.correct ? 'yes' : 'NO'} | ${r.cold ? 'cold' : ''} | ${r.costUsd.toFixed(4)} | ${r.apiCalls} | ${fmt(r.cacheWrite)} | ${fmt(r.cacheRead)} | ${fmt(r.output)} | ${fmt(r.toolResultChars)} | ${names(r.toolCalls)} | ${names(r.innerCalls)} | ${names(r.failedTools)} | ${r.seconds.toFixed(0)} |`,
+      `| ${r.task}-${r.arm}-${r.rep} | ${r.correct ? 'yes' : 'NO'} | ${r.cold ? 'cold' : ''} | ${r.costUsd.toFixed(4)} | ${r.apiCalls} | ${fmt(r.cacheWrite)} | ${fmt(r.cacheRead)} | ${fmt(r.output)} | ${fmt(r.toolResultChars)} | ${names(r.toolCalls)} | ${names(r.innerCalls)} | ${names(r.failedTools)} | ${[r.skillLoaded, r.programRan, r.functionRan, r.hintShown].map(x => (x ? 'y' : 'n')).join('/')} | ${r.seconds.toFixed(0)} |`,
     )
   const wrong = rows.filter(r => !r.correct)
   if (wrong.length) {
@@ -649,6 +705,8 @@ const remeasure = (dir, saved) =>
         seconds: r.seconds,
       }),
       accepted: r.accepted,
+      // The functions that ran are in the run log of the home that the run kept, not in the transcript.
+      ...functionFields(path.join(run, 'home')),
       // What ran is not in the transcript: it comes from the saved row (rows of older runs have none of it).
       ...(r.version !== undefined && {
         version: r.version,
@@ -694,10 +752,18 @@ if (resolved.errors.length > 0) {
 }
 for (const line of resolved.warnings) console.error(scrubHome(line))
 builds = resolved.builds
+// The playbook POC: its three arms share one allowed-tools list, so a run that holds `toolscript-playbook` adds `Skill` to each of them.
+// In dontAsk mode a tool that is not allowed is refused, and a skill call is a tool call. The skill tool is the only difference from
+// the other benches, and arms without a skill folder never list it.
+if (armIds.includes('toolscript-playbook') || armIds.includes('toolscript-export'))
+  for (const a of ['toolscript', 'toolscript-hint', 'toolscript-playbook', 'toolscript-hintskill', 'toolscript-export'])
+    if (armIds.includes(a)) ARMS[a].allowed = [...ARMS[a].allowed, 'Skill']
 const out = path.resolve(opts.out ?? path.join(ROOT, 'runs', new Date().toISOString().replace(/[:.]/g, '-')))
 const resultsFile = path.join(out, 'results.jsonl')
 const done = fs.existsSync(resultsFile) ? readJsonl(resultsFile) : []
 let spent = spentSoFar(done, extraSpent)
+// Runs of an earlier results file, for the estimate of the planned runs only: they are not rows of this run and are never saved here.
+const prior = opts['estimate-from'] ? readJsonl(path.resolve(opts['estimate-from'])) : []
 
 // Arms alternate inside each task, and the arm that starts moves one place each rep, so drift in load and cache hits all arms.
 const jobs = jobsOf({ tasks: TASKS.filter(t => taskIds.includes(t.id)), armIds, reps })
@@ -713,7 +779,7 @@ if (opts['dry-run']) {
     tasks: TASKS.filter(t => taskIds.includes(t.id)),
     reps,
     todo,
-    rows: done,
+    rows: [...prior, ...done],
     spent,
     maxSpend,
     model,
@@ -730,7 +796,7 @@ const rows = [...done]
 console.log(`${todo.length} runs to do into ${scrubHome(out)}; spent so far $${spent.toFixed(4)}, cap $${maxSpend}`)
 
 for (const [i, { task, arm, rep }] of todo.entries()) {
-  const est = estimate(rows, arm, task.id)
+  const est = estimate([...prior, ...rows], arm, task.id)
   if (spent + est > maxSpend) {
     console.log(
       `stop: $${spent.toFixed(4)} spent, the next run (${task.id}-${arm}-${rep}) is estimated at $${est.toFixed(4)}`,
@@ -760,6 +826,16 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
     ARMS[arm].allowed.join(','),
   ]
   forgetRuns([cwdOf(arm)])
+  // The skills of the cwd: only the arm with playbooks has any, copied fresh before each run, and no other arm keeps a .claude folder.
+  fs.rmSync(path.join(cwdOf(arm), '.claude'), { recursive: true, force: true })
+  const skills = skillsFolderOf(arm, cwdOf(arm))
+  if (skills !== undefined) fs.cpSync(skillSourceOf(arm), skills, { recursive: true })
+  // The export arm: the real export of the head build writes its skills into the cwd, from the function files of the fresh home.
+  if (hasFunctions(arm)) {
+    const exported = exportInto({ build: builds[buildOfArm(arm)], home: path.join(dir, 'home'), cwd: cwdOf(arm) })
+    if (exported.status !== 0)
+      throw new Error(`skills export failed (${exported.status}): ${String(exported.stderr).slice(0, 400)}`)
+  }
   let result
   try {
     result = await drive({ term, bash, claude: opts.claude ?? 'claude.exe', arm, argv, prompt: task.prompt, dir })
@@ -793,6 +869,8 @@ for (const [i, { task, arm, rep }] of todo.entries()) {
     ...measure({ task, arm, rep, main, all, calls, seconds: result.seconds }),
     accepted: result.accepted,
     ...buildFields(arm, builds, first),
+    // The strict signal that a saved function ran: the `functions` field of the run log of the fresh home (bar rule 25).
+    ...functionFields(path.join(dir, 'home')),
   }
   for (const removed of forgetRuns([cwdOf(arm)])) console.log(`removed ${scrubHome(removed)}`)
   rows.push(row)

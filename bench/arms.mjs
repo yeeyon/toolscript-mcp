@@ -18,6 +18,8 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { BENCH_HINT } from './data.mjs'
 import { estimate } from './spend.mjs'
 
 /**
@@ -50,6 +52,16 @@ export const TOOLSCRIPT_ARMS = {
     client: { MCP_PROTOCOL_NEGOTIATION: 'auto' },
     hint: true,
   },
+  // The playbook POC (decision 050): the head build, no protocol variable, three arms that differ in one thing each.
+  // `toolscript` has neither hint file nor skill, `toolscript-hint` has the bench hint file, `toolscript-playbook` has the
+  // skill folders of bench/playbooks/ in its cwd and no hint file.
+  'toolscript-hint': { build: 'head', env: {}, hint: true },
+  'toolscript-playbook': { build: 'head', env: {}, playbook: true },
+  // The same facts as the bench hint, as one local skill with no program: no hint file in the home, `bench/hintskill/` in the cwd.
+  'toolscript-hintskill': { build: 'head', env: {}, hintskill: true },
+  // The bench of playbook skills (bar rule 22): the head build, the programs of the POC as saved functions in the fresh home, then the real
+  // `skills export --to project --apply` of that build into the cwd. bench/export-arm.mjs holds the files and the export.
+  'toolscript-export': { build: 'head', env: {}, functions: true },
   // The budgets of ADR 0154 section 9 on `auto` (the evidence of section 8): the head on 2026-07-28, no hint file, so no skill.
   'toolscript-auto': {
     build: 'head',
@@ -66,6 +78,81 @@ export const clientEnvOf = arm => TOOLSCRIPT_ARMS[arm]?.client ?? {}
 /** Where the bench hint file goes in the fresh home of a run, or undefined for an arm with no hint file. */
 export const hintFileOf = (arm, home) =>
   TOOLSCRIPT_ARMS[arm]?.hint === true ? path.join(home, '.toolscript-mcp', 'hints', 'bench.md') : undefined
+
+/** The playbook POC: the skill of each fit task (bench/playbooks/<name>/SKILL.md) and the marker line of its program. */
+export const PLAYBOOK_OF = {
+  archive: 'ops-highest-count',
+  oldlogs: 'logs-errors-on-day',
+  sev1: 'sev1-ticket',
+  triage: 'release-triage',
+  deploytriage: 'deploy-triage',
+}
+export const PLAYBOOK_NAMES = Object.values(PLAYBOOK_OF)
+/** True for the arm whose home holds the saved functions and whose cwd gets their export (bench/export-arm.mjs). */
+export const hasFunctions = arm => TOOLSCRIPT_ARMS[arm]?.functions === true
+/** The folder of the skills in the cwd of a run, for an arm that has playbooks, else undefined. */
+export const skillsFolderOf = (arm, cwd) =>
+  TOOLSCRIPT_ARMS[arm]?.playbook === true || TOOLSCRIPT_ARMS[arm]?.hintskill === true
+    ? path.join(cwd, '.claude', 'skills')
+    : undefined
+/** The folder of skill folders that an arm copies into its skills folder, or undefined for an arm with none. */
+export const skillSourceOf = arm =>
+  TOOLSCRIPT_ARMS[arm]?.playbook === true
+    ? fileURLToPath(new URL('./playbooks', import.meta.url))
+    : TOOLSCRIPT_ARMS[arm]?.hintskill === true
+      ? fileURLToPath(new URL('./hintskill', import.meta.url))
+      : undefined
+/** The name of the one skill of the hint-as-skill arm. */
+export const HINT_SKILL = 'bench-hints'
+
+/** The first sentence of each bullet of the bench hint: the text that shows the model read the hint. */
+const HINT_SENTENCES = BENCH_HINT.split('\n')
+  .filter(l => l.startsWith('- '))
+  .map(l => l.slice(2).split(/(?<=\.)\s/)[0])
+// The program of each playbook, as a set of tokens (identifiers, strings, numbers; comments dropped), for `programRan`.
+const PROGRAM = /```js\n([\s\S]*?)\n```/
+const tokensOf = code => new Set(code.replace(/\/\/.*$/gm, '').match(/[A-Za-z_$][\w$]*|'[^']*'|"[^"]*"|\d+/g) ?? [])
+const PROGRAM_TOKENS = PLAYBOOK_NAMES.map(name => {
+  const skill = fs.readFileSync(new URL(`./playbooks/${name}/SKILL.md`, import.meta.url), 'utf8')
+  return [name, tokensOf(PROGRAM.exec(skill)?.[1] ?? '')]
+})
+/** A run_code input counts as a playbook program when this share of the playbook's own tokens is in it. */
+export const SHAPE_SHARE = 0.8
+/** The playbook that `code` is, by its marker line or, when the model dropped the comment, by its tokens; else undefined. */
+export const playbookOfCode = code => {
+  const lines = String(code).split('\n')
+  for (const n of PLAYBOOK_NAMES) if (lines.some(l => l.trim() === `// playbook ${n}`)) return { name: n, marker: true }
+  const have = tokensOf(String(code))
+  for (const [name, tokens] of PROGRAM_TOKENS) {
+    if (tokens.size > 0 && [...tokens].filter(t => have.has(t)).length / tokens.size >= SHAPE_SHARE)
+      return { name, marker: false }
+  }
+  return undefined
+}
+/**
+ * Four columns of a row, from the outer tool calls of the run (`uses`: name and input) and the text of each tool result:
+ * `skillLoaded` (a Skill call that names a playbook), `programRan` (a run_code input that is a playbook program: its marker
+ * line, or, since a model can retype the program without the comment, at least SHAPE_SHARE of its tokens), `programMarker`
+ * (the marker line only) and `hintShown` (a sentence of the bench hint is in a tool result, or the Skill call loaded `bench-hints`,
+ * whose body is those sentences). `skillLoaded` is also true for a load of `bench-hints`.
+ */
+export const playbookFields = (uses, results) => {
+  const skillLoaded = uses.some(
+    u => u.name === 'Skill' && PLAYBOOK_NAMES.some(n => JSON.stringify(u.input ?? {}).includes(n)),
+  )
+  // A skill load puts the text of the skill in the next message, not in a tool result: the hint reached the model when the
+  // Skill call names the hint skill.
+  const hintLoaded = uses.some(u => u.name === 'Skill' && JSON.stringify(u.input ?? {}).includes(HINT_SKILL))
+  const programs = uses.filter(u => /run_code$/.test(u.name)).map(u => playbookOfCode(u.input?.code ?? ''))
+  const programRan = programs.some(p => p !== undefined)
+  const programMarker = programs.some(p => p?.marker === true)
+  const hintShown = results.some(t => {
+    const plain = t.replace(/\\"/g, '"')
+    return HINT_SENTENCES.some(s => plain.includes(s))
+  })
+  const hintShownAny = hintShown || hintLoaded
+  return { skillLoaded: skillLoaded || hintLoaded, programRan, programMarker, hintShown: hintShownAny }
+}
 
 const sha256Of = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
@@ -147,6 +234,17 @@ export const childEnv = (env, { codeMode, bash, client = {} }) => {
   out.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE = codeMode ? '1' : '0'
   out.CLAUDE_CODE_GIT_BASH_PATH = bash
   return { ...out, ...client }
+}
+
+/**
+ * What to do with a prompt of Claude Code on this screen, to accept the option whose text is `option`: 'accept' (the cursor is on that line:
+ * press Enter), 'down' (the option shows and the cursor is elsewhere, such as "No, exit" in Claude Code 2.1.333: press Down) or 'absent' (the
+ * option is not on the screen: the driver stops and says so, it never presses Enter). The option is found by its text, never by a key count.
+ */
+export const dialogAction = (screenText, option) => {
+  const lines = String(screenText).split('\n')
+  if (!lines.some(l => l.includes(option))) return 'absent'
+  return lines.some(l => l.includes('❯') && l.includes(option)) ? 'accept' : 'down'
 }
 
 /** The home of toolscript in one run: a fresh folder, so the shapes and tool lists that one arm learns never reach another. */

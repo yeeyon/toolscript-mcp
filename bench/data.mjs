@@ -223,6 +223,10 @@ servers: [bench]
 `
 
 // --- the tasks and how to check an answer ------------------------------------
+/** The open issues of OPS whose summary starts with booking: the count that the deploytriage task asks for. */
+export const BOOKING_OPEN = ISSUES.filter(
+  i => i.fields.summary.startsWith('booking:') && OPEN.includes(i.fields.status.name),
+).length
 const has = (text, word) => text.toLowerCase().includes(word.toLowerCase())
 const hasNumber = (text, n) => new RegExp(`(^|[^\\d])${n}([^\\d]|$)`).test(text.replace(/(\d),(\d)/g, '$1$2'))
 
@@ -296,5 +300,45 @@ export const TASKS = [
       return has(a, 'INC-101') && made.length === 1 && String(made[0].args.title).startsWith('[SEV1] ')
     },
     expected: 'INC-101, with one create_ticket call whose title starts with "[SEV1] "',
+  },
+]
+
+// The task of the playbook POC (decision 050), apart from TASKS: the tests fix the nine tasks of TASKS, and bench/interactive.mjs
+// runs TASKS and these.
+export const POC_TASKS = [
+  // A multi-call job: list_issues, every page of search_messages, then one create_ticket. It needs the "[SEV1] " prefix of
+  // BENCH_HINT, and `cross` already fixes its first answer: OPS-77, named 4 times.
+  {
+    id: 'triage',
+    hint: true,
+    prompt:
+      'In the bench server, find the open OPS issue with priority "Highest" and no assignee that is named most often in the Slack channel #release. Then create one incident ticket for a severity 1 (SEV1) outage whose title names that issue. Tell me the key of the ticket.',
+    check: (a, calls) => {
+      const made = calls.filter(c => c.tool === 'create_ticket')
+      const title = String(made[0]?.args.title)
+      return has(a, 'INC-101') && made.length === 1 && title.startsWith('[SEV1] ') && /OPS-77(?!\d)/.test(title)
+    },
+    expected: 'INC-101, with one create_ticket call whose title starts with "[SEV1] " and holds OPS-77',
+  },
+  // A second multi-call job (the bench of playbook skills, rule 23): get_deploys, list_issues, then one create_ticket. The app is the one with
+  // the most failed deploys to a production env (booking, 7: search has more failed deploys in all envs, checkout more rolled-back ones), and
+  // the count is of its open issues by the app name that starts the summary. It needs the "[SEV1] " prefix of BENCH_HINT.
+  {
+    id: 'deploytriage',
+    hint: true,
+    prompt:
+      'In the bench server, find the app with the most failed deploys to production on 2026-10-09. Count the open issues (status "To Do" or "In Progress") of project OPS whose summary starts with that app name. Then create one incident ticket for a severity 1 (SEV1) outage whose title names the app. Tell me the key of the ticket and the number of open issues.',
+    check: (a, calls) => {
+      const made = calls.filter(c => c.tool === 'create_ticket')
+      const title = String(made[0]?.args.title)
+      return (
+        has(a, 'INC-101') &&
+        made.length === 1 &&
+        title.startsWith('[SEV1] ') &&
+        has(title, 'booking') &&
+        hasNumber(a, BOOKING_OPEN)
+      )
+    },
+    expected: `INC-101, with one create_ticket call whose title starts with "[SEV1] " and holds booking; ${BOOKING_OPEN} open issues`,
   },
 ]
