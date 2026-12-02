@@ -148,8 +148,16 @@ describe('the texts of a nested call that fails', () => {
     const controller = new AbortController()
     const r = rig({ signal: controller.signal })
     await r.downstream.settled
-    setTimeout(() => controller.abort(), 400)
-    settle('cancelled', await observe(r, 'stall'))
+    // The run is cancelled once the call has reached the server, not after a guess of the time: on a slow runner the
+    // sandbox had not sent the call 400 ms after the start, so the abort ended the run with no call.
+    const watch = setInterval(() => {
+      if (fs.existsSync(r.log) && fs.readFileSync(r.log, 'utf8').includes('"method":"tools/call"')) controller.abort()
+    }, 25)
+    try {
+      settle('cancelled', await observe(r, 'stall'))
+    } finally {
+      clearInterval(watch)
+    }
   })
 
   test('a server with no tools capability that answers tools/list with an error', async () => {
