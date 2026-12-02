@@ -48,30 +48,44 @@ export const FUNCTIONS_USAGE =
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
+// O_NOFOLLOW makes the open of a link fail with ELOOP. Without it (Windows) a link is found by lstat before the open, as in the reader of
+// the function folder (`readText` of skills.ts). The type and the size are checked on the open file, and the bytes are read from it, so a
+// file that is swapped or grows after a check is never read in its place.
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+
 /** A file that a command is given: a regular file (never a link) of at most `max` bytes, as bytes, or why not. */
 const readGiven = (
   file: string,
   max: number,
   what: string,
 ): { ok: true; bytes: Buffer } | { ok: false; reason: string } => {
-  let st: fs.Stats
+  const no = (why: string) => ({ ok: false as const, reason: `${what} ${printableText(file)} ${why}` })
+  const link = 'is a link, and a link is not read'
+  let fd: number | undefined
   try {
-    st = fs.lstatSync(file)
-  } catch {
-    return { ok: false, reason: `${what} ${printableText(file)} cannot be read: it does not exist` }
-  }
-  if (st.isSymbolicLink())
-    return { ok: false, reason: `${what} ${printableText(file)} is a link, and a link is not read` }
-  if (!st.isFile()) return { ok: false, reason: `${what} ${printableText(file)} is not a regular file` }
-  if (st.size > max)
-    return { ok: false, reason: `${what} ${printableText(file)} is ${st.size} bytes, more than ${max} bytes` }
-  try {
-    const bytes = fs.readFileSync(file)
-    return bytes.length > max
-      ? { ok: false, reason: `${what} ${printableText(file)} is more than ${max} bytes` }
-      : { ok: true, bytes }
-  } catch {
-    return { ok: false, reason: `${what} ${printableText(file)} cannot be read` }
+    if (fs.constants.O_NOFOLLOW === undefined && fs.lstatSync(file).isSymbolicLink()) return no(link)
+    fd = fs.openSync(file, OPEN_FLAGS)
+    const st = fs.fstatSync(fd)
+    if (!st.isFile()) return no('is not a regular file')
+    if (st.size > max) return no(`is ${st.size} bytes, more than ${max} bytes`)
+    // At most max + 1 bytes, so a file that grew after the fstat shows as too long and is never read whole.
+    const buffer = Buffer.alloc(max + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const n = fs.readSync(fd, buffer, length, buffer.length - length, length)
+      if (n === 0) break
+      length += n
+    }
+    return length > max ? no(`is more than ${max} bytes`) : { ok: true, bytes: buffer.subarray(0, length) }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return no('cannot be read: it does not exist')
+    if (code === 'ELOOP') return no(link)
+    // A folder fails the open on Windows (EISDIR or EPERM) before fstat can say what it is.
+    if (code === 'EISDIR') return no('is not a regular file')
+    return no('cannot be read')
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
   }
 }
 
