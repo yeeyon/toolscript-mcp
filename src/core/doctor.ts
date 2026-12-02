@@ -325,7 +325,7 @@ export const functionsFindings = (
   const state = (name: string): string =>
     exported === undefined ? 'export unknown' : exported.has(name) ? 'exported' : 'not exported'
   const named = sorted.slice(0, FUNCTIONS_NAMED).map(f => {
-    // `skill: off` takes the place of both states: such a function is never a skill and never exported.
+    // `skill: off` takes the place of both states: such a function has no skill, and the next export removes it.
     if (f.skill === 'off') return `${f.name} (${SKILL_OFF})`
     const own = ownDescription(f.description)
     return `${f.name} (${own.ok ? 'own description' : `no description of its own: ${own.reason}`}, ${state(f.name)})`

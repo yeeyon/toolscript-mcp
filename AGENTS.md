@@ -117,7 +117,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     `*.md` file, and reads only the function folder and the manifest of `skills export`.
   - `skillsexport.ts`: `toolscript-mcp skills export|remove`: reads the function folder and `~/.toolscript-mcp/skills-export.json` only (no config, no client file, no server), a dry run unless `--apply`. It writes only `<target>/toolscript-<name>/SKILL.md`, the empty folder of a removed skill (`rmdir`, never recursive) and the manifest, and only a file whose SHA-256 the manifest holds. Creates are exclusive (`wx`), updates a temp file and rename after the hash check, one lock file guards the manifest. The running server never calls it. Tests: `tests/skills-export.test.ts`, `tests/skills-export-fs.test.ts` (temp HOME and target only), `tests/skills-export.e2e.mjs`.
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
-  - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
+  - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1; `readFunctionFolder` gives `doctor` the files and the count of skipped ones): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
     `*.md` files directly in the person's hint folder and function folder (never `pending/`, a project folder or a link; 64 files,
     65,536 bytes, UTF-8), one stderr line for a skipped file. `skillsServing` (S2) loads the list one time at the start (on `auto`
     with `TOOLSCRIPT_SKILLS` not 0; nothing is read otherwise) and gives the serving of `sdk/skills.ts` only when the list holds a

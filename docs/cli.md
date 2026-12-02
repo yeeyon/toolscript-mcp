@@ -167,7 +167,7 @@ checks come in this order:
    number of skipped files. The description state is `own description`, or `no description of its own` with the reason. Such a function is
    no skill of its own, and the next `skills export` leaves it out. Until then it can still show `exported`, from an earlier export. The export state is `exported` when the manifest of `skills export` names the function.
    Else it is `not exported`, or `export unknown` when the manifest cannot be read. A function with `skill: off` shows
-   `<name> (skill off)` in place of both states. The line holds names and fixed texts only.
+   `<name> (skill off)` in place of both states. Until the next `skills export`, the `skills-export` line shows `no longer its own skill` for it, while this line shows `skill off`. The line holds names and fixed texts only.
 6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
 7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
 8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a

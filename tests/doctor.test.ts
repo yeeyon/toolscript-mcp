@@ -894,6 +894,7 @@ describe('the functions line', () => {
     fs.writeFileSync(path.join(folder, 'dup.md'), file('one', OWN))
     fs.writeFileSync(path.join(folder, 'bad.md'), 'not a function')
     fs.writeFileSync(path.join(folder, 'note.txt'), 'ignored')
+    fs.mkdirSync(path.join(folder, 'dir.md'))
     fs.writeFileSync(
       appPath(s.home, 'skills-export.json'),
       JSON.stringify({
@@ -901,6 +902,9 @@ describe('the functions line', () => {
         targets: {
           [path.resolve(s.dir, 't')]: {
             'toolscript-one': { function: 'one', skill: 'a'.repeat(64), source: 'b'.repeat(64) },
+          },
+          [path.resolve(s.dir, 'u')]: {
+            'toolscript-two': { function: 'two', skill: 'a'.repeat(64), source: 'b'.repeat(64) },
           },
         },
       }),
@@ -911,7 +915,7 @@ describe('the functions line', () => {
       fs.cpSync(path.join(s.home, '.toolscript-mcp'), path.join(t.home, '.toolscript-mcp'), { recursive: true })
       await t.doctor()
       assert.deepEqual(t.of('functions'), [
-        `info  functions  2 saved functions: one (own description, exported), two (${SHORT}, not exported); 2 files skipped`,
+        `info  functions  2 saved functions: one (own description, exported), two (${SHORT}, exported); 2 files skipped`,
       ])
     }
     fs.writeFileSync(appPath(s.home, 'skills-export.json'), '{')
