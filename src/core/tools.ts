@@ -117,7 +117,7 @@ export const registration = (name: ToolName) => {
     description,
     inputSchema: { type: 'object', properties, required },
     // A client with tool search (Claude Code) otherwise defers both tools, which costs a search turn per session. add_hint is
-    // deferred: it is a name at no context cost, and the person's restart nudge is what makes the model use it.
+    // deferred: it is a name at no context cost, and the footer nudge of a later slice (hintNudge) is what will make the model use it.
     ...((SERVED as readonly string[]).includes(name) ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
   } as const
 }
