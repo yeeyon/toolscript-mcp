@@ -40,11 +40,11 @@ const reason = (over: Partial<typeof good>): string => {
 }
 
 describe('the checks of add_hint (item 5)', () => {
-  test('a good proposal is taken: text and why trimmed, tools sorted and without repeats, the name of hintFileName', () => {
+  test('a good proposal is taken: text and why trimmed, tools sorted and without repeats, the name of hintFileName of the server alone', () => {
     const r = check({ text: '  a fact  ', why: ' because ', tools: ['get_b', 'get_a', 'get_b'] })
     assert.ok(r.ok)
     assert.deepEqual(r.fields, { server: 'atlassian', text: 'a fact', why: 'because', tools: ['get_a', 'get_b'] })
-    assert.equal(r.fileName, hintFileName('atlassian', ['get_a', 'get_b']))
+    assert.equal(r.fileName, hintFileName('atlassian', []))
   })
 
   // Each refusal is one row: a fixed text that names the rule and never holds the input.
@@ -127,7 +127,7 @@ const fields = (over: Partial<Fields> = {}): Fields => ({
   tools: [],
   ...over,
 })
-const fileOf = (f: Fields, id = 'abc123def456') => `${hintFileName(f.server, f.tools).replace(/\.md$/, '')}--${id}.md`
+const fileOf = (f: Fields, id = 'abc123def456') => `${hintFileName(f.server, []).replace(/\.md$/, '')}--${id}.md`
 const inspect = (f: Fields, flags: string[] = [], id?: string) => inspectPending(fileOf(f, id), pendingText(f, flags))
 
 describe('the proposal file (items 6, 11)', () => {
@@ -169,7 +169,7 @@ describe('the proposal file (items 6, 11)', () => {
     assert.ok(r.ok)
     assert.equal(r.proposal.server, 'atlassian')
     assert.deepEqual(r.proposal.tools, ['get_a', 'get_b'])
-    assert.equal(r.proposal.target, hintFileName('atlassian', ['get_a', 'get_b']))
+    assert.equal(r.proposal.stem, 'atlassian')
     assert.deepEqual(r.proposal.flags, ['a flag'])
     assert.equal(PENDING_NAME.test(r.proposal.file), true)
   })
@@ -218,8 +218,8 @@ describe('the proposal file (items 6, 11)', () => {
     ['a text of 401 characters', named(base.replace(/\n- .*\n/, `\n- ${'x'.repeat(401)}\n`)), /text is not valid/],
     ['a name that is not the one of its server', named(base, fileOf(fields({ server: 'fake' }))), /does not match/],
     [
-      'a name that does not hold its tools',
-      named(pendingText(fields({ tools: ['get_a'] }), []), fileOf(fields())),
+      'a name that is not the name of its server',
+      named(pendingText(fields(), []), fileOf(fields({ server: 'fake' }))),
       /does not match/,
     ],
   ]
@@ -268,7 +268,7 @@ const proposal = (over: Partial<Fields> = {}): Proposal => {
 
 describe('the plan of an approval (items 14, 15, 16)', () => {
   test('a new file is the frontmatter and one bullet, with no why, flags, kind or seen line', () => {
-    const plan = planApprove(proposal(), { kind: 'missing' }, 3)
+    const plan = planApprove(proposal(), 'atlassian.md', { kind: 'missing' }, 3)
     assert.ok(plan.ok)
     assert.equal(plan.created, true)
     assert.equal(plan.changed, true)
@@ -279,15 +279,19 @@ describe('the plan of an approval (items 14, 15, 16)', () => {
     assert.equal(hint.review, undefined)
   })
 
-  test('a new file with tools holds them', () => {
-    const plan = planApprove(proposal({ tools: ['get_a'] }), { kind: 'missing' }, 0)
+  test('tools go into the bullet, never into the front matter, and the hint reaches the whole server', () => {
+    const plan = planApprove(proposal({ tools: ['get_a', 'get_b'] }), 'atlassian.md', { kind: 'missing' }, 0)
     assert.ok(plan.ok)
-    assert.match(plan.text, /^---\nservers: \["atlassian"\]\ntools: \["get_a"\]\n---\n/)
+    assert.equal(
+      plan.text,
+      '---\nservers: ["atlassian"]\n---\n- (get_a, get_b) Use cloudId from getAccessibleAtlassianResources.\n',
+    )
+    assert.deepEqual(parseHint(plan.text, 'atlassian.md', 'user').tools, [])
   })
 
   test('an existing file of the same reach gets one bullet, and every other line stays', () => {
     const old = '---\nservers: ["atlassian"]\n---\n# a heading\n- first\n- second\n'
-    const plan = planApprove(proposal(), { kind: 'file', text: old }, 1)
+    const plan = planApprove(proposal(), 'atlassian.md', { kind: 'file', text: old }, 1)
     assert.ok(plan.ok)
     assert.equal(plan.created, false)
     assert.equal(plan.changed, true)
@@ -295,38 +299,38 @@ describe('the plan of an approval (items 14, 15, 16)', () => {
   })
 
   test('a bullet that the file holds already changes nothing (a crash between the write and the remove)', () => {
-    const written = planApprove(proposal(), { kind: 'missing' }, 0)
+    const written = planApprove(proposal(), 'atlassian.md', { kind: 'missing' }, 0)
     assert.ok(written.ok)
-    const again = planApprove(proposal(), { kind: 'file', text: written.text }, 1)
+    const again = planApprove(proposal(), 'atlassian.md', { kind: 'file', text: written.text }, 1)
     assert.ok(again.ok)
     assert.equal(again.changed, false)
     assert.equal(again.text, written.text)
   })
 
-  test('a file that reaches other servers or tools is refused, and the refusal names the file', () => {
+  test('an existing file keeps its front matter as it is, whatever its reach', () => {
     for (const old of [
       '---\nservers: ["fake"]\n---\n- x\n',
       '---\nservers: ["atlassian"]\ntools: ["get_a"]\n---\n- x\n',
       '---\nservers: ["atlassian"]\nidentify: ["get_a"]\n---\n- x\n',
       '- no frontmatter\n',
     ]) {
-      const plan = planApprove(proposal(), { kind: 'file', text: old }, 1)
-      assert.equal(plan.ok, false, old)
-      if (!plan.ok) assert.match(plan.reason, /^atlassian\.md applies to other servers or tools\. Merge/)
+      const plan = planApprove(proposal(), 'jira.md', { kind: 'file', text: old }, 1)
+      assert.ok(plan.ok, old)
+      assert.equal(plan.text, `${old}- Use cloudId from getAccessibleAtlassianResources.\n`)
     }
   })
 
   test('a link or a folder at the target is refused', () => {
-    const plan = planApprove(proposal(), { kind: 'other' }, 1)
+    const plan = planApprove(proposal(), 'atlassian.md', { kind: 'other' }, 1)
     assert.equal(plan.ok, false)
     if (!plan.ok) assert.match(plan.reason, /atlassian\.md is a link or a folder/)
   })
 
   test('a new file as the 65th *.md of hints/ is refused; the 64th is taken; an existing file is no new file', () => {
-    assert.equal(planApprove(proposal(), { kind: 'missing' }, 64).ok, false)
-    assert.ok(planApprove(proposal(), { kind: 'missing' }, 63).ok)
+    assert.equal(planApprove(proposal(), 'atlassian.md', { kind: 'missing' }, 64).ok, false)
+    assert.ok(planApprove(proposal(), 'atlassian.md', { kind: 'missing' }, 63).ok)
     const old = '---\nservers: ["atlassian"]\n---\n- x\n'
-    assert.ok(planApprove(proposal(), { kind: 'file', text: old }, 64).ok)
+    assert.ok(planApprove(proposal(), 'atlassian.md', { kind: 'file', text: old }, 64).ok)
   })
 
   test('a file that would be over 65,536 bytes, or a body over 8,000 characters, is refused', () => {
@@ -335,6 +339,7 @@ describe('the plan of an approval (items 14, 15, 16)', () => {
     assert.ok(utf8Length(bigBytes) > 65_536 - 700 && bigBytes.length < 65_536)
     const bytes = planApprove(
       proposal(),
+      'atlassian.md',
       {
         kind: 'file',
         text: head + `- ${'é'.repeat(400)}\n`.repeat(80) + `- ${'x'.repeat(2400)}\n` + 'x'.repeat(31_000),
@@ -343,7 +348,12 @@ describe('the plan of an approval (items 14, 15, 16)', () => {
     )
     assert.equal(bytes.ok, false)
     if (!bytes.ok) assert.match(bytes.reason, /would be over 65536 bytes/)
-    const body = planApprove(proposal(), { kind: 'file', text: head + `- ${'x'.repeat(399)}\n`.repeat(20) }, 1)
+    const body = planApprove(
+      proposal(),
+      'atlassian.md',
+      { kind: 'file', text: head + `- ${'x'.repeat(399)}\n`.repeat(20) },
+      1,
+    )
     assert.equal(body.ok, false)
     if (!body.ok) assert.match(body.reason, /body of atlassian\.md would be over 8000 characters/)
   })
@@ -351,7 +361,7 @@ describe('the plan of an approval (items 14, 15, 16)', () => {
 
 describe('the skill that an approved file gives (items 18, 19)', () => {
   const approved = (): string => {
-    const plan = planApprove(proposal(), { kind: 'missing' }, 0)
+    const plan = planApprove(proposal(), 'atlassian.md', { kind: 'missing' }, 0)
     assert.ok(plan.ok)
     return plan.text
   }
@@ -384,16 +394,17 @@ describe('the skill that an approved file gives (items 18, 19)', () => {
     assert.ok(text.indexOf('BUNDLED-LINE') > 0 && text.indexOf('BUNDLED-LINE') < text.indexOf('Use cloudId'), text)
   })
 
-  test('the name of the skill follows the stem for tools too', () => {
-    const plan = planApprove(proposal({ tools: ['get_a'] }), { kind: 'missing' }, 0)
+  test('a hint with tools in its bullet is the same skill as the file that it goes to', () => {
+    const plan = planApprove(proposal({ tools: ['get_a'] }), 'jira.md', { kind: 'missing' }, 0)
     assert.ok(plan.ok)
-    const stem = hintFileName('atlassian', ['get_a']).replace(/\.md$/, '')
-    const [skill] = skillsOf({
-      hints: [{ scope: 'user', file: `${stem}.md`, text: plan.text }],
+    const [skill, ...rest] = skillsOf({
+      hints: [{ scope: 'user', file: 'jira.md', text: plan.text }],
       functions: [],
       targets: [{ serverKey: 'atlassian' }],
     })
-    assert.equal(skill!.name, hintSkillName(stem))
+    assert.equal(rest.length, 0)
+    assert.equal(skill!.name, hintSkillName('jira'))
+    assert.ok(skill!.text.includes('- (get_a) Use cloudId'))
   })
 })
 

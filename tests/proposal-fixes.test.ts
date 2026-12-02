@@ -39,7 +39,7 @@ const fields = (over: Partial<Fields> = {}): Fields => ({
   tools: [],
   ...over,
 })
-const fileOf = (f: Fields, id = 'abc123def456') => `${hintFileName(f.server, f.tools).replace(/\.md$/, '')}--${id}.md`
+const fileOf = (f: Fields, id = 'abc123def456') => `${hintFileName(f.server, []).replace(/\.md$/, '')}--${id}.md`
 const proposal = (over: Partial<Fields> = {}): Proposal => {
   const f = fields(over)
   const r = inspectPending(fileOf(f), pendingText(f, []))
@@ -219,7 +219,7 @@ describe('finding 6: approve says the skill name is the usual one', () => {
     for (const args of [[], ['--apply']]) {
       const r = await cli(home, 'approve', fileOf(f), ...args)
       assert.equal(r.code, 0, r.text)
-      assert.match(r.text, /skill: toolscript:atlassian-hints \(the usual name; it can differ/)
+      assert.match(r.text, /jira\.md[\s\S]*jira-hints/)
     }
   })
 })
@@ -263,12 +263,12 @@ describe('finding 9: a byte order mark in a hint file or a proposal', () => {
   })
 
   test('approve onto a target with a BOM adds one bullet and keeps every other byte, the BOM too', () => {
-    const plan = planApprove(proposal(), { kind: 'file', text: approved }, 1)
+    const plan = planApprove(proposal(), 'atlassian.md', { kind: 'file', text: approved }, 1)
     assert.ok(plan.ok)
     assert.equal(plan.changed, true)
     assert.equal(plan.text, `${approved}- Use cloudId from getAccessibleAtlassianResources.\n`)
     // And again: the bullet that the file holds is not added twice.
-    const again = planApprove(proposal(), { kind: 'file', text: plan.text }, 1)
+    const again = planApprove(proposal(), 'atlassian.md', { kind: 'file', text: plan.text }, 1)
     assert.ok(again.ok && !again.changed)
   })
 

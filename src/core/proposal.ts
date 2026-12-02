@@ -4,8 +4,8 @@
 // proposal into `hints/<name>.md`, which the skills reader takes at its next read (`src/host/skills.ts`).
 
 import { serverKey } from './config.ts'
-import { appendHint, hintFileName, hintItems, hintKey, parseHint, sameReach, textFlags } from './hints.ts'
-import { SKILL_BODY_CHARS, SKILL_MAX_FILES, SKILL_MAX_FILE_BYTES } from './skills.ts'
+import { appendHint, hintApplies, hintFileName, hintItems, hintKey, parseHint, sameReach, textFlags } from './hints.ts'
+import { SKILL_BODY_CHARS, SKILL_MAX_FILES, SKILL_MAX_FILE_BYTES, type SkillHintFile } from './skills.ts'
 
 export const PROPOSE_TEXT_MAX = 400
 export const PROPOSE_WHY_MAX = 300
@@ -15,8 +15,9 @@ export const PROPOSE_TOOL_MAX = 64
 export const PENDING_MAX = 32
 /** A proposal file is at most this long, or it is not taken. */
 export const PENDING_BYTES = 8192
-/** The longest file name of a hint: `hintFileName` of the server and the tools. */
+/** The longest file name of a hint: `hintFileName` of the server, and the longest `--as` name. */
 export const HINT_NAME_MAX = 120
+export const AS_MAX = 40
 export const HINT_FILES_MAX = SKILL_MAX_FILES
 export const HINT_FILE_BYTES = SKILL_MAX_FILE_BYTES
 export const HINT_BODY_MAX = SKILL_BODY_CHARS
@@ -63,7 +64,7 @@ export const nameProblem = (name: string): string | undefined =>
 const sortedUnique = (tools: readonly string[]): string[] =>
   [...new Set(tools)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 
-/** The input of `add_hint` after `parseInput`, checked against the server keys of the config. The file name is the one `hintFileName` gives. */
+/** The input of `add_hint` after `parseInput`, checked against the server keys of the config. The file name is `hintFileName` of the server alone: the tools are in the bullet, never in a name. */
 export const checkProposal = (
   input: { readonly server: string; readonly text: string; readonly why: string; readonly tools: readonly string[] },
   keys: ReadonlySet<string>,
@@ -77,7 +78,7 @@ export const checkProposal = (
   if (lineProblem(why, PROPOSE_WHY_MAX)) return { ok: false, reason: refuse.why }
   if (toolsProblem(input.tools)) return { ok: false, reason: refuse.tools }
   const tools = sortedUnique(input.tools)
-  const fileName = hintFileName(input.server, tools)
+  const fileName = hintFileName(input.server, [])
   const bad = nameProblem(fileName)
   if (bad !== undefined) return { ok: false, reason: bad }
   return { ok: true, fields: { server: input.server, text, why, tools }, fileName }
@@ -108,7 +109,6 @@ export type Proposal = Fields & {
   readonly file: string
   /** The stem of the hint file, and the name of the hint file: `<stem>.md`. */
   readonly stem: string
-  readonly target: string
   readonly flags: readonly string[]
 }
 
@@ -151,11 +151,45 @@ export const inspectPending = (
     return no('its body is not one bullet')
   const hintText = item.slice(2).trim()
   if (lineProblem(hintText, PROPOSE_TEXT_MAX)) return no('its text is not valid')
-  const target = hintFileName(server, tools)
-  if (target !== `${stem}.md`) return no('its name does not match its server and tools')
+  const target = hintFileName(server, [])
+  if (target !== `${stem}.md`) return no('its name does not match its server')
   if (nameProblem(target) !== undefined) return no('its name is too long or reserved by Windows')
-  return { ok: true, proposal: { file, stem, target, server, text: hintText, why, tools, flags } }
+  return { ok: true, proposal: { file, stem, server, text: hintText, why, tools, flags } }
 }
+
+/** The bullet that an approved hint is: the text, behind the tool names when the model named some. The hint reaches the whole server. */
+export const bulletText = (fields: Pick<Fields, 'text' | 'tools'>): string =>
+  fields.tools.length === 0 ? fields.text : `(${fields.tools.join(', ')}) ${fields.text}`
+
+/** True when a hint file (its text) holds the bullet of this proposal. */
+export const holdsBullet = (fields: Pick<Fields, 'text' | 'tools'>, fileText: string): boolean =>
+  hintItems(parseHint(fileText, '', 'user').body).some(i => hintKey(i) === hintKey(bulletText(fields)))
+
+/**
+ * The hint files that reach the whole of the server `server` by their `servers` or `identify` lines, as the skills judge a server
+ * with no tool names: the person's files first, then the bundled ones, each in name order, a name once. A file with a `tools` line,
+ * or one that removes or changes a hint, does not reach the whole server.
+ */
+export const reachingFiles = (server: string, files: readonly SkillHintFile[]): string[] => {
+  const names: string[] = []
+  for (const scope of ['user', 'bundled'] as const) {
+    const scoped = files
+      .filter(f => f.scope === scope && f.file.endsWith('.md'))
+      .sort((a, b) => (a.file < b.file ? -1 : 1))
+    for (const f of scoped) {
+      const hint = parseHint(f.text, f.file, scope)
+      if (hint.edit !== undefined || hint.tools.length > 0 || names.includes(f.file)) continue
+      if (hintApplies({ ...hint, identify: [], tools: [] }, { serverKey: server, toolName: '' })) names.push(f.file)
+    }
+  }
+  return names
+}
+
+/** Why `--as` does not take `name`, or undefined: 1 to 40 of a-z, 0-9 and -, no extension, not `pending`, no reserved Windows name. */
+export const asProblem = (name: string): string | undefined =>
+  !/^[a-z0-9-]+$/.test(name) || name.length > AS_MAX || name === 'pending' || nameProblem(`${name}.md`) !== undefined
+    ? `--as takes a plain name of 1 to ${AS_MAX} characters from a-z, 0-9 and -, with no extension, and not "pending"`
+    : undefined
 
 /** True when a hint file (its text) already holds this hint for these servers and tools. */
 export const holdsHint = (fields: Pick<Fields, 'server' | 'text' | 'tools'>, fileText: string): boolean => {
@@ -196,29 +230,22 @@ export type Approval =
  * servers and tools, and gets one bullet; a bullet that it holds already changes nothing (so an approve that runs again after a stop
  * adds none). A file over the caps, or a 65th file of the folder, is refused. `files` is the number of `*.md` entries in `hints/`.
  */
-export const planApprove = (proposal: Proposal, existing: Existing, files: number): Approval => {
+export const planApprove = (proposal: Proposal, target: string, existing: Existing, files: number): Approval => {
   const no = (reason: string): Approval => ({ ok: false, reason })
-  if (existing.kind === 'other') return no(`${proposal.target} is a link or a folder, not a file`)
+  if (existing.kind === 'other') return no(`${target} is a link or a folder, not a file`)
   if (existing.kind === 'missing' && files >= HINT_FILES_MAX)
     return no(`the hint folder would hold more than ${HINT_FILES_MAX} files`)
   const text = appendHint(
     existing.kind === 'file' ? existing.text : undefined,
     [proposal.server],
     [],
-    proposal.tools,
-    proposal.text,
+    [],
+    bulletText(proposal),
   )
-  if (existing.kind === 'file') {
-    const held = parseHint(existing.text, proposal.target, 'user')
-    if (!sameReach(held, { servers: [proposal.server], identify: [], tools: [...proposal.tools] }))
-      return no(
-        `${proposal.target} applies to other servers or tools. Merge the hint into it by hand, or discard the proposal`,
-      )
-    if (text === existing.text) return { ok: true, text, created: false, changed: false }
-  }
-  if (utf8Length(text) > HINT_FILE_BYTES) return no(`${proposal.target} would be over ${HINT_FILE_BYTES} bytes`)
-  if (parseHint(text, proposal.target, 'user').body.length > HINT_BODY_MAX)
-    return no(`the body of ${proposal.target} would be over ${HINT_BODY_MAX} characters`)
+  if (existing.kind === 'file' && text === existing.text) return { ok: true, text, created: false, changed: false }
+  if (utf8Length(text) > HINT_FILE_BYTES) return no(`${target} would be over ${HINT_FILE_BYTES} bytes`)
+  if (parseHint(text, target, 'user').body.length > HINT_BODY_MAX)
+    return no(`the body of ${target} would be over ${HINT_BODY_MAX} characters`)
   return { ok: true, text, created: existing.kind === 'missing', changed: true }
 }
 

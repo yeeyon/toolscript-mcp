@@ -119,10 +119,12 @@ export const hintsCommand = (
   sub: 'list' | 'approve' | 'discard',
   file?: string,
   apply = false,
+  as?: string,
 ): string | undefined => {
   if (sub === 'list') return `    ${run} hints list`
   if (file === undefined || !PENDING_NAME.test(file)) return undefined
-  return `    ${run} hints ${sub} ${nameWords(file)}${apply ? ' --apply' : ''}`
+  // `as` is the plain name that `--as` took (a-z, 0-9, -), so no shell changes it.
+  return `    ${run} hints ${sub} ${nameWords(file)}${as === undefined ? '' : ` --as ${as}`}${apply ? ' --apply' : ''}`
 }
 
 /** A label line of a block of commands: `- ` first, which no command starts with, so it never reads as a command. */

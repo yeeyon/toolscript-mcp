@@ -20,10 +20,14 @@ import {
   UNKNOWN_ARGUMENT,
   alreadyPending,
   checkProposal,
+  HINT_FILES_MAX,
+  holdsBullet,
   holdsHint,
   pendingText,
   proposed,
+  reachingFiles,
 } from '../core/proposal.ts'
+import type { SkillHintFile } from '../core/skills.ts'
 import { parseInput } from '../core/tools.ts'
 import { writeConfig } from './configfile.ts'
 
@@ -131,8 +135,17 @@ const proposeNow = async (
         return { text: alreadyPending(name), isError: true }
     }
   }
-  const approved = readRegular(path.join(hintsFolder(ctx.home), fileName), HINT_FILE_BYTES)
-  if (approved.ok && holdsHint(fields, approved.text)) return { text: ALREADY_APPROVED, isError: true }
+  // Already approved: the person's hint files that reach the whole server hold the bullet.
+  const hints = listMarkdown(hintsFolder(ctx.home))
+  const files: SkillHintFile[] = []
+  if (hints.kind === 'ok') {
+    for (const file of hints.names.slice(0, HINT_FILES_MAX)) {
+      const read = readRegular(path.join(hintsFolder(ctx.home), file), HINT_FILE_BYTES)
+      if (read.ok) files.push({ scope: 'user', file, text: read.text })
+    }
+  }
+  for (const name of reachingFiles(fields.server, files))
+    if (holdsBullet(fields, files.find(f => f.file === name)!.text)) return { text: ALREADY_APPROVED, isError: true }
   if (listed.kind === 'ok' && listed.names.length >= PENDING_MAX) return { text: PENDING_FULL, isError: true }
   // A server that is connecting or asleep is not "not connected": it connects on its first call. A failed one, or none, is.
   const status = ctx.states.find(s => s.key === fields.server)?.status

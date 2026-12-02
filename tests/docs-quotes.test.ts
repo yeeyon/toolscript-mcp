@@ -127,7 +127,7 @@ describe('hint proposals (docs/skills.md and docs/cli.md quote the code)', () =>
     assert.equal(pendingLine(2), '2 proposals wait: toolscript-mcp hints list')
     assert.ok(cli.includes('`2 proposals wait: toolscript-mcp hints list`'))
     assert.ok(HINTS_USAGE.startsWith('usage: toolscript-mcp hints list|approve <file>|discard <file>'))
-    for (const sub of ['hints list', 'hints approve <file> [--apply]', 'hints discard <file> [--apply]'])
+    for (const sub of ['hints list', 'hints approve <file> [--as <name>] [--apply]', 'hints discard <file> [--apply]'])
       assert.ok(cli.includes(`toolscript-mcp ${sub}`), sub)
     assert.ok(cli.includes('`another hints command is running`'))
     assert.ok(

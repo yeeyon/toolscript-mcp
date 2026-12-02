@@ -3,7 +3,7 @@
 //   node tests/hints.e2e.mjs
 //
 // A modern client calls add_hint; `toolscript-mcp hints list`, a dry `approve` (the hint folder is byte-equal), and `approve --apply` run
-// as separate processes; a fresh server then serves the skill `atlassian-hints` with the hint and not the why; `discard` removes a
+// as separate processes; a fresh server then serves the skill `jira-hints` with the hint and not the why; `discard` removes a
 // second proposal; a legacy connection lists two tools and answers add_hint as an unknown tool.
 
 import { spawn } from 'node:child_process'
@@ -159,10 +159,10 @@ try {
     step = 'approve --apply, in a separate process'
     const applied = await cli(['approve', file, '--apply'])
     assert.equal(applied.code, 0, applied.stderr)
-    assert.ok(applied.stderr.includes('atlassian.md') && applied.stderr.includes('toolscript:atlassian-hints'))
+    assert.ok(applied.stderr.includes('jira.md') && applied.stderr.includes('toolscript:jira-hints'))
     assert.deepEqual(fs.readdirSync(pendingDir), [])
     assert.equal(
-      fs.readFileSync(path.join(hintsDir, 'atlassian.md'), 'utf8'),
+      fs.readFileSync(path.join(hintsDir, 'jira.md'), 'utf8'),
       `---\nservers: ["atlassian"]\n---\n- ${HINT}\n`,
     )
     assert.equal((await cli(['approve', file, '--apply'])).code, 2, 'a second approve of a gone file')
@@ -181,7 +181,12 @@ try {
   try {
     ok(await fresh.client.discover())
     const skills = ok(await fresh.client.request('skills/list', {})).skills
-    const uri = 'skill://toolscript/atlassian-hints/SKILL.md'
+    const uri = 'skill://toolscript/jira-hints/SKILL.md'
+    assert.deepEqual(
+      skills.map(s => s.uri),
+      [uri],
+      'the hint merged into the skill of its file: no new skill',
+    )
     assert.ok(
       skills.some(s => s.uri === uri),
       JSON.stringify(skills.map(s => s.uri)),
@@ -189,7 +194,12 @@ try {
     const resources = ok(await fresh.client.request('resources/list', {})).resources
     assert.ok(resources.some(r => r.uri === uri))
     const read = ok(await fresh.client.request('resources/read', { uri })).contents[0].text
-    assert.ok(read.includes(HINT) && !read.includes(WHY) && !read.includes('Another fact'))
+    assert.ok(
+      read.includes(HINT) &&
+        read.includes('atlassianUserInfo') &&
+        !read.includes(WHY) &&
+        !read.includes('Another fact'),
+    )
   } finally {
     await fresh.close()
   }

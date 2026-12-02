@@ -8,17 +8,22 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { launchWords, hintsCommand } from '../core/commands.ts'
+import { hintFileName } from '../core/hints.ts'
 import { hintsFolder, hintsLockFile, pendingHintsFolder } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { hintSkillName } from '../core/skills.ts'
+import { readSkillFiles } from './skills.ts'
 import { SERVER_NAME } from '../core/tools.ts'
 import {
   HINT_FILE_BYTES,
   PENDING_BYTES,
   PENDING_MAX,
   PENDING_NAME,
+  asProblem,
   inspectPending,
+  reachingFiles,
   planApprove,
   shownFlags,
   type Existing,
@@ -28,7 +33,8 @@ import { writeConfig } from './configfile.ts'
 import type { CheckIo } from './diagnose.ts'
 import { listMarkdown, readRegular } from './hintpending.ts'
 
-export const HINTS_USAGE = 'usage: toolscript-mcp hints list|approve <file>|discard <file> [--apply] [--help]'
+export const HINTS_USAGE =
+  'usage: toolscript-mcp hints list|approve <file>|discard <file> [--as <name>] [--apply] [--help]'
 
 type Failed = { readonly code: number; readonly text: string }
 
@@ -129,11 +135,12 @@ const commandLines = (
   subs: readonly ('approve' | 'discard')[],
   file: string,
   apply: boolean,
+  as?: string,
 ): string[] => {
   const start = launchWords(io.platform, io.launch)
   if (!start.ok) return [...start.lines]
   return subs.flatMap(sub => {
-    const command = hintsCommand(start.run, sub, file, apply)
+    const command = hintsCommand(start.run, sub, file, apply, as)
     return command === undefined ? [] : [command]
   })
 }
@@ -181,51 +188,67 @@ const list = (io: CheckIo): number => {
   return 0
 }
 
-const approve = async (io: CheckIo, file: string, apply: boolean): Promise<number> => {
+const BUNDLED_DIR = fileURLToPath(new URL('../../hints', import.meta.url))
+
+/** The file that the hint goes to: `--as`, else the first hint file that reaches the server, else `<server>.md`. `others` are the files after the first. */
+const targetOf = (io: CheckIo, proposal: Proposal, as: string | undefined): { name: string; others: string[] } => {
+  if (as !== undefined) return { name: `${as}.md`, others: [] }
+  const reaching = reachingFiles(
+    proposal.server,
+    readSkillFiles({ home: io.home, bundledDir: BUNDLED_DIR, log: () => {} }).hints,
+  )
+  return { name: reaching[0] ?? hintFileName(proposal.server, []), others: reaching.slice(1) }
+}
+
+const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): Promise<number> => {
   const run = async (): Promise<Out> => {
     const got = takeProposal(io.home, file)
     if (isFailed(got)) return { code: got.code, lines: [got.text] }
     const { proposal } = got
-    const existing = readTarget(io.home, proposal.target)
+    const { name: target, others } = targetOf(io, proposal, as)
+    const existing = readTarget(io.home, target)
     if (isFailed(existing)) return { code: existing.code, lines: [existing.text] }
     const hints = listMarkdown(hintsFolder(io.home))
-    const plan = planApprove(proposal, existing, hints.kind === 'ok' ? hints.names.length : 0)
+    const plan = planApprove(proposal, target, existing, hints.kind === 'ok' ? hints.names.length : 0)
     if (!plan.ok) return { code: 2, lines: [`hints approve did not run: ${plan.reason}. Nothing was changed.`] }
     const what = plan.created
-      ? `${proposal.target}: a new file`
+      ? `${target}: a new file`
       : plan.changed
-        ? `${proposal.target}: one more hint`
-        : `${proposal.target}: it holds the hint already, so only the proposal goes`
-    const skill = `${SERVER_NAME}:${hintSkillName(proposal.stem)} (the usual name; it can differ when stems fold alike or more than 8 skills merge into more-hints)`
+        ? `${target}: one more hint`
+        : `${target}: it holds the hint already, so only the proposal goes`
+    const skillName = hintSkillName(target.replace(/\.md$/, ''))
+    const skill = `${SERVER_NAME}:${skillName}`
     if (!apply) {
       return {
         code: 0,
         lines: [
           'hints approve, a dry run: nothing is written',
           ...proposalLines(proposal),
-          `would write: ${what}`,
-          `skill: ${skill}`,
+          `goes to ${target} (skill ${skillName}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'})`,
+          ...(others.length > 0
+            ? [`These files reach ${proposal.server} too: ${others.join(', ')}. The first one is used.`]
+            : []),
+          'use --as <name> for another file',
           LOADS,
           'To do this, run:',
-          ...commandLines(io, ['approve'], file, true),
+          ...commandLines(io, ['approve'], file, true, as),
         ],
       }
     }
     if (plan.changed) {
       try {
         fs.mkdirSync(hintsFolder(io.home), { recursive: true, mode: 0o700 })
-        const target = path.join(hintsFolder(io.home), proposal.target)
         // On Windows a server that reads the file can block the rename for a moment: only that rename is tried again.
-        await writeConfig(target, plan.text, !plan.created, true)
+        await writeConfig(path.join(hintsFolder(io.home), target), plan.text, !plan.created, true)
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         return {
           code: 1,
           lines: [
             code === 'EEXIST'
-              ? `${proposal.target} was made while the command ran, so nothing was changed. Run it again.`
+              ? `${target} was made while the command ran, so nothing was changed. Run it again.`
               : code === 'EPERM' || code === 'EBUSY' || code === 'EACCES'
-                ? `hints approve did not finish (${code}): ${inUse(proposal.target)}`
+                ? `hints approve did not finish (${code}): ${inUse(target)}`
                 : `hints approve failed: ${errorText(error)}. The proposal stays.`,
           ],
         }
@@ -282,7 +305,7 @@ export const runHints = async (args: readonly string[], io: CheckIo): Promise<nu
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { apply: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+      options: { apply: { type: 'boolean' }, as: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
       allowPositionals: true,
     })
   } catch (err) {
@@ -295,6 +318,14 @@ export const runHints = async (args: readonly string[], io: CheckIo): Promise<nu
   }
   const [sub, file, ...rest] = parsed.positionals
   const apply = parsed.values.apply === true
+  const as = parsed.values.as
+  if (as !== undefined) {
+    const problem = sub === 'approve' ? asProblem(as) : '--as goes with approve only'
+    if (problem !== undefined) {
+      io.print(`${problem}.\n${HINTS_USAGE}`)
+      return 2
+    }
+  }
   if (sub === 'list' && file === undefined && !apply) return list(io)
   if ((sub !== 'approve' && sub !== 'discard') || file === undefined || rest.length > 0) {
     io.print(HINTS_USAGE)
@@ -307,5 +338,5 @@ export const runHints = async (args: readonly string[], io: CheckIo): Promise<nu
     )
     return 2
   }
-  return sub === 'approve' ? approve(io, file, apply) : discard(io, file, apply)
+  return sub === 'approve' ? approve(io, file, apply, as) : discard(io, file, apply)
 }

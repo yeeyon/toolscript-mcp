@@ -372,10 +372,10 @@ On a login that shows MCP skills, an exported skill shows twice, as `toolscript:
 
 ## hints list, approve and discard
 
-`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads only `~/.toolscript-mcp/hints/pending/` and the one hint file that an approval targets. It reads no config, no client file, no server and no network.
+`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads `~/.toolscript-mcp/hints/pending/`. For an approval it also reads the hint files, the person's and the bundled ones, to find the target. It reads no config, no client file, no server and no network.
 
 - `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints one example pair of dry-run commands, for the first proposal. Use the same two commands with the file name of any other proposal.
-- `toolscript-mcp hints approve <file> [--apply]` adds the hint to `hints/<name>.md`. A new file is an exclusive create. A file with the same servers and tools gets one more bullet through a temp file and a rename, and every other line stays. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal.
+- `toolscript-mcp hints approve <file> [--as <name>] [--apply]` adds the hint to a hint file of the person. By default that is the file that already reaches the server of the proposal by its `servers` or `identify` line: the person's files first, then the bundled ones, each in name order. So a proposal for `atlassian` goes to `jira.md`, which is the skill `jira-hints`. When no file reaches the server, it is `<server>.md`, with the front matter `servers: ["<server>"]`. The tools go into the text of the bullet, as `- (getJiraIssue, searchJiraIssuesUsingJql) text`. They are never in a file name or in the front matter. So the hint reaches the whole server. `--as <name>` picks the file: a plain name of 1 to 40 characters from `a-z`, `0-9` and `-`, with no extension, never a path and not `pending`. A new file is an exclusive create. An existing file gets one more bullet through a temp file and a rename, and every other line stays, its front matter too. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal. The dry run says `goes to jira.md (skill jira-hints, new file)` or `appended`, names the other files that reach the server, and says `use --as <name> for another file`.
 - `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
 
 `<file>` is the file name that `list` shows, and nothing else. A separator, `..`, a drive or a path is exit 2. Without `--apply`, a command changes no byte and prints the command with `--apply`. An approved hint loads as a skill at the next start of toolscript-mcp.
@@ -388,9 +388,8 @@ A proposal file is untrusted. `approve` takes it only when all of these hold:
 
 Otherwise `list` names the file and a fixed reason, never its text, and `approve` refuses it. `discard` works on any regular file with a matching name.
 
-`approve --apply` refuses and writes nothing in four cases:
+`approve --apply` refuses and writes nothing in three cases:
 
-- The target applies to other servers or tools. Merge by hand, or discard the proposal.
 - The target is a link or a folder.
 - The new file is over 65,536 bytes, or its body is over 8,000 characters.
 - A new file is the 65th `*.md` of `hints/`.

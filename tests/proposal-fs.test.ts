@@ -26,13 +26,13 @@ const newHome = (): string => {
   return home
 }
 const WIN = process.platform === 'win32'
-const KEYS = new Set(['atlassian', 'fake'])
+const KEYS = new Set(['notes', 'fake', 'atlassian'])
 const key = (k: string) => k as ServerKey
 const CONNECTED: ServerState[] = [
-  { key: key('atlassian'), status: 'connected', tools: [{ name: 'get_a' }, { name: 'get_b' }] as never },
+  { key: key('notes'), status: 'connected', tools: [{ name: 'get_a' }, { name: 'get_b' }] as never },
 ]
 const good = {
-  server: 'atlassian',
+  server: 'notes',
   text: 'Use cloudId from getAccessibleAtlassianResources.',
   why: 'The call failed without it.',
 }
@@ -58,8 +58,7 @@ const snapshot = (dir: string): Record<string, string> => {
 const mode = (file: string): number => fs.statSync(file).mode & 0o777
 
 const f = (over: Partial<Fields> = {}): Fields => ({ ...good, tools: [], ...over })
-const nameOf = (fields: Fields, id: string) =>
-  `${hintFileName(fields.server, fields.tools).replace(/\.md$/, '')}--${id}.md`
+const nameOf = (fields: Fields, id: string) => `${hintFileName(fields.server, []).replace(/\.md$/, '')}--${id}.md`
 /** A proposal file as the handler writes it, put in pending/ directly. */
 const putPending = (home: string, fields: Fields = f(), id = 'abc123def456', flags: string[] = []): string => {
   const dir = pendingHintsFolder(home)
@@ -96,12 +95,12 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
     )
     const [file] = fs.readdirSync(pendingHintsFolder(home))
     assert.match(file!, PENDING_NAME)
-    assert.ok(file!.startsWith('atlassian.get_a_get_b--'), file)
+    assert.ok(file!.startsWith('notes--'), file)
     assert.match(file!.split('--')[1]!, /^[a-z0-9]{12}\.md$/)
     const text = fs.readFileSync(path.join(pendingHintsFolder(home), file!), 'utf8')
     assert.match(
       text,
-      /^---\nservers: \["atlassian"\]\ntools: \["get_a", "get_b"\]\nwhy: "The call failed without it\."\n---\n- Use cloudId/,
+      /^---\nservers: \["notes"\]\ntools: \["get_a", "get_b"\]\nwhy: "The call failed without it\."\n---\n- Use cloudId/,
     )
     assert.ok(!text.includes('flags:'), 'a connected server has no flag')
     if (!WIN) {
@@ -197,7 +196,7 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
   })
 
   test('only a failed server is "not connected": connecting and asleep are not', async () => {
-    const k = key('atlassian')
+    const k = key('notes')
     const flagged = (states: ServerState[]) => {
       const home = newHome()
       return propose(home, {}, states).then(() => {
@@ -216,7 +215,7 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
     assert.equal((await propose(home)).isError, false)
     const again = await propose(home, { text: '  Use   cloudId from getAccessibleAtlassianResources.  ' })
     assert.equal(again.isError, true)
-    assert.match(again.text, /already waits as atlassian--[a-z0-9]{12}\.md/)
+    assert.match(again.text, /already waits as notes--[a-z0-9]{12}\.md/)
     assert.equal(fs.readdirSync(pendingHintsFolder(home)).length, 1)
     // Other tools: another hint.
     assert.equal((await propose(home, { tools: ['get_a'] })).isError, false)
@@ -231,7 +230,7 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
 
   test('it never touches a file directly in hints/', async () => {
     const home = newHome()
-    putHint(home, 'atlassian.md', '---\nservers: ["atlassian"]\n---\n- old\n')
+    putHint(home, 'notes.md', '---\nservers: ["notes"]\n---\n- old\n')
     putHint(home, 'other.md', 'x')
     const before = snapshot(hintsFolder(home))
     await propose(home)
@@ -264,15 +263,114 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
   })
 })
 
+describe('where an approved hint goes (the rule of 2026-12-02)', () => {
+  const BUNDLED = path.join(import.meta.dirname, '..', 'hints')
+  const atlassian = (over: Partial<Fields> = {}): Fields => f({ server: 'atlassian', ...over })
+
+  test('a proposal for atlassian goes to jira.md, and the restarted server lists only jira-hints', async () => {
+    const home = newHome()
+    const name = putPending(home, atlassian({ tools: ['getJiraIssue', 'searchJiraIssuesUsingJql'] }))
+    const dry = await cli(home, 'approve', name)
+    assert.match(dry.text, /goes to jira\.md \(skill jira-hints, new file\)/)
+    assert.match(dry.text, /use --as <name> for another file/)
+    const r = await cli(home, 'approve', name, '--apply')
+    assert.equal(r.code, 0, r.text)
+    assert.deepEqual(fs.readdirSync(hintsFolder(home)).sort(), ['jira.md', 'pending'])
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'jira.md'), 'utf8'),
+      '---\nservers: ["atlassian"]\n---\n- (getJiraIssue, searchJiraIssuesUsingJql) Use cloudId from getAccessibleAtlassianResources.\n',
+    )
+    const skills = loadSkills({ home, bundledDir: BUNDLED, log: () => {} }, [{ serverKey: 'atlassian' }])
+    assert.deepEqual(
+      skills.map(s => s.name),
+      ['jira-hints'],
+    )
+    assert.ok(skills[0]!.text.includes('- (getJiraIssue, searchJiraIssuesUsingJql) Use cloudId'))
+    assert.ok(skills[0]!.text.includes('atlassianUserInfo'), 'the bundled body is there too')
+  })
+
+  test('a second proposal appends to the same jira.md and keeps its front matter', async () => {
+    const home = newHome()
+    putHint(home, 'jira.md', '---\nservers: [Jira]\n---\n- old\n')
+    const name = putPending(home, atlassian())
+    const dry = await cli(home, 'approve', name)
+    assert.match(dry.text, /goes to jira\.md \(skill jira-hints, appended\)/)
+    assert.equal((await cli(home, 'approve', name, '--apply')).code, 0)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'jira.md'), 'utf8'),
+      '---\nservers: [Jira]\n---\n- old\n- Use cloudId from getAccessibleAtlassianResources.\n',
+    )
+  })
+
+  test("the person's file comes before a bundled one, and the dry run names the other", async () => {
+    const home = newHome()
+    putHint(home, 'team.md', '---\nservers: [atlassian]\n---\n- t\n')
+    const name = putPending(home, atlassian())
+    const dry = await cli(home, 'approve', name)
+    assert.match(dry.text, /goes to team\.md \(skill team-hints, appended\)/)
+    assert.match(dry.text, /reach atlassian too: jira\.md\. The first one is used\./)
+  })
+
+  test('a server that no hint file reaches goes to <server>.md', async () => {
+    const home = newHome()
+    const name = putPending(home, f({ server: 'fake' }))
+    assert.match((await cli(home, 'approve', name)).text, /goes to fake\.md \(skill fake-hints, new file\)/)
+  })
+
+  test('--as picks the file, in the dry run command too, and an existing file is appended', async () => {
+    const home = newHome()
+    const name = putPending(home, atlassian())
+    const dry = await cli(home, 'approve', name, '--as', 'team-notes')
+    assert.match(dry.text, /goes to team-notes\.md \(skill team-notes-hints, new file\)/)
+    assert.ok(dry.text.includes(`hints approve "${name}" --as team-notes --apply`), dry.text)
+    assert.equal((await cli(home, 'approve', name, '--as', 'team-notes', '--apply')).code, 0)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'team-notes.md'), 'utf8'),
+      '---\nservers: ["atlassian"]\n---\n- Use cloudId from getAccessibleAtlassianResources.\n',
+    )
+    const second = putPending(home, atlassian({ text: 'Another fact.' }), 'zzz123def456')
+    assert.equal((await cli(home, 'approve', second, '--as', 'team-notes', '--apply')).code, 0)
+    assert.match(fs.readFileSync(path.join(hintsFolder(home), 'team-notes.md'), 'utf8'), /\n- Another fact\.\n$/)
+  })
+
+  test('a bad --as is refused with exit 2 and changes no byte', async () => {
+    const home = newHome()
+    const name = putPending(home, atlassian())
+    const before = snapshot(home)
+    for (const bad of ['../x', 'A B', 'pending', 'a'.repeat(41), 'x.md', 'con', '']) {
+      for (const apply of [[], ['--apply']]) {
+        const r = await cli(home, 'approve', name, '--as', bad, ...apply)
+        assert.equal(r.code, 2, bad)
+        assert.match(r.text, /--as takes a plain name/)
+      }
+    }
+    assert.equal((await cli(home, 'discard', name, '--as', 'ok')).code, 2)
+    assert.equal((await cli(home, 'list', '--as', 'ok')).code, 2)
+    assert.deepEqual(snapshot(home), before)
+  })
+
+  test('add_hint says a hint is approved when the file that reaches its server holds it', async () => {
+    const home = newHome()
+    putHint(
+      home,
+      'jira.md',
+      '---\nservers: [Atlassian]\n---\n- (get_a) Use cloudId from getAccessibleAtlassianResources.\n',
+    )
+    const r = await propose(home, { server: 'atlassian', tools: ['get_a'] })
+    assert.equal(r.isError, true)
+    assert.match(r.text, /already in an approved hint file/)
+  })
+})
+
 describe('the skill list does not change with pending/ (item 19)', () => {
   test('0, 1 and 32 files in pending/ give the same skills and no line of the reader', () => {
     const home = newHome()
-    putHint(home, 'atlassian.md', '---\nservers: ["atlassian"]\n---\n- a hint\n')
+    putHint(home, 'notes.md', '---\nservers: ["notes"]\n---\n- a hint\n')
     const bundledDir = path.join(ROOT, 'bundled')
     fs.mkdirSync(bundledDir, { recursive: true })
     const run = (): { skills: string; lines: string[] } => {
       const lines: string[] = []
-      const skills = loadSkills({ home, bundledDir, log: l => lines.push(l) }, [{ serverKey: 'atlassian' }])
+      const skills = loadSkills({ home, bundledDir, log: l => lines.push(l) }, [{ serverKey: 'notes' }])
       return {
         skills: JSON.stringify(skills),
         lines: lines.filter(l => !l.includes('sha256.json') && !l.includes('bundled')),
@@ -354,7 +452,7 @@ describe('hints list (items 10 to 12)', () => {
     const r = await cli(home, 'list')
     assert.equal(r.code, 0)
     assert.ok(r.text.includes(name))
-    assert.match(r.text, /server: atlassian/)
+    assert.match(r.text, /server: notes/)
     assert.match(r.text, /tools: get_a/)
     assert.match(r.text, /hint: See https:\/\/example\.com/)
     assert.match(r.text, /why: The call failed without it\./)
@@ -395,9 +493,9 @@ describe('hints list (items 10 to 12)', () => {
     for (let i = 0; i < 35; i++) putPending(home, f({ text: `fact ${i}` }), `id${String(i).padStart(4, '0')}`)
     const r = await cli(home, 'list')
     assert.match(r.text, /^35 proposals wait\./)
-    assert.equal(r.text.split('\n').filter(l => l.startsWith('atlassian--')).length, 32)
+    assert.equal(r.text.split('\n').filter(l => l.startsWith('notes--')).length, 32)
     assert.match(r.text, /and 3 more/)
-    const shown = r.text.split('\n').filter(l => l.startsWith('atlassian--'))
+    const shown = r.text.split('\n').filter(l => l.startsWith('notes--'))
     assert.deepEqual(shown, [...shown].sort())
   })
 
@@ -432,8 +530,8 @@ describe('approve and discard without --apply (item 13)', () => {
       assert.deepEqual(snapshot(home), before)
     }
     const dry = await cli(home, 'approve', name)
-    assert.match(dry.text, /would write: atlassian\.md: a new file/)
-    assert.match(dry.text, /skill: toolscript:atlassian-hints/)
+    assert.match(dry.text, /goes to notes\.md \(skill notes-hints, new file\)/)
+    assert.match(dry.text, /use --as <name> for another file/)
   })
 
   test('a file argument with a separator, "..", a drive or an absolute path is exit 2', async () => {
@@ -481,67 +579,66 @@ describe('approve --apply (items 14 to 16)', () => {
     const name = putPending(home, f(), 'abc123def456', ['A flag.'])
     const r = await cli(home, 'approve', name, '--apply')
     assert.equal(r.code, 0, r.text)
-    assert.match(r.text, /approved: atlassian\.md: a new file/)
-    assert.match(r.text, /skill: toolscript:atlassian-hints/)
+    assert.match(r.text, /approved: notes\.md: a new file/)
+    assert.match(r.text, /skill: toolscript:notes-hints/)
     assert.match(r.text, /loads as a skill at the next start of toolscript-mcp/)
-    const file = path.join(hintsFolder(home), 'atlassian.md')
+    const file = path.join(hintsFolder(home), 'notes.md')
     assert.equal(
       fs.readFileSync(file, 'utf8'),
-      '---\nservers: ["atlassian"]\n---\n- Use cloudId from getAccessibleAtlassianResources.\n',
+      '---\nservers: ["notes"]\n---\n- Use cloudId from getAccessibleAtlassianResources.\n',
     )
     if (!WIN) assert.equal(mode(file), 0o600)
-    assert.deepEqual(fs.readdirSync(hintsFolder(home)).sort(), ['atlassian.md', 'pending'])
+    assert.deepEqual(fs.readdirSync(hintsFolder(home)).sort(), ['notes.md', 'pending'])
     assert.deepEqual(fs.readdirSync(pendingHintsFolder(home)), [])
   })
 
   test('an existing file of the same reach gets one bullet and every other line stays', async () => {
     const home = newHome()
-    const old = '---\nservers: ["atlassian"]\n---\n# heading\n- first\n  continued\n- second\n'
-    putHint(home, 'atlassian.md', old)
+    const old = '---\nservers: ["notes"]\n---\n# heading\n- first\n  continued\n- second\n'
+    putHint(home, 'notes.md', old)
     const name = putPending(home)
     const r = await cli(home, 'approve', name, '--apply')
     assert.equal(r.code, 0, r.text)
-    assert.match(r.text, /atlassian\.md: one more hint/)
+    assert.match(r.text, /notes\.md: one more hint/)
     assert.equal(
-      fs.readFileSync(path.join(hintsFolder(home), 'atlassian.md'), 'utf8'),
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
       `${old}- Use cloudId from getAccessibleAtlassianResources.\n`,
     )
     assert.equal(fs.existsSync(path.join(pendingHintsFolder(home), name)), false)
   })
 
-  test('a file whose reach differs is refused, named, and nothing is written', async () => {
+  test('an existing file keeps its front matter, and the tools go into the bullet', async () => {
     const home = newHome()
-    putHint(home, 'atlassian.md', '---\nservers: ["atlassian", "fake"]\n---\n- old\n')
-    const name = putPending(home)
-    const before = snapshot(home)
-    for (const args of [[], ['--apply']]) {
-      const r = await cli(home, 'approve', name, ...args)
-      assert.equal(r.code, 2)
-      assert.match(r.text, /atlassian\.md applies to other servers or tools/)
-    }
-    assert.deepEqual(snapshot(home), before)
-    assert.ok(!fs.existsSync(hintsLockFile(home)))
+    const head = '---\nservers: ["notes", "fake"]\n---\n- old\n'
+    putHint(home, 'notes.md', head)
+    const name = putPending(home, f({ tools: ['get_a', 'get_b'] }))
+    const r = await cli(home, 'approve', name, '--apply')
+    assert.equal(r.code, 0, r.text)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
+      `${head}- (get_a, get_b) Use cloudId from getAccessibleAtlassianResources.\n`,
+    )
   })
 
   test('a target that is a folder or a link is refused', async t => {
     const home = newHome()
-    fs.mkdirSync(path.join(hintsFolder(home), 'atlassian.md'), { recursive: true })
+    fs.mkdirSync(path.join(hintsFolder(home), 'notes.md'), { recursive: true })
     const name = putPending(home)
     const folder = await cli(home, 'approve', name, '--apply')
     assert.equal(folder.code, 2)
-    assert.match(folder.text, /atlassian\.md is a link or a folder/)
-    fs.rmdirSync(path.join(hintsFolder(home), 'atlassian.md'))
+    assert.match(folder.text, /notes\.md is a link or a folder/)
+    fs.rmdirSync(path.join(hintsFolder(home), 'notes.md'))
     const outside = path.join(ROOT, `t${n++}.md`)
-    fs.writeFileSync(outside, '---\nservers: ["atlassian"]\n---\n- old\n')
+    fs.writeFileSync(outside, '---\nservers: ["notes"]\n---\n- old\n')
     try {
-      fs.symlinkSync(outside, path.join(hintsFolder(home), 'atlassian.md'), 'file')
+      fs.symlinkSync(outside, path.join(hintsFolder(home), 'notes.md'), 'file')
     } catch {
       t.skip('no link here')
       return
     }
     const link = await cli(home, 'approve', name, '--apply')
     assert.equal(link.code, 2)
-    assert.equal(fs.readFileSync(outside, 'utf8'), '---\nservers: ["atlassian"]\n---\n- old\n')
+    assert.equal(fs.readFileSync(outside, 'utf8'), '---\nservers: ["notes"]\n---\n- old\n')
   })
 
   test('a new file as the 65th *.md of hints/ is refused, and nothing changes', async () => {
@@ -557,7 +654,7 @@ describe('approve --apply (items 14 to 16)', () => {
 
   test('a target over 65,536 bytes is refused', async () => {
     const home = newHome()
-    putHint(home, 'atlassian.md', '---\nservers: ["atlassian"]\n---\n' + 'x'.repeat(65_536))
+    putHint(home, 'notes.md', '---\nservers: ["notes"]\n---\n' + 'x'.repeat(65_536))
     const name = putPending(home)
     const r = await cli(home, 'approve', name, '--apply')
     assert.equal(r.code, 2)
@@ -571,20 +668,20 @@ describe('approve --apply (items 14 to 16)', () => {
     const again = await cli(home, 'approve', name, '--apply')
     assert.equal(again.code, 2)
     assert.equal(again.text.split('\n').length, 1)
-    assert.equal(fs.readFileSync(path.join(hintsFolder(home), 'atlassian.md'), 'utf8').split('- Use cloudId').length, 2)
+    assert.equal(fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8').split('- Use cloudId').length, 2)
   })
 
   test('a crash after the write and before the remove: the next run adds no second bullet and removes the proposal', async () => {
     const home = newHome()
     const name = putPending(home)
     // The state after the write: the target holds the bullet, the proposal is still there.
-    const written = '---\nservers: ["atlassian"]\n---\n- Use cloudId from getAccessibleAtlassianResources.\n'
-    putHint(home, 'atlassian.md', written)
+    const written = '---\nservers: ["notes"]\n---\n- Use cloudId from getAccessibleAtlassianResources.\n'
+    putHint(home, 'notes.md', written)
     const dry = await cli(home, 'approve', name)
     assert.match(dry.text, /it holds the hint already/)
     const r = await cli(home, 'approve', name, '--apply')
     assert.equal(r.code, 0, r.text)
-    assert.equal(fs.readFileSync(path.join(hintsFolder(home), 'atlassian.md'), 'utf8'), written)
+    assert.equal(fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'), written)
     assert.equal(fs.existsSync(path.join(pendingHintsFolder(home), name)), false)
   })
 
@@ -645,7 +742,7 @@ describe('two approve processes at once (item 16)', () => {
     const codes = results.map(r => r.code).sort()
     assert.equal(codes.filter(c => c === 0).length, 1, JSON.stringify(results))
     for (const r of results) assert.ok([0, 1, 2].includes(r.code))
-    const text = fs.readFileSync(path.join(hintsFolder(home), 'atlassian.md'), 'utf8')
+    const text = fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8')
     assert.equal(text.split('- Use cloudId').length, 2, 'one bullet')
     assert.equal(fs.existsSync(path.join(pendingHintsFolder(home), name)), false)
   })
@@ -658,7 +755,7 @@ describe('two approve processes at once (item 16)', () => {
     const done = results.filter(r => r.code === 0).length
     assert.ok(done >= 1, JSON.stringify(results))
     for (const r of results.filter(r => r.code !== 0)) assert.match(r.text, /another hints command is running/)
-    const text = fs.readFileSync(path.join(hintsFolder(home), 'atlassian.md'), 'utf8')
+    const text = fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8')
     assert.equal(text.split('- fact ').length - 1, done, text)
     assert.equal(text.split('- fact one').length - 1 <= 1 && text.split('- fact two').length - 1 <= 1, true)
     assert.equal(fs.readdirSync(pendingHintsFolder(home)).length, 2 - done)
