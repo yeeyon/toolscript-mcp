@@ -18,7 +18,7 @@ import {
 } from '../src/core/proposal.ts'
 import { skillsOf } from '../src/core/skills.ts'
 import { hintsFolder, pendingHintsFolder } from '../src/core/paths.ts'
-import { blockedRetry } from '../src/host/configfile.ts'
+import { blockedRetry, writeConfig } from '../src/host/configfile.ts'
 import { runHints } from '../src/host/hints.ts'
 import { loadSkills } from '../src/host/skills.ts'
 
@@ -192,6 +192,20 @@ describe('finding 4: the rename onto a hint file is tried again when another pro
       { code: 'EBUSY' },
     )
     assert.equal(calls, 4)
+  })
+})
+
+describe('round 2: writeConfig with retryBlocked', () => {
+  test('replaces an existing file, makes a new one, and leaves no temp file; a new file that exists is still EEXIST', async () => {
+    const dir = path.join(ROOT, `wc${n++}`)
+    fs.mkdirSync(dir)
+    const file = path.join(dir, 'a.md')
+    await writeConfig(file, 'one', false, true)
+    await writeConfig(file, 'two', true, true)
+    assert.equal(fs.readFileSync(file, 'utf8'), 'two')
+    await assert.rejects(writeConfig(file, 'three', false, true), { code: 'EEXIST' })
+    assert.equal(fs.readFileSync(file, 'utf8'), 'two')
+    assert.deepEqual(fs.readdirSync(dir), ['a.md'])
   })
 })
 

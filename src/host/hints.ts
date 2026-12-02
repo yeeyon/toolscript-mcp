@@ -24,7 +24,7 @@ import {
   type Existing,
   type Proposal,
 } from '../core/proposal.ts'
-import { blockedRetry, writeConfig } from './configfile.ts'
+import { writeConfig } from './configfile.ts'
 import type { CheckIo } from './diagnose.ts'
 import { listMarkdown, readRegular } from './hintpending.ts'
 
@@ -210,8 +210,8 @@ const approve = async (io: CheckIo, file: string, apply: boolean): Promise<numbe
       try {
         fs.mkdirSync(hintsFolder(io.home), { recursive: true, mode: 0o700 })
         const target = path.join(hintsFolder(io.home), proposal.target)
-        // On Windows a server that reads the file can block the rename for a moment.
-        await blockedRetry(() => writeConfig(target, plan.text, !plan.created))
+        // On Windows a server that reads the file can block the rename for a moment: only that rename is tried again.
+        await writeConfig(target, plan.text, !plan.created, true)
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         return {
