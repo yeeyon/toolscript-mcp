@@ -33,6 +33,7 @@ export const CHECK_NAMES = [
   'skills',
   'skills-export',
   'functions',
+  'hints',
   'share',
   'broker',
   'lazy',

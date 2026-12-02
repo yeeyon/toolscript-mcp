@@ -118,6 +118,12 @@
       "note": "saved functions on the built server (#274)"
     },
     {
+      "target": "tests/hints.e2e.mjs",
+      "count": 3,
+      "box": 1,
+      "note": "add_hint, hints list and approve in separate processes, a fresh server serving the skill, and the legacy cases"
+    },
+    {
       "target": "tests/skills-export.e2e.mjs",
       "count": 3,
       "box": 1,

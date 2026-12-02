@@ -55,6 +55,9 @@ import { functionsOf } from '../core/functions.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
+import { listMarkdown } from './hintpending.ts'
+import { pendingHintsFolder } from '../core/paths.ts'
+import { pendingLine } from '../core/proposal.ts'
 import { loadSkills, readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
@@ -351,6 +354,13 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
         ...left,
       ]
     })
+  },
+
+  // Only when a proposal of `add_hint` waits: a directory list of `hints/pending/`, no file is read.
+  hints: async ({ io }) => {
+    const listed = listMarkdown(pendingHintsFolder(io.home))
+    const line = listed.kind === 'ok' ? pendingLine(listed.names.length) : undefined
+    return line === undefined ? [] : [info(line)]
   },
 
   // Only when the function folder holds a `*.md` file. It reads the function folder and the manifest of `skills export`, nothing else.

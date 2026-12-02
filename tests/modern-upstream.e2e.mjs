@@ -172,13 +172,18 @@ test('rule 5: discover, tools/list and a table of programs equal the legacy ones
       await modern.client.request('tools/list', {}),
       await legacy.client.legacyRequest('tools/list'),
     ]
+    // A modern connection with Skills on lists add_hint as a third tool; the first two are the legacy ones byte for byte.
     assert.equal(
-      sha(JSON.stringify(mList.result.tools)),
+      sha(JSON.stringify(mList.result.tools.slice(0, 2))),
       sha(JSON.stringify(lList.result.tools)),
       'the same tools array',
     )
     assert.deepEqual(
       mList.result.tools.map(t => t.name),
+      ['run_code', 'search_tools', 'add_hint'],
+    )
+    assert.deepEqual(
+      lList.result.tools.map(t => t.name),
       ['run_code', 'search_tools'],
     )
     for (const query of ['', 'deploys']) {

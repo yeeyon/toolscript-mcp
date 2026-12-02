@@ -370,6 +370,36 @@ The exit code is 2 for a usage error and 1 when a step failed.
 
 On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. [Doctor](#doctor) prints a `skills-export` line when the manifest exists.
 
+## hints list, approve and discard
+
+`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads `~/.toolscript-mcp/hints/pending/`. For an approval it also reads the hint files, the person's and the bundled ones, to find the target. It reads no config, no client file, no server and no network.
+
+- `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints one example pair of dry-run commands, for the first proposal. Use the same two commands with the file name of any other proposal.
+- `toolscript-mcp hints approve <file> [--as <name>] [--apply]` adds the hint to a hint file of the person. By default that is the file that already reaches the server of the proposal by its `servers` or `identify` line: the person's files first, then the bundled ones, each in name order. So a proposal for `atlassian` goes to `jira.md`, which is the skill `jira-hints`. When no file reaches the server, it is `<server>.md`, with the front matter `servers: ["<server>"]`. The tools go into the text of the bullet, as `- (getJiraIssue, searchJiraIssuesUsingJql) text`. They are never in a file name or in the front matter. So the hint reaches the whole server. `--as <name>` picks the file: a plain name of 1 to 40 characters from `a-z`, `0-9` and `-`, with no extension, never a path and not `pending`. A new file is an exclusive create. An existing file gets one more bullet through a temp file and a rename, and every other line stays, its front matter too. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal. The dry run says `goes to jira.md (skill jira-hints, new file)` or `appended`, names the other files that reach the server, and says `use --as <name> for another file`.
+- `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
+
+`<file>` is the file name that `list` shows, and nothing else. A separator, `..`, a drive or a path is exit 2. Without `--apply`, a command changes no byte and prints the command with `--apply`. An approved hint loads as a skill at the next start of toolscript-mcp.
+
+A proposal file is untrusted. `approve` takes it only when all of these hold:
+
+- Its name is `<name>--<id>.md`, and it is a regular file of at most 8,192 bytes in valid UTF-8.
+- It names one server and no `identify` list.
+- Its one bullet and its `why` pass the checks of `add_hint`.
+
+Otherwise `list` names the file and a fixed reason, never its text, and `approve` refuses it. `discard` works on any regular file with a matching name.
+
+`approve --apply` refuses and writes nothing in three cases:
+
+- The target is a link or a folder.
+- The new file is over 65,536 bytes, or its body is over 8,000 characters.
+- A new file is the 65th `*.md` of `hints/`.
+
+A second `approve --apply` of a proposal that is gone is exit 2. A run that stopped between the write and the remove adds no second bullet at the next run. One lock file keeps two of these commands from changing the folder at once. The slower one says `another hints command is running` and exits 1.
+
+A hint file that another program holds open (on Windows) is not an error of the proposal: the command says that the file is in use by another program, to close it and run the command again, and that the proposal stays. It exits 1.
+
+The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a refusal, and 1 for a file error. [`doctor`](#doctor) has a `hints` line, such as `2 proposals wait: toolscript-mcp hints list`, only while a proposal waits.
+
 ## functions check and functions try
 
 `toolscript-mcp functions check` and `functions try` test a [saved function](configuration.md#saved-functions) from one file before you save it. They need package 1.1.1 or later and print to stderr. They write no function file and no config.

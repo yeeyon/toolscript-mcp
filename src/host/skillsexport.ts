@@ -36,7 +36,7 @@ import {
   type Manifest,
   type ManifestEntry,
 } from '../core/skillsexport.ts'
-import { writeConfig } from './configfile.ts'
+import { BLOCKED_TRIES, BLOCKED_WAIT_MS, blockedRetry, writeConfig } from './configfile.ts'
 import type { CheckIo } from './diagnose.ts'
 import { readFunctionFiles } from './skills.ts'
 
@@ -120,8 +120,8 @@ const sleepSync = (ms: number): void => {
 const TRANSIENT = new Set(['EPERM', 'EACCES', 'EBUSY', 'ENOENT'])
 
 /** How long a read or a save of the manifest waits for another process that holds it open: 10 tries of 200 ms, 2 s in all. */
-const MANIFEST_TRIES = 10
-const MANIFEST_WAIT_MS = 200
+const MANIFEST_TRIES = BLOCKED_TRIES
+const MANIFEST_WAIT_MS = BLOCKED_WAIT_MS
 
 /**
  * The manifest of HOME, read as untrusted, as a mutable copy. A missing file is an empty manifest. Another process can hold it open or
@@ -162,28 +162,18 @@ export const readManifest = (home: string): Loaded => {
  */
 const saveManifest = async (home: string, manifest: Manifest, made: Made): Promise<void> => {
   const file = skillsExportFile(home)
-  for (let tries = 0; ; tries++) {
-    try {
-      testSeam.current?.('manifest-save', file)
-      if ([...manifest.values()].every(e => e.size === 0) && [...made.values()].every(d => d.length === 0)) {
-        fs.rmSync(file, { force: true })
-        return
-      }
-      // A manifest that the reader would refuse is never written: this throws, and the caller undoes its change.
-      const problem = checkManifest(manifest, made)
-      if (problem !== undefined) throw new Error(problem)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
-      await writeConfig(file, manifestText(manifest, made), true)
+  await blockedRetry(async () => {
+    testSeam.current?.('manifest-save', file)
+    if ([...manifest.values()].every(e => e.size === 0) && [...made.values()].every(d => d.length === 0)) {
+      fs.rmSync(file, { force: true })
       return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if ((code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') && tries < MANIFEST_TRIES) {
-        await new Promise(resolve => setTimeout(resolve, MANIFEST_WAIT_MS))
-        continue
-      }
-      throw error
     }
-  }
+    // A manifest that the reader would refuse is never written: this throws, and the caller undoes its change.
+    const problem = checkManifest(manifest, made)
+    if (problem !== undefined) throw new Error(problem)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    await writeConfig(file, manifestText(manifest, made), true)
+  })
 }
 
 const PROJECT_NOTE = 'A repository shares .claude/skills: everyone who clones it gets these skill folders.'

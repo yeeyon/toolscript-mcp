@@ -6,6 +6,7 @@
 
 import type { ToolLine } from './catalog.ts'
 import type { Launch } from './config.ts'
+import { PENDING_NAME } from './proposal.ts'
 import { decide, matches, printable, ruleText, shownName, type Guards, type Policy, type Rule } from './policy.ts'
 
 /**
@@ -106,6 +107,24 @@ export const skillsCommand = (
 ): string | undefined => {
   const words = to === 'user' || to === 'project' ? to : commandPath(to, platform)
   return words === undefined ? undefined : `    ${run} skills ${sub} --to ${words}${apply ? ' --apply' : ''}`
+}
+
+/**
+ * The command that runs `hints list`, or `hints approve|discard <file>` for a proposal file name of `add_hint`
+ * (`<name>--<id>.md`, only lower case letters, digits, `_`, `.` and `-`, which every shell passes as it is). Undefined
+ * for any other name. A dry run, or with `apply` the run that changes the folder.
+ */
+export const hintsCommand = (
+  run: string,
+  sub: 'list' | 'approve' | 'discard',
+  file?: string,
+  apply = false,
+  as?: string,
+): string | undefined => {
+  if (sub === 'list') return `    ${run} hints list`
+  if (file === undefined || !PENDING_NAME.test(file)) return undefined
+  // `as` is the plain name that `--as` took (a-z, 0-9, -), so no shell changes it.
+  return `    ${run} hints ${sub} ${nameWords(file)}${as === undefined ? '' : ` --as ${as}`}${apply ? ' --apply' : ''}`
 }
 
 /** A label line of a block of commands: `- ` first, which no command starts with, so it never reads as a command. */

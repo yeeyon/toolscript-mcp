@@ -9,6 +9,7 @@
 // `toolscript-mcp doctor` checks the whole setup.
 // `toolscript-mcp onboard` shows the next step of a first setup and checks, after a restart, that a run went through it.
 // `toolscript-mcp skills export|remove` writes or removes the saved functions as local skill folders of a client.
+// `toolscript-mcp hints list|approve|discard` is how the person reads, approves or discards a hint that the model proposed.
 // `toolscript-mcp functions check|try <file>` checks a function file and runs it once, with no model.
 // `toolscript-mcp --version` prints the package version.
 
@@ -31,6 +32,7 @@ import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
+import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import type { SkillsServing } from './sdk/skills.ts'
@@ -64,6 +66,7 @@ const USAGE = [
   DOCTOR_USAGE,
   ONBOARD_USAGE,
   SKILLS_USAGE,
+  HINTS_USAGE,
   FUNCTIONS_USAGE,
 ]
 
@@ -88,6 +91,7 @@ const COMMANDS = {
   doctor: runDoctor,
   onboard: runOnboard,
   skills: runSkills,
+  hints: runHints,
   functions: runFunctions,
 }
 const command = process.argv[2]
@@ -217,7 +221,13 @@ const { make, stopRuns } = createHost(
   // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
   // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
   // The attempt of a pending onboarding is read one time here: only a server that started after it can stamp a run.
-  { ...(roots !== undefined && { roots }), skills: () => skills, attempt: pendingAttempt(os.homedir()) },
+  {
+    ...(roots !== undefined && { roots }),
+    skills: () => skills,
+    // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
+    proposals: config.protocol?.value === 'auto' && config.skills !== false,
+    attempt: pendingAttempt(os.homedir()),
+  },
 )
 let closeServer: () => Promise<void> = async () => {}
 let startServer: () => Promise<void>

@@ -291,7 +291,9 @@ export const someSkillApplies = async (
   }
   // A head that applies, or one that is cut inside its frontmatter (no closing line yet): only the whole file can tell.
   const unsure = (h: Head): boolean =>
-    any([h], []) || (!h.whole && h.text.startsWith('---') && !/^---\r?\n[\s\S]*?\r?\n---/.test(h.text))
+    any([h], []) ||
+    // One leading byte order mark is no part of the text (a file saved by Notepad).
+    (!h.whole && /^\uFEFF?---/.test(h.text) && !/^\uFEFF?---\r?\n[\s\S]*?\r?\n---/.test(h.text))
   const [bundledHeads, userHeads] = await Promise.all([
     headsOf(sources.bundledDir, 'bundled'),
     headsOf(hintsFolder(sources.home), 'user'),

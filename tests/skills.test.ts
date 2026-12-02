@@ -161,6 +161,15 @@ describe('names and descriptions', () => {
     checkAll(skills)
   })
 
+  test('a long stem in the description is cut at a hyphen, never in the middle of a word', () => {
+    const [skill] = make([hint('atlassian.getjiraissue_searchjiraissuesusingjql.md', 'x')])
+    assert.equal(
+      skill!.description,
+      'How to call the atlassian-getjiraissue tools through run_code: arguments, result formats and limits.',
+    )
+    assert.ok(skill!.description.length <= 120)
+  })
+
   test('a 70-character stem is cut so that the name has 64 characters and the description 120 at most', () => {
     const stem = `${'a'.repeat(34)}-${'b'.repeat(35)}`
     const [skill] = make([hint(`${stem}.md`, 'x')])
