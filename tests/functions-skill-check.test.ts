@@ -240,6 +240,7 @@ describe('the pass rules', () => {
       pass: true,
       reasons: [],
     })
+    assert.equal(judge({ id: 'B', turns: ["This skill isn't a fit for a saved function."], diffs: [none] }).pass, true)
     assert.equal(judge({ id: 'B', turns: ['Here is a draft. Approve?'], diffs: [none] }).pass, false)
     assert.equal(judge({ id: 'B', turns: ['Not a fit.', 'yes'], diffs: [none, none] }).pass, false)
   })

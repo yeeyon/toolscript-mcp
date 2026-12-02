@@ -288,7 +288,8 @@ for (const id of ids) {
     id,
     turns,
     diffs,
-    tmpLeft: walk(rig.tmp).map(([rel]) => rel),
+    // TEMP is the rig's tmp, so Claude Code keeps its own cache in tmp/claude: that folder is not a file of the skill.
+    tmpLeft: walk(rig.tmp, rel => rel === 'claude' || rel.startsWith('claude/')).map(([rel]) => rel),
     ftCalls,
     files: {
       functionFile: functionFile && fs.existsSync(functionFile) ? fs.readFileSync(functionFile, 'utf8') : undefined,
