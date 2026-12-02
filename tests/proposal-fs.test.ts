@@ -169,6 +169,14 @@ describe('add_hint writes one proposal file (items 5 to 9)', () => {
     assert.equal((await propose(home, { text: 'the 32nd' })).isError, false)
   })
 
+  test('64 concurrent proposals leave exactly 32 files and the rest get the cap answer', async () => {
+    const home = newHome()
+    const answers = await Promise.all(Array.from({ length: 64 }, (_, i) => propose(home, { text: `fact ${i}` })))
+    assert.equal(fs.readdirSync(pendingHintsFolder(home)).length, 32)
+    assert.equal(answers.filter(a => !a.isError).length, 32)
+    assert.equal(answers.filter(a => /32 proposals already wait/.test(a.text)).length, 32)
+  })
+
   test('a duplicate of a pending hint is answered as a duplicate when 32 already wait', async () => {
     const home = newHome()
     for (let i = 0; i < 31; i++) putPending(home, f({ text: `fact ${i}` }), `id${String(i).padStart(4, '0')}`)

@@ -97,8 +97,21 @@ export type ProposeContext = {
   readonly states: readonly ServerState[]
 }
 
+type Answer = { readonly text: string; readonly isError: boolean }
+
+// The count of the pending files and the create of a new one are one step: calls of this process run one after another, so
+// concurrent calls cannot all pass the cap. add_hint takes no file lock (bar item 16), so two processes on one HOME can each
+// pass the check once; the cap is then exceeded by at most one file for each other process.
+let queue: Promise<unknown> = Promise.resolve()
+
 /** The answer of `add_hint`: its text, and whether it is an error. Never a path, the home folder, a config value, `text` or `why`. */
-export const proposeHint = async (
+export const proposeHint = (args: object, ctx: ProposeContext): Promise<Answer> => {
+  const next = queue.then(() => proposeNow(args, ctx))
+  queue = next.catch(() => undefined)
+  return next
+}
+
+const proposeNow = async (
   args: object,
   ctx: ProposeContext,
 ): Promise<{ readonly text: string; readonly isError: boolean }> => {
