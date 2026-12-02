@@ -20,6 +20,7 @@ import {
   parseTranscript,
   planText,
   rowOf,
+  spentUsd,
   toolscriptConfig,
   answeredAt,
   backgroundedIn,
@@ -248,16 +249,8 @@ describe('tasks-arms', () => {
 })
 
 describe('the verdict', () => {
-  const cell = (arm: string, event: string | undefined, seconds: number, jobs = 1) => ({
-    key: `${arm}-${event ?? 'p'}-${seconds}`,
-    arm,
-    event,
-    seconds,
-    rep: 1,
-    jobs,
-  })
-  const good = (arm: string, event: string | undefined, seconds: number, over: Record<string, any> = {}) => {
-    const c = cell(arm, event, seconds)
+  const good = (c: { key: string; seconds: number }, over: Record<string, any> = {}) => {
+    const seconds = c.seconds
     return rowOf(c as never, {
       callAt: 0,
       secondAnswerAt: 5000,
@@ -273,20 +266,15 @@ describe('the verdict', () => {
       ...over,
     })
   }
-  const rowsFor = (taskOver: Record<string, any>, autoOver: Record<string, any>) => [
-    ...[60, 300, 900].map(s => good('task', undefined, s)),
-    ...[60, 300, 900].map(s => good('autobg', undefined, s, autoOver)),
-    good('task', 'clear', 300, taskOver.clear),
-    good('autobg', 'clear', 300, autoOver.clear),
-    good('task-keeper', 'exit', 300, taskOver.exit),
-    good('autobg', 'exit', 300, autoOver.exit),
-    good('task', 'cancel', 300, taskOver.cancel),
-    good('autobg', 'cancel', 300, autoOver.cancel),
-  ]
+  // Every planned cell has a row; the overrides are by event, for the task arms and for autobg.
+  const rowsFor = (taskOver: Record<string, any>, autoOver: Record<string, any>) =>
+    cellsFor().map(c => {
+      const table = c.arm === 'task' || c.arm === 'task-keeper' ? taskOver : c.arm === 'autobg' ? autoOver : {}
+      return good(c, c.event === undefined ? undefined : table[c.event])
+    })
+  const autoLost = { clear: { finalText: 'UNKNOWN' }, exit: { finalText: 'UNKNOWN' } }
   test('go: the task arm gains in two of four and the rest of rule 13 holds', () => {
-    const v = verdictOf(
-      rowsFor({}, { clear: { finalText: 'UNKNOWN' }, exit: { finalText: 'UNKNOWN' }, cancel: { jobsLeft10s: 1 } }),
-    )
+    const v = verdictOf(rowsFor({}, { ...autoLost, cancel: { jobsLeft10s: 1 } }))
     assert.equal(v.verdict, 'go', v.reasons.join('; '))
   })
   test('no-go: autobg is fine everywhere and the task arm gains in fewer than two', () => {
@@ -298,12 +286,43 @@ describe('the verdict', () => {
     assert.equal(verdictOf(rows).verdict, 'no-go')
   })
   test('non-result: an incomplete run, and a task arm that blocks over 30 s', () => {
-    const rows = rowsFor({}, { clear: { finalText: 'UNKNOWN' }, exit: { finalText: 'UNKNOWN' } })
+    const rows = rowsFor({}, autoLost)
     const broken = [...rows.slice(1), { ...rows[0], complete: false, error: 'driver' }]
     assert.equal(verdictOf(broken).verdict, 'non-result')
-    const slow = rowsFor({}, { clear: { finalText: 'UNKNOWN' }, exit: { finalText: 'UNKNOWN' } })
-    slow[1] = good('task', undefined, 300, { secondAnswerAt: 90_000 })
+    const slow = rowsFor({}, autoLost)
+    const cell = cellsFor().find(c => c.key === 'task-plain-300s-r1')!
+    slow[slow.findIndex(r => r.key === cell.key)] = good(cell, { secondAnswerAt: 90_000 })
     assert.equal(verdictOf(slow).verdict, 'non-result')
+  })
+  test('non-result: rows for some of the planned cells only (--only, or a stop at the cap), never go', () => {
+    const keep = new Set([
+      'task-plain-300s-r1',
+      'autobg-plain-300s-r1',
+      'task-clear-300s',
+      'autobg-clear-300s',
+      'task-keeper-exit-300s',
+      'autobg-exit-300s',
+      'task-cancel-300s',
+      'autobg-cancel-300s',
+    ])
+    const rows = rowsFor({}, { ...autoLost, cancel: { jobsLeft10s: 1 } }).filter(r => keep.has(r.key))
+    assert.equal(rows.length, 8)
+    const v = verdictOf(rows)
+    assert.equal(v.verdict, 'non-result')
+    assert.match(v.reasons.join(' '), /no complete row for planned cells: .*sync-plain-60s-r1/)
+  })
+})
+
+describe('the spend of the cap', () => {
+  test('counts every line of the rows file, a replaced one too, and skips a line that is not a row', () => {
+    const text = [
+      JSON.stringify({ key: 'a', totalUsd: 0.5 }),
+      'not json',
+      JSON.stringify({ key: 'a', totalUsd: 0.25 }),
+      JSON.stringify({ key: 'b', totalUsd: null }),
+      '',
+    ].join('\n')
+    assert.equal(spentUsd(text), 0.75)
   })
 })
 

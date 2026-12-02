@@ -52,6 +52,7 @@ import {
   turnEndAfter,
   turnsIn,
   usageIn,
+  spentUsd,
   verdictOf,
 } from './tasks-arms.mjs'
 
@@ -283,6 +284,7 @@ const runCell = async cell => {
     cwd: path.join(run, 'cwd'),
     config: path.join(run, 'claude-config'),
     keeper: path.join(run, 'keeper'),
+    temp: path.join(run, 'tmp'),
   }
   const tempConfig = opts['claude-config'] === undefined
   const claudeConfig = path.resolve(opts['claude-config'] ?? dirs.config)
@@ -290,6 +292,7 @@ const runCell = async cell => {
     path.join(dirs.home, 'AppData', 'Roaming'),
     dirs.cwd,
     dirs.keeper,
+    dirs.temp,
     ...(tempConfig ? [dirs.config] : []),
   ])
     fs.mkdirSync(d, { recursive: true })
@@ -300,6 +303,9 @@ const runCell = async cell => {
     HOME: dirs.home,
     USERPROFILE: dirs.home,
     APPDATA: path.join(dirs.home, 'AppData', 'Roaming'),
+    // The exchange folder of toolscript's runner is made under os.tmpdir(): keep it in the run folder, where `serverSide` finds it.
+    TEMP: dirs.temp,
+    TMP: dirs.temp,
     BENCH_JOB_LOG: jobLog,
   }
   let server
@@ -593,7 +599,8 @@ async function waitJobEnd(cell, jobLog, since, session, sample) {
   }
 }
 
-let spent = readRows().reduce((s, r) => s + (r.totalUsd ?? 0), 0)
+// The cap counts every paid line, replaced ones too; readRows (one row per key) is for the verdict only.
+let spent = fs.existsSync(rowsFile) ? spentUsd(fs.readFileSync(rowsFile, 'utf8')) : 0
 say(`${planText({ cells, maxSpend })}\nspent so far in ${rowsFile}: $${spent.toFixed(3)}`)
 for (const cell of cells) {
   if (spent + runEstimateUsd(cell) > maxSpend) {

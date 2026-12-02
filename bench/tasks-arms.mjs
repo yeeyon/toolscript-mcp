@@ -201,6 +201,20 @@ const ev = (rows, arm, event) =>
   rows.find(
     r => (r.arm === arm || (arm === 'task' && r.arm === 'task-keeper' && event === 'exit')) && r.event === event,
   )
+/**
+ * The USD of every paid run: the sum over every line of a rows file, so a run that a later line replaced still counts toward the
+ * cap. `readRows` keeps one row for each key, for the verdict only.
+ */
+export const spentUsd = text => {
+  let total = 0
+  for (const line of text.split('\n'))
+    try {
+      total += Number(JSON.parse(line).totalUsd) || 0
+    } catch {
+      // not a row
+    }
+  return total
+}
 const mean = xs => (xs.length === 0 ? null : xs.reduce((a, b) => a + b, 0) / xs.length)
 const POLL_EPSILON_USD = 0.0005
 
@@ -228,6 +242,13 @@ export const verdictOf = rows => {
   if (lost.length > 0 || left.length > 0) return { verdict: 'no-go', gains: {}, reasons }
   if (incomplete.length > 0)
     return { verdict: 'non-result', gains: {}, reasons: [`incomplete runs: ${incomplete.join(', ')}`] }
+  // A verdict from partial data (--only, a stop at the spend cap) is a non-result (rule 15): every planned cell needs a complete row.
+  const have = new Set(done.map(r => r.key))
+  const missing = cellsFor()
+    .map(c => c.key)
+    .filter(k => !have.has(k))
+  if (missing.length > 0)
+    return { verdict: 'non-result', gains: {}, reasons: [`no complete row for planned cells: ${missing.join(', ')}`] }
 
   const taskClear = ev(done, 'task', 'clear')
   const autoClear = ev(done, 'autobg', 'clear')
