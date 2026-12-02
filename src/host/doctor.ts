@@ -19,6 +19,7 @@ import {
   checkLine,
   doctorExit,
   fail,
+  functionsFindings,
   info,
   lazyFindings,
   nodeFinding,
@@ -50,13 +51,14 @@ import { createGuard } from './childguard.ts'
 import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { functionSkills } from '../core/skills.ts'
+import { functionsOf } from '../core/functions.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
 import { listMarkdown } from './hintpending.ts'
 import { pendingHintsFolder } from '../core/paths.ts'
 import { pendingLine } from '../core/proposal.ts'
-import { loadSkills, readFunctionFiles, readSkillFiles, someSkillApplies } from './skills.ts'
+import { loadSkills, readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -359,6 +361,19 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const listed = listMarkdown(pendingHintsFolder(io.home))
     const line = listed.kind === 'ok' ? pendingLine(listed.names.length) : undefined
     return line === undefined ? [] : [info(line)]
+  },
+
+  // Only when the function folder holds a `*.md` file. It reads the function folder and the manifest of `skills export`, nothing else.
+  functions: async ({ io }) => {
+    const { files, skipped } = readFunctionFolder(io.home)
+    if (files.length === 0 && skipped === 0) return []
+    let parseSkips = 0
+    const functions = functionsOf(files, () => void parseSkips++)
+    const loaded = readManifest(io.home)
+    const exported = loaded.ok
+      ? new Set([...loaded.manifest.values()].flatMap(entries => [...entries.values()].map(e => e.function)))
+      : undefined
+    return functionsFindings(functions, exported, skipped + parseSkips)
   },
 
   share: async ({ loaded }) => (loaded.ok ? shareFindings(loaded.config) : []),

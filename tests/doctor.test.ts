@@ -12,6 +12,7 @@ import {
   aclFinding,
   brokerFail,
   checkLine,
+  functionsFindings,
   hiddenBy,
   nodeFinding,
   policyFindings,
@@ -808,6 +809,120 @@ describe('the workspace check', () => {
       s.of('servers')[0]!,
       /workspace: cannot connect: invalid entry in the toolscript-mcp config: workspace\.roots: must be an array of 1 to 16 entries/,
     )
+  })
+})
+
+describe('the functions line', () => {
+  const OWN = 'Triage the issues of one release, with owners.'
+  const fn = (name: string, description = OWN) => ({ name, description })
+  const SHORT = 'no description of its own: its description is shorter than 20 characters'
+
+  test('no function file: no line', () => {
+    assert.deepEqual(functionsFindings([], new Set(), 0), [])
+    assert.deepEqual(functionsFindings([], undefined, 0), [])
+  })
+
+  test('one function: its description state and export state', () => {
+    assert.deepEqual(texts(functionsFindings([fn('a')], new Set(), 0)), [
+      'info 1 saved function: a (own description, not exported)',
+    ])
+    assert.deepEqual(texts(functionsFindings([fn('a')], new Set(['a']), 0)), [
+      'info 1 saved function: a (own description, exported)',
+    ])
+    assert.deepEqual(texts(functionsFindings([fn('digest', 'Release digest.')], new Set(), 0)), [
+      `info 1 saved function: digest (${SHORT}, not exported)`,
+    ])
+  })
+
+  test('`skill: off` shows `skill off` in place of both states, alone and beside others', () => {
+    const off = { name: 'b', description: OWN, skill: 'off' as const }
+    assert.deepEqual(texts(functionsFindings([off], new Set(), 0)), ['info 1 saved function: b (skill off)'])
+    assert.deepEqual(texts(functionsFindings([off], undefined, 0)), ['info 1 saved function: b (skill off)'])
+    assert.deepEqual(texts(functionsFindings([fn('c', 'Short.'), off, fn('a')], new Set(['a']), 0)), [
+      `info 3 saved functions: a (own description, exported), b (skill off), c (${SHORT}, not exported)`,
+    ])
+  })
+
+  test('a function exported earlier and cut to a short description shows both states until the next export', () => {
+    assert.deepEqual(texts(functionsFindings([fn('a', 'x'.repeat(10))], new Set(['a']), 0)), [
+      `info 1 saved function: a (${SHORT}, exported)`,
+    ])
+  })
+
+  test('a description of 10 and of 200 characters', () => {
+    assert.equal(texts(functionsFindings([fn('a', 'x'.repeat(10))], new Set(), 0))[0]!.includes(SHORT), true)
+    const long = texts(functionsFindings([fn('a', 'x'.repeat(200))], new Set(), 0))[0]!
+    assert.match(long, /\(no description of its own: its description is longer than 160 characters, not exported\)$/)
+    assert.ok(!long.includes('xxxxx'), 'the description is never in the line')
+  })
+
+  test('four functions in name order; an unreadable manifest gives `export unknown`', () => {
+    const four = [fn('d'), fn('b'), fn('c', 'Short.'), fn('a')]
+    assert.deepEqual(texts(functionsFindings(four, new Set(['b']), 0)), [
+      `info 4 saved functions: a (own description, not exported), b (own description, exported), c (${SHORT}, not exported), d (own description, not exported)`,
+    ])
+    assert.deepEqual(texts(functionsFindings([fn('a'), fn('b', 'Short.')], undefined, 0)), [
+      `info 2 saved functions: a (own description, export unknown), b (${SHORT}, export unknown)`,
+    ])
+  })
+
+  test('40 functions: 20 are named, then `and 20 more`', () => {
+    const many = Array.from({ length: 40 }, (_, i) => fn(`f${String(i).padStart(2, '0')}`))
+    const line = texts(functionsFindings(many, new Set(), 0))[0]!
+    assert.ok(line.startsWith('info 40 saved functions: f00 (own description, not exported), f01'))
+    assert.ok(line.includes('f19 (') && !line.includes('f20'), line)
+    assert.ok(line.endsWith(', and 20 more'), line)
+  })
+
+  test('skipped files are one count at the end, also when no function parsed', () => {
+    assert.deepEqual(texts(functionsFindings([fn('a')], new Set(), 1)), [
+      'info 1 saved function: a (own description, not exported); 1 file skipped',
+    ])
+    assert.deepEqual(texts(functionsFindings([], new Set(), 3)), ['info 0 saved functions; 3 files skipped'])
+  })
+
+  test('on the host: no folder prints nothing, files print the line with Skills on or off', async () => {
+    const s = setup({ mcpServers: {} })
+    await s.doctor()
+    assert.deepEqual(s.of('functions'), [])
+    const folder = path.join(s.home, '.toolscript-mcp', 'functions')
+    fs.mkdirSync(folder, { recursive: true })
+    const file = (name: string, description: string) =>
+      `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\nasync () => 1\n\`\`\`\n`
+    fs.writeFileSync(path.join(folder, 'one.md'), file('one', OWN))
+    fs.writeFileSync(path.join(folder, 'two.md'), file('two', 'Release digest.'))
+    fs.writeFileSync(path.join(folder, 'dup.md'), file('one', OWN))
+    fs.writeFileSync(path.join(folder, 'bad.md'), 'not a function')
+    fs.writeFileSync(path.join(folder, 'note.txt'), 'ignored')
+    fs.mkdirSync(path.join(folder, 'dir.md'))
+    fs.writeFileSync(
+      appPath(s.home, 'skills-export.json'),
+      JSON.stringify({
+        version: 1,
+        targets: {
+          [path.resolve(s.dir, 't')]: {
+            'toolscript-one': { function: 'one', skill: 'a'.repeat(64), source: 'b'.repeat(64) },
+          },
+          [path.resolve(s.dir, 'u')]: {
+            'toolscript-two': { function: 'two', skill: 'a'.repeat(64), source: 'b'.repeat(64) },
+          },
+        },
+      }),
+    )
+    for (const proto of ['legacy', 'auto']) {
+      const t = setup({ mcpServers: {} })
+      t.io.env.TOOLSCRIPT_PROTOCOL = proto
+      fs.cpSync(path.join(s.home, '.toolscript-mcp'), path.join(t.home, '.toolscript-mcp'), { recursive: true })
+      await t.doctor()
+      assert.deepEqual(t.of('functions'), [
+        `info  functions  2 saved functions: one (own description, exported), two (${SHORT}, exported); 2 files skipped`,
+      ])
+    }
+    fs.writeFileSync(appPath(s.home, 'skills-export.json'), '{')
+    const u = setup({ mcpServers: {} })
+    fs.cpSync(path.join(s.home, '.toolscript-mcp'), path.join(u.home, '.toolscript-mcp'), { recursive: true })
+    await u.doctor()
+    assert.match(u.of('functions')[0]!, /\(own description, export unknown\), two \(.*, export unknown\)/)
   })
 })
 

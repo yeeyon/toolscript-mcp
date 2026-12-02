@@ -876,12 +876,12 @@ const execute = async (
         lastReply = undefined
         alone = inFlight === 0 ? m.id : undefined
         inFlight++
-        timed.set(
-          m.id,
-          key !== undefined && prev !== undefined && mayFollow(prev.call, sent, ctx.serialLimits?.gapMs)
-            ? { ...sent, previous: { id: prev.call.id, usesResult: usesResult({ args: m.args, key }, prev) } }
-            : sent,
-        )
+        let follower = sent
+        if (key !== undefined && prev !== undefined && mayFollow(prev.call, sent, ctx.serialLimits?.gapMs)) {
+          ctx.serialLimits?.onScan?.(m.id, prev.json.length)
+          follower = { ...sent, previous: { id: prev.call.id, usesResult: usesResult({ args: m.args, key }, prev) } }
+        }
+        timed.set(m.id, follower)
         answer(
           limit(() => answerCall(m.id, m.tool, m.args, key)),
           m.id,

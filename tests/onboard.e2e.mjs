@@ -403,7 +403,13 @@ const badCheckpointCase = async () => {
     ),
   )
   for (const r of runs) assert.equal(r.code, 0, r.text)
-  assert.equal(new Set(runs.map(r => MARKER.exec(r.text)?.[1])).size, 1, 'one attempt over a bad checkpoint')
+  const markers = runs.map(r => MARKER.exec(r.text)?.[1])
+  assert.ok(
+    markers.every(m => m !== undefined),
+    'every run prints the marker of its attempt',
+  )
+  assert.equal(new Set(markers).size, 1, 'one attempt over a bad checkpoint')
+  assert.equal(checkpoint(home).attempt, markers[0])
 }
 
 const scopedCase = async () => {

@@ -258,6 +258,47 @@ test('two exports at once leave the skills and the manifest true', async () => {
   assert.ok(!fs.existsSync(`${r.manifest}.lock`))
 })
 
+test('the functions line of doctor: none without a function file, exported after export, not exported after remove', () => {
+  const lineOf = r =>
+    r
+      .cli('doctor', '--config', r.config)
+      .text.split('\n')
+      .find(l => /^\S+\s+functions\s/.test(l))
+  const empty = rig({})
+  assert.equal(lineOf(empty), undefined, 'no function file, no line')
+  const r = rig({ answer: ANSWER, digest: fileText('digest', 'Release digest.', 'async () => 1') })
+  const own = 'answer (own description, '
+  const short = 'digest (no description of its own: its description is shorter than 20 characters, '
+  assert.equal(
+    lineOf(r)?.replace(/\s+/g, ' '),
+    `info functions 2 saved functions: ${own}not exported), ${short}not exported)`,
+  )
+  assert.equal(r.cli('skills', 'export', '--to', r.target, '--apply').code, 0)
+  assert.equal(
+    lineOf(r)?.replace(/\s+/g, ' '),
+    `info functions 2 saved functions: ${own}exported), ${short}not exported)`,
+  )
+  assert.equal(r.cli('skills', 'remove', '--to', r.target, '--apply').code, 0)
+  assert.equal(
+    lineOf(r)?.replace(/\s+/g, ' '),
+    `info functions 2 saved functions: ${own}not exported), ${short}not exported)`,
+  )
+})
+
+test('the functions line of doctor: a function with skill off shows `skill off`, before and after an export', () => {
+  const lineOf = r =>
+    r
+      .cli('doctor', '--config', r.config)
+      .text.split('\n')
+      .find(l => /^\S+\s+functions\s/.test(l))
+  const off = ANSWER.replace('description:', 'skill: off\ndescription:')
+  const r = rig({ answer: off, releaseTriage: TRIAGE })
+  const want = 'info functions 2 saved functions: answer (skill off), releaseTriage (own description, '
+  assert.equal(lineOf(r)?.replace(/\s+/g, ' '), `${want}not exported)`)
+  assert.equal(r.cli('skills', 'export', '--to', r.target, '--apply').code, 0)
+  assert.equal(lineOf(r)?.replace(/\s+/g, ' '), `${want}exported)`)
+})
+
 let failed = 0
 for (const [name, fn] of cases) {
   const t = Date.now()
