@@ -44,7 +44,10 @@ const WRITES = fileText('store', 'Store.', 'async ({ value }) => call("mcp__ft__
 const BUILT = fileText('built', 'Built.', 'async ({ n }) => call("mcp__ft__" + n, {})')
 
 /** A rig: a temp HOME (its function folder is named by its parts, so no source text names a guarded folder), a config of the test server and a log. */
-const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false } = {}) => {
+const rig = (
+  policy = [{ match: 'mcp__ft__*', action: 'allow' }],
+  { down = false, serverEnv = {}, server, runEnv = {} } = {},
+) => {
   const home = tempDir('home')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
   const work = tempDir('work')
@@ -56,7 +59,8 @@ const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false
       mcpServers: {
         ft: down
           ? { command: path.join(work, 'no-such-command'), args: [] }
-          : { command: process.execPath, args: [SERVER], env: { FT_LOG: log } },
+          : { command: process.execPath, args: [SERVER], env: { FT_LOG: log, ...serverEnv } },
+        ...(server !== undefined && { [server.key]: { command: process.execPath, args: server.args } }),
       },
       policy,
     }),
@@ -71,6 +75,7 @@ const rig = (policy = [{ match: 'mcp__ft__*', action: 'allow' }], { down = false
     TEMP: work,
     TMP: work,
     TOOLSCRIPT_SHARE: '0',
+    ...runEnv,
   })
   const functionsDir = path.join(home, '.toolscript-mcp', 'functions')
   const run = (...args) => {
@@ -178,6 +183,63 @@ test('a write tool is not run without --writes, and is run with it', async () =>
   assert.equal(r.calls(), 1)
 })
 
+const LATE = fileText('late', 'Late.', 'async () => call("mcp__ft__late", {})')
+
+test('a tool that a relist adds without a mark is refused without --writes, and run with it', async () => {
+  const r = rig(undefined, { serverEnv: { FT_LATE: '1' } })
+  const file = r.draft('late', LATE)
+  const refused = r.run('try', file)
+  assert.equal(refused.code, 1, refused.text)
+  assert.match(refused.text, /not marked read-only by its server/)
+  assert.equal(r.calls(), 0, 'no call reached the server')
+  const ran = r.run('try', file, '--writes')
+  assert.equal(ran.code, 0, ran.text)
+  assert.match(ran.text, /^calls: mcp__ft__late x1$/m)
+})
+
+test('a tool that loses its read-only mark in a list change is refused without --writes, and run with it', async () => {
+  const r = rig(undefined, { serverEnv: { FT_STRIP: '1' } })
+  const file = r.draft('pair', SHORT)
+  const refused = r.run('try', file)
+  assert.equal(refused.code, 1, refused.text)
+  assert.match(refused.text, /mcp__ft__get is not marked read-only by its server/)
+  assert.equal(r.calls(), 1, 'only the list call reached the server')
+  const ran = r.run('try', file, '--writes')
+  assert.equal(ran.code, 0, ran.text)
+  assert.match(ran.text, /^calls: mcp__ft__list x1, mcp__ft__get x1$/m)
+})
+
+const MODERN = fileText('modern', 'Modern.', 'async () => call("mcp__m__echo", {})')
+const modernRig = runEnv =>
+  rig(
+    [
+      { match: 'mcp__ft__*', action: 'allow' },
+      { match: 'mcp__m__*', action: 'allow' },
+    ],
+    {
+      runEnv,
+      server: { key: 'm', args: [path.join(ROOT, 'tests', 'modern-server.mjs'), 'modern'] },
+    },
+  )
+
+test('a server of the 2026-07-28 protocol only connects on auto, as a session does', async () => {
+  for (const env of [{}, { TOOLSCRIPT_PROTOCOL: 'auto' }]) {
+    const r = modernRig(env)
+    const out = r.run('try', r.draft('modern', MODERN), '--writes')
+    assert.equal(out.code, 0, out.text)
+    assert.match(out.text, /^calls: mcp__m__echo x1$/m)
+  }
+})
+
+test('TOOLSCRIPT_LEGACY_SERVERS and TOOLSCRIPT_PROTOCOL=legacy keep a trial on the old protocol, which a modern-only server refuses', async () => {
+  for (const env of [{ TOOLSCRIPT_LEGACY_SERVERS: 'm' }, { TOOLSCRIPT_PROTOCOL: 'legacy' }]) {
+    const r = modernRig(env)
+    const out = r.run('try', r.draft('modern', MODERN), '--writes')
+    assert.equal(out.code, 1, out.text)
+    assert.match(out.text, /^m: cannot connect/m)
+  }
+})
+
 test('a taken name is refused, and the saved file itself checks', async () => {
   const r = rig()
   r.save('add', ADD)
@@ -188,6 +250,39 @@ test('a taken name is refused, and the saved file itself checks', async () => {
   assert.equal(r.run('try', other, '--args', r.argsFile({ a: 1, b: 1 })).code, 1)
   const saved = r.run('check', path.join(r.functionsDir, 'add.md'))
   assert.equal(saved.code, 0, saved.text)
+})
+
+test('two files with one name: the first in name order checks, the other and a draft are taken by it', async () => {
+  const r = rig()
+  const a = r.save('a', fileText('x', 'First.', 'async () => 1'))
+  const b = r.save('b', fileText('x', 'Second.', 'async () => 2'))
+  const first = r.run('check', a)
+  assert.equal(first.code, 0, first.text)
+  assert.equal(r.run('try', a).code, 0)
+  const second = r.run('check', b)
+  assert.equal(second.code, 1, second.text)
+  assert.ok(second.text.includes('the name x is taken by the function file a.md'), second.text)
+  const outside = r.run('check', r.draft('x', fileText('x', 'Third.', 'async () => 3')))
+  assert.equal(outside.code, 1, outside.text)
+  assert.ok(outside.text.includes('taken by the function file a.md'), outside.text)
+})
+
+test('a function file past the cap of 64 files is not read by a session, so check refuses it', async () => {
+  const r = rig()
+  for (let i = 0; i < 64; i++) r.save(`f${String(i).padStart(2, '0')}`, fileText(`f${i}`, 'Filler.', 'async () => 1'))
+  const past = r.save('zzz', fileText('zzz', 'Past the cap.', 'async () => 1'))
+  const out = r.run('check', past)
+  assert.equal(out.code, 1, out.text)
+  assert.ok(out.text.includes('skipped by the reader'), out.text)
+  assert.ok(!out.text.includes(r.home), out.text)
+  assert.equal(r.run('check', r.save('f00', fileText('f0', 'Filler.', 'async () => 1'))).code, 0)
+})
+
+test('a file with a byte order mark checks like the same file without one', async () => {
+  const r = rig()
+  const out = r.run('check', r.draft('bom', `\uFEFF${ADD}`))
+  assert.equal(out.code, 0, out.text)
+  assert.match(out.text, /^function: add$/m)
 })
 
 test('check starts no server, ends fast, and prints the decision of the policy for each tool', async () => {

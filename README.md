@@ -15,7 +15,7 @@ measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 
 ## Features
 
-- **Two tools.** `search_tools` finds downstream tools and shows their argument types. `run_code` runs an async JavaScript program.
+- **Two tools.** `search_tools` finds downstream tools and shows their argument types. `run_code` runs an async JavaScript program. A 2026-07-28 connection with Skills on lists a third, `add_hint`, that proposes a hint for you to [approve](docs/skills.md#hint-proposals).
 - **Servers.** Local stdio and remote HTTP servers, with OAuth login or AWS SigV4 signing.
 - **Policy.** Ordered `allow`, `deny` and `ask` rules check each nested call.
 - **Results.** Compact output, `await recall(n)` for kept results and `await saveFile(name, data)` for exports.

@@ -135,6 +135,9 @@ describe('the markers', () => {
   test('match at a name boundary, in any case, with either slash', () => {
     for (const text of [
       '.toolscript-mcp/hints',
+      // The proposals of add_hint are in the guarded folder: a nested call that names pending/ is refused as before.
+      '.toolscript-mcp/hints/pending',
+      'cat ~/.toolscript-mcp/hints/pending/atlassian--abc123def456.md',
       'echo x >> ~/.toolscript-mcp/hints/a.md',
       'cat $HOME/.TOOLSCRIPT-MCP/Hints/x',
       'C:\\Users\\u\\.toolscript-mcp\\oauth\\f-1.json',

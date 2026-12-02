@@ -162,6 +162,12 @@ checks come in this order:
 5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
    with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
    When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing`, `orphan` (no such function) or `no longer its own skill`. It also gives the command to run.
+   A `functions` line (`info`) follows only when the function folder holds a `*.md` file. It gives the number of saved functions.
+   Then each function, in name order, as `<name> (<description state>, <export state>)`. At most 20 are named, then `and N more`, then the
+   number of skipped files. The description state is `own description`, or `no description of its own` with the reason. Such a function is
+   no skill of its own, and the next `skills export` leaves it out. Until then it can still show `exported`, from an earlier export. The export state is `exported` when the manifest of `skills export` names the function.
+   Else it is `not exported`, or `export unknown` when the manifest cannot be read. A function with `skill: off` shows
+   `<name> (skill off)` in place of both states. Until the next `skills export`, the `skills-export` line shows `no longer its own skill` for it, while this line shows `skill off`. The line holds names and fixed texts only.
 6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
 7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
 8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
@@ -364,6 +370,36 @@ The exit code is 2 for a usage error and 1 when a step failed.
 
 On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. [Doctor](#doctor) prints a `skills-export` line when the manifest exists.
 
+## hints list, approve and discard
+
+`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads `~/.toolscript-mcp/hints/pending/`. For an approval it also reads the hint files, the person's and the bundled ones, to find the target. It reads no config, no client file, no server and no network.
+
+- `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints one example pair of dry-run commands, for the first proposal. Use the same two commands with the file name of any other proposal.
+- `toolscript-mcp hints approve <file> [--as <name>] [--apply]` adds the hint to a hint file of the person. By default that is the file that already reaches the server of the proposal by its `servers` or `identify` line: the person's files first, then the bundled ones, each in name order. So a proposal for `atlassian` goes to `jira.md`, which is the skill `jira-hints`. When no file reaches the server, it is `<server>.md`, with the front matter `servers: ["<server>"]`. The tools go into the text of the bullet, as `- (getJiraIssue, searchJiraIssuesUsingJql) text`. They are never in a file name or in the front matter. So the hint reaches the whole server. `--as <name>` picks the file: a plain name of 1 to 40 characters from `a-z`, `0-9` and `-`, with no extension, never a path and not `pending`. A new file is an exclusive create. An existing file gets one more bullet through a temp file and a rename, and every other line stays, its front matter too. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal. The dry run says `goes to jira.md (skill jira-hints, new file)` or `appended`, names the other files that reach the server, and says `use --as <name> for another file`.
+- `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
+
+`<file>` is the file name that `list` shows, and nothing else. A separator, `..`, a drive or a path is exit 2. Without `--apply`, a command changes no byte and prints the command with `--apply`. An approved hint loads as a skill at the next start of toolscript-mcp.
+
+A proposal file is untrusted. `approve` takes it only when all of these hold:
+
+- Its name is `<name>--<id>.md`, and it is a regular file of at most 8,192 bytes in valid UTF-8.
+- It names one server and no `identify` list.
+- Its one bullet and its `why` pass the checks of `add_hint`.
+
+Otherwise `list` names the file and a fixed reason, never its text, and `approve` refuses it. `discard` works on any regular file with a matching name.
+
+`approve --apply` refuses and writes nothing in three cases:
+
+- The target is a link or a folder.
+- The new file is over 65,536 bytes, or its body is over 8,000 characters.
+- A new file is the 65th `*.md` of `hints/`.
+
+A second `approve --apply` of a proposal that is gone is exit 2. A run that stopped between the write and the remove adds no second bullet at the next run. One lock file keeps two of these commands from changing the folder at once. The slower one says `another hints command is running` and exits 1.
+
+A hint file that another program holds open (on Windows) is not an error of the proposal: the command says that the file is in use by another program, to close it and run the command again, and that the proposal stays. It exits 1.
+
+The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a refusal, and 1 for a file error. [`doctor`](#doctor) has a `hints` line, such as `2 proposals wait: toolscript-mcp hints list`, only while a proposal waits.
+
 ## functions check and functions try
 
 `toolscript-mcp functions check` and `functions try` test a [saved function](configuration.md#saved-functions) from one file before you save it. They need package 1.1.1 or later and print to stderr. They write no function file and no config.
@@ -386,7 +422,7 @@ names built at run time: no
 
 The `call` line names the parameters and shows no default value. The `description` line says `skill off` for a function with that field, or whether the description is one of its own. The `sha256` line is the hash of the bytes of the file, so a draft and the same bytes saved have one hash. Each tool that the code names as a literal gets the decision of the policy. A name built at run time is named, because only an `allow` rule lets it run.
 
-A name that a file of the function folder holds is an error, unless the file you give is that file. So one command checks a draft before you save it and the saved file after.
+A name that a file of the function folder holds is an error, unless it is the file that a session runs: the first file in name order. A file past the 64 files that the reader takes is refused, because a session never loads it. So one command checks a draft before you save it and the saved file after.
 
 `try` runs the checks of `check`, then one program. The program passes the check before a run, the policy and the guard as a program of a session does. The command cannot ask you, so these refuse the run and make no call:
 
@@ -398,7 +434,7 @@ The draft grants nothing. It is not an allow rule and it is not an approval.
 
 `--args` names a file with one JSON object of at most 4,096 bytes. Without it, the function gets `{}`.
 
-Without `--writes`, a function that names a tool that its server does not mark read-only is not run. The line names the tools and the flag. So a trial changes nothing downstream unless you ask.
+Without `--writes`, a function that names a tool that its server does not mark read-only is not run. The line names the tools and the flag. The mark is read again at each call. A tool that its server adds or unmarks during the trial is refused at the call. So a trial changes nothing downstream unless you ask.
 
 `try` connects only the servers whose tools the code names as literals. A server that needs an OAuth login prints the login command and exits 1. It starts no login.
 

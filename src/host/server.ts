@@ -50,10 +50,11 @@ import {
   type StateKind,
   type StatePayload,
 } from '../core/state.ts'
-import { SEARCH_LIMIT, SERVED, parseInput, registration, type ServedName } from '../core/tools.ts'
+import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
 import { runCode, type Approval, type RunContext } from './run.ts'
+import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
 import { readFunctions } from './skills.ts'
 import type { Roots } from './workspace/roots.ts'
@@ -198,6 +199,11 @@ export type HostHooks = {
   /** Skills for a modern instance (S2): attached to each one before it connects. Never to a legacy instance. Read at each `make`, so
    *  the start scan of the process has to be settled before a modern instance is made (`serveBoth`, `modernReady`). */
   readonly skills?: () => SkillsServing | undefined
+  /**
+   * True when a modern instance lists `add_hint`: the process has Skills on (`auto`, `TOOLSCRIPT_SKILLS` not 0), whether or not a skill
+   * applies yet. A legacy instance never lists it, so its `tools/list` is the two tools of 1.0.5 byte for byte.
+   */
+  readonly proposals?: boolean
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
   readonly sealer?: Sealer
   /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
@@ -453,7 +459,9 @@ export const createHost = (
 
     // Skills (S2) are for a modern connection only: a legacy instance has no `resources` and no extension, as 1.0.5.
     if (era === 'modern') hooks.skills?.()?.attach(mcp)
-    onListTools(mcp, () => ({ tools: SERVED.map(registration) }))
+    // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
+    const proposing = era === 'modern' && hooks.proposals === true
+    onListTools(mcp, () => ({ tools: listedFor(proposing).map(registration) }))
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)
@@ -500,17 +508,23 @@ export const createHost = (
       }
       const extra: Extra = { ...call, round }
       try {
-        return isServed(name)
-          ? await HANDLERS[name](args, {
-              downstream: view,
-              shapes: shownNow,
-              functions: functionsText,
-              canAsk: () => canAsk(extra),
-              run,
-              extra,
-              ...(era === 'modern' && rootsRound !== undefined && { workspaceWait: waitWorkspace }),
-            })
-          : text(`Unknown tool: ${name}`, true)
+        if (isServed(name))
+          return await HANDLERS[name](args, {
+            downstream: view,
+            shapes: shownNow,
+            functions: functionsText,
+            canAsk: () => canAsk(extra),
+            run,
+            extra,
+            ...(era === 'modern' && rootsRound !== undefined && { workspaceWait: waitWorkspace }),
+          })
+        // A proposal writes one file under hints/pending/ and nothing else: no approval round, no roots round, no policy check,
+        // and no server is started, woken or waited for.
+        if (proposing && name === PROPOSING) {
+          const r = await proposeHint(args, { home, keys: new Set(config.servers.keys()), states: view.states() })
+          return text(r.text, r.isError)
+        }
+        return text(`Unknown tool: ${name}`, true)
       } catch (err) {
         if (!(err instanceof NeedsInput)) throw err
         // Nothing ran: no sandbox, no nested call and no run-log line came from this round.

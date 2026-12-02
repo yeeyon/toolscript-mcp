@@ -165,13 +165,13 @@ for (const env of [AUTO, {}])
       const chars = listed.skills.reduce((n, s) => n + s.frontmatter.name.length + s.frontmatter.description.length, 0)
       assert.ok(chars <= 1000, `${chars} characters of names and descriptions`)
       assert.ok(!listed.skills.some(s => 'allowed-tools' in s.frontmatter), 'no allowed-tools')
-      // No path or home folder in any answer, and SERVED is still two tools.
+      // No path or home folder in any answer. A modern connection of a process with Skills on lists add_hint as a third tool.
       const everything = JSON.stringify([found, listed, resources, read])
       assert.ok(!everything.includes(host.home) && !/[A-Za-z]:\\|\/Users\//.test(everything), 'no path in an answer')
       const tools = ok(await host.client.request('tools/list', {})).tools
       assert.deepEqual(
         tools.map(t => t.name),
-        ['run_code', 'search_tools'],
+        ['run_code', 'search_tools', 'add_hint'],
       )
       onlyJsonRpc(host)
     } finally {

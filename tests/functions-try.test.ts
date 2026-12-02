@@ -257,6 +257,18 @@ describe('a trial runs only read-only tools unless the person says to run writes
 })
 
 describe('a taken name', () => {
+  test('only the winner of a name holds it: the first file in name order, so the winner checks and the others are taken by it', () => {
+    const winner = [{ file: 'a.md', name: 'x' }]
+    assert.equal(takenBy('x', winner, 'a.md'), undefined)
+    assert.equal(takenBy('x', winner, 'b.md'), 'the name x is taken by the function file a.md')
+    assert.equal(takenBy('x', winner, undefined), 'the name x is taken by the function file a.md')
+  })
+
+  test('a draft with a BOM reads as the same draft', () => {
+    const text = draft('add', ADD)
+    assert.deepEqual(explainDraft(`\uFEFF${text}`), explainDraft(text))
+  })
+
   test('a name that another file holds is an error, and the file itself is not another file', () => {
     assert.equal(
       takenBy('add', [{ file: 'add.md', name: 'add' }], 'other.md'),

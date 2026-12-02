@@ -4,8 +4,10 @@
 
 import { catalogOf, interactiveTools, protocolWords, type ServerState, type SettledState } from './catalog.ts'
 import { loginReason, type Config, type ServerKey } from './config.ts'
+import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
+import { ownDescription } from './skills.ts'
 import {
   decide,
   matches,
@@ -30,6 +32,8 @@ export const CHECK_NAMES = [
   'protocol',
   'skills',
   'skills-export',
+  'functions',
+  'hints',
   'share',
   'broker',
   'lazy',
@@ -301,6 +305,37 @@ export const skillsFindings = (
           ),
         ]),
   ]
+}
+
+/** The most function names that the `functions` line gives. */
+const FUNCTIONS_NAMED = 20
+
+/**
+ * The `functions` line: the count, then each function in name order as `<name> (<description state>, <export state>)`. It holds names and
+ * fixed texts only: never a description, code or path. `exported` is the set of function names that a manifest entry names, or undefined
+ * when the manifest cannot be read. `skipped` is the number of files that the reader or the parse left out. With no function and no
+ * skipped file there is no line.
+ */
+export const functionsFindings = (
+  functions: readonly { readonly name: string; readonly description: string; readonly skill?: 'off' }[],
+  exported: ReadonlySet<string> | undefined,
+  skipped: number,
+): Finding[] => {
+  if (functions.length === 0 && skipped === 0) return []
+  const sorted = [...functions].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const state = (name: string): string =>
+    exported === undefined ? 'export unknown' : exported.has(name) ? 'exported' : 'not exported'
+  const named = sorted.slice(0, FUNCTIONS_NAMED).map(f => {
+    // `skill: off` takes the place of both states: such a function has no skill, and the next export removes it.
+    if (f.skill === 'off') return `${f.name} (${SKILL_OFF})`
+    const own = ownDescription(f.description)
+    return `${f.name} (${own.ok ? 'own description' : `no description of its own: ${own.reason}`}, ${state(f.name)})`
+  })
+  const more = sorted.length > named.length ? [`and ${sorted.length - named.length} more`] : []
+  const count = `${functions.length} saved ${functions.length === 1 ? 'function' : 'functions'}`
+  const list = named.length === 0 ? '' : `: ${[...named, ...more].join(', ')}`
+  const left = skipped === 0 ? '' : `; ${skipped} ${skipped === 1 ? 'file' : 'files'} skipped`
+  return [info(`${count}${list}${left}`)]
 }
 
 /** What a person does when something else holds the name of the broker. It names no path but the broker folder. */

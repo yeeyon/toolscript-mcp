@@ -10,10 +10,17 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
-import { toolLines, type ServerState, type SettledState } from '../core/catalog.ts'
-import { configPath, loginReason, type ServerEntry, type ServerKey } from '../core/config.ts'
+import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
+import {
+  configPath,
+  loginReason,
+  protocolOf,
+  type ProtocolSwitch,
+  type ServerEntry,
+  type ServerKey,
+} from '../core/config.ts'
 import { functionsFolder } from '../core/paths.ts'
-import { parseFunction, usedFunctions, type SavedFunction } from '../core/functions.ts'
+import { functionsOf, usedFunctions, type SavedFunction } from '../core/functions.ts'
 import {
   MAX_ARGS_BYTES,
   MAX_DRAFT_BYTES,
@@ -36,6 +43,7 @@ import { connectAll } from './downstream.ts'
 import { runCode } from './run.ts'
 import { loadConfig, loginFor } from './start.ts'
 import { readFunctionFiles, readFunctions } from './skills.ts'
+import { SKILL_MAX_FILES } from '../core/skills.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
 const notApproved = (name: string): string =>
@@ -47,30 +55,44 @@ export const FUNCTIONS_USAGE =
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
+// O_NOFOLLOW makes the open of a link fail with ELOOP. Without it (Windows) a link is found by lstat before the open, as in the reader of
+// the function folder (`readText` of skills.ts). The type and the size are checked on the open file, and the bytes are read from it, so a
+// file that is swapped or grows after a check is never read in its place.
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+
 /** A file that a command is given: a regular file (never a link) of at most `max` bytes, as bytes, or why not. */
 const readGiven = (
   file: string,
   max: number,
   what: string,
 ): { ok: true; bytes: Buffer } | { ok: false; reason: string } => {
-  let st: fs.Stats
+  const no = (why: string) => ({ ok: false as const, reason: `${what} ${printableText(file)} ${why}` })
+  const link = 'is a link, and a link is not read'
+  let fd: number | undefined
   try {
-    st = fs.lstatSync(file)
-  } catch {
-    return { ok: false, reason: `${what} ${printableText(file)} cannot be read: it does not exist` }
-  }
-  if (st.isSymbolicLink())
-    return { ok: false, reason: `${what} ${printableText(file)} is a link, and a link is not read` }
-  if (!st.isFile()) return { ok: false, reason: `${what} ${printableText(file)} is not a regular file` }
-  if (st.size > max)
-    return { ok: false, reason: `${what} ${printableText(file)} is ${st.size} bytes, more than ${max} bytes` }
-  try {
-    const bytes = fs.readFileSync(file)
-    return bytes.length > max
-      ? { ok: false, reason: `${what} ${printableText(file)} is more than ${max} bytes` }
-      : { ok: true, bytes }
-  } catch {
-    return { ok: false, reason: `${what} ${printableText(file)} cannot be read` }
+    if (fs.constants.O_NOFOLLOW === undefined && fs.lstatSync(file).isSymbolicLink()) return no(link)
+    fd = fs.openSync(file, OPEN_FLAGS)
+    const st = fs.fstatSync(fd)
+    if (!st.isFile()) return no('is not a regular file')
+    if (st.size > max) return no(`is ${st.size} bytes, more than ${max} bytes`)
+    // At most max + 1 bytes, so a file that grew after the fstat shows as too long and is never read whole.
+    const buffer = Buffer.alloc(max + 1)
+    let length = 0
+    while (length < buffer.length) {
+      const n = fs.readSync(fd, buffer, length, buffer.length - length, length)
+      if (n === 0) break
+      length += n
+    }
+    return length > max ? no(`is more than ${max} bytes`) : { ok: true, bytes: buffer.subarray(0, length) }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return no('cannot be read: it does not exist')
+    if (code === 'ELOOP') return no(link)
+    // A folder fails the open on Windows (EISDIR or EPERM) before fstat can say what it is.
+    if (code === 'EISDIR') return no('is not a regular file')
+    return no('cannot be read')
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
   }
 }
 
@@ -89,6 +111,7 @@ const connectLive = async (
   servers: ReadonlyMap<ServerKey, ServerEntry>,
   io: CheckIo,
   file: string,
+  protocol: ProtocolSwitch | undefined,
   workspace?: WorkspaceLink,
 ) => {
   const downstream = connectAll(servers, io.version, () => {}, {
@@ -96,6 +119,8 @@ const connectLive = async (
     login: loginFor(io.launch, file, io.env, io.platform, io.home),
     childStderr: () => {},
     unshown: 'functions try does not show the error text of a server, because the text is untrusted',
+    // A trial connects as a session does: on `auto` a link probes, and a server in TOOLSCRIPT_LEGACY_SERVERS stays on the old protocol.
+    protocol: key => protocolOf(protocol, key),
     ...(workspace !== undefined && { workspace }),
   })
   for (;;) {
@@ -159,12 +184,21 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   const fn = draft.fn
   const hash = sha(read.bytes)
 
-  // A name that a file of the function folder holds is taken, unless the draft is that file.
+  // A name that a function of the folder holds is taken, unless the draft is the file that a session runs for it: the first file in name
+  // order (`functionsOf`, the one set of functions). A file that loses a name, or that the reader skips, holds nothing.
   const dir = functionsFolder(io.home)
-  const held = readFunctionFiles(io.home, () => {}).flatMap(f => {
-    const other = parseFunction(f.text.replace(/\r\n/g, '\n'), f.file)
-    return other === undefined ? [] : [{ file: f.file, name: other.name }]
-  })
+  const files = readFunctionFiles(io.home, () => {})
+  if (
+    path.extname(given) === '.md' &&
+    sameFile(path.dirname(given), dir, io.platform) &&
+    !files.some(f => sameFile(given, path.join(dir, f.file), io.platform))
+  ) {
+    io.print(
+      `the function file ${printableText(path.basename(given))} is skipped by the reader of the function folder (the folder holds more than ${SKILL_MAX_FILES} files), so a session never loads it`,
+    )
+    return 1
+  }
+  const held = functionsOf(files).map(f => ({ file: f.path, name: f.name }))
   const own = held.find(h => sameFile(given, path.join(dir, h.file), io.platform))?.file
   const taken = takenBy(fn.name, held, own)
   if (taken !== undefined) {
@@ -235,7 +269,7 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   // The Workspace binds its root here as `tools` does: from the folder where this command runs.
   const needsWorkspace = [...servers.values()].some(s => s.kind === 'workspace')
   const binding = needsWorkspace ? await bindFromConfig(config, file, io) : undefined
-  const live = await connectLive(servers, io, file, binding && linkOf(binding))
+  const live = await connectLive(servers, io, file, config.protocol, binding && linkOf(binding))
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-try-'))
   try {
     for (const state of live.states) {
@@ -287,6 +321,11 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
           approved.has(tool)
             ? undefined
             : `not approved: ${printableText(tool)} is not a tool that the code names as a literal call${parsed.values.writes === true ? '' : ' and that its server marks read-only'}, so functions try does not run it`,
+        // Without --writes, the mark is read again at each call, in the list that the dispatch uses: a tool that a relist added, or that
+        // lost its read-only mark since the first list, is refused here even though the first list let it through.
+        ...(parsed.values.writes !== true && {
+          approvedLive: (tool: string, hint: ToolHint) => (hint === 'read-only' ? undefined : notRun([tool])),
+        }),
         onRan: ran => {
           calls = ran.calls
           refused = ran.ending === 'refused'
