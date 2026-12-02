@@ -109,10 +109,11 @@ const writeCheckpoint = async (home: string, cp: Checkpoint, replace: boolean): 
   }
 }
 
-const LOCK_WAIT_MS = 10_000
-// The locked section is a read and a write or a remove, so a lock older than this is a killed holder (or a reused pid), and it
-// is below the wait: a waiter takes it over before it gives up.
-const LOCK_STALE_MS = 5_000
+const LOCK_WAIT_MS = 20_000
+// The locked section is a read and a write or a remove: about 3 s at worst (the retry loop of `writeCheckpoint` sleeps about 2.3 s,
+// plus the I/O), so 8 s is about 3 times that and a waiter never takes over a live holder. It is below the wait, so a lock left by a
+// killed holder (or a reused pid) is taken over within one wait. The wait is long because 20 runs at once have no fairness.
+const LOCK_STALE_MS = 8_000
 
 /** Runs `fn` under the lock file of the checkpoint. */
 const withLock = async <T>(home: string, fn: () => Promise<T>): Promise<T> => {
@@ -129,22 +130,28 @@ const withLock = async <T>(home: string, fn: () => Promise<T>): Promise<T> => {
 /**
  * Moves the checkpoint of `cp` to `to` and returns what is on disk after. Runs of one attempt each write from their own copy, so
  * the file is read again under the lock and a state that another run wrote is never lowered. A file of another attempt (after
- * a reset and a new onboard) is left as it is.
+ * a reset and a new onboard) is left as it is, and a missing file (a reset in between) stays missing: it is undefined here. Only a
+ * bad file is written over, so this never races the exclusive create of `ensureCheckpoint`.
  */
 export const advanceCheckpoint = (
   home: string,
   cp: Checkpoint,
   to: OnboardState,
   fields: Parameters<typeof advance>[2],
-): Promise<Checkpoint> =>
+): Promise<Checkpoint | undefined> =>
   withLock(home, async () => {
-    const disk = (await readCheckpoint(home)).cp
-    if (disk !== undefined && disk.attempt !== cp.attempt) return disk
-    const base = disk ?? cp
+    const seen = await readCheckpoint(home)
+    if (seen.cp === undefined && seen.bad === undefined) return undefined
+    if (seen.cp !== undefined && seen.cp.attempt !== cp.attempt) return seen.cp
+    const base = seen.cp ?? cp
     const next = advance(base, to, fields, new Date())
-    if (next !== base || disk === undefined) await writeCheckpoint(home, next, true)
+    if (next !== base || seen.cp === undefined) await writeCheckpoint(home, next, true)
     return next
   })
+
+/** True when what `advanceCheckpoint` returned is the ready state of the attempt `cp`, not a missing file or another attempt. */
+export const markedReady = (written: Checkpoint | undefined, cp: Checkpoint): boolean =>
+  written !== undefined && written.attempt === cp.attempt && written.state === 'ready'
 
 /**
  * The checkpoint of the attempt: `fresh` when this call made it, else the one that another onboard made first. The create is
@@ -388,10 +395,15 @@ const verify = async (io: CheckIo, cp: Checkpoint | undefined, note: readonly st
     io.print(lines.join('\n'))
     return 1
   }
+  let written
   try {
-    await advanceCheckpoint(io.home, cp, 'ready', { run: verdict.run, readyAt: verdict.time })
+    written = await advanceCheckpoint(io.home, cp, 'ready', { run: verdict.run, readyAt: verdict.time })
   } catch (err) {
     io.print('cannot write the checkpoint: ' + errorText(err))
+    return 1
+  }
+  if (!markedReady(written, cp)) {
+    io.print('the attempt changed while onboard verified it, so nothing was marked ready. Run onboard verify again.')
     return 1
   }
   io.print(

@@ -25,7 +25,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { onboardFile } from '../src/core/paths.ts'
-import { advanceCheckpoint, DEMO_COUNTS, ensureCheckpoint } from '../src/host/onboard.ts'
+import { advanceCheckpoint, DEMO_COUNTS, ensureCheckpoint, markedReady } from '../src/host/onboard.ts'
 import { OPEN_BY_AUTHOR } from '../demo/data.mjs'
 
 const ATTEMPT = '3f2b8c1e-5a4d-4e6f-8a7b-9c0d1e2f3a4b'
@@ -414,6 +414,48 @@ describe('concurrent onboard runs over a bad checkpoint', () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true })
     }
+  })
+
+  test('a missing file stays missing: a reset between the read and the lock is not undone', async () => {
+    const home = tempHome()
+    try {
+      const old = newCheckpoint(ATTEMPT, '/c.json', T0)
+      assert.equal(await advanceCheckpoint(home, old, 'configured', { server: 'demo', scope: 'user' }), undefined)
+      assert.ok(!fs.existsSync(onboardFile(home)))
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('a file of another attempt is returned and left as it is', async () => {
+    const home = tempHome()
+    try {
+      const file = onboardFile(home)
+      const other = newCheckpoint(OTHER, '/c.json', T0)
+      fs.writeFileSync(file, checkpointText(other))
+      const got = await advanceCheckpoint(home, newCheckpoint(ATTEMPT, '/c.json', T0), 'configured', {
+        server: 'demo',
+        scope: 'user',
+      })
+      assert.equal(got?.attempt, OTHER)
+      assert.equal(fs.readFileSync(file, 'utf8'), checkpointText(other))
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('verify marks ready only when the file holds the ready state of its own attempt', () => {
+    const mine = newCheckpoint(ATTEMPT, '/c.json', T0)
+    const ready = advance(
+      advance(mine, 'configured', { server: 'demo', scope: 'user' }, T0),
+      'ready',
+      { run: 'r1', readyAt: T0.toISOString() },
+      T0,
+    )
+    assert.equal(markedReady(ready, mine), true)
+    assert.equal(markedReady(undefined, mine), false, 'a reset in between')
+    assert.equal(markedReady(newCheckpoint(OTHER, '/c.json', T0), mine), false, 'a new attempt in between')
+    assert.equal(markedReady(mine, mine), false, 'not ready')
   })
 
   test('a run that holds an older copy never lowers the state that another run wrote', async () => {
