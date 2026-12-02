@@ -14,10 +14,21 @@ import {
   learnShape,
   listedNames,
   notConnected,
+  toolLines,
   type DownstreamTool,
   type ServerState,
+  type ToolHint,
 } from '../core/catalog.ts'
 import type { Config, ServerKey } from '../core/config.ts'
+import {
+  MAX_LIB_CHARS,
+  failedFunctions,
+  functionFixNudge,
+  libTooLong,
+  mentionsLib,
+  usedFunctions,
+  type SavedFunction,
+} from '../core/functions.ts'
 import { guardFind, guardedList, resolveGuarded, type GuardForm } from '../core/guard.ts'
 import {
   approvalNote,
@@ -28,6 +39,7 @@ import {
   planRun,
   refusedReport,
   type Asks,
+  type UsedLib,
   type Guards,
   type Policy,
 } from '../core/policy.ts'
@@ -105,6 +117,7 @@ import { RUNNER, launch, makeExchangeDir, removeExchangeDir, type Ending } from 
 import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
+import { readFunctions } from './skills.ts'
 
 const MAX_RESULT_CHARS = 20_000
 // Nested calls of one run that wait for a reply at one time: a program that
@@ -143,8 +156,8 @@ export type RunContext = {
    * untrusted run: what it asks for, only the person can do.
    */
   readonly policyNote: string
-  /** Asks the person to approve the tools for one run. */
-  readonly ask: (needed: Asks, code: string) => Promise<Approval>
+  /** Asks the person to approve the tools for one run. `libs`: the saved functions that the program uses, with their code. */
+  readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
   /** True when the client can show an approval prompt. */
   readonly canAsk: () => boolean
   /** Aborts when the server shuts down or the client cancels the call: the sandbox is killed. */
@@ -158,6 +171,24 @@ export type RunContext = {
   readonly workspaceRoot?: string
   /** The id of the pending onboarding attempt (issue #216): a program that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /**
+   * Functions that a program can call as `lib.<name>` besides the ones in the function folder, and over them by name: a draft that
+   * `toolscript-mcp functions try` runs from a file. They are checked and run as any saved function and grant nothing.
+   */
+  readonly functions?: readonly SavedFunction[]
+  /**
+   * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
+   * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
+   */
+  readonly approvedTool?: (tool: string) => string | undefined
+  /**
+   * Limits the tools of the run by what their server marks now: gives the reason that a call of `tool` is refused, or undefined. It is
+   * checked at each nested call, after the link settled and the list was read again for a miss, with the mark of the tool in that same
+   * list, so a tool that a relist added, or that lost its read-only mark, is judged as the dispatch sees it. Absent: no limit.
+   */
+  readonly approvedLive?: (tool: string, hint: ToolHint) => string | undefined
+  /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
+  readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -175,6 +206,8 @@ type Ran = {
   readonly calls: readonly CallLog[]
   /** The Workspace changes that the run applied, for the run log. */
   readonly changes?: readonly AppliedChange[]
+  /** The names of the saved functions that the run gave to the sandbox, for the run log. */
+  readonly functions?: readonly string[]
 }
 
 /** `known`: the tool names of the catalog before the run. A server that closes during the run has none at its end. */
@@ -203,7 +236,8 @@ const serversOf = (calls: readonly { readonly tool: string }[]): ServerKey[] =>
 /** One run_code call, and one line in the run log unless the config turns it off. */
 export const runCode = async (ctx: RunContext, code: string): Promise<RunResult> => {
   const startedAt = performance.now()
-  const { result, ending, calls, changes, known: before } = await attempt(ctx, code)
+  const { result, ending, calls, changes, functions, known: before } = await attempt(ctx, code)
+  ctx.onRan?.({ calls, ending })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
     const record = runRecord({
@@ -215,6 +249,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       calls,
       known,
       ...(changes !== undefined && { changes }),
+      ...(functions !== undefined && { functions }),
       ...(ctx.attempt !== undefined && hasMarker(code, ctx.attempt) && { attempt: ctx.attempt }),
     })
     await appendRunLog(ctx.home, runLine(record), ctx.log)
@@ -230,13 +265,30 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
 const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   const withNote = (text: string) => (ctx.policyNote === '' ? text : `${text}\n\n${ctx.policyNote}`)
   if (code.trim() === '') return refused(withNote('Error: code is empty.'), new Set(), [])
-  const named = literalCalls(code)
+  // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
+  // code of each function that it uses (and those use) alike: a function grants nothing, and a call in it is checked as one of the program.
+  const lib = mentionsLib(code) ? libOf(ctx, code) : []
+  // The prompt shows all the code that runs, so too much of it is refused before anything is asked.
+  const libChars = lib.reduce((n, f) => n + f.code.length, 0)
+  if (libChars > MAX_LIB_CHARS)
+    return refused(
+      withNote(
+        libTooLong(
+          lib.map(f => f.name),
+          libChars,
+        ),
+      ),
+      new Set(),
+      [],
+    )
+  const sources: Source[] = [{ text: code }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
+  const named = sources.flatMap(s => literalCalls(s.text).map(c => (s.lib === undefined ? c : { ...c, lib: s.lib })))
   const literal = named.filter(c => isCallable(c.tool, SERVER_NAME))
   // A program whose every `call` token is a call with a literal name of a server waits for those servers only. A
   // program with any other use of `call` or of `tools`, a name built at run time or no literal name waits for all of
   // them. The count reads the raw code, so a word in a string or comment costs only the fast path.
-  const callCount = (code.match(/(?<![\w$.])call(?![\w$])/g) ?? []).length
-  const usesTools = /(?<![\w$.])tools(?![\w$])/.test(code)
+  const callCount = sources.reduce((n, s) => n + (s.text.match(/(?<![\w$.])call(?![\w$])/g) ?? []).length, 0)
+  const usesTools = sources.some(s => /(?<![\w$.])tools(?![\w$])/.test(s.text))
   const fast =
     !usesTools &&
     literal.length > 0 &&
@@ -272,21 +324,64 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
     const reason = notConnected(s)
     if (reason !== undefined) down.set(s.key, reason)
   }
-  const problems = checkCalls(literal, known, tool => specs.get(tool), {}, down)
+  // Only the names of the program are checked for a wrong tool or argument. A function that names a removed tool must still be
+  // read (`return lib.<name>.toString()`), which is how a failure is fixed: it fails when it runs, at the call, and the result
+  // names it. A deny rule, an ask and the guard still apply to what a function names.
+  const problems = checkCalls(
+    literal.filter(c => c.lib === undefined),
+    known,
+    tool => specs.get(tool),
+    {},
+    down,
+  )
   if (problems.length > 0) return refuse(problemReport(problems))
 
   // A name in a plain string that the program may pass to `call` by a variable is asked too, when a person can answer.
-  const mentions = ctx.canAsk() ? mentionedTools(code, known).filter(t => isCallable(t, SERVER_NAME)) : []
+  const mentions = ctx.canAsk()
+    ? [...new Set(sources.flatMap(s => mentionedTools(s.text, known)))].filter(t => isCallable(t, SERVER_NAME))
+    : []
   const plan = planRun(policy, guards, literal, interactiveTools(states), mentions)
   if (plan.kind === 'refused') return refuse(deniedReport(plan.denied))
   if (plan.ask.length + plan.interactive.length > 0) {
-    const answer = ctx.canAsk() ? await ctx.ask(plan, code) : 'unsupported'
+    const answer = ctx.canAsk() ? await ctx.ask(plan, code, lib) : 'unsupported'
     if (answer !== 'accept') return refuse(refusedReport(plan, answer))
   }
   if (ctx.signal.aborted) return refuse('Error: the server is shutting down. The program did not run.')
   const approved = new Set([...plan.ask, ...plan.interactive])
-  const ran = await execute(ctx, code, approved, new Set([...literal.map(c => c.tool), ...mentions]), known)
+  const ran = await execute(ctx, code, approved, new Set([...literal.map(c => c.tool), ...mentions]), known, lib)
   return { ...ran, result: { ...ran.result, text: withNote(ran.result.text) }, known }
+}
+
+/**
+ * The saved functions that a failed run came from. A frame in the file of a function says so. An error that a call raised has no
+ * frame of its own, so a function that names a tool whose call failed, when the program itself does not name it, counts too.
+ */
+const failedLibNames = (
+  message: string,
+  lib: readonly SavedFunction[],
+  program: string,
+  calls: readonly CallLog[],
+): string[] => {
+  const byFrame = failedFunctions(
+    message,
+    lib.map(f => f.name),
+  )
+  if (byFrame.length > 0) return byFrame
+  const own = new Set(literalCalls(program).map(c => c.tool))
+  const failed = new Set(calls.filter(c => !c.ok).map(c => c.tool))
+  return lib.filter(f => literalCalls(f.code).some(c => failed.has(c.tool) && !own.has(c.tool))).map(f => f.name)
+}
+
+/** A text that the check of a run reads: the program, or the code of a saved function that it uses. */
+type Source = { readonly text: string; readonly lib?: string }
+
+/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
+const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+  const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
+  for (const f of ctx.functions ?? []) all.set(f.name, f)
+  return usedFunctions(code, all)
+    .sort()
+    .map(name => all.get(name)!)
 }
 
 /** True when `file` is inside `dir`. Both are real paths. */
@@ -449,6 +544,7 @@ const execute = async (
   approved: ReadonlySet<string>,
   written: ReadonlySet<string>,
   known: ReadonlySet<string>,
+  lib: readonly SavedFunction[],
 ): Promise<Ran> => {
   const { config, downstream, kept } = ctx
   // The Workspace is listed for this run: readFile may name its read tool.
@@ -542,6 +638,12 @@ const execute = async (
         code: 'invalid',
       }
     }
+    // A caller that limits the tools of a run (`functions try`) refuses any other tool here, before its server, however the name was built.
+    const refusedTool = ctx.approvedTool?.(tool)
+    if (refusedTool !== undefined) {
+      decided.set(id, 'invalid')
+      return { ok: false, error: refusedTool, code: 'invalid' }
+    }
     const check = (interactive: ReadonlySet<string>): (Reply & { code: CallError }) | undefined => {
       const decision = callDecision(config.policy, config.guards, approved, tool, interactive)
       decided.set(id, decision)
@@ -601,6 +703,14 @@ const execute = async (
     if (!names.includes(tool)) {
       decided.set(id, 'invalid')
       return { ok: false, error: notListedText(tool, server, names), code: 'invalid' }
+    }
+    if (ctx.approvedLive !== undefined) {
+      const live = toolLines({ key: server, status: 'connected', tools: link.tools }, config.policy, config.guards)
+      const refusedLive = ctx.approvedLive(tool, live.find(l => l.name === tool)?.hint ?? '-')
+      if (refusedLive !== undefined) {
+        decided.set(id, 'invalid')
+        return { ok: false, error: refusedLive, code: 'invalid' }
+      }
     }
     const refused = check(interactiveTools([{ key: server, status: 'connected', tools: link.tools }]))
     if (refused !== undefined) return refused
@@ -696,8 +806,8 @@ const execute = async (
   // Calls of the built-in Workspace `list` and `search` that stopped early, for the footer. Only the provider of the
   // config counts, and only the boolean `true`: the footer is outside the wrapper of untrusted content.
   const cutCounts = {
-    list: { cut: 0, total: 0, notStarted: 0 },
-    search: { cut: 0, total: 0, notStarted: 0 },
+    list: { cut: 0, total: 0, notStarted: 0, unreachable: 0 },
+    search: { cut: 0, total: 0, notStarted: 0, unreachable: 0 },
   }
   const noteCut = (tool: string, r: Reply): void => {
     const target = splitToolName(tool)
@@ -706,8 +816,9 @@ const execute = async (
     const count = cutCounts[target.name]
     count.total++
     if (typeof r.value !== 'object' || r.value === null) return
-    const shown = r.value as { truncated?: unknown; notStarted?: unknown }
-    if (shown.notStarted === true) count.notStarted++
+    const shown = r.value as { truncated?: unknown; notStarted?: unknown; includeUnreachable?: unknown }
+    if (shown.includeUnreachable === true) count.unreachable++
+    else if (shown.notStarted === true) count.notStarted++
     else if (shown.truncated === true) count.cut++
   }
 
@@ -801,12 +912,12 @@ const execute = async (
         lastReply = undefined
         alone = inFlight === 0 ? m.id : undefined
         inFlight++
-        timed.set(
-          m.id,
-          key !== undefined && prev !== undefined && mayFollow(prev.call, sent, ctx.serialLimits?.gapMs)
-            ? { ...sent, previous: { id: prev.call.id, usesResult: usesResult({ args: m.args, key }, prev) } }
-            : sent,
-        )
+        let follower = sent
+        if (key !== undefined && prev !== undefined && mayFollow(prev.call, sent, ctx.serialLimits?.gapMs)) {
+          ctx.serialLimits?.onScan?.(m.id, prev.json.length)
+          follower = { ...sent, previous: { id: prev.call.id, usesResult: usesResult({ args: m.args, key }, prev) } }
+        }
+        timed.set(m.id, follower)
         answer(
           limit(() => answerCall(m.id, m.tool, m.args, key)),
           m.id,
@@ -860,6 +971,7 @@ const execute = async (
       xdir,
       timeoutMs,
       code,
+      ...(lib.length > 0 && { lib: Object.fromEntries(lib.map(f => [f.name, f.code])) }),
     })
     kill = () => {
       killedByUs = true
@@ -939,6 +1051,7 @@ const execute = async (
   const notes = [
     approvalNote([...unapproved], ctx.canAsk()),
     interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
+    outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
   ]
     .filter(n => n !== '')
     .join('\n\n')
@@ -953,7 +1066,7 @@ const execute = async (
       recalled,
       wholeRef,
       serial,
-      ...(cutCounts.list.cut + cutCounts.search.cut + cutCounts.list.notStarted + cutCounts.search.notStarted > 0 && {
+      ...(Object.values(cutCounts).some(c => c.cut + c.notStarted + c.unreachable > 0) && {
         cut: { list: cutCounts.list, search: cutCounts.search },
       }),
     },
@@ -972,6 +1085,7 @@ const execute = async (
     ending: endingOf(outcome, ctx.signal.aborted),
     calls: [...audits].sort((a, b) => a[0] - b[0]).map(([, c]) => c),
     changes,
+    ...(lib.length > 0 && { functions: lib.map(f => f.name) }),
   }
 }
 

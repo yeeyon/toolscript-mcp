@@ -291,10 +291,10 @@ servers, the empty query returned 1,409 characters. The key of the server with 2
 
 ## The protocol of the client
 
-Two environment variables choose the protocol: `TOOLSCRIPT_PROTOCOL` (`legacy` or `auto`, default `legacy`) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys). A third, `TOOLSCRIPT_SKILLS` (`0` turns off [Skills](skills.md)), acts only with `auto`. None of the three is a config key, so a config that you write for them stays valid for 1.0.5.
+Two environment variables choose the protocol: `TOOLSCRIPT_PROTOCOL` (`legacy` or `auto`, default `auto`) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys). A third, `TOOLSCRIPT_SKILLS` (`0` turns off [Skills](skills.md)), acts only with `auto`. None of the three is a config key, so a config that you write for them stays valid for 1.0.5.
 
 - With `legacy`, toolscript-mcp serves the protocol of 1.0.5.
-- With `auto`, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol.
+- With `auto`, the default, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol.
 - With `auto`, a client that sends `initialize` first gets the session of 1.0.5.
 
 To go back to the old protocol, set `TOOLSCRIPT_PROTOCOL=legacy` in the entry of your client and restart the client. [Protocol](protocol.md) has the rollback steps, the fallback of a link, approval and roots on a 2026-07-28 connection, and what `auto` does not do yet.
@@ -353,7 +353,7 @@ read as words, as the field names of a result do in a session.
 
 Five folders under `~/.toolscript-mcp/` hold files that steer the model, or hold its secrets:
 
-- `hints/`: the hint files.
+- `hints/`: the hint files. `hints/pending/` holds the proposals of `add_hint`, one file `<name>--<id>.md` each (frontmatter `servers`, `tools`, `why`, `flags`, then one bullet). The host writes only there. See [Hint proposals](skills.md#hint-proposals).
 - `functions/`: the saved functions.
 - `learned/`: the learned result shapes and the tool lists of lazy servers.
 - `oauth/`: the OAuth tokens.
@@ -408,3 +408,30 @@ file there, they edit it outside `run_code`.
 
 Treat each file in a guarded folder as written by an attacker, because the guard does not stop every writer. The check
 when toolscript-mcp reads a file is the boundary. The shapes file loads only by a strict grammar.
+
+## Saved functions
+
+A saved function is a program part that you wrote and approved, for a job that comes back. It is a markdown file directly in `~/.toolscript-mcp/functions`. toolscript-mcp never writes one: you write it by hand.
+
+````md
+---
+name: add
+description: Adds two numbers, to show the file format.
+---
+
+```js
+async ({ a, b }) => a + b
+```
+````
+
+- `name` is a JavaScript name of 40 characters at most. `description` is one line of 200 characters at most. The code is one `js` block with an async function expression, 8,000 characters at most and no triple backtick.
+- An optional line `skill: off` after `description` keeps the function out of every skill list. Use it when a local skill of your own already calls the function as `lib.<name>`. That skill stays the one entry point. toolscript-mcp adds no second skill (`toolscript:<name>`), no `more-hints` entry and no exported folder. The function still runs, is checked, and `search_tools` lists it with its description. The description needs none of the [rules of a skill description](skills.md#a-skill-for-each-saved-function). The value must be exactly `off`. With `on`, `Off`, an empty value or a second `skill` line, the file is skipped with the line `skill must be off, or leave the line out`, and the value is never repeated. A 1.1.0 host ignores the line and lists the function in its merged `saved-functions` skill, and a 1.0.5 host reads no function file.
+- A program calls it as `await lib.add({ a: 2, b: 3 })`. A function can call another one as `lib.<name>`, and any tool with `call`.
+- The reader is the one of [Skills](skills.md#what-toolscript-mcp-serves): files directly in the folder, no link, no `pending/` and no sub-folder, 64 files in name order, 65,536 bytes each, valid UTF-8. A file that does not parse, or whose name an earlier file has, is skipped with one line on stderr. A `\r\n` file is read as `\n`, and the first file in name order wins a name.
+- `run_code` reads the folder only when the program text names `lib.<name>`. The sandbox gets the functions that the program uses, and the ones those use. A program with no `lib` reads no function file.
+- `search_tools` lists the functions of a query, 10 lines at most, then the count of the rest. `tools/list` and the server instructions never name `lib`.
+- A function has the rights of the program that calls it and no more. The check before a run reads the code of each used function with the program.
+- A `deny` rule on a tool that a function names refuses the run and names `lib.<name>`. An `ask` tool is asked once with the program, and the prompt shows the code of the function. On a 2026-07-28 connection, a function file that changed after the ask is asked again.
+- A call inside a function passes the policy and the guard as a call of the program does. A name built at run time in a function needs an `allow` rule. A call that names a guarded folder is refused. No rule, approval or exception comes from a file in the folder.
+- When a function fails, the result names it: `return lib.<name>.toString()` shows its code, and you change the file. The [run log](#run-log) line of a run that used functions has `functions`, the names that the run gave to the sandbox.
+- To test a function file before you save it, run [`functions check` and `functions try`](cli.md#functions-check-and-functions-try). They read the file you give them and write nothing.

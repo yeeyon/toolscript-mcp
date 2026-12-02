@@ -155,12 +155,19 @@ checks come in this order:
 1. `node`: the version of this Node and of `sandbox.node`. Both must be 22.13 or later.
 2. `config`: the config exists and has no errors. If it does not exist, doctor prints the `init` command.
 3. `servers`: doctor connects to each server in parallel. Each line shows the tool count, the login command or the
-   reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, a connected line ends
+   reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, which is the default, a connected line ends
    with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
 4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
 5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
    with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
+   When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing`, `orphan` (no such function) or `no longer its own skill`. It also gives the command to run.
+   A `functions` line (`info`) follows only when the function folder holds a `*.md` file. It gives the number of saved functions.
+   Then each function, in name order, as `<name> (<description state>, <export state>)`. At most 20 are named, then `and N more`, then the
+   number of skipped files. The description state is `own description`, or `no description of its own` with the reason. Such a function is
+   no skill of its own, and the next `skills export` leaves it out. Until then it can still show `exported`, from an earlier export. The export state is `exported` when the manifest of `skills export` names the function.
+   Else it is `not exported`, or `export unknown` when the manifest cannot be read. A function with `skill: off` shows
+   `<name> (skill off)` in place of both states. Until the next `skills export`, the `skills-export` line shows `no longer its own skill` for it, while this line shows `skill off`. The line holds names and fixed texts only.
 6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
 7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
 8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
@@ -316,3 +323,119 @@ unverified: "log" is false in the config, so no run is recorded and no run can p
 - A shell can change the config path.
 
 The exit code is 2 for a usage error.
+
+## skills export and skills remove
+
+`toolscript-mcp skills export` writes your [saved functions](configuration.md#saved-functions) as local skill folders of a client. Use it where the client hides MCP skills, such as a Team login of Claude Code. It needs package 1.1.1 or later and prints to stderr.
+
+- `toolscript-mcp skills export [--to user|project|<absolute folder>] [--apply]` plans the skills and, with `--apply`, writes them.
+- `toolscript-mcp skills remove [--to user|project|<absolute folder>] [--apply]` removes what `export` wrote.
+
+`--to user` is the default. It is the `skills` folder of `CLAUDE_CONFIG_DIR`, or of `~/.claude` when that variable is not set. `--to project` is `.claude/skills` of the current folder. A repository shares that folder, so the dry run says so. `--to <absolute folder>` must exist. The default and `project` folders are made by `--apply`.
+
+Without `--apply`, a command writes nothing. It prints the action for each skill and the whole description that loads in every session. It also prints the total of characters and the command that applies the plan:
+
+```text
+skills export, a dry run: nothing is written
+target: /home/ada/.claude/skills (user)
+  create    toolscript-release-triage
+            description: Triage the issues of one release, with the owners of the ones that block the cut.
+total: 91 characters of names and descriptions that every session of the client loads (the cap is 1,000)
+To do this, run:
+    npx -y toolscript-mcp skills export --to user --apply
+```
+
+The actions are `create`, `update`, `unchanged`, `skip` with the reason, and `remove`. A function gets a skill only when its description passes the [rules of a skill description](skills.md#a-skill-for-each-saved-function). At most 8 skills and 1,000 characters of names and descriptions are written, in name order. The other functions are named as not exported, a function with the line `skill: off` among them with the reason `skill off`. A function that was exported and then got the line has `remove` at the next export, and `doctor` shows `no longer its own skill` until then. A description that names a server tool, such as `mcp__<server>__<tool>`, is not exported, because a repository can share the folder. No hint file is exported.
+
+What is written is one file, `<target>/toolscript-<name>/SKILL.md`, for each function. The prefix keeps the folders apart from your own skills. The file is a pointer: the description, one call block, and a line that says to run it with the `run_code` tool of toolscript-mcp. The call block names the parameters and nothing else, such as `return await lib.<name>({ a: …, b: … })`. It holds no code, no default value and no path, because a repository can share the folder. The code stays in the function folder, where the policy checks each call. A changed function needs no new approval of a second copy.
+
+The manifest `~/.toolscript-mcp/skills-export.json` lists each file that was written, with the SHA-256 of the file and of its function file. The command reads it as untrusted text. A manifest that is cut, larger than 64 KiB, or not in its form stops the command with nothing changed.
+
+The commands never overwrite and never remove what they did not write:
+
+- A folder that exists and is not in the manifest is yours. The action is `skip`.
+- A file whose SHA-256 is not the one in the manifest was changed by hand. It is kept by `export` and by `remove`, and the line names it. There is no `--force`.
+- A folder or a `SKILL.md` that is a link or a junction is refused.
+- A create is exclusive. An update and a removal move the old file aside first and check its hash there. A file that was swapped in after the plan is put back and kept.
+- A function that is gone, or that lost its own skill, gets a `remove` in the next `export`.
+- `remove` deletes each file with the hash of the manifest. It then removes the folder only when it is empty, never with a recursive delete. The manifest also names the folders that `export` made, such as `.claude/skills` of a project with no `.claude`. When no skill of ours is left, `remove` takes those folders when they are empty, deepest first, with `rmdir` only. After it, the files outside our folders are as they were before the first `export`.
+
+A second `--apply` with nothing to change writes no file. Two commands at once are safe. The second one cannot take the lock file, so it stops at once, changes nothing and says so. A run reads the manifest only under that lock.
+
+Another process can block a save of the manifest, such as a scanner that holds the file open on Windows. The save is tried again for 2 seconds. If it still fails, the command undoes the change that the manifest does not record. A created file is removed, and a file that was moved aside is put back. It exits with 1 and names the manifest. Nothing is changed for that skill.
+
+An update or a removal moves the old file aside under the name `SKILL.md.<pid>.<id>.aside` for a moment. A command that was stopped at that moment can leave such a file. `export`, `remove` and `doctor` name it and never delete it. Check it, then delete it or put it back by hand.
+
+The exit code is 2 for a usage error and 1 when a step failed.
+
+On a login that shows MCP skills, an exported skill shows twice, as `toolscript:<name>` and `toolscript-<name>`. Export only where MCP skills are hidden, or set `TOOLSCRIPT_SKILLS=0`. [Doctor](#doctor) prints a `skills-export` line when the manifest exists.
+
+## hints list, approve and discard
+
+`toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads `~/.toolscript-mcp/hints/pending/`. For an approval it also reads the hint files, the person's and the bundled ones, to find the target. It reads no config, no client file, no server and no network.
+
+- `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints one example pair of dry-run commands, for the first proposal. Use the same two commands with the file name of any other proposal.
+- `toolscript-mcp hints approve <file> [--as <name>] [--apply]` adds the hint to a hint file of the person. By default that is the file that already reaches the server of the proposal by its `servers` or `identify` line: the person's files first, then the bundled ones, each in name order. So a proposal for `atlassian` goes to `jira.md`, which is the skill `jira-hints`. When no file reaches the server, it is `<server>.md`, with the front matter `servers: ["<server>"]`. The tools go into the text of the bullet, as `- (getJiraIssue, searchJiraIssuesUsingJql) text`. They are never in a file name or in the front matter. So the hint reaches the whole server. `--as <name>` picks the file: a plain name of 1 to 40 characters from `a-z`, `0-9` and `-`, with no extension, never a path and not `pending`. A new file is an exclusive create. An existing file gets one more bullet through a temp file and a rename, and every other line stays, its front matter too. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal. The dry run says `goes to jira.md (skill jira-hints, new file)` or `appended`, names the other files that reach the server, and says `use --as <name> for another file`.
+- `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
+
+`<file>` is the file name that `list` shows, and nothing else. A separator, `..`, a drive or a path is exit 2. Without `--apply`, a command changes no byte and prints the command with `--apply`. An approved hint loads as a skill at the next start of toolscript-mcp.
+
+A proposal file is untrusted. `approve` takes it only when all of these hold:
+
+- Its name is `<name>--<id>.md`, and it is a regular file of at most 8,192 bytes in valid UTF-8.
+- It names one server and no `identify` list.
+- Its one bullet and its `why` pass the checks of `add_hint`.
+
+Otherwise `list` names the file and a fixed reason, never its text, and `approve` refuses it. `discard` works on any regular file with a matching name.
+
+`approve --apply` refuses and writes nothing in three cases:
+
+- The target is a link or a folder.
+- The new file is over 65,536 bytes, or its body is over 8,000 characters.
+- A new file is the 65th `*.md` of `hints/`.
+
+A second `approve --apply` of a proposal that is gone is exit 2. A run that stopped between the write and the remove adds no second bullet at the next run. One lock file keeps two of these commands from changing the folder at once. The slower one says `another hints command is running` and exits 1.
+
+A hint file that another program holds open (on Windows) is not an error of the proposal: the command says that the file is in use by another program, to close it and run the command again, and that the proposal stays. It exits 1.
+
+The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a refusal, and 1 for a file error. [`doctor`](#doctor) has a `hints` line, such as `2 proposals wait: toolscript-mcp hints list`, only while a proposal waits.
+
+## functions check and functions try
+
+`toolscript-mcp functions check` and `functions try` test a [saved function](configuration.md#saved-functions) from one file before you save it. They need package 1.1.1 or later and print to stderr. They write no function file and no config.
+
+- `toolscript-mcp functions check <file> [--config <path>]` reads the file and prints what it finds. It starts no server.
+- `toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]` runs `return await lib.<name>(<args>)` once in the real sandbox, with the function taken from the file.
+
+The file is read as untrusted text. It must be a regular file, never a link, of at most 65,536 bytes of UTF-8. A `\r\n` is read as `\n`. The file is a function file with the format of [Saved functions](configuration.md#saved-functions). A file that is not exits 1 with the reason.
+
+`check` prints these lines:
+
+```text
+function: digest
+call: lib.digest({ release: … })
+description: no description of its own: its description is shorter than 20 characters
+sha256: 9f2c…
+tools: mcp__tracker__list allow, mcp__tracker__get ask
+names built at run time: no
+```
+
+The `call` line names the parameters and shows no default value. The `description` line says `skill off` for a function with that field, or whether the description is one of its own. The `sha256` line is the hash of the bytes of the file, so a draft and the same bytes saved have one hash. Each tool that the code names as a literal gets the decision of the policy. A name built at run time is named, because only an `allow` rule lets it run.
+
+A name that a file of the function folder holds is an error, unless it is the file that a session runs: the first file in name order. A file past the 64 files that the reader takes is refused, because a session never loads it. So one command checks a draft before you save it and the saved file after.
+
+`try` runs the checks of `check`, then one program. The program passes the check before a run, the policy and the guard as a program of a session does. The command cannot ask you, so these refuse the run and make no call:
+
+- A tool under an `ask` rule, and a tool that needs a person at each run.
+- A name built at run time.
+- A tool under a `deny` rule. The text names `lib.<name>`.
+
+The draft grants nothing. It is not an allow rule and it is not an approval.
+
+`--args` names a file with one JSON object of at most 4,096 bytes. Without it, the function gets `{}`.
+
+Without `--writes`, a function that names a tool that its server does not mark read-only is not run. The line names the tools and the flag. The mark is read again at each call. A tool that its server adds or unmarks during the trial is refused at the call. So a trial changes nothing downstream unless you ask.
+
+`try` connects only the servers whose tools the code names as literals. A server that needs an OAuth login prints the login command and exits 1. It starts no login.
+
+The output is `ok` or `failed` with the seconds, the calls for each tool, the result and the SHA-256 of the file. The result is shown as printable text and cut at 2,000 characters. A failure in the function gives the error text of a run. The output never holds the code, an argument value, an `env` value, a header or a token. The exit code is 0 for `ok` and 2 for a usage error. It is 1 for a check that failed, a run that failed or a run that was not made.

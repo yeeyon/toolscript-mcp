@@ -23,8 +23,9 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
-import { policyOf, type Config } from '../core/config.ts'
+import { foundNames, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
+import { formatFunctions, functionsFor } from '../core/functions.ts'
+import { policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
 import {
   askText,
@@ -49,11 +50,13 @@ import {
   type StateKind,
   type StatePayload,
 } from '../core/state.ts'
-import { SEARCH_LIMIT, SERVED, parseInput, registration, type ServedName } from '../core/tools.ts'
+import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
 import { runCode, type Approval, type RunContext } from './run.ts'
+import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
+import { readFunctions } from './skills.ts'
 import type { Roots } from './workspace/roots.ts'
 import { createRootsRound } from './workspace/rootsround.ts'
 import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
@@ -118,7 +121,13 @@ class NeedsInput extends Error {
 /** What a stage of the approval is about: the looser policy that the file proposes, or the tools that a plan asks for. */
 type Subject =
   | { readonly kind: 'policy'; readonly policy: Policy }
-  | { readonly kind: 'tools'; readonly tools: readonly string[]; readonly policy: Policy }
+  | {
+      readonly kind: 'tools'
+      readonly tools: readonly string[]
+      /** One entry for each saved function that the program uses, with the hash of its code: a function file that changed is asked again. */
+      readonly lib?: readonly string[]
+      readonly policy: Policy
+    }
 
 type Context = {
   readonly downstream: Downstream
@@ -127,6 +136,10 @@ type Context = {
   readonly canAsk: () => boolean
   readonly run: (code: string, extra: Extra) => Promise<CallToolResult>
   readonly extra: Extra
+  /** A modern connection only: waits (bounded, once for the process) for a Workspace attempt that is still connecting. */
+  readonly workspaceWait?: () => Promise<void>
+  /** The saved-functions section of a search result for the found tool names and the query, or ''. Reads the function folder now. */
+  readonly functions: (tools: readonly string[], query: string) => string
 }
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('base64url')
@@ -146,14 +159,17 @@ const formCapability = (capabilities: unknown): boolean => {
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult>
 
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
-    await downstream.settled
+    // The two waits run together: the bound on the Workspace counts from now (the settle of the roots), not after the first wait.
+    await Promise.all([downstream.settled, workspaceWait?.()])
     await downstream.retry()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
-    return text(searchResult(states, query, limit, await shapes(states), canAsk()))
+    const found = searchResult(states, query, limit, await shapes(states), canAsk())
+    const section = functions(foundNames(states, query, limit), query)
+    return text(section === '' ? found : `${found}\n\n${section}`)
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
 }
@@ -183,11 +199,25 @@ export type HostHooks = {
   /** Skills for a modern instance (S2): attached to each one before it connects. Never to a legacy instance. Read at each `make`, so
    *  the start scan of the process has to be settled before a modern instance is made (`serveBoth`, `modernReady`). */
   readonly skills?: () => SkillsServing | undefined
+  /**
+   * True when a modern instance lists `add_hint`: the process has Skills on (`auto`, `TOOLSCRIPT_SKILLS` not 0), whether or not a skill
+   * applies yet. A legacy instance never lists it, so its `tools/list` is the two tools of 1.0.5 byte for byte.
+   */
+  readonly proposals?: boolean
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
   readonly sealer?: Sealer
   /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /** Tests only: the bound in ms on the wait of a modern search for a Workspace bind that is still running. Default WORKSPACE_WAIT_MS. */
+  readonly workspaceWaitMs?: number
 }
+
+/**
+ * The longest wait of a modern search for the bind of the Workspace, counted from the roots round that settled the roots. The roots of a
+ * modern connection settle in the retry of the first served call, which can come after the first wait of the downstream (FIRST_WAIT_MS,
+ * 10 s): the bind and the in-memory connect then still have to run. Under FIRST_WAIT_MS, and it runs beside the first wait, so a search waits for the longer of the two and never their sum.
+ */
+export const WORKSPACE_WAIT_MS = 5_000
 
 export type Served = {
   readonly server: HostServer
@@ -223,6 +253,9 @@ export const createHost = (
   // A read that sticks costs a search at most SHAPES_WAIT_MS, and the search then shows no stored shape.
   const shownNow: Context['shapes'] = async states =>
     shownShapes(states, shapes, await within(stored, SHAPES_WAIT_MS, {}), schemaHash)
+  // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
+  const functionsText: Context['functions'] = (tools, query) =>
+    formatFunctions(functionsFor(readFunctions(home, log), tools, query))
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
@@ -292,6 +325,18 @@ export const createHost = (
       ? createRootsRound({ roots: hooks.roots, log, state: createRootsState(sealer) })
       : undefined
 
+  // One wait for the process: a Workspace attempt that still hangs after it is shown as connecting, and no later search waits for it.
+  // Every search that comes while it runs awaits the same promise, so the wait is bounded and paid once.
+  let workspaceWaiting: Promise<void> | undefined
+  const waitWorkspace = async (): Promise<void> => {
+    const key = WORKSPACE_KEY as ServerKey
+    if (workspaceWaiting === undefined) {
+      if (!downstream.states().some(s => s.key === key && s.status === 'connecting')) return
+      workspaceWaiting = downstream.settledFor([key], hooks.workspaceWaitMs ?? WORKSPACE_WAIT_MS)
+    }
+    await workspaceWaiting
+  }
+
   const make = (era: Era): HostServer => {
     // A modern connection has the Workspace once its client gave the roots (the roots round of its first call). With no way to ask
     // (no roots in the hooks) it has none: the roots/list request does not exist in that era, and the bound root without them is
@@ -343,7 +388,7 @@ export const createHost = (
     const modernStage = (extra: Extra, message: string, subject: Subject): Approval | 'unanswered' => {
       const { round } = extra
       const payload = round.payload
-      const tools = toolsHash(sha, subject.kind === 'tools' ? subject.tools : [])
+      const tools = toolsHash(sha, subject.kind === 'tools' ? [...subject.tools, ...(subject.lib ?? [])] : [])
       const policyH = policyHash(sha, subject.policy)
       if (subject.kind === 'policy') round.policySeen = true
       if (payload !== undefined && payload.k === subject.kind && payload.t === tools && payload.p === policyH) {
@@ -374,14 +419,25 @@ export const createHost = (
         shapes,
         filesDir,
         policyNote: fresh.note,
-        ask: (needed, code) =>
+        ask: (needed, code, libs) =>
           elicit(
             extra,
-            askText(needed, code, config.guards, {
-              ...(workspaceRoot !== undefined && { root: workspaceRoot }),
-              ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
-            }),
-            { kind: 'tools', tools: [...needed.ask, ...needed.interactive], policy: fresh.policy },
+            askText(
+              needed,
+              code,
+              config.guards,
+              {
+                ...(workspaceRoot !== undefined && { root: workspaceRoot }),
+                ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
+              },
+              libs,
+            ),
+            {
+              kind: 'tools',
+              tools: [...needed.ask, ...needed.interactive],
+              lib: libs.map(f => `lib.${f.name}:${sha(f.code)}`),
+              policy: fresh.policy,
+            },
           ),
         canAsk: () => canAsk(extra),
         signal: AbortSignal.any([extra.signal, stopping.signal]),
@@ -403,7 +459,9 @@ export const createHost = (
 
     // Skills (S2) are for a modern connection only: a legacy instance has no `resources` and no extension, as 1.0.5.
     if (era === 'modern') hooks.skills?.()?.attach(mcp)
-    onListTools(mcp, () => ({ tools: SERVED.map(registration) }))
+    // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
+    const proposing = era === 'modern' && hooks.proposals === true
+    onListTools(mcp, () => ({ tools: listedFor(proposing).map(registration) }))
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)
@@ -450,15 +508,23 @@ export const createHost = (
       }
       const extra: Extra = { ...call, round }
       try {
-        return isServed(name)
-          ? await HANDLERS[name](args, {
-              downstream: view,
-              shapes: shownNow,
-              canAsk: () => canAsk(extra),
-              run,
-              extra,
-            })
-          : text(`Unknown tool: ${name}`, true)
+        if (isServed(name))
+          return await HANDLERS[name](args, {
+            downstream: view,
+            shapes: shownNow,
+            functions: functionsText,
+            canAsk: () => canAsk(extra),
+            run,
+            extra,
+            ...(era === 'modern' && rootsRound !== undefined && { workspaceWait: waitWorkspace }),
+          })
+        // A proposal writes one file under hints/pending/ and nothing else: no approval round, no roots round, no policy check,
+        // and no server is started, woken or waited for.
+        if (proposing && name === PROPOSING) {
+          const r = await proposeHint(args, { home, keys: new Set(config.servers.keys()), states: view.states() })
+          return text(r.text, r.isError)
+        }
+        return text(`Unknown tool: ${name}`, true)
       } catch (err) {
         if (!(err instanceof NeedsInput)) throw err
         // Nothing ran: no sandbox, no nested call and no run-log line came from this round.

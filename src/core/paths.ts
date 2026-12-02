@@ -38,6 +38,12 @@ export const appPath = (root: string, ...parts: string[]): string => normalizePa
 /** The hint folder under HOME or the project root. */
 export const hintsFolder = (root: string): string => appPath(root, HINTS)
 
+/** The folder of the proposals of hints under HOME: `add_hint` writes only here, and `toolscript-mcp hints` reads it. */
+export const pendingHintsFolder = (home: string): string => appPath(home, HINTS, 'pending')
+
+/** The lock file of `toolscript-mcp hints approve|discard --apply`: one of them changes the hint folder at a time. */
+export const hintsLockFile = (home: string): string => appPath(home, 'hints.lock')
+
 /** The saved-function folder under HOME. */
 export const functionsFolder = (home: string): string => appPath(home, FUNCTIONS)
 
@@ -47,6 +53,9 @@ export const oldRunLogFile = (home: string): string => appPath(home, 'runs.1.jso
 
 /** The checkpoint of `toolscript-mcp onboard` under HOME (issue #216). */
 export const onboardFile = (home: string): string => appPath(home, 'onboard.json')
+
+/** The manifest of `toolscript-mcp skills export` under HOME: the skill files that it wrote, with their SHA-256. */
+export const skillsExportFile = (home: string): string => appPath(home, 'skills-export.json')
 
 /** The folder of the OAuth stores under HOME. */
 export const oauthFolder = (home: string): string => appPath(home, OAUTH)

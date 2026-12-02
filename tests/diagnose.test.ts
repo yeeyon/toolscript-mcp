@@ -63,6 +63,7 @@ const setup = (json: unknown) => {
   const io: CheckIo = {
     env: {
       TOOLSCRIPT_CONFIG: undefined,
+      TOOLSCRIPT_PROTOCOL: 'legacy',
       APPDATA: path.join(home, 'AppData'),
       XDG_CONFIG_HOME: path.join(home, '.config'),
     },

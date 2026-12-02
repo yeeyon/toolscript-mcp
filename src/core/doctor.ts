@@ -4,8 +4,10 @@
 
 import { catalogOf, interactiveTools, protocolWords, type ServerState, type SettledState } from './catalog.ts'
 import { loginReason, type Config, type ServerKey } from './config.ts'
+import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
+import { ownDescription } from './skills.ts'
 import {
   decide,
   matches,
@@ -29,6 +31,9 @@ export const CHECK_NAMES = [
   'workspace',
   'protocol',
   'skills',
+  'skills-export',
+  'functions',
+  'hints',
   'share',
   'broker',
   'lazy',
@@ -246,7 +251,7 @@ export const shareFindings = (config: Config): Finding[] => {
 export const protocolFindings = (config: Config): Finding[] => {
   const p = config.protocol
   const kept = [...(p?.legacy ?? [])].filter(key => key === 'workspace' || config.servers.has(key as ServerKey)).sort()
-  // The default with no list is no news: a setup that sets neither variable gets no line, as before.
+  // The default (`auto`) with no list is no news: a setup that sets neither variable gets no line.
   if (p === undefined || (p.source === 'default' && kept.length === 0)) return []
   const how = p.source === 'env' ? ' (TOOLSCRIPT_PROTOCOL)' : ' (the default)'
   const list =
@@ -271,15 +276,66 @@ export const skillsMayServe = (config: Pick<Config, 'protocol' | 'skills'>): boo
  * and no text of a file is in the line), or off with its reason. `names` is the list that S1 gives for the servers of the config,
  * read only when `skillsMayServe`.
  */
-export const skillsFindings = (config: Pick<Config, 'protocol' | 'skills'>, names: readonly string[]): Finding[] => {
+export const skillsFindings = (
+  config: Pick<Config, 'protocol' | 'skills'>,
+  names: readonly string[],
+  functions: readonly {
+    readonly name: string
+    readonly skill?: string
+    readonly reason?: string
+    readonly cut?: true
+  }[] = [],
+): Finding[] => {
   const reasons = skillsOffReasons(config)
   if (reasons.length > 0) return [info(`off: ${reasons.join('; ')}`)]
   if (names.length === 0) return [info('off: no hint file and no saved function applies to a server of this config')]
+  const own = functions.filter(f => f.skill !== undefined).length
+  const rest = functions.filter(f => f.skill === undefined && f.cut !== true)
+  const cut = functions.filter(f => f.cut === true)
   return [
     info(
       `on: ${names.length} ${names.length === 1 ? 'skill' : 'skills'} on a 2026-07-28 connection: ${names.join(', ')}`,
     ),
+    // Function names are the person's own JavaScript names, and a reason is one of our fixed texts: no text of a file is in the line.
+    ...(functions.length === 0
+      ? []
+      : [
+          info(
+            `functions: ${own} of ${functions.length} have a skill of their own${rest.length === 0 ? '' : `; in more-hints: ${rest.map(f => `${f.name} (${f.reason})`).join(', ')}`}${cut.length === 0 ? '' : `; left out of every skill, more-hints is full: ${cut.map(f => f.name).join(', ')}`}`,
+          ),
+        ]),
   ]
+}
+
+/** The most function names that the `functions` line gives. */
+const FUNCTIONS_NAMED = 20
+
+/**
+ * The `functions` line: the count, then each function in name order as `<name> (<description state>, <export state>)`. It holds names and
+ * fixed texts only: never a description, code or path. `exported` is the set of function names that a manifest entry names, or undefined
+ * when the manifest cannot be read. `skipped` is the number of files that the reader or the parse left out. With no function and no
+ * skipped file there is no line.
+ */
+export const functionsFindings = (
+  functions: readonly { readonly name: string; readonly description: string; readonly skill?: 'off' }[],
+  exported: ReadonlySet<string> | undefined,
+  skipped: number,
+): Finding[] => {
+  if (functions.length === 0 && skipped === 0) return []
+  const sorted = [...functions].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const state = (name: string): string =>
+    exported === undefined ? 'export unknown' : exported.has(name) ? 'exported' : 'not exported'
+  const named = sorted.slice(0, FUNCTIONS_NAMED).map(f => {
+    // `skill: off` takes the place of both states: such a function has no skill, and the next export removes it.
+    if (f.skill === 'off') return `${f.name} (${SKILL_OFF})`
+    const own = ownDescription(f.description)
+    return `${f.name} (${own.ok ? 'own description' : `no description of its own: ${own.reason}`}, ${state(f.name)})`
+  })
+  const more = sorted.length > named.length ? [`and ${sorted.length - named.length} more`] : []
+  const count = `${functions.length} saved ${functions.length === 1 ? 'function' : 'functions'}`
+  const list = named.length === 0 ? '' : `: ${[...named, ...more].join(', ')}`
+  const left = skipped === 0 ? '' : `; ${skipped} ${skipped === 1 ? 'file' : 'files'} skipped`
+  return [info(`${count}${list}${left}`)]
 }
 
 /** What a person does when something else holds the name of the broker. It names no path but the broker folder. */

@@ -63,20 +63,22 @@ const mask = (value: unknown): unknown =>
     ),
   )
 
-const connectTo = (configName: keyof typeof CONFIGS) => (n: number) => {
+const connectTo = (configName: keyof typeof CONFIGS, variable: 'auto' | undefined) => (n: number) => {
   const dir = fs.mkdtempSync(path.join(ROOT, `${configName}-${n}-`))
   const home = path.join(dir, 'home')
   fs.mkdirSync(path.join(home, 'appdata'), { recursive: true })
   const file = path.join(dir, 'config.json')
   fs.writeFileSync(file, JSON.stringify(CONFIGS[configName]))
+  const inherited = { ...process.env }
+  delete inherited.TOOLSCRIPT_PROTOCOL
   const child = spawn(process.execPath, [MAIN, '--config', file], {
     env: {
-      ...process.env,
+      ...inherited,
       HOME: home,
       USERPROFILE: home,
       APPDATA: path.join(home, 'appdata'),
       TOOLSCRIPT_SHARE: '0',
-      TOOLSCRIPT_PROTOCOL: 'auto',
+      ...(variable !== undefined && { TOOLSCRIPT_PROTOCOL: variable }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -98,23 +100,25 @@ const rowsOf = (steps: Awaited<ReturnType<typeof replay>>) =>
   }))
 
 describe('the modern openings on the built server', { skip: !fs.existsSync(MAIN) && 'no build' }, () => {
-  for (const configName of ['empty', 'demo'] as const)
-    for (const opening of ['modern', 'claude-code-auto'] as const)
-      test(`${opening}, ${configName} config`, async () => {
-        const clients: ReturnType<typeof connectTo>[] = []
-        const steps = await within(
-          replay(OPENINGS[opening], n => {
-            const c = connectTo(configName)(n)
-            clients.push(c)
-            return c
-          }),
-          60_000,
-          `the replay of ${opening}`,
-        )
-        for (const c of clients) c.close()
-        const rows = rowsOf(steps)
-        // Every answer is a 2026-07-28 result or error as the server gave it: nothing of a legacy session in it.
-        for (const row of rows) assert.ok(!(row.reply as any)?.failed, JSON.stringify(row))
-        settle(`${opening}/${configName}`, mask(rows))
-      })
+  // Each opening runs with the variable `auto` and with no variable (the default is `auto`, 048): the same golden values.
+  for (const variable of ['auto', undefined] as const)
+    for (const configName of ['empty', 'demo'] as const)
+      for (const opening of ['modern', 'claude-code-auto'] as const)
+        test(`${opening}, ${configName} config, variable ${variable ?? 'unset'}`, async () => {
+          const clients: ReturnType<typeof connectTo>[] = []
+          const steps = await within(
+            replay(OPENINGS[opening], n => {
+              const c = connectTo(configName, variable)(n)
+              clients.push(c)
+              return c
+            }),
+            60_000,
+            `the replay of ${opening}`,
+          )
+          for (const c of clients) c.close()
+          const rows = rowsOf(steps)
+          // Every answer is a 2026-07-28 result or error as the server gave it: nothing of a legacy session in it.
+          for (const row of rows) assert.ok(!(row.reply as any)?.failed, JSON.stringify(row))
+          settle(`${opening}/${configName}`, mask(rows))
+        })
 })

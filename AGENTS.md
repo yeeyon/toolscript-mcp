@@ -1,13 +1,14 @@
 # toolscript-mcp
 
-A standalone MCP server, version 1.0.3: the model writes one JavaScript program that calls the tools of other MCP
+A standalone MCP server, version 1.1.0: the model writes one JavaScript program that calls the tools of other MCP
 servers in a sandbox, and only the return value goes back into the context. It is derived from the MIT project
-claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
+claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`, and on a 2026-07-28 connection of a process
+with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` stays the two tools of a legacy connection).
 
 ## Layout
 - `src/core/` holds the pure helpers, with no Node modules and no host types: `protocol.ts` (runner protocol,
   results, kept results for recall, search, model-facing text), `hints.ts` (hint files and matching), `functions.ts`
-  (saved functions), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
+  (saved functions: the file format, `functionsOf`, the one set of functions that the run, `search_tools` and the skills all take, `mentionsLib` and `usedFunctions`, the failure nudge, and the front matter line `skill: off`: `SavedFunction.skill`, `SKILL_REASON`, `parseFunctionWhy` (the file as a function or the reason it is not one); such a function runs and `search_tools` lists it, and no skill, `more-hints` entry or export is made for it), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
   (config parse, `${VAR}` expansion, config location, self-loop guard, the Claude Code bridges), `catalog.ts`
   (downstream tools, the `search_tools` result, argument specs from input schemas), `policy.ts` (the allow, deny and
   ask rules: the decision before a run, the check of each call and the refusal texts), `mux.ts` (the router of one
@@ -33,7 +34,9 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   run and their text. `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
   checks, such as `hiddenBy` (one glob covers another). `skills.ts` (issue #92, S1) is the pure mapping from hint files and saved
   functions to skill entries (`skillsOf`): which hint files apply, the name, the fixed description and the `SKILL.md` text of each
-  skill, and the caps (8 skills, 1,000 characters of names and descriptions, `more-hints`). It reads no file and serves nothing.
+  skill, and the caps (8 skills, 1,000 characters of names and descriptions, `more-hints`). It reads no file and serves nothing. Each saved function that
+  has an `ownDescription` is a skill of its own (kebab-case name, the person's description, a call block), listed before the hint skills; the others are entries of
+  `more-hints`. A function with `skill: off` is in none of them and counts toward no cap. `functionSkills` says where each went, for `doctor`. `proposal.ts` (pure) holds the hint proposals: `checkProposal` (the checks of `add_hint`), `pendingText`, `inspectPending` (a proposal file read back as untrusted), `planApprove`, `pendingLine` (the `doctor` line) and the fixed texts. `functionstry.ts` (pure) holds `functions check|try`: `explainDraft` (a draft with the reason, through `parseFunctionWhy`), `toolsNamed`, `buildsNames`, `checkLines`, `argsFrom`, `tryProgram`, `writeTools` (the tools that are not marked read-only), `takenBy`, `withoutFooter` and `resultLines`. `skillsexport.ts` (slice 3, pure) holds `skills export`: `exportSet` (the function skills as local folders `toolscript-<name>`, pointer text, 8 and 1,000 characters), the manifest (`parseManifest`, read as untrusted, `manifestText`), the plan (`planExport`, `planRemove`, `Disk`, `Action`) and the drift of `doctor` (`driftOf`). A list with no function is the text of 1.1.0 (`tests/fixtures/skills-1.1.0.ts`).
   `guard.ts` holds the guard of the folders in `guardedDirs` at each nested call: the walk of the arguments, the
   markers, the path candidates and the compare. It takes `realpath` as a parameter. `toml.ts` (the strict reader of the `[mcp_servers]` tables of a Codex `config.toml`, for `init`) and `codex.ts` (the map of a Codex server to an entry, policy rules and notes) hold the Codex import of `init`, which `src/host/codex.ts` reads for (the Codex CLI first, then `config.toml`, cwd the home folder). `commands.ts` holds the commands
   that the CLI prints for a person or an agent to run: the allowlist of names and paths (`PLAIN_NAME`, `PLAIN_PATH`),
@@ -69,10 +72,12 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     made at process start, used once, 600 s). `src/core/state.ts` holds its fields (the stage, the round, and three hashes: the call's
     arguments, the sorted asked tools, the policy) and the answer of the client. Only a request whose own envelope declares elicitation is
     asked. Its Workspace follows the roots of its client: the first call returns `input_required` with a roots request and a sealed state
-    of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy` or no variable, one legacy
+    of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
-    readFile, recall and the result.
+    readFile, recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
+    reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
+    The run log line has `functions`.
   - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode
@@ -105,13 +110,17 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
     and the broker list each child in it. A guard that cannot start logs one line and never fails a server. The pure parts
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
-  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
+  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is removed, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
-    `run_code` for a run of `return 1`.
+    `run_code` for a run of `return 1`. Its `functions` line (`functionsFindings`, after `skills-export`) shows only when the function folder holds a
+    `*.md` file, and reads only the function folder and the manifest of `skills export`.
+  - `skillsexport.ts`: `toolscript-mcp skills export|remove`: reads the function folder and `~/.toolscript-mcp/skills-export.json` only (no config, no client file, no server), a dry run unless `--apply`. It writes only `<target>/toolscript-<name>/SKILL.md`, the empty folder of a removed skill (`rmdir`, never recursive) and the manifest, and only a file whose SHA-256 the manifest holds. Creates are exclusive (`wx`), updates a temp file and rename after the hash check, one lock file guards the manifest. The running server never calls it. Tests: `tests/skills-export.test.ts`, `tests/skills-export-fs.test.ts` (temp HOME and target only), `tests/skills-export.e2e.mjs`.
+  - `hintpending.ts` and `hints.ts`: hint proposals. `proposeHint` (the handler of `add_hint`, only on a modern instance with `HostHooks.proposals`) writes only `~/.toolscript-mcp/hints/pending/<name>--<id>.md` (0600 temp file and exclusive link, folder 0700), starts, wakes and waits for no server, and takes no lock. `readRegular` is the capped reader for untrusted files. `hints.ts` is `toolscript-mcp hints list|approve [--as <name>]|discard [--apply]`: it reads `pending/`, and for an approval the hint files of the person and the bundled ones (`reachingFiles`: the file that already reaches the server is the target, else `<server>.md`), a dry run unless `--apply`, one lock file (`hintsLockFile`) for `--apply`. Tests: `tests/proposal.test.ts`, `tests/proposal-fs.test.ts` (child: `tests/hints-child.ts`), `tests/hints.e2e.mjs`.
+  - `functionstry.ts`: `toolscript-mcp functions check <file>` and `functions try <file> [--args] [--writes]` (issue #278). It reads the one file that it is given (a regular file, no link, 65,536 bytes, UTF-8) and writes no function file and no config. `check` starts no server. `try` connects only the servers that the code names as literals (`connectAll`, no login), and runs `return await lib.<name>(<args>)` once through `runCode` with the draft in `RunContext.functions` (it wins over the folder by name) and `onRan`, so the check before a run, the policy and the guard apply. `canAsk` is false, so an ask tool refuses with the usual text. A name built at run time (in the draft or in a saved function that it uses, counted on masked code) is refused before any server is connected, with its own text that names the function. Without `--writes`, a tool that its server does not mark `read-only` is not run. Tests: `tests/functions-try.test.ts`, `tests/functions-try.e2e.mjs` (with `tests/functions-try-server.mjs`).
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
-  - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
+  - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1; `readFunctionFolder` gives `doctor` the files and the count of skipped ones): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
     `*.md` files directly in the person's hint folder and function folder (never `pending/`, a project folder or a link; 64 files,
     65,536 bytes, UTF-8), one stderr line for a skipped file. `skillsServing` (S2) loads the list one time at the start (on `auto`
     with `TOOLSCRIPT_SKILLS` not 0; nothing is read otherwise) and gives the serving of `sdk/skills.ts` only when the list holds a
@@ -209,7 +218,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   `tests/stress.json`, with a reason and a PR number), and the jobs of a run (`plan`). `.github/actions/test-volumes` holds the vfat, casefold and APFS setup that
   `test.yml` and `stress.yml` share. `stress/**` branches are deleted by the session that pushed them, when the run is read.
 - The protocol switch (#154, PR 9) is two environment variables and never a config key (1.0.5 refuses an unknown key, and turns an
-  entry with one into an invalid server): `TOOLSCRIPT_PROTOCOL=legacy|auto` (default `legacy`) and `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>`
+  entry with one into an invalid server): `TOOLSCRIPT_PROTOCOL=legacy|auto` (default `auto`, decision 048) and `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>`
   (servers that stay on `legacy`). `parseProtocol` in `src/core/config.ts` reads them into `Config.protocol`, and `protocolOf` gives the
   value of one link. It changes no wire yet: only an `auto` link writes `protocol` in its broker entry frame and share key, so a
   `legacy` and an `auto` link never share a child. `legacy` has the bytes of 1.0.5. `doctor` prints a `protocol` line only when a
@@ -242,7 +251,7 @@ claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`.
   resources on a modern connection, and none with `legacy`, an `initialize` opening, no applying skill or `TOOLSCRIPT_SKILLS=0`. Run `npm run build` first.
 - `node tests/modern-upstream.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL=auto` and the raw client of C0: a 2026-07-28 session
   against a legacy one (discover, `tools/list`, a table of programs), `ask` and the Workspace on a modern connection, the stream, cancel and
-  close, and the error of 1.0.5 for `server/discover` with the variable unset. `tests/upstream-golden-auto.test.ts` is the golden of PR 7
+  close, and the error of 1.0.5 for `server/discover` with the variable `legacy` (unset is `auto`). `tests/upstream-golden-auto.test.ts` is the golden of PR 7
   again through `serveStdio` (G2), `tests/upstream-modern-golden.test.ts` the golden of the modern openings, `tests/modern-upstream.test.ts`
   the factory rule (three instances, one state). Run `npm run build` first.
 - `node tests/modern-approval.e2e.mjs` runs the built server with `auto` and the raw client of C0 through the approval on a 2026-07-28

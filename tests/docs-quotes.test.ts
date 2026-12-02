@@ -7,6 +7,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { parseConfig } from '../src/core/config.ts'
 import { skillsFindings } from '../src/core/doctor.ts'
+import {
+  PENDING_BYTES,
+  PENDING_MAX,
+  PROPOSE_TEXT_MAX,
+  PROPOSE_TOOLS_MAX,
+  PROPOSE_WHY_MAX,
+  pendingLine,
+} from '../src/core/proposal.ts'
+import { HINTS_USAGE } from '../src/host/hints.ts'
+import { SKILL_OFF, SKILL_REASON } from '../src/core/functions.ts'
 import { markerLine, missLines, newCheckpoint, ONBOARD_USAGE, UNVERIFIED_LINE } from '../src/core/onboard.ts'
 import { NO_WORKSPACE_LINE } from '../src/host/workspace/rootsround.ts'
 
@@ -39,11 +49,20 @@ const config = (env: Record<string, string>) => {
 }
 
 describe('the quoted strings of the 1.1.0 docs', () => {
+  test('the reason of a skill line that is not off, in docs/skills.md and docs/configuration.md', () => {
+    assert.ok(skills.includes(`\`${SKILL_REASON}\``))
+    assert.ok(page('docs/configuration.md').includes(`\`${SKILL_REASON}\``))
+    // The reason that export and doctor give for a function with the line.
+    assert.equal(SKILL_OFF, 'skill off')
+    assert.ok(skills.includes(`the reason \`${SKILL_OFF}\``))
+    assert.ok(cli.includes(`the reason \`${SKILL_OFF}\``))
+  })
+
   test('the four lines of the skills check in docs/skills.md', () => {
     const lines = [
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto' }), ['jira-hints']),
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto', TOOLSCRIPT_SKILLS: '0' }), ['jira-hints']),
-      skillsFindings(config({}), []),
+      skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'legacy' }), []),
       skillsFindings(config({ TOOLSCRIPT_PROTOCOL: 'auto' }), []),
     ].map(f => f[0]!.detail)
     assert.deepEqual(lines, [
@@ -100,5 +119,24 @@ describe('the quoted strings of the 1.1.0 docs', () => {
   test('the fixed description of a skill that docs/skills.md quotes', () => {
     const quoted = 'How to call the jira tools through run_code: arguments, result formats and limits.'
     assert.ok(skills.includes(`"${quoted}"`))
+  })
+})
+
+describe('hint proposals (docs/skills.md and docs/cli.md quote the code)', () => {
+  test('the doctor line, the usage and the limits are the ones of the code', () => {
+    assert.equal(pendingLine(2), '2 proposals wait: toolscript-mcp hints list')
+    assert.ok(cli.includes('`2 proposals wait: toolscript-mcp hints list`'))
+    assert.ok(HINTS_USAGE.startsWith('usage: toolscript-mcp hints list|approve <file>|discard <file>'))
+    for (const sub of ['hints list', 'hints approve <file> [--as <name>] [--apply]', 'hints discard <file> [--apply]'])
+      assert.ok(cli.includes(`toolscript-mcp ${sub}`), sub)
+    assert.ok(cli.includes('`another hints command is running`'))
+    assert.ok(
+      skills.includes(`1 to ${PROPOSE_TEXT_MAX} characters`) && skills.includes(`1 to ${PROPOSE_WHY_MAX} characters`),
+    )
+    assert.ok(
+      skills.includes(`at most ${PROPOSE_TOOLS_MAX} names`) && skills.includes(`at most ${PENDING_MAX} proposals wait`),
+    )
+    assert.ok(cli.includes(`at most ${PENDING_BYTES.toLocaleString('en-US')} bytes`))
+    assert.ok(cli.includes(`at most ${PENDING_MAX} proposals`))
   })
 })

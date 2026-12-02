@@ -272,18 +272,20 @@ No server of our tests serves the modern era today. PR 10 and PR 12 add a modern
 
 - Release line (decision 043 replaces decision 031). 1.1.0 is a minor release with SDK v2 and `TOOLSCRIPT_PROTOCOL=legacy|auto` (the
   environment only, never a config key: 1.0.5 refuses a config with an unknown key, so a key would break a rollback to it, and 1.0.5
-  ignores a variable), default `legacy`. `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>` keeps the named servers on `legacy` whatever the host
+  ignores a variable), default `auto` (decision 048; the first PRs of the series ran with default `legacy`). `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>` keeps the named servers on `legacy` whatever the host
   value is, so one old server that hangs on the probe does not force the whole host back. It is a variable and not a key on the entry,
-  for the same reason: 1.0.5 turns an entry with an unknown key into an invalid server. Then come 1.1.x patch releases. A 1.1.x patch
-  flips the default to `auto`, and only on the evidence below (decision 048 moves that flip into 1.1.0). In plain words: this flip
-  changes a default in a patch release, which decision 031 did not allow and decision 043 does. Semantic versioning stays as
-  `docs/sandbox.md` says: the flag keeps both values, and `legacy` stays.
+  for the same reason: 1.0.5 turns an entry with an unknown key into an invalid server. 1.1.0 itself defaults to `auto` (decision 048,
+  PR F); no 1.1.x patch flips it. Semantic versioning stays as `docs/sandbox.md` says: the flag keeps both values, and `legacy` stays.
 - `auto` turns on `versionNegotiation: { mode: 'auto' }` downstream, the modern router for shared children, and the modern server upstream.
 - On a modern upstream client before Phase 3, an `ask` decision gets the "client cannot ask" refusal, never an allow.
-- The evidence for the flip, all of it: the conformance matrix (legacy and modern, upstream and downstream, direct, lazy and shared)
-  green on 3 systems in 3 releases in a row. The budgets of section 9 measured again with `auto`. The owner's daily use on `auto`
-  for 7 days with no regression in the scout ledger. No open report that names the protocol. Claude Code verified in section 7.
-- Rollback: the flag, or `toolscript-mcp@1.0.x`. No config migration: both read the same config and stores.
+- The evidence for the flip (decision 048 replaces the 7 days of use with the gates of the plan, all met before PR F opens): every row of
+  the conformance matrix `covered` for both flag values and green on 3 systems; the owner's `doctor` with `auto` on the real config
+  passed, and each surprise it showed is a covered kind; the owner's own sessions on the candidate with `auto` (an `ask`, a shared
+  server and the Workspace, gate G15); the budgets of section 9 with the default and again with `legacy` (G11); the `legacy` hash rows
+  equal to `v1.0.5`; `tests/upgrade.e2e.mjs` green; the flakes run green; Claude Code and Codex checked with no variable.
+- Rollback, in this order: set `TOOLSCRIPT_PROTOCOL=legacy` in the `env` of the client entry and restart the client (1.0.5 byte for byte;
+  removing the variable does not go back); `TOOLSCRIPT_LEGACY_SERVERS=<key>` for one server; or pin `toolscript-mcp@1.0.5`. No config
+  migration: both read the same config and stores. The words of the user are in `docs/protocol.md`.
 
 ## 9. Regression budgets (accepted)
 
@@ -322,6 +324,13 @@ Measured at PR 8 (head `fa8ceac`+docs, Windows 11, Node 22.23.3, `npm pack --dry
 | `dist/host/main.js` | 1,488,784 | 1,756,962 | 1,860,980 | within |
 | Files | 16 | 16 | 16 | equal |
 | `dist/host/broker.js` | 80,510, `8e677c76...` | 80,510, same hash | SHA-256 of REF | equal |
+
+Later, main at `6bf9cf5` (SDK v2 with the Skills serving and onboarding) was over the byte budgets in `baseline` run 46325861381: packed 499,585
+(+30.6%) and `dist/host/main.js` 1,925,120 (+29.1%), against +25%. The build now sets esbuild `minifyWhitespace` (2026-11-30, the owner's
+choice). It drops whitespace and comments, and no identifier changes. It does not use `minifySyntax` or `keepNames`. Measured on Windows 11,
+Node 22.23.3: `dist/host/main.js` 1,925,120 to 1,477,005 bytes, `dist/host/broker.js` 89,196 to 65,447, packed 499,586 (this local build; the run measured 499,585) to 421,987 (`scripts/pack-check.mjs`). Each host
+had about 1.1 MB less private memory in a 6-host fixture run. A stack trace of the bundle points into a few very long lines.
+`scripts/pack-check.mjs` checks the notice file of the package for the first SDK, because the bundle has no comment for each input file now.
 
 The rows that need the CI `baseline` run (start, host memory, sharing saving, the byte rows), the CI `npm test` step and the bench
 (tokens) are judged on the run of this PR and are not in this table.
@@ -408,7 +417,7 @@ send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', cap
 - #93 -> Phase 1: roots, elicitation and sampling from a downstream server are refused with a clear reason and documented. A tool added
   and removed while the server runs is tested (on modern through `listen`). Phase 3: a downstream input request passes through as
   MRTR when the client can answer.
-- #92 -> Phase 2: hints and saved functions are served as Skills or resources, not as new tools. `SERVED` stays two.
+- #92 -> Phase 2: hints and saved functions are served as Skills or resources, not as new tools. `SERVED` stays two: a legacy connection lists those two and no other. Hint proposals (`add_hint`, listed only on a modern connection of a process with Skills on, `listedFor` in `src/core/tools.ts`) end the "stays two" for a modern connection only.
 - #90 -> first PR of Phase 3: session-qualified handles, since `requestState` and Tasks need the same nonce.
 - #91 -> Phase 4: a long command is a task (`tasks/get`, `tasks/update`, `tasks/cancel`). The synchronous path stays. Finding of PR 1:
   the task methods are "2025-11-25 wire vocabulary with no SDK runtime" in the typed surface of server 2.4.0
@@ -482,8 +491,8 @@ What waits, each with its PR. Items that PR 1 already found are noted, and the P
      and a missing command.
    - Paging: `client.listTools()` with no cursor walks every page itself, with a cap of 64 pages that throws, and fills the response
      cache. The host keeps its own `MAX_PAGES` (100) and its time limit, so it sends each page of `tools/list` by hand. A page by hand
-     fills no cache, so `callClientTool` gives the v2 client the listed tool (`toolDefinition`) and a result is still checked against its
-     output schema.
+     fills no cache, so `callClientTool` gives the v2 client the listed tool (`toolDefinition`), with its listed input schema too (the client scans it for `x-mcp-header`, to send the `Mcp-Param-*` headers of an HTTP
+     call, issue #264), and a result is still checked against its output schema.
    - `getDefaultEnvironment` of v2 adds six Windows variables (`COMSPEC`, `PATHEXT`, `PROGRAMDATA`, `PROGRAMFILES(X86)`,
      `PROGRAMW6432`, `WINDIR`) to the list of v1. That changes the environment of every child on Windows, so it stays v1 until a decision.
    - `deserializeMessage` of v2 gives the same messages and the same error names as v1 on every row of `tests/codec.test.ts`
@@ -648,6 +657,6 @@ for `skill://toolscript/<name>/SKILL.md`. A legacy instance, `TOOLSCRIPT_PROTOCO
 
 ## 13. Decided by the owner
 
-1.1.0 is SDK v2 always, modern opt-in in both directions and through the broker, legacy the default. A later 1.1.x flips to `auto`
-on the evidence of section 8. A new decision replaces 031 (1.1.0 minor, then 1.1.x patches). CIMD after 1.1.0. #147 as in section 10.
+1.1.0 is SDK v2 always, modern in both directions and through the broker, and `auto` the default (decision 048; `legacy` stays one variable
+away). No 1.1.x patch flips a default; the gates of section 8 are met before PR F. A new decision replaces 031 (1.1.0 minor, then 1.1.x patches). CIMD after 1.1.0. #147 as in section 10.
 The budgets and caps of section 9.

@@ -208,7 +208,11 @@ describe('the function folder of the person', () => {
   test('reads *.md that parse, not pending/', () => {
     const { sources, home } = rig()
     const dir = functionsFolder(home)
-    put(dir, 'good.md', formatFunction({ name: 'good', description: 'Good one.', code: 'async () => 1' }))
+    put(
+      dir,
+      'good.md',
+      formatFunction({ name: 'good', description: 'Good one, for the test of the folder.', code: 'async () => 1' }),
+    )
     put(dir, 'bad.md', 'not a function')
     put(
       path.join(dir, 'pending'),
@@ -220,9 +224,9 @@ describe('the function folder of the person', () => {
     const skills = loadSkills(sources, [])
     assert.deepEqual(
       skills.map(s => s.name),
-      ['saved-functions'],
+      ['good'],
     )
-    assert.ok(skills[0]!.text.includes('## good(') && !skills[0]!.text.includes('later'))
+    assert.ok(skills[0]!.text.includes('lib.good(') && !skills[0]!.text.includes('later'))
   })
 })
 

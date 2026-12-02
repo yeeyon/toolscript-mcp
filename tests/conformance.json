@@ -3,6 +3,28 @@
   "rows": [
     {
       "side": "downstream",
+      "kind": "params",
+      "link": "http",
+      "flag": "legacy",
+      "expect": "legacy session",
+      "source": "tests/modern-http.mjs: the params kind serves a 2025 session after initialize, and no request carries an mcp-param header",
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x-mcp-header parameters (issue #264)"
+    },
+    {
+      "side": "downstream",
+      "kind": "params",
+      "link": "http",
+      "flag": "auto",
+      "expect": "modern session",
+      "source": "tests/modern-http.mjs: the params kind answers -32020 for a missing, wrong or extra Mcp-Param-* header of a tools/call (SEP-2243)",
+      "status": "covered",
+      "file": "tests/modern-downstream.test.ts",
+      "test": "an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x-mcp-header parameters (issue #264)"
+    },
+    {
+      "side": "downstream",
       "kind": "modern",
       "link": "direct",
       "flag": "legacy",
@@ -1383,7 +1405,7 @@
       "source": "https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning (the stdio fallback: a server of the old revision answers server/discover with an error; the fallback must not be keyed to one specific error code)",
       "status": "covered",
       "file": "tests/modern-upstream.e2e.mjs",
-      "test": "with the variable unset or legacy, server/discover gets the error of 1.0.5"
+      "test": "with the variable legacy, server/discover gets the error of 1.0.5"
     },
     {
       "side": "upstream",
@@ -1449,7 +1471,7 @@
       "source": "tests/modern-client.mjs OPENINGS (the S0 probe of Claude Code 2.1.332): the old era answers discover and listen with an error; the fallback must not be keyed to one specific error code",
       "status": "covered",
       "file": "tests/modern-upstream.e2e.mjs",
-      "test": "with the variable unset or legacy, server/discover gets the error of 1.0.5"
+      "test": "with the variable legacy, server/discover gets the error of 1.0.5"
     },
     {
       "side": "upstream",

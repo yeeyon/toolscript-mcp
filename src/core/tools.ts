@@ -5,7 +5,8 @@
 // tests/code.check.mjs fails when another file types out a full id.
 
 import { SAVE_FUNCTION_DESCRIPTION } from './functions.ts'
-import { ADD_HINT_DESCRIPTION, EDIT_HINT_DESCRIPTION, REMOVE_HINT_DESCRIPTION } from './hints.ts'
+import { EDIT_HINT_DESCRIPTION, REMOVE_HINT_DESCRIPTION } from './hints.ts'
+import { PROPOSE_DESCRIPTION } from './proposal.ts'
 import { RUN_DESCRIPTION, SEARCH_DESCRIPTION } from './protocol.ts'
 
 /** The tools search_tools returns when the model gives no limit. */
@@ -45,17 +46,16 @@ export const TOOLS = {
     required: ['query'],
   },
   add_hint: {
-    description: ADD_HINT_DESCRIPTION,
+    description: PROPOSE_DESCRIPTION,
     properties: {
       server: str('The <server> part of mcp__<server>__<tool>.'),
-      text: str('The hint: one short, factual sentence.'),
+      text: str('The hint: one short, factual line.'),
       why: str('What failed before and what worked, in one sentence.'),
       tools: {
         type: 'array',
         items: { type: 'string' },
-        description: 'Optional: tool names on that server (globs allowed) when the hint is for some tools only.',
+        description: 'Optional tool names (globs allowed), when the hint is for some tools only.',
       },
-      scope: { type: 'string', enum: ['user', 'project'], description: 'Default "user".' },
     },
     required: ['server', 'text', 'why'],
   },
@@ -93,10 +93,16 @@ export type ToolName = keyof typeof TOOLS
 /** The short names, as the model reads them in text. */
 export const TOOL_NAMES = Object.keys(TOOLS) as ToolName[]
 
-/** The tools that the server lists now. Hints and functions come after 0.1. */
+/** The tools that every connection lists. A legacy connection lists these two and no other, byte for byte as 1.0.5 did. */
 export const SERVED = ['run_code', 'search_tools'] as const satisfies readonly ToolName[]
 
 export type ServedName = (typeof SERVED)[number]
+
+/** The tool that only a connection of 2026-07-28 lists, in a process with Skills on: it proposes a hint that the person approves. */
+export const PROPOSING = 'add_hint' as const satisfies ToolName
+
+/** The tools that a connection lists: `SERVED`, and `add_hint` when the connection is modern and the process has Skills on. */
+export const listedFor = (proposing: boolean): readonly ToolName[] => (proposing ? [...SERVED, PROPOSING] : SERVED)
 
 /** The full id of each tool, when the client names the server SERVER_NAME. */
 export const TOOL = Object.fromEntries(TOOL_NAMES.map(name => [name, `mcp__toolscript__${name}`])) as {
@@ -110,8 +116,9 @@ export const registration = (name: ToolName) => {
     name,
     description,
     inputSchema: { type: 'object', properties, required },
-    // A client with tool search (Claude Code) otherwise defers both tools, which costs a search turn per session.
-    _meta: { 'anthropic/alwaysLoad': true },
+    // A client with tool search (Claude Code) otherwise defers both tools, which costs a search turn per session. add_hint is
+    // deferred: it is a name at no context cost, and the footer nudge of a later slice (hintNudge) is what will make the model use it.
+    ...((SERVED as readonly string[]).includes(name) ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
   } as const
 }
 

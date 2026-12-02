@@ -234,6 +234,10 @@ export const includeReach = (globs: readonly string[]): ((folder: readonly strin
   return folder => compiled.length === 0 || compiled.some(g => after(g, folder))
 }
 
+/** True when `include` is set and no glob can match below the folder (its parts from the root): `list` and `search` then read nothing. */
+export const includeUnreachable = (globs: readonly string[], parts: readonly string[]): boolean =>
+  globs.length > 0 && !includeReach(globs)(parts)
+
 // ---------------------------------------------------------------------------------------------------------------
 // Path text
 
@@ -565,6 +569,7 @@ export const WORKSPACE_TOOLS = {
         },
         truncated: { type: 'boolean' },
         notStarted: { type: 'boolean' },
+        includeUnreachable: { type: 'boolean' },
       },
       required: ['entries', 'truncated'],
     },
@@ -584,7 +589,7 @@ export const WORKSPACE_TOOLS = {
           description: 'The text to find, on one line. An array of texts is one walk for all of them.',
         },
         path: pathArg(
-          'The folder to search, relative to the workspace root. Default ".". Name the smallest folder that holds what you look for.',
+          'A folder or one file to search, relative to the workspace root. Default ".". Name the smallest folder or the file that holds what you look for.',
         ),
         include: {
           type: 'array',
@@ -624,6 +629,7 @@ export const WORKSPACE_TOOLS = {
         filesScanned: { type: 'integer' },
         skipped: { type: 'integer' },
         notStarted: { type: 'boolean' },
+        includeUnreachable: { type: 'boolean' },
       },
       required: ['matches', 'truncated', 'filesScanned', 'skipped'],
     },

@@ -5,9 +5,9 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.0: MCP Skills, SDK v2, the 2026-07-28 protocol.** The server runs on SDK v2. With `TOOLSCRIPT_PROTOCOL=auto`, a client of the
-2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). The default is
-`legacy`, the protocol of 1.0.5, and [Protocol](docs/protocol.md) starts with the way back. Whether Skills save tokens is not measured here. The
+**New in 1.1.0: MCP Skills, SDK v2, the 2026-07-28 protocol.** The server runs on SDK v2. By default, a client of the
+2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). Every other
+client and server gets the protocol of 1.0.5. [Protocol](docs/protocol.md) starts with the way back: `TOOLSCRIPT_PROTOCOL=legacy`. Whether Skills save tokens is not measured here. The
 measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 
 > **Install from npm.** Set it up [from npm](docs/install.md#from-npm) with `npx -y toolscript-mcp init`. Read
@@ -15,7 +15,7 @@ measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 
 ## Features
 
-- **Two tools.** `search_tools` finds downstream tools and shows their argument types. `run_code` runs an async JavaScript program.
+- **Two tools.** `search_tools` finds downstream tools and shows their argument types. `run_code` runs an async JavaScript program. A 2026-07-28 connection with Skills on lists a third, `add_hint`, that proposes a hint for you to [approve](docs/skills.md#hint-proposals).
 - **Servers.** Local stdio and remote HTTP servers, with OAuth login or AWS SigV4 signing.
 - **Policy.** Ordered `allow`, `deny` and `ask` rules check each nested call.
 - **Results.** Compact output, `await recall(n)` for kept results and `await saveFile(name, data)` for exports.
@@ -23,7 +23,7 @@ measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 - **Clients.** Claude Code, Claude Desktop, Cursor and Codex. See [Client setup](docs/install.md#client-setup). A manual smoke test passed in Codex CLI 0.171.0 with `codex exec`. See the [result](bench/CODEX.md#smoke-test-result).
 
 JavaScript variables do not persist between runs. A program cannot read MCP resources, and toolscript-mcp has no tool that writes a hint or a saved
-function. With `TOOLSCRIPT_PROTOCOL=auto`, hint files and saved functions are served to the client as [Skills](docs/skills.md).
+function. On a 2026-07-28 connection, hint files and saved functions are served to the client as [Skills](docs/skills.md).
 See [Roadmap](#roadmap) for the remaining work.
 
 ## Why
@@ -147,7 +147,7 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 | Page | Sections |
 | --- | --- |
 | [Install](docs/install.md) | [From npm](docs/install.md#from-npm), [Move an existing clone setup to npm](docs/install.md#move-an-existing-clone-setup-to-npm), [With the Claude Code plugin](docs/install.md#with-the-claude-code-plugin), [Set up with one prompt](docs/install.md#set-up-with-one-prompt), [Client setup](docs/install.md#client-setup), [Configure downstream servers](docs/install.md#configure-downstream-servers), [From source](docs/install.md#from-source), [Demo server](docs/install.md#demo-server) |
-| [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run), [onboard](docs/cli.md#onboard) |
+| [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run), [onboard](docs/cli.md#onboard), [skills export](docs/cli.md#skills-export-and-skills-remove), [functions check and try](docs/cli.md#functions-check-and-functions-try) |
 | [Configuration](docs/configuration.md) | [The policy](docs/configuration.md#the-policy), [Tools that require a person](docs/configuration.md#tools-that-require-a-person), [With Claude Code auto mode](docs/configuration.md#with-claude-code-auto-mode), [Files of a program](docs/configuration.md#files-of-a-program), [Non-text results](docs/configuration.md#non-text-results), [Untrusted text](docs/configuration.md#untrusted-text), [The config file](docs/configuration.md#the-config-file), [Run log](docs/configuration.md#run-log), [Learned result shapes](docs/configuration.md#learned-result-shapes), [Guarded folders](docs/configuration.md#guarded-folders) |
 | [Protocol](docs/protocol.md) | [Go back to 1.0.5](docs/protocol.md#go-back-to-105), [The default and the two variables](docs/protocol.md#the-default-and-the-two-variables), [What a link ends on](docs/protocol.md#what-a-link-ends-on), [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection), [Roots and the Workspace on a 2026-07-28 connection](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection), [What auto does not do yet](docs/protocol.md#what-auto-does-not-do-yet) |
 | [Skills](docs/skills.md) | [What toolscript-mcp serves](docs/skills.md#what-toolscript-mcp-serves), [Which skills a session gets](docs/skills.md#which-skills-a-session-gets), [See them](docs/skills.md#see-them), [Turn Skills off](docs/skills.md#turn-skills-off), [Claude Code](docs/skills.md#claude-code), [Permission](docs/skills.md#permission) |
@@ -192,6 +192,6 @@ endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 
 MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
-The package has no runtime dependency. `dist/host/main.js` holds the MCP TypeScript SDK, `@modelcontextprotocol/sdk`
-1.32.2 (MIT License), and the packages that it uses. These are under the MIT, ISC and BSD-3-Clause licences.
+The package has no runtime dependency. `dist/host/main.js` holds the MCP TypeScript SDK v2, `@modelcontextprotocol/client`,
+`server` and `core` 2.4.0 (Apache License 2.0), and the packages that they use. These are under the MIT, ISC and BSD-3-Clause licences.
 `dist/third-party-licenses.txt` holds their licence texts.

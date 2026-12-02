@@ -1,0 +1,1 @@
+- Fix: on Windows, an argument of a stdio server whose command is a .cmd or .bat file (such as `npx`) can no longer run another command through cmd.exe (cross-spawn 7.1.2, GHSA-ghv9-86vm-4v8m). Each argument now reaches the server as written. An argument with a line break to such a command fails the start with a clear reason.

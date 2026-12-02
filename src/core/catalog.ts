@@ -843,6 +843,24 @@ const keyText = (
   ].join('\n')
 }
 
+const ranked = (all: readonly CatalogEntry[], query: string, limit: number): CatalogEntry[] =>
+  rankTools(
+    all.map(t => ({ ...t, actions: actionWords(t.inputSchema), values: actionValues(t.inputSchema) })),
+    query,
+    limit,
+  )
+
+/**
+ * The names of the tools that `searchResult` shows for a query: the best matches, or all the tools of the server that the query
+ * names. An empty query lists no tool. `search_tools` takes the saved functions that name one of them.
+ */
+export const foundNames = (states: readonly ServerState[], query: string, limit: number): string[] => {
+  const all = catalogOf(states)
+  const key = serverKey(states, query)
+  if (key !== undefined) return all.filter(t => t.server === key.key).map(t => t.name)
+  return all.length > 0 && listsAll(query) ? [] : ranked(all, query, limit).map(t => t.name)
+}
+
 /**
  * The text of a search_tools result: the best matches, then the servers that
  * are not connected. A query with words shows its first DETAIL_HITS matches in
@@ -872,11 +890,7 @@ export const searchResult = (
   const key = serverKey(states, query)
   if (key !== undefined) return `${keyText(key, all, limit, shapes, canAsk)}${tail}`
   if (all.length > 0 && listsAll(query)) return `${overviewText(all)}${tail}`
-  const found = rankTools(
-    all.map(t => ({ ...t, actions: actionWords(t.inputSchema), values: actionValues(t.inputSchema) })),
-    query,
-    limit,
-  )
+  const found = ranked(all, query, limit)
   if (found.length === 0) {
     const shown = query.length > ECHO_MAX ? `${query.slice(0, ECHO_MAX)}... (${query.length} characters)` : query
     const head = `No MCP tool matches "${shown}". ${all.length} MCP tools are connected.`

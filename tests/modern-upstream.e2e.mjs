@@ -172,13 +172,18 @@ test('rule 5: discover, tools/list and a table of programs equal the legacy ones
       await modern.client.request('tools/list', {}),
       await legacy.client.legacyRequest('tools/list'),
     ]
+    // A modern connection with Skills on lists add_hint as a third tool; the first two are the legacy ones byte for byte.
     assert.equal(
-      sha(JSON.stringify(mList.result.tools)),
+      sha(JSON.stringify(mList.result.tools.slice(0, 2))),
       sha(JSON.stringify(lList.result.tools)),
       'the same tools array',
     )
     assert.deepEqual(
       mList.result.tools.map(t => t.name),
+      ['run_code', 'search_tools', 'add_hint'],
+    )
+    assert.deepEqual(
+      lList.result.tools.map(t => t.name),
       ['run_code', 'search_tools'],
     )
     for (const query of ['', 'deploys']) {
@@ -265,52 +270,53 @@ const RETRY = (call, state, roots) => ({
 })
 const LIST = RUN('return await call("mcp__workspace__list", { path: "." })').arguments
 
-test('P3-2: a modern client that declares roots is asked once, answers silently, and gets the Workspace on the folder it named', async () => {
-  const project = tempDir('project')
-  fs.mkdirSync(path.join(project, 'app'))
-  fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
-  fs.writeFileSync(path.join(project, 'app', 'inner.txt'), 'inner')
-  const host = start(CONFIGS.bench, { protocol: 'auto', workspace: WORKSPACE(project), capabilities: ROOTS_CAPS })
-  try {
-    const found = await host.client.discover()
-    assert.ok(
-      !/workspace server is not available/.test(found.result.instructions),
-      'the instructions name the Workspace as on legacy',
-    )
-    // The first call: input_required with a roots request and a state, and nothing else (no run, no log line).
-    const first = await host.client.request('tools/call', RUN('return 1'))
-    assert.equal(first.result.resultType, 'input_required', JSON.stringify(first))
-    assert.deepEqual(Object.keys(first.result.inputRequests), ['roots'])
-    assert.equal(first.result.inputRequests.roots.method, 'roots/list')
-    assert.equal(typeof first.result.requestState, 'string')
-    assert.ok(first.result.requestState.length <= 512)
-    assert.ok(
-      !fs.existsSync(path.join(host.home, '.toolscript-mcp', 'runs.jsonl')),
-      'no run-log line from the roots round',
-    )
-    // The retry as probe E shows it: the same arguments, the state verbatim, one root (the session folder), no name.
-    const retried = await host.client.request(
-      'tools/call',
-      RETRY(RUN('return 1'), first.result.requestState, [rootsUri(project)]),
-    )
-    assert.ok(!retried.error, JSON.stringify(retried))
-    assert.match(textOf(retried.result), /1/)
-    const list = await host.modernCall('run_code', LIST.code === undefined ? LIST : { code: LIST.code })
-    assert.match(textOf(list), /readme\.txt/)
-    assert.match(textOf(list), /app/)
-    // The same state again is a replay: -32602, nothing more.
-    const replay = await host.client.request(
-      'tools/call',
-      RETRY(RUN('return 2'), first.result.requestState, [rootsUri(project)]),
-    )
-    assert.equal(replay.error?.code, -32602)
-    // No later call asks again.
-    const next = await host.modernCall('run_code', { code: 'return 3' })
-    assert.notEqual(next.resultType, 'input_required')
-  } finally {
-    await host.close()
-  }
-})
+for (const protocol of ['auto', undefined])
+  test(`P3-2: a modern client that declares roots is asked once, answers silently, and gets the Workspace on the folder it named${protocol === undefined ? ', with no variable' : ''}`, async () => {
+    const project = tempDir('project')
+    fs.mkdirSync(path.join(project, 'app'))
+    fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
+    fs.writeFileSync(path.join(project, 'app', 'inner.txt'), 'inner')
+    const host = start(CONFIGS.bench, { protocol, workspace: WORKSPACE(project), capabilities: ROOTS_CAPS })
+    try {
+      const found = await host.client.discover()
+      assert.ok(
+        !/workspace server is not available/.test(found.result.instructions),
+        'the instructions name the Workspace as on legacy',
+      )
+      // The first call: input_required with a roots request and a state, and nothing else (no run, no log line).
+      const first = await host.client.request('tools/call', RUN('return 1'))
+      assert.equal(first.result.resultType, 'input_required', JSON.stringify(first))
+      assert.deepEqual(Object.keys(first.result.inputRequests), ['roots'])
+      assert.equal(first.result.inputRequests.roots.method, 'roots/list')
+      assert.equal(typeof first.result.requestState, 'string')
+      assert.ok(first.result.requestState.length <= 512)
+      assert.ok(
+        !fs.existsSync(path.join(host.home, '.toolscript-mcp', 'runs.jsonl')),
+        'no run-log line from the roots round',
+      )
+      // The retry as probe E shows it: the same arguments, the state verbatim, one root (the session folder), no name.
+      const retried = await host.client.request(
+        'tools/call',
+        RETRY(RUN('return 1'), first.result.requestState, [rootsUri(project)]),
+      )
+      assert.ok(!retried.error, JSON.stringify(retried))
+      assert.match(textOf(retried.result), /1/)
+      const list = await host.modernCall('run_code', LIST.code === undefined ? LIST : { code: LIST.code })
+      assert.match(textOf(list), /readme\.txt/)
+      assert.match(textOf(list), /app/)
+      // The same state again is a replay: -32602, nothing more.
+      const replay = await host.client.request(
+        'tools/call',
+        RETRY(RUN('return 2'), first.result.requestState, [rootsUri(project)]),
+      )
+      assert.equal(replay.error?.code, -32602)
+      // No later call asks again.
+      const next = await host.modernCall('run_code', { code: 'return 3' })
+      assert.notEqual(next.resultType, 'input_required')
+    } finally {
+      await host.close()
+    }
+  })
 
 test('P3-2: the roots narrow the bound root, and a path outside them is refused as on legacy', async () => {
   const project = tempDir('project')
@@ -518,22 +524,37 @@ test('a second connection is a second process, and both answer', async () => {
 
 // --- rule 9 and the legacy value --------------------------------------------------------------------------------------------
 
-test('with the variable unset or legacy, server/discover gets the error of 1.0.5', async () => {
+test('with the variable legacy, server/discover gets the error of 1.0.5', async () => {
+  const host = start(CONFIGS.bench, { protocol: 'legacy' })
+  try {
+    const probe = await host.client.discover()
+    assert.equal(probe.error?.code, -32601, JSON.stringify(probe))
+    const init = await host.client.legacyOpen()
+    assert.ok(!init.error, JSON.stringify(init))
+    onlyJsonRpc(host)
+  } finally {
+    await host.close()
+  }
+})
+
+test('with the variable unset, the default is auto (048): server/discover gets a result, as with auto', async () => {
   const rows = []
-  for (const protocol of [undefined, 'legacy']) {
+  for (const protocol of [undefined, 'auto']) {
     const host = start(CONFIGS.bench, { protocol })
     try {
       const probe = await host.client.discover()
-      rows.push(probe.error)
-      assert.equal(probe.error?.code, -32601, `protocol ${protocol}: ${JSON.stringify(probe)}`)
-      const init = await host.client.legacyOpen()
-      assert.ok(!init.error, JSON.stringify(init))
+      assert.deepEqual(
+        probe.result?.supportedVersions,
+        ['2026-07-28'],
+        `protocol ${protocol}: ${JSON.stringify(probe)}`,
+      )
+      rows.push(JSON.stringify(probe.result))
       onlyJsonRpc(host)
     } finally {
       await host.close()
     }
   }
-  assert.deepEqual(rows[0], rows[1])
+  assert.equal(rows[0], rows[1])
 })
 
 test('rule 9: the [mcp-sdk] lines of a modern session carry no argument text', async () => {
