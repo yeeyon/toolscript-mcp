@@ -748,6 +748,22 @@ describe('protocol', () => {
     assert.ok(!problems[0]!.text.includes('other'))
   })
 
+  test('the likely names rank the tool with most shared words first, not one rare word (issue #272)', () => {
+    const names = [
+      'repo_pull_request',
+      'repo_list_pull_requests',
+      'repo_create_pull_request',
+      'repo_update_pull_request',
+      'repo_reply_pull_request',
+      'repo_list_branches',
+      'repo_create_branch',
+      'testplan_show_test_results_from_build_id',
+      ...Array.from({ length: 16 }, (_, i) => `filler${String.fromCharCode(97 + i)}_thing${i}`),
+    ].map(n => `mcp__ado__${n}`)
+    const text = notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', names)
+    assert.ok(text.includes('(likely: "mcp__ado__repo_pull_request"'), text)
+  })
+
   test('a very long name gets the plain refusal at once, and the cap is 200 characters (issue #174)', () => {
     const names = Array.from({ length: 200 }, (_, i) => `mcp__j__tool${i}Thing`)
     const long = 'mcp__j__' + 'k'.repeat(100000)

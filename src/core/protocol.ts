@@ -1399,7 +1399,7 @@ export const notListedText = (tool: string, server: string, all: readonly string
 // Words that say nothing about what a tool does: "or" and "by" alone never make a name likely.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set(['to', 'for', 'by', 'of', 'or', 'and', 'the'])
 
-// Words that the wrong name shares with tools of the same server, weighted by how few tools use them: at most 2.
+// Words that the wrong name shares with tools of the same server, weighted by how few tools use them: at most 2, the tool with most shared words first.
 const likelyNames = (tool: string, server: string, names: readonly string[]): string[] => {
   if (tool.length > NAME_CAP) return []
   const mine = names.filter(n => splitToolName(n)?.server === server)
@@ -1408,20 +1408,22 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
   const df = new Map<string, number>()
   for (const ws of sets) for (const w of new Set(ws.map(fold))) df.set(w, (df.get(w) ?? 0) + 1)
   const common = (w: string) => (mine.length >= 8 ? df.get(w)! * 4 > mine.length : df.get(w)! * 2 >= mine.length)
-  const scored: { name: string; score: number }[] = []
+  const scored: { name: string; score: number; shared: number }[] = []
   mine.forEach((name, i) => {
     let score = 0
+    let shared = 0
     let rare = false
     for (const w of new Set(nameWords(tool).filter(x => !FUNCTION_WORDS.has(x)))) {
       const d = df.get(fold(w))
       if (d === undefined || !sets[i]!.some(x => fold(x) === fold(w))) continue
       if (!common(fold(w))) rare = true
+      shared++
       score += (sets[i]!.includes(w) ? 2 : 1) / d
     }
-    if (rare) scored.push({ name, score })
+    if (rare) scored.push({ name, score, shared })
   })
   return scored
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.shared - a.shared || b.score - a.score)
     .slice(0, 2)
     .map(s => s.name)
 }
