@@ -59,6 +59,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         clientCapabilities: meta['io.modelcontextprotocol/clientCapabilities'] ?? m.params?.capabilities,
         uri: typeof m.params?.uri === 'string' ? cut(m.params.uri) : undefined,
         tool: m.params?.name,
+        taskId: typeof m.params?.taskId === 'string' ? m.params.taskId : undefined,
         params: cut(params),
       })
     } else if (m.id !== undefined) {
@@ -90,6 +91,8 @@ readline.createInterface({ input: child.stdout }).on('line', line => {
           ? r.contents.map(x => ({ uri: x.uri, characters: String(x.text ?? '').length }))
           : undefined,
         inputRequests: r.inputRequests === undefined ? undefined : Object.keys(r.inputRequests),
+        taskId: typeof r.taskId === 'string' ? r.taskId : undefined,
+        taskStatus: typeof r.status === 'string' ? r.status : undefined,
       })
     } else if (typeof m.method === 'string') {
       write({ dir: 'out', notification: m.method, id: m.id })
