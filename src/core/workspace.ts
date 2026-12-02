@@ -251,7 +251,7 @@ export const pathParts = (text: string, windows: boolean): string[] => {
   const bad = (why: string): never => {
     throw new WorkspaceError('bad-path', `${why}. Use a path relative to the workspace root, with / between parts`)
   }
-  if (text === '') return bad('the path is empty')
+  if (text === '') return bad('the path is empty. "." is the root')
   if (text.length > LIMITS.pathChars) return bad(`the path has more than ${LIMITS.pathChars} characters`)
   if (hasControl(text)) return bad('the path has a control character')
   if (text.includes('\\')) return bad('the path has a backslash')
