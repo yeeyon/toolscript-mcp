@@ -92,7 +92,7 @@ describe('verdict', () => {
       bench({
         exportCost: task => (MULTI.includes(task) ? 0.0068 : 0.0022),
         inlineCost: task => (MULTI.includes(task) ? 0.0068 / 1.1 : 0.002),
-        unfitInput: 1.0182, // total input 100 + 9000 * 1.0182 + 900 = 10164.8 of 10000: +1.65 %
+        unfitInput: 920 / 900, // total input 100 + 9000 * (920 / 900) + 900 = 10200 of 10000: exactly +2 %
       }),
     )
     assert.equal(v.result, 'win', v.reasons.join('; '))

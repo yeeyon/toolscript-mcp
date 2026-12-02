@@ -49,18 +49,18 @@ Cells are "main / rerun". Cost is the median in USD with the range of the main r
 
 | task | arm | correct | cost USD, median (range of main) | API calls | total input tokens | output tokens | seconds |
 |---|---|---|---|---|---|---|---|
-| archive | toolscript | 0/5, 0/5 | 0.0045 (0.0040-0.0057) / 0.0046 | 5 / 5 | 213,556 / 212,962 | 1,175 / 1,228 | 8.5 / 9.2 |
-| archive | hintskill | 5/5, 5/5 | 0.0041 (0.0035-0.0050) / 0.0041 | 4 / 4 | 170,579 / 170,732 | 1,210 / 1,213 | 7.9 / 8.2 |
-| archive | playbook | 5/5, 5/5 | 0.0036 (0.0036-0.0037) / 0.0036 | 4 / 4 | 169,132 / 169,028 | 652 / 632 | 6.6 / 6.6 |
-| oldlogs | toolscript | 0/5, 0/5 | 0.0034 (0.0032-0.0038) / 0.0034 | 3 / 3 | 127,171 / 127,145 | 633 / 700 | 5.6 / 5.7 |
-| oldlogs | hintskill | 5/5, 4/4 | 0.0037 (0.0033-0.0038) / 0.0037 | 4 / 4 | 169,333 / 169,334 | 489 / 524 | 5.3 / 5.3 |
-| oldlogs | playbook | 5/5, 5/5 | 0.0030 (0.0030-0.0031) / 0.0031 | 3 / 3 | 126,231 / 126,242 | 529 / 547 | 4.8 / 4.9 |
-| sev1 | toolscript | 0/5, 0/5 | 0.0034 (0.0034-0.0034) / 0.0035 | 4 / 4 | 167,322 / 167,585 | 489 / 504 | 5.1 / 5.4 |
-| sev1 | hintskill | 5/5, 5/5 | 0.0034 (0.0030-0.0035) / 0.0034 | 4 / 4 | 167,975 / 167,980 | 456 / 461 | 5.0 / 5.3 |
-| sev1 | playbook | 5/5, 5/5 | 0.0030 (0.0029-0.0031) / 0.0030 | 3 / 3 | 126,206 / 126,204 | 479 / 470 | 4.4 / 4.4 |
-| triage | toolscript | 0/5, 0/5 | 0.0068 (0.0059-0.0082) / 0.0073 | 6 / 6 | 270,096 / 270,815 | 2,375 / 2,539 | 15.7 / 16.6 |
-| triage | hintskill | 5/5, 5/5 | 0.0067 (0.0060-0.0070) / 0.0068 | 6 / 6 | 271,580 / 272,172 | 2,526 / 2,487 | 15.0 / 16.3 |
-| triage | playbook | 5/5, 5/5 | 0.0034 (0.0034-0.0035) / 0.0034 | 3 / 3 | 127,457 / 127,458 | 906 / 909 | 6.3 / 6.5 |
+| archive | toolscript | 0/5, 0/5 | 0.0045 (0.0040-0.0057) / 0.0046 | 5 / 5 | 213,556 / 212,368 | 1,175 / 1,310 | 8.5 / 10.0 |
+| archive | hintskill | 5/5, 5/5 | 0.0041 (0.0035-0.0050) / 0.0041 | 4 / 4 | 170,579 / 170,939 | 1,210 / 1,216 | 7.9 / 10.4 |
+| archive | playbook | 5/5, 5/5 | 0.0036 (0.0036-0.0037) / 0.0036 | 4 / 4 | 169,132 / 168,960 | 652 / 594 | 6.6 / 6.6 |
+| oldlogs | toolscript | 0/5, 0/5 | 0.0034 (0.0032-0.0038) / 0.0034 | 3 / 3 | 127,171 / 127,125 | 633 / 744 | 5.6 / 5.9 |
+| oldlogs | hintskill | 5/5, 4/4 | 0.0037 (0.0033-0.0038) / 0.0037 | 4 / 4 | 169,333 / 169,363 | 489 / 528 | 5.3 / 6.0 |
+| oldlogs | playbook | 5/5, 5/5 | 0.0030 (0.0030-0.0031) / 0.0031 | 3 / 3 | 126,231 / 126,266 | 529 / 550 | 4.8 / 5.1 |
+| sev1 | toolscript | 0/5, 0/5 | 0.0034 (0.0034-0.0034) / 0.0035 | 4 / 4 | 167,322 / 167,795 | 489 / 568 | 5.1 / 6.3 |
+| sev1 | hintskill | 5/5, 5/5 | 0.0034 (0.0030-0.0035) / 0.0034 | 4 / 4 | 167,975 / 167,985 | 456 / 475 | 5.0 / 6.0 |
+| sev1 | playbook | 5/5, 5/5 | 0.0030 (0.0029-0.0031) / 0.0030 | 3 / 3 | 126,206 / 126,202 | 479 / 463 | 4.4 / 4.5 |
+| triage | toolscript | 0/5, 0/5 | 0.0068 (0.0059-0.0082) / 0.0073 | 6 / 6 | 270,096 / 271,533 | 2,375 / 2,702 | 15.7 / 16.8 |
+| triage | hintskill | 5/5, 5/5 | 0.0067 (0.0060-0.0070) / 0.0068 | 6 / 7 | 271,580 / 315,127 | 2,526 / 2,409 | 15.0 / 17.4 |
+| triage | playbook | 5/5, 5/5 | 0.0034 (0.0034-0.0035) / 0.0034 | 3 / 3 | 127,457 / 127,459 | 906 / 939 | 6.3 / 7.9 |
 
 Correct, fit runs, warm: toolscript 0 of 20 in each run, hintskill 20 of 20 (main) and 19 of 19 (rerun), playbook 20 of 20 in each run. The wrong answers of
 arm 1 are the missing fact (the archive, the earlier day, the `[SEV1] ` prefix), as the hint tasks were built to show.
@@ -117,8 +117,8 @@ playbook program, `programMarker` the marker line only, `hintShown` a sentence o
   41,491, 41,535 (+44), 41,642 (+151). The four narrow descriptions cost about 37 tokens each, the one broad description 45.
   Playbook invoked in unfit runs: **1 of 18** (`cross-1`, which names the same tools as `release-triage`; it loaded the skill and then wrote its own program). `bench-hints` loaded in **18 of 18** unfit runs.
 - **Cache:** each arm has its own prefix; every median is of warm runs. Total input (fresh + read + write) is in the tables beside cost.
-- **Output tokens:** arm 3 retypes its program as the `run_code` input. Median output, arm 3 against arm 2, fit tasks: archive 652 / 1,210 (-46%), oldlogs 529 / 489, sev1 479 / 456, triage 906 / 2,526 (-64%). Typing the program costs little against
-  the exploration that arm 2 does. API calls per task (median): archive 4 / 4 / 4, oldlogs 3 / 4 / 3, sev1 4 / 4 / 3, triage 6 / 6 / 3 for toolscript / hintskill / playbook. The extra `Skill` round trip
+- **Output tokens:** arm 3 retypes its program as the `run_code` input. Median output (main run), arm 3 against arm 2, fit tasks: archive 652 / 1,210 (-46%), oldlogs 529 / 489, sev1 479 / 456, triage 906 / 2,526 (-64%). Typing the program costs little against
+  the exploration that arm 2 does. API calls per task (median, main run; the rerun differs only on triage hintskill, 7): archive 4 / 4 / 4, oldlogs 3 / 4 / 3, sev1 4 / 4 / 3, triage 6 / 6 / 3 for toolscript / hintskill / playbook. The extra `Skill` round trip
   did not cancel a saved `search_tools` on any fit task: arm 3 has the fewest or equal API calls on all four.
 
 ## The verdict, computed (item 12 to 14)
@@ -140,14 +140,14 @@ sev1 but correct in 0 of 20 fit runs: (a) the literal reading, the arm with the 
 **Item 12, win: not met** (cost condition, 2 of 4 tasks at best, and no correctness win because arm 2 is as correct as arm 3).
 **Item 13, loss: not met** (arm 3 not less correct than arm 2; median fit cost ratio 0.85 to 0.89, under 0.95; unfit total input +0.5%, under +5%; 1 of 18 unfit invoked, under 4).
 **Item 14, non-result: this is it** (anything between win and loss). No cell has fewer than 3 warm runs (the smallest has 4), `skillLoaded` false in 0 of 20 fit runs, and no task has a range wider than 30% of its median in both
-arms compared (arm 3 on sev1 in the rerun is exactly 30%, arm 2 is 13%). The one rerun that item 14 allows was done, gave the same result (2 of 4 tasks, same ratios within 0.03), and **the non-result stands**.
+arms compared (arm 3 on sev1 in the rerun is exactly 30%, arm 2 is 13%). The one rerun that item 14 allows was done, gave the same result (2 of 4 tasks; the ratios moved by at most 0.032, archive 0.893 to 0.861), and **the non-result stands**.
 
 ## Go or no-go for the product design
 By the bar: **non-result, so no go on the bar's terms** (a go needs a win). What the data says, for the owner's decision:
 
 - No skill at all: 0 of 20 fit runs correct. The facts are what makes the answer right, in any delivery. Facts as a local skill: 20 of 20 correct (39 of 39 pooled), at the same cost as no skill on single-call jobs.
-- A tested program on a job that takes several calls (triage): cost 0.0034 against 0.0067 (-49%), API calls 3 against 6, seconds 6.3 against 15.0, total input 127,457 against 271,580 tokens (-53%). Same in the rerun.
-- A tested program on a one-call job (archive, oldlogs, sev1): cost -12% against the facts skill (ratios 0.82 to 0.89), API calls -25% on two of three, total input -25% on oldlogs and sev1 and -1% on archive, output tokens -48% on archive and flat on the others.
+- A tested program on a job that takes several calls (triage): cost 0.0034 against 0.0067 (-49%), API calls 3 against 6, seconds 6.3 against 15.0, total input 127,457 against 271,580 tokens (-53%). In the rerun the facts skill took 7 calls, so the program was ahead by more: cost 0.0034 against 0.0068 (-50%), API calls 3 against 7, seconds 7.9 against 17.4, total input 127,459 against 315,127 tokens (-60%).
+- A tested program on a one-call job (archive, oldlogs, sev1): cost -12% against the facts skill (ratios 0.82 to 0.89), API calls -25% on two of three, total input -25% on oldlogs and sev1 and -1% on archive, output tokens -46% on archive (-51% in the rerun) and flat on the others (oldlogs +8%, sev1 +5% in the main run).
 - Where no skill fits: four narrow descriptions were loaded in 1 of 18 runs; they cost 149 first-call tokens, total input +0.5% and cost +2.5% (median of tasks). One broad facts skill was loaded in 18 of 18 runs, first-call +44 tokens, total input +1.4% median but +25% to +34% on
   `logs` and `deploys`, where the load is one more API call.
 - Only Haiku, one fake server and 4 fit jobs ran. Sonnet, other servers and real tool counts did not.
@@ -158,4 +158,4 @@ If the owner goes on this data, the product must keep:
 3. **The program typed inline in the `SKILL.md`:** that is the only placement measured. A program as a supporting file, or a saved function called by name, was not tested (the bar lists it as a next step if output tokens eat the saving; here they did not: arm 3 output is below arm 2 on archive and triage and within 8% above it on oldlogs and sev1).
 4. **Consent, hash check and rollback** (the product design of decision 050) were not part of this POC.
 
-The data favours a narrow go limited to multi-call jobs, where the saving is half of cost, calls and time. For one-call jobs the saving over a facts skill is about 12% of a fraction of a cent. That choice, and whether to spend the effort on it, is the owner's.
+The data favours a narrow go limited to multi-call jobs, on triage, the one multi-call job of this POC, where the saving is half of cost, calls and time. For one-call jobs the saving over a facts skill is about 12% of a fraction of a cent. That choice, and whether to spend the effort on it, is the owner's.

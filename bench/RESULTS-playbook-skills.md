@@ -16,7 +16,7 @@ claim about skills in general.
 - Spend: 0.5330 USD of the 5 USD cap, 129 runs, 0 failed, 2 cold. The cold runs (`archive-toolscript-1`, `archive-toolscript-playbook-1`) are left out of every median.
 - Commands (the fit and the unfit command share one `--out`; `H` is the head build folder, `E` the POC results file, used for the estimate only):
   - `node bench/interactive.mjs --model haiku --head $H --arms toolscript,toolscript-playbook,toolscript-export --tasks archive,oldlogs,sev1,triage,deploytriage --reps 5 --max-spend 5 --estimate-from $E --out C:/tsbench/runs/playbook-skills`
-  - the same with `--tasks messages,issues,logs,ticket,deploys,cross --reps 3 --spent <what the first spent>`
+  - the same with `--tasks messages,issues,logs,ticket,deploys,cross --reps 3` (the spend of the first command's rows in `--out` counts toward the cap by itself)
   - `node bench/interactive.mjs --verdict C:/tsbench/runs/playbook-skills` prints the verdict (`bench/verdict.mjs`, `tests/bench-verdict.test.ts`).
 - Free checks before the paid run: `node bench/functions-check.mjs` (each exported call block passes its task check through the built host, the run log names the
   function, exactly 5 `toolscript-*` folders, no program or answer in a body), `node bench/playbooks-check.mjs` (the 5 inline programs pass) and
@@ -31,7 +31,7 @@ claim about skills in general.
   `create_ticket`; the app with the most failed production deploys on 2026-10-09 (booking, 7), its 15 open OPS issues, and a SEV1 ticket titled with it. Written and
   free-checked before any paid run. Multi-call jobs: `triage` and `deploytriage`.
 - Unfit tasks (3 reps): `messages`, `issues`, `logs`, `ticket`, `deploys`, `cross`.
-- The descriptions that load in every session in the export arm: 474 characters of the 1,000 allowed (the five function descriptions, same sentences as the inline skills).
+- The descriptions that load in every session in the export arm: 592 characters of the 1,000 allowed, counted as the cap counts them (folder name plus description of each of the five skills: 464 of descriptions, 73 of names and 55 of the `toolscript-` prefixes; same sentences as the inline skills).
 
 ## Verdict output (`--verdict`, in full)
 ```
@@ -108,9 +108,10 @@ No unfit run of `toolscript` loaded a skill, and no function ran in any unfit ru
   not tuned after a paid run (rule 23: nothing is tuned after a paid run of its task). The third load is `cross` loading `toolscript-release-triage`, whose description
   ("the open, highest-priority, unassigned issue that a channel names most often") overlaps `cross` in the same way; the POC's four jobs had one such load in 18 runs.
 - The load costs what the number says: the median cost of `deploys` is 0.0047 in the export arm against 0.0040 with no skill (total input 214,942 against 171,272), because a loaded
-  skill that does not fit costs one more API call. With the inline arm the same loads came with a cheaper answer (0.0034), as the loaded skill's program answered the question.
+  skill that does not fit costs one more API call. With the inline arm the same loads came with a cheaper answer (0.0034): in both inline loads (`deploys-toolscript-playbook-1` and `-2`) `programRan` is false, and the run's `calls.jsonl` shows one `get_deploys` call, so after the load the model ran a one-call program (`get_deploys` only), not the skill's program.
 - The unfit total input is still within +2 % (1.007), since the load happened in 3 runs of 18 and in a cell of 3.
 - Rule 26's one rerun is of the fit tasks and cannot change the unfit count, so the verdict stands as a non-result.
+- Rule 27's one Sonnet pass over the fit tasks (3 reps), reported and not judged, was not run: the Haiku verdict was already a non-result by rule 26, and no claim depends on it.
 
 ## What may be said, and what may not
 - Not allowed: the claim of rule 27 ("on the multi-call jobs of the bench, Haiku, one fake server: cost, calls and seconds against no skill"), because the verdict is not a win.

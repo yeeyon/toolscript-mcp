@@ -134,7 +134,12 @@ for (const [taskId, fn] of Object.entries(FUNCTION_OF)) {
   if (text === undefined) problems.push('no SKILL.md')
   else {
     const description = /^description: (.*)$/m.exec(text)?.[1] ?? ''
-    descriptionChars += description.length
+    // The cap of `skillsOf` counts the folder name and the description itself (`size` in src/core/skillsexport.ts), not the JSON quotes.
+    let plainDescription = description
+    try {
+      plainDescription = JSON.parse(description)
+    } catch {}
+    descriptionChars += `toolscript-${fn.skill}`.length + plainDescription.length
     if (!new RegExp(`^name: toolscript-${fn.skill}$`, 'm').test(text))
       problems.push('frontmatter name differs from the folder')
     if ((text.match(/```/g) ?? []).length !== 2) problems.push('the body holds more than the call block')
@@ -176,7 +181,7 @@ for (const [taskId, fn] of Object.entries(FUNCTION_OF)) {
     `${problems.length === 0 ? 'PASS' : 'FAIL'} ${taskId} (toolscript-${fn.skill}): ${verdict}${problems.map(p => `\n  - ${p}`).join('')}`,
   )
 }
-console.log(`descriptions that load in every session: ${descriptionChars} characters of the 1,000 allowed`)
+console.log(`names and descriptions that load in every session: ${descriptionChars} characters of the 1,000 allowed`)
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(failed === 0 ? 'all functions pass their task check through their exported call block' : `${failed} failed`)
 process.exitCode = failed === 0 ? 0 : 1
