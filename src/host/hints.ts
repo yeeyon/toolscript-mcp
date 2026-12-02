@@ -24,7 +24,7 @@ import {
   type Existing,
   type Proposal,
 } from '../core/proposal.ts'
-import { writeConfig } from './configfile.ts'
+import { blockedRetry, writeConfig } from './configfile.ts'
 import type { CheckIo } from './diagnose.ts'
 import { listMarkdown, readRegular } from './hintpending.ts'
 
@@ -154,11 +154,14 @@ const list = (io: CheckIo): number => {
   ]
   const taken: string[] = []
   for (const file of shown) {
-    const got = PENDING_NAME.test(file)
-      ? takeProposal(io.home, file)
-      : ({ code: 2, text: `${file} is not taken: its name is not <name>--<id>.md.` } as Failed)
+    // A name that is not ours can hold an escape or a carriage return: it is printed as JSON, cut, as a bad argument is.
+    if (!PENDING_NAME.test(file)) {
+      lines.push(`${JSON.stringify(file.slice(0, 80))} is not taken: its name is not <name>--<id>.md.`, '')
+      continue
+    }
+    const got = takeProposal(io.home, file)
     if (isFailed(got)) {
-      lines.push(got.text.startsWith(file) ? got.text : `${file}: ${got.text}`, '')
+      lines.push(got.text, '')
       continue
     }
     taken.push(file)
@@ -188,7 +191,7 @@ const approve = async (io: CheckIo, file: string, apply: boolean): Promise<numbe
       : plan.changed
         ? `${proposal.target}: one more hint`
         : `${proposal.target}: it holds the hint already, so only the proposal goes`
-    const skill = `${SERVER_NAME}:${hintSkillName(proposal.stem)}`
+    const skill = `${SERVER_NAME}:${hintSkillName(proposal.stem)} (the usual name; it can differ when stems fold alike or more than 8 skills merge into more-hints)`
     if (!apply) {
       return {
         code: 0,
@@ -206,7 +209,9 @@ const approve = async (io: CheckIo, file: string, apply: boolean): Promise<numbe
     if (plan.changed) {
       try {
         fs.mkdirSync(hintsFolder(io.home), { recursive: true, mode: 0o700 })
-        await writeConfig(path.join(hintsFolder(io.home), proposal.target), plan.text, !plan.created)
+        const target = path.join(hintsFolder(io.home), proposal.target)
+        // On Windows a server that reads the file can block the rename for a moment.
+        await blockedRetry(() => writeConfig(target, plan.text, !plan.created))
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         return {
