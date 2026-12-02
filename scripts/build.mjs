@@ -114,6 +114,19 @@ const packages = new Set(
     }),
   ),
 )
+// Each package is bundled at one version: two folders of one package name in the inputs of a bundle (a nested older copy,
+// such as a cross-spawn with a known flaw) stop the build.
+for (const [i, { metafile }] of results.entries()) {
+  const byName = new Map()
+  for (const input of Object.keys(metafile.outputs[BUNDLES[i].out].inputs)) {
+    const m = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//.exec(input)
+    if (m) byName.set(m[2], new Set([...(byName.get(m[2]) ?? []), m[1]]))
+  }
+  const twice = [...byName]
+    .filter(([, dirs]) => dirs.size > 1)
+    .map(([name, dirs]) => `${name} (${[...dirs].join(', ')})`)
+  assert.deepEqual(twice, [], `${BUNDLES[i].out} bundles a package from more than one folder`)
+}
 // The licence text of a package folder, as it must stand in dist/third-party-licenses.txt.
 const licenceOf = (dir, name, version) => {
   const file = fs.readdirSync(path.join(ROOT, dir)).find(f => /^licen[cs]e/i.test(f))
