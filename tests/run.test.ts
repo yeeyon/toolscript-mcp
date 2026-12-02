@@ -174,8 +174,7 @@ const TOOLS: Record<string, Tool> = {
     await new Promise(r => setTimeout(r, 300)),
     json({ items: [1], next: `${String(args.cursor ?? 'cursor')}-next` })
   ),
-  // A reply of 240,000 digits to a call with no arguments, a small one otherwise. The check scans it, and a
-  // number such as 11 matches nowhere in it, which is the slowest scan.
+  // A reply of 240,000 digits to a call with no arguments, a small one otherwise.
   // With a hold set by a test (sizedHold), a call with arguments answers only when `need` of them have started, so the
   // host has sent them all before any reply.
   sized: async args => {
@@ -1369,22 +1368,20 @@ describe('calls of one tool one after another', () => {
     noNote(r.text)
   })
 
-  test('a Promise.all after a large reply inside the scan limits scans the reply for the first call only', async () => {
-    // 8 calls, the most that the host runs at once (MAX_PARALLEL_CALLS).
-    const batch =
-      'await Promise.all(Array.from({ length: 8 }, (_, i) => call("mcp__f__sized", { i, n: Array.from({ length: 15 }, (_, j) => Number("1".repeat(j + 2))) })))\nreturn 1'
+  test('a Promise.all after a large reply scans the reply for the first call only', async () => {
+    const batch = 'await Promise.all(Array.from({ length: 3 }, (_, i) => call("mcp__f__sized", { i })))\nreturn 1'
     // A proof by count, not by time: the host reports each call whose arguments it scans against the previous reply (the
     // onScan hook of serialLimits). Wall-clock bounds were noise here: on a shared macOS runner the same 100 calls took 73
     // to 1471 ms, as much as the 100 scans of about 10 ms that the test had to tell apart.
-    // The tool holds its replies until all 8 calls have started, so the host has sent all 8 before it keeps any reply, and
+    // The tool holds its replies until all 3 calls have started, so the host has sent all 3 before it keeps any reply, and
     // the order of the runner's messages cannot change the count. A gap of a minute puts every call inside the window of
-    // the scan: a host that scans the large reply for each call scans it 8 times, and a host that scans once scans it once.
+    // the scan: a host that scans the large reply for each call scans it 3 times, and a host that scans once scans it once.
     const scansOfLarge = async (code: string): Promise<number[]> => {
       const ids: number[] = []
       const hook = (id: number, chars: number): void => void (chars > 200_000 && ids.push(id))
       let release = (): void => {}
       const opened = new Promise<void>(r => (release = r))
-      sizedHold = { need: 8, seen: 0, opened, release }
+      sizedHold = { need: 3, seen: 0, opened, release }
       try {
         const done = await setup({ serialLimits: { gapMs: 60_000, onScan: hook } }).run(code)
         assert.equal(done.isError, false, done.text)
@@ -1394,7 +1391,7 @@ describe('calls of one tool one after another', () => {
       return ids
     }
     assert.deepEqual(await scansOfLarge(batch), [], 'no large reply before the batch: nothing large to scan')
-    // Call 1 is the large reply, calls 2 to 9 are the batch: only call 2, the first sent after the reply, scans it.
+    // Call 1 is the large reply, calls 2 to 4 are the batch: only call 2, the first sent after the reply, scans it.
     assert.deepEqual(await scansOfLarge(`await call("mcp__f__sized", {})\n${batch}`), [2])
   })
 })

@@ -25,7 +25,7 @@ export type Streak = { readonly tool: string; readonly calls: number; readonly m
 export type SerialLimits = {
   readonly gapMs?: number
   readonly minSavedMs?: number
-  /** Tests only: called for each call whose arguments the host scans against the previous reply, with the id and the reply's length. */
+  /** Tests only: called for each call that the host checks against the previous reply (usesResult), with the id and the reply's length. */
   readonly onScan?: (id: number, replyChars: number) => void
 }
 
