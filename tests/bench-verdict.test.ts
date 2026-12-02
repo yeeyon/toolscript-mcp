@@ -182,6 +182,18 @@ describe('verdict', () => {
     assert.equal(verdict(bench({ fitUnloaded: 2 })).result, 'win', 'two unloaded runs are allowed')
   })
 
+  test('a partial run with unfit rows of messages only is a non-result that names the missing tasks, never a win', () => {
+    const v = verdict(bench().filter(r => !UNFIT.includes(r.task) || r.task === 'messages'))
+    assert.equal(v.result, 'non-result')
+    for (const task of UNFIT.filter(t => t !== 'messages'))
+      assert.ok(
+        v.reasons.some(r => r.startsWith(`${task} of toolscript-export has 0 warm runs`)),
+        v.reasons.join('; '),
+      )
+    assert.ok(!v.reasons.some(r => r.startsWith('messages ')), v.reasons.join('; '))
+    assert.equal(verdict(bench().filter(r => !UNFIT.includes(r.task))).result, 'non-result', 'no unfit rows at all')
+  })
+
   test('failed runs (an error) and cold runs are left out of the medians', () => {
     const rows = bench()
     rows.push(row(EXPORT, 'triage', { rep: 9, costUsd: 9, cold: true }), {

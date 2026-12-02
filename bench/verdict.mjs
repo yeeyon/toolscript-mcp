@@ -4,15 +4,18 @@
 //
 // Arms: `toolscript` (no skill), `toolscript-playbook` (the inline reference) and `toolscript-export` (the judged arm).
 // Fit tasks are the keys of PLAYBOOK_OF; the multi-call jobs are triage and deploytriage (3 or more calls of the fake server in one program);
-// every other task of the rows is unfit.
+// every other task of bench/data.mjs is unfit (UNFIT). Every planned task needs 3 warm rows in each judged arm, else the verdict is a non-result.
 
 import { PLAYBOOK_OF } from './arms.mjs'
+import { TASKS } from './data.mjs'
 
 export const NO_SKILL = 'toolscript'
 export const INLINE = 'toolscript-playbook'
 export const EXPORT = 'toolscript-export'
 export const FIT = Object.keys(PLAYBOOK_OF)
 export const MULTI = ['triage', 'deploytriage']
+// The planned unfit tasks: the tasks of bench/data.mjs that are not fit. A planned task with too few warm rows is a non-result, never skipped.
+export const UNFIT = TASKS.map(t => t.id).filter(id => !FIT.includes(id))
 
 /** The limits of rule 26. */
 export const LIMITS = {
@@ -49,7 +52,7 @@ export const verdict = allRows => {
   const warm = ran.filter(r => !r.cold)
   const cell = (rows, arm, task) => rows.filter(r => r.arm === arm && r.task === task)
   const armRows = (rows, arm, tasks) => rows.filter(r => r.arm === arm && tasks.includes(r.task))
-  const unfit = [...new Set(ran.map(r => r.task))].filter(t => !FIT.includes(t))
+  const unfit = UNFIT
   const lines = []
   const nonResult = []
   const loss = []
@@ -64,7 +67,6 @@ export const verdict = allRows => {
     for (const arm of [NO_SKILL, EXPORT])
       if (cell(warm, arm, task).length < LIMITS.minWarm)
         nonResult.push(`${task} of ${arm} has ${cell(warm, arm, task).length} warm runs, under ${LIMITS.minWarm}`)
-  if (unfit.length === 0) nonResult.push('no unfit task in the rows')
   const fitExport = armRows(ran, EXPORT, FIT)
   const notLoaded = fitExport.filter(r => !r.skillLoaded)
   if (notLoaded.length > LIMITS.fitUnloadedMax)
