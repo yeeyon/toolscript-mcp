@@ -37,6 +37,7 @@ describe('the text of the skill', () => {
       'Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.',
       'If a command fails, show its output and stop.',
       'The commands of step 7 are the exception: they follow the rules of step 7.',
+      'Run each command of this skill as its own shell call. Never join two with `&&`, `;` or a pipe, so that each output and exit code is read on its own.',
     ])
       assert.ok(rules.includes(line), line)
   })
@@ -70,6 +71,10 @@ describe('the text of the skill', () => {
       // 23: failed or not run
       'Run at most 3 trials for one run of the skill. After the third, stop with nothing written.',
       'A trial that did not run is "not run".',
+      'Then fix the draft from what the trial printed, and run the next trial.',
+      // the result shape is never guessed: the first trial is a probe
+      'Never guess the shape of a result either.',
+      'The probe is one of the 3 trials.',
       'Never call it a pass.',
       // 24: the approval
       'The whole function file.',

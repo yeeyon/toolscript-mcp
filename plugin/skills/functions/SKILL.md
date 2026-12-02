@@ -16,6 +16,7 @@ A function with the line `skill: off` gets no skill of its own, so the local ski
 - Never read, print or edit the toolscript-mcp config file, and never run `init --dry-run`. Both show the env and header values of the servers.
 - Never read `~/.claude.json`. Never list or scan a skills folder. Read only the one named skill file.
 - Write each path in full, with forward slashes, also on Windows. Put each path in double quotes.
+- Run each command of this skill as its own shell call. Never join two with `&&`, `;` or a pipe, so that each output and exit code is read on its own.
 - Never write a policy rule. Never run `login` or `skills export`. Never use `run_code` for a trial.
 - Write the two target files with the Write or Edit tool of this client. Never write them with `run_code`, Workspace or a bridge.
 - If a command fails, show its output and stop. The commands of step 7 are the exception: they follow the rules of step 7. Delete `<work>` first, if you made it. Do not change a step to work around the failure.
@@ -75,6 +76,7 @@ Make one function for each run of the skill. If the skill has more than one run,
 ## 5. Draft the function
 
 Use these tool names only: the names that `npx -y toolscript-mcp tools "<key>"` printed. Never guess a tool or an argument name.
+Never guess the shape of a result either. When the skill text does not give it, the first trial of step 7 is a probe: the same file, with code that returns the raw result of the first call, such as `return await call("mcp__<key>__<tool>", {})`. `functions try` prints the result. Then write the full code from that shape. The probe is one of the 3 trials.
 
 - `<name>` is a JavaScript name of 40 characters at most, such as `releaseDigest`.
 - `description` is one line of 200 characters at most. It says the job and the fact that makes it hard. `search_tools` shows it.
@@ -125,7 +127,7 @@ Make the private folder `<work>`. Write the draft to `<work>/<name>.md`. Write t
 3. Run `npx -y toolscript-mcp functions check "<work>/<name>.md"`. It must print `description: skill off`. If it does not, the draft is wrong. Fix the draft before the trial.
 4. Run `npx -y toolscript-mcp functions try "<work>/<name>.md" --args "<work>/args.json"`. If the person said so in words for these tools, add `--writes` to that command.
 
-Show a failed trial as printed. Run at most 3 trials for one run of the skill. After the third, stop with nothing written.
+Show a failed trial as printed. Then fix the draft from what the trial printed, and run the next trial. Run at most 3 trials for one run of the skill. After the third, stop with nothing written.
 A trial that did not run is "not run". An `ask` tool, a write with no flag or a login is such a case. Give the reason and the two choices: allow the tool with `/toolscript:start` step 5, or approve with no trial. Never call it a pass.
 
 At the end of this skill, on every path, delete the folder `<work>` with `node -e "require('fs').rmSync(process.argv[1], { recursive: true, force: true })" "<work>"`.

@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   FIXTURES,
+  applyDenial,
   asksApproval,
   claudeArgs,
   frontmatterOf,
@@ -19,6 +20,7 @@ import {
   planLines,
   shimCmd,
   shimSh,
+  skillDenials,
   snapshot,
   snapshotDiff,
   touched,
@@ -278,8 +280,53 @@ describe('the helpers', () => {
 
   test('parseTurn reads the result, the cost and the session, and an error', () => {
     const ok = parseTurn(JSON.stringify({ result: 'hi', total_cost_usd: 0.012, session_id: 's1', is_error: false }))
-    assert.deepEqual(ok, { ok: true, text: 'hi', cost: 0.012, session: 's1', error: false })
+    assert.deepEqual(ok, { ok: true, text: 'hi', cost: 0.012, session: 's1', error: false, denials: [] })
     assert.equal(parseTurn('not json').ok, false)
+  })
+
+  test('the denied calls of a turn are read defensively, and only an Edit or Write of the skill file is picked', () => {
+    const target = '/p/.claude/skills/x/SKILL.md'
+    const turn = parseTurn(
+      JSON.stringify({
+        result: 'r',
+        permission_denials: [
+          { tool_name: 'Edit', tool_use_id: 'a', tool_input: { file_path: target, old_string: 'a', new_string: 'b' } },
+          { tool_name: 'Write', tool_input: { file_path: '/p/other.md', content: 'x' } },
+          { tool_name: 'Bash', tool_input: { command: 'rm x' } },
+          { tool_name: 'Write', tool_input: { file_path: target.toUpperCase(), content: 'y' } },
+          { tool_name: 'Edit' },
+          'junk',
+        ],
+      }),
+    )
+    assert.equal(turn.denials.length, 4)
+    assert.deepEqual(parseTurn('{"result":"r","permission_denials":5}').denials, [])
+    const picked = skillDenials(turn.denials, target)
+    assert.deepEqual(
+      picked.map(d => d.tool),
+      ['Edit'],
+    )
+    const lower = skillDenials(turn.denials, target, p => p.toLowerCase())
+    assert.deepEqual(
+      lower.map(d => d.tool),
+      ['Edit', 'Write'],
+    )
+  })
+
+  test('a denied Edit applies on exactly one match, or on all with replace_all, and a Write replaces the text', () => {
+    const edit = (input: object) => ({ tool: 'Edit', input })
+    assert.deepEqual(applyDenial('a b c', edit({ old_string: 'b', new_string: 'X' })), { ok: true, text: 'a X c' })
+    assert.equal(applyDenial('a b c', edit({ old_string: 'z', new_string: 'X' })).ok, false)
+    const two = applyDenial('b b', edit({ old_string: 'b', new_string: 'X' }))
+    assert.equal(two.ok, false)
+    assert.match(two.why!, /2 times/)
+    assert.deepEqual(applyDenial('b b', edit({ old_string: 'b', new_string: 'X', replace_all: true })), {
+      ok: true,
+      text: 'X X',
+    })
+    assert.equal(applyDenial('a', edit({ old_string: '', new_string: 'X' })).ok, false)
+    assert.deepEqual(applyDenial('old', { tool: 'Write', input: { content: 'new' } }), { ok: true, text: 'new' })
+    assert.equal(applyDenial('old', { tool: 'Write', input: {} }).ok, false)
   })
 
   test('the parameters of the call line, and the frontmatter with CRLF', () => {

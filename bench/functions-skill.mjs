@@ -100,10 +100,51 @@ export const parseTurn = text => {
       cost: Number(j.total_cost_usd ?? 0),
       session: String(j.session_id ?? ''),
       error: j.is_error === true,
+      denials: denialsOf(j.permission_denials),
     }
   } catch {
-    return { ok: false, text: String(text).slice(0, 300), cost: 0, session: '', error: true }
+    return { ok: false, text: String(text).slice(0, 300), cost: 0, session: '', error: true, denials: [] }
   }
+}
+
+/** The denied tool calls of a turn: `permission_denials` of the json result, as { tool, input }. Anything of another shape is dropped. */
+export const denialsOf = list =>
+  (Array.isArray(list) ? list : []).flatMap(d =>
+    d !== null &&
+    typeof d === 'object' &&
+    typeof d.tool_name === 'string' &&
+    d.tool_input !== null &&
+    typeof d.tool_input === 'object'
+      ? [{ tool: d.tool_name, input: d.tool_input }]
+      : [],
+  )
+
+/**
+ * The denied Edit and Write calls whose file is exactly `target`. `canon` maps a path to its canonical form (the runner gives realpath and the
+ * case rule of Windows). Claude Code asks a person for paths under `.claude/`, and headless it denies them, so the harness plays that person
+ * for the one skill file of the fixture. Any other denial is not returned.
+ */
+export const skillDenials = (denials, target, canon = p => p) =>
+  denials.filter(
+    d =>
+      (d.tool === 'Edit' || d.tool === 'Write') &&
+      typeof d.input.file_path === 'string' &&
+      canon(d.input.file_path) === canon(target),
+  )
+
+/** Apply a denied Edit or Write to a text: { ok, text } or { ok: false, why }. An Edit needs exactly one match unless `replace_all`. */
+export const applyDenial = (text, d) => {
+  if (d.tool === 'Write')
+    return typeof d.input.content === 'string'
+      ? { ok: true, text: d.input.content }
+      : { ok: false, why: 'the Write has no content' }
+  const { old_string: from, new_string: to, replace_all: all } = d.input
+  if (typeof from !== 'string' || typeof to !== 'string' || from === '')
+    return { ok: false, why: 'the Edit has no old_string or new_string' }
+  const count = text.split(from).length - 1
+  if (count === 0) return { ok: false, why: 'the old_string of the Edit does not match' }
+  if (count > 1 && all !== true) return { ok: false, why: `the old_string of the Edit matches ${count} times` }
+  return { ok: true, text: text.split(from).join(to) }
 }
 
 /**

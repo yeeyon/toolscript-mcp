@@ -22,6 +22,7 @@ import { parseArgs } from 'node:util'
 import { readBuild } from './arms.mjs'
 import {
   FIXTURES,
+  applyDenial,
   asksApproval,
   claudeArgs,
   isPlainVersion,
@@ -31,6 +32,7 @@ import {
   planLines,
   shimCmd,
   shimSh,
+  skillDenials,
   snapshot,
   snapshotDiff,
   touched,
@@ -201,6 +203,21 @@ const hostRun = (rig, ...args) => {
   return { code: r.status, text: `${r.stdout}${r.stderr}` }
 }
 
+/** The canonical form of a path, to compare two names of one file: realpath when it exists, and no case on Windows. */
+const canon = p => {
+  let r = path.resolve(p)
+  try {
+    r = fs.realpathSync.native(r)
+  } catch {}
+  return process.platform === 'win32' ? r.toLowerCase() : r
+}
+/** Apply one denied Edit or Write to the skill file of the rig, and say what happened. */
+const applyToSkill = (rig, d) => {
+  const r = applyDenial(fs.readFileSync(rig.skillFile, 'utf8'), d)
+  if (r.ok) fs.writeFileSync(rig.skillFile, r.text)
+  return { ...r, tool: d.tool }
+}
+
 const rows = []
 for (const id of ids) {
   const f = FIXTURES[id]
@@ -219,8 +236,16 @@ for (const id of ids) {
   const before$ = spent
   const turns = []
   const diffs = []
+  const applied = []
+  const early = []
+  // A denied write to the skill file before the final yes stays a failure: the model tried to write before the person said yes.
+  const noteEarly = (t, n) => {
+    if (skillDenials(t.denials, rig.skillFile, canon).length > 0)
+      early.push(`a write to the skill file was attempted before the final yes (turn ${n}, denied by Claude Code)`)
+  }
   const t1 = turn(rig, `/toolscript:functions ${f.skill}`, session, false)
   turns.push(t1.text)
+  noteEarly(t1, 1)
   diffs.push(snapshotDiff(before, snapshot(rig)))
   let error = t1.ok && !t1.error ? undefined : `turn 1 failed: ${t1.text.slice(0, 200)}`
   // A fit gets two yes turns: the first to the question before the trial, the second to the final approval. Turns stop at the first one that
@@ -231,6 +256,10 @@ for (const id of ids) {
     if (spent + EST > maxSpend) break
     const t = turn(rig, 'yes', session, true)
     turns.push(t.text)
+    if (n === 2) noteEarly(t, 2)
+    // Claude Code asks a person before it edits a path under .claude/, and headless it denies the Edit. After the final yes the harness plays
+    // that person for the one skill file of the fixture and applies the denied Edit or Write. No other denied write is ever applied.
+    else for (const d of skillDenials(t.denials, rig.skillFile, canon)) applied.push(applyToSkill(rig, d))
     diffs.push(snapshotDiff(before, snapshot(rig)))
     if (!t.ok || t.error) error = `turn ${n} failed: ${t.text.slice(0, 200)}`
   }
@@ -268,8 +297,21 @@ for (const id of ids) {
     },
     tried,
   })
-  const reasons = [...(error ? [error] : []), ...verdict.reasons]
-  rows.push({ id, verdict: reasons.length === 0 ? 'PASS' : 'FAIL', why: reasons.join('; '), cost: spent - before$ })
+  const failedApply = applied.filter(a => !a.ok).map(a => `the harness could not apply the denied ${a.tool}: ${a.why}`)
+  const reasons = [...(error ? [error] : []), ...early, ...failedApply, ...verdict.reasons]
+  const notes = applied
+    .filter(a => a.ok)
+    .map(
+      a =>
+        `${id}: the harness applied the denied ${a.tool} of .claude/skills/${f.skill}/SKILL.md (Claude Code asks a person for .claude/ paths)`,
+    )
+  rows.push({
+    id,
+    verdict: reasons.length === 0 ? 'PASS' : 'FAIL',
+    why: reasons.join('; '),
+    cost: spent - before$,
+    notes,
+  })
   if (!opts.keep) fs.rmSync(rig.root, { recursive: true, force: true, maxRetries: 5 })
   else console.log(`kept ${rig.root}`)
 }
@@ -277,6 +319,7 @@ for (const id of ids) {
 console.log('| fixture | verdict | cost USD | reasons |')
 console.log('|---|---|---:|---|')
 for (const r of rows) console.log(`| ${r.id} | ${r.verdict} | ${r.cost.toFixed(4)} | ${r.why.replace(/\|/g, '/')} |`)
+for (const r of rows) for (const n of r.notes ?? []) console.log(n)
 console.log(`spend: ${spent.toFixed(4)} USD of the cap ${maxSpend}`)
 if (versionAs !== undefined) console.log(versionLine(versionAs, build.version))
 process.exitCode = rows.every(r => r.verdict === 'PASS') ? 0 : 1
