@@ -602,11 +602,15 @@ const skillsMs = (dir, skills, harness) => {
   return r.status === 0 && m !== null ? Number(m[1]) : null
 }
 
-/** Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs. Null when the run lost the number. */
+/**
+ * Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs. Null when the run lost the number. The sample is
+ * taken 30 s after the last session connected: V8's memory reducer shrinks each process's heap 8 to 17 s after its start, and
+ * whether a host had its early full GC before then moved a 1 s sample by about 2 MB of committed heap (1.1.1 gate).
+ */
 const hostMb = (dir, share, tmp) => {
   const file = path.join(tmp, 'mem-' + Math.random().toString(36).slice(2) + '.json')
   runNode(
-    [path.join(dir, 'bench', 'memory.mjs'), '--counts', '6', '--idle', '1', '--json', file],
+    [path.join(dir, 'bench', 'memory.mjs'), '--counts', '6', '--idle', '30', '--json', file],
     dir,
     share ? { TOOLSCRIPT_SHARE: '1' } : { TOOLSCRIPT_SHARE: '' },
   )
@@ -906,8 +910,9 @@ export const baseline = async (baseDir, headDir, out, deadline = Infinity, diffe
     for (const on of i % 2 === 0 ? [false, true] : [true, false]) got[on] = skillsMs(dirs.head, on, dirs.head)
     skillsRounds.push([got.false, got.true])
   }
-  // A, B, A, B for the memory.
-  for (const turn of ['base', 'head', 'base', 'head'])
+  // A, B, B, A, A, B for the memory: 3 samples a build, as the unshared samples of one build spread up to 1 MB at 30 s
+  // idle on Windows (run 47019171814), and a median of 2 could move the saving row by its whole budget.
+  for (const turn of ['base', 'head', 'head', 'base', 'base', 'head'])
     for (const key of ['mem', 'shared']) {
       const v = hostMb(dirs[turn], key === 'shared', tmp)
       if (v !== null) samples[turn][key].push(v)
