@@ -762,6 +762,24 @@ describe('protocol', () => {
     ].map(n => `mcp__ado__${n}`)
     const text = notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', names)
     assert.ok(text.includes('(likely: "mcp__ado__repo_pull_request"'), text)
+    // The same two picks when the list is reversed: ties end on the number of words, then the name.
+    assert.equal(notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', [...names].reverse()), text)
+  })
+
+  test('a wrong name that replaces a whole word is not a typo, a slip still is (issue #272)', () => {
+    const names = ['create_pull_request', 'get_pull_request', 'list_issues', 'search_code', 'list_pull_requests'].map(
+      n => `mcp__gh__${n}`,
+    )
+    const read = notListedText('mcp__gh__read_pull_request', 'gh', names)
+    assert.ok(!read.includes('did you mean'), read)
+    assert.ok(!read.includes('(likely: "mcp__gh__create_pull_request"'), read)
+    for (const [wrong, right] of [
+      ['get_pul_request', 'get_pull_request'],
+      ['list_isues', 'list_issues'],
+      ['serach_code', 'search_code'],
+      ['get-pull-request', 'get_pull_request'],
+    ] as const)
+      assert.ok(notListedText(`mcp__gh__${wrong}`, 'gh', names).includes(`(did you mean "mcp__gh__${right}"?)`), wrong)
   })
 
   test('a very long name gets the plain refusal at once, and the cap is 200 characters (issue #174)', () => {
@@ -933,7 +951,12 @@ describe('output projection', () => {
     const calls: CallRecord[] = [
       ...Array.from(
         { length: 8 },
-        (_, i): CallRecord => ({ ref: i + 1, tool: 'mcp__x__get', status: 'ok', chars: 10 }),
+        (_, i): CallRecord => ({
+          ref: i + 1,
+          tool: 'mcp__x__get',
+          status: 'ok',
+          chars: 10,
+        }),
       ),
       { tool: 'mcp__x__get', status: 'failed', chars: 0 },
       { tool: 'mcp__x__get', status: 'unfinished', chars: 0 },

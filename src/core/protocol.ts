@@ -1385,7 +1385,8 @@ export const INPUT_REQUIRED_TEXT =
 export const notListedText = (tool: string, server: string, all: readonly string[]): string => {
   // A name that a server lists is data: only a plain short one may reach the text, and it is dropped before any work.
   const names = all.filter(n => n.length <= NAME_CAP && SERVER_NAME.test(splitToolName(n)?.name ?? ''))
-  const near = nearest(tool, names, 3)
+  const hit = nearest(tool, names, 3)
+  const near = hit !== undefined && keepsWords(tool, hit) ? hit : undefined
   const likely = near === undefined ? likelyNames(tool, server, names) : []
   const help =
     near !== undefined
@@ -1399,7 +1400,21 @@ export const notListedText = (tool: string, server: string, all: readonly string
 // Words that say nothing about what a tool does: "or" and "by" alone never make a name likely.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set(['to', 'for', 'by', 'of', 'or', 'and', 'the'])
 
-// Words that the wrong name shares with tools of the same server, weighted by how few tools use them: at most 2, the tool with most shared words first.
+// A near name is a typo only when each word of the wrong name is a word of it or a small slip of one:
+// `read_pull_request` is not a typo of `create_pull_request` (a whole word is another word).
+const keepsWords = (tool: string, near: string): boolean => {
+  const theirs = nameWords(near)
+  return nameWords(tool)
+    .filter(w => !FUNCTION_WORDS.has(w))
+    .every(w => {
+      // A short word keeps its first letter, so `get` is not a slip of `set`.
+      const most = w.length <= 5 ? 1 : 2
+      return theirs.some(x => editDistance(x, w) <= most && (w.length > 3 || x[0] === w[0]))
+    })
+}
+
+// Words that the wrong name shares with tools of the same server, weighted by how few tools use them:
+// at most 2, the tool with most shared words first, then the one with fewer words.
 const likelyNames = (tool: string, server: string, names: readonly string[]): string[] => {
   if (tool.length > NAME_CAP) return []
   const mine = names.filter(n => splitToolName(n)?.server === server)
@@ -1422,8 +1437,16 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
     }
     if (rare) scored.push({ name, score, shared })
   })
-  return scored
-    .sort((a, b) => b.shared - a.shared || b.score - a.score)
+  const ranked = scored.sort(
+    (a, b) =>
+      b.shared - a.shared ||
+      b.score - a.score ||
+      nameWords(a.name).length - nameWords(b.name).length ||
+      (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+  )
+  // A second name must share as many words as the first: one rare word alone is no second choice.
+  return ranked
+    .filter(s => s.shared === ranked[0]!.shared)
     .slice(0, 2)
     .map(s => s.name)
 }
