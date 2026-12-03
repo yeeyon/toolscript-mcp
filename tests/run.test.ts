@@ -1819,17 +1819,27 @@ describe('a tool whose server requires a person', () => {
   })
 
   test('a server that lists a tool slowly after it marks it: a run waits for the list and asks the person', async () => {
+    const file = path.join(ROOT, 'slow-list.json')
     const server: ServerConfig = {
       kind: 'stdio',
       command: process.execPath,
-      args: [PROBE, path.join(ROOT, 'slow-list.json'), '--list-changed'],
+      args: [PROBE, file, '--list-changed'],
       env: {},
     }
     const downstream = connectAll(new Map([['p' as ServerKey, server]]), '0', () => {})
     try {
       const { run, asked } = setup({ policy: rules(['mcp__*', 'allow']), downstream })
       assert.equal((await run('return await call("mcp__p__probe", { listDelayMs: 1500 })')).isError, false)
-      assert.equal((await run('return await call("mcp__p__probe", {})')).isError, false)
+      // The server sends its change after the reply: the second run starts once the list for it is in flight.
+      const lists = () =>
+        fs
+          .readFileSync(`${file}.log`, 'utf8')
+          .split('\n')
+          .filter(l => l.includes('"event":"list"')).length
+      for (let i = 0; i < 250 && lists() < 2; i++) await new Promise(r => setTimeout(r, 20))
+      assert.equal(lists(), 2, 'the list after the change started')
+      const second = await run('return await call("mcp__p__probe", {})')
+      assert.equal(second.isError, false, second.text)
       assert.deepEqual(asked, [['mcp__p__probe']], 'the second run waited for the list in flight')
     } finally {
       await downstream.close()
