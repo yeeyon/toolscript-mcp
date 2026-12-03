@@ -206,11 +206,11 @@ describe('the lock inside one process', () => {
     const first = r.call('A.txt', 'one', 'ONE')
     await r.inside
     const second = r.call('a.txt', 'two', 'TWO')
-    await sleep(600)
-    r.gate()
-    const [a, b] = await Promise.all([first, second])
-    assert.notEqual(a.isError, true)
+    // The second returns busy while the first is still parked, so no sleep decides the order.
+    const b = await second
     assert.equal(codeOf(messageOf(b)), 'busy')
+    r.gate()
+    assert.notEqual((await first).isError, true)
   })
 
   test('a wait that won the lock leaves no timer behind', async t => {
