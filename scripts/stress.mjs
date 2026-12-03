@@ -602,11 +602,15 @@ const skillsMs = (dir, skills, harness) => {
   return r.status === 0 && m !== null ? Number(m[1]) : null
 }
 
-/** Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs. Null when the run lost the number. */
+/**
+ * Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs. Null when the run lost the number. The sample is
+ * taken 30 s after the last session started: V8's memory reducer shrinks each process's heap 8 to 17 s after its start, and
+ * whether a host had its early full GC before then moved a 1 s sample by about 2 MB of committed heap (1.1.1 gate).
+ */
 const hostMb = (dir, share, tmp) => {
   const file = path.join(tmp, 'mem-' + Math.random().toString(36).slice(2) + '.json')
   runNode(
-    [path.join(dir, 'bench', 'memory.mjs'), '--counts', '6', '--idle', '1', '--json', file],
+    [path.join(dir, 'bench', 'memory.mjs'), '--counts', '6', '--idle', '30', '--json', file],
     dir,
     share ? { TOOLSCRIPT_SHARE: '1' } : { TOOLSCRIPT_SHARE: '' },
   )
