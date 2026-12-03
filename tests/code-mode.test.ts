@@ -807,6 +807,22 @@ describe('protocol', () => {
       notListedText('mcp__at__fetchAtlassian', 'at', part).includes('(likely: "mcp__at__fetch"'),
       'a bare tool whose only word is in the wrong name is likely',
     )
+    const jira = [
+      'addOrEditJiraIssueComment',
+      'getJiraIssue',
+      'getJiraIssueComments',
+      'createJiraIssue',
+      'search',
+      'listJiraProjects',
+      'fetch',
+      'editJiraIssue',
+      'getTransitions',
+      'lookupJiraAccountId',
+    ].map(n => `mcp__at__${n}`)
+    for (const wrong of ['viewJiraIssueComment', 'read_issue_comment'])
+      assert.ok(!notListedText(`mcp__at__${wrong}`, 'at', jira).includes('likely: "mcp__at__addOrEdit'), wrong)
+    assert.ok(notListedText('mcp__at__getjiraissue', 'at', jira).includes('(did you mean "mcp__at__getJiraIssue"?)'))
+    assert.ok(!notListedText('mcp__gh__read_issue_comment', 'gh', gh).includes('likely: "mcp__gh__add_issue_comment'))
     const comments = notListedText('mcp__gh__fetch_issue_comments', 'gh', gh)
     assert.ok(!comments.includes('add_issue_comment'), comments)
   })
@@ -823,6 +839,7 @@ describe('protocol', () => {
       ['list_isues', 'list_issues'],
       ['serach_code', 'search_code'],
       ['get-pull-request', 'get_pull_request'],
+      ['getpullrequest', 'get_pull_request'],
     ] as const)
       assert.ok(notListedText(`mcp__gh__${wrong}`, 'gh', names).includes(`(did you mean "mcp__gh__${right}"?)`), wrong)
   })

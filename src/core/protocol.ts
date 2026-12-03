@@ -1437,7 +1437,7 @@ const clash = (a: string, b: string): boolean => {
   return x !== undefined && y !== undefined && x !== y
 }
 
-// A near name is a typo only when each word of the wrong name is a word of it or a small slip of one:
+// A near name is a typo only when each word of the wrong name is a word of it, a slip of one or words written together:
 // `read_pull_request` is not a typo of `create_pull_request` (a whole word is another word).
 const keepsWords = (tool: string, near: string): boolean => {
   const theirs = nameWords(near)
@@ -1446,7 +1446,7 @@ const keepsWords = (tool: string, near: string): boolean => {
     .every(w => {
       // A short word keeps its first letter, so `get` is not a slip of `set`.
       const most = w.length <= 5 ? 1 : 2
-      return theirs.some(x => editDistance(x, w) <= most && (w.length > 3 || x[0] === w[0]))
+      return joinedIn(theirs, w) || theirs.some(x => editDistance(x, w) <= most && (w.length > 3 || x[0] === w[0]))
     })
 }
 
@@ -1479,7 +1479,9 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
     const part = sets[i]!.every(x => FUNCTION_WORDS.has(x) || wrongWords.has(fold(x)))
     if (rare && (content || part)) scored.push({ name, score, shared, clash: clash(tool, name) })
   })
-  const ranked = scored.sort((a, b) => b.shared - a.shared || b.score - a.score || Number(a.clash) - Number(b.clash))
+  // A name that clashes with the wrong name's verb class goes after any that does not, whatever it shares. A tie on
+  // clash, shared words and score keeps the order of the list, so a reversed list may change the pick.
+  const ranked = scored.sort((a, b) => Number(a.clash) - Number(b.clash) || b.shared - a.shared || b.score - a.score)
   // A second name must stand as the first does: as many shared words, and a clash only if the first clashes.
   return ranked
     .filter(s => s.shared === ranked[0]!.shared && s.clash === ranked[0]!.clash)
