@@ -37,7 +37,10 @@ fs.writeFileSync(
       { match: 'mcp__pid__exit', action: 'allow' },
       // `cwd` matches no rule, so it asks.
     ],
-    mcpServers: { pid: { command: process.execPath, args: [SERVER], env: { E2E_SECRET: SECRET }, share: true } },
+    // The marker makes the child write `call <tool>` to its stderr, which the hosts get: the proof that a call reached the child.
+    mcpServers: {
+      pid: { command: process.execPath, args: [SERVER, '--marker=E2E-CALL'], env: { E2E_SECRET: SECRET }, share: true },
+    },
   }),
 )
 const envOf = share => ({
@@ -52,11 +55,12 @@ const envOf = share => ({
 })
 
 /**
- * Connects a client to a host of the built server. The stderr of the host is piped and its last 2 KB is kept: a host that dies
- * at the start gives that text to the error of connect, which has no reason of its own (only "Connection closed").
+ * Connects a client to a host of the built server and returns a reader of the stderr of the host, which is piped. A host that
+ * dies at the start gives the last 2 KB of it to the error of connect, which has no reason of its own (only "Connection closed").
  */
 const connectLogged = async (client, config, env) => {
   let tail = ''
+  let all = ''
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [MAIN, '--config', config],
@@ -65,6 +69,7 @@ const connectLogged = async (client, config, env) => {
   })
   transport.stderr.on('data', d => {
     tail = (tail + d).slice(-2048)
+    all += d
   })
   try {
     await client.connect(transport)
@@ -72,6 +77,7 @@ const connectLogged = async (client, config, env) => {
     await client.close().catch(() => {})
     throw new Error(`${err.message}\nstderr of the host (last 2 KB):\n${tail}`, { cause: err })
   }
+  return () => all
 }
 
 /** One host with a client that can be asked, and a count of what it was asked. */
@@ -84,13 +90,13 @@ const startHost = async (share, name) => {
     return { action: 'accept' }
   })
   client.onerror = err => errors.push(err.message)
-  await connectLogged(client, configFile, envOf(share))
+  const stderr = await connectLogged(client, configFile, envOf(share))
   const run = async (code, options) => {
     const r = await client.callTool({ name: 'run_code', arguments: { code } }, options)
     return { text: r.content[0].text, isError: r.isError === true }
   }
   const search = async query => (await client.callTool({ name: 'search_tools', arguments: { query } })).content[0].text
-  return { client, asked, errors, run, search, name }
+  return { client, asked, errors, run, search, name, stderr }
 }
 const hosts = []
 const track = async (share, n) => {
@@ -254,8 +260,12 @@ describe('sharing on', () => {
   test('a broker killed during the call of A: A gets a reason, and the next run works', async () => {
     const [a, b] = six
     const before = await pidOf(b)
+    const sleeps = () => (a.stderr().match(/E2E-CALL call sleep/g) ?? []).length
+    const seen = sleeps()
     const slow = a.run('return await call("mcp__pid__sleep", { ms: 8000 })')
-    await new Promise(r => setTimeout(r, 500))
+    // Kill only once the call is at the child. A fixed 500 ms is not enough on a slow host: the sandbox may not have made the call
+    // yet, the link then connects again on its own (a new broker) and the call ends as "slept 8000", with no failure to see.
+    await until('the sleep reached the child', () => sleeps() > seen, 15_000)
     process.kill(brokerPid())
     const failed = await slow
     assert.match(failed.text, /connection closed|ended|not connected|broker/i, failed.text)
@@ -326,8 +336,8 @@ describe('a host that cannot start', () => {
 // client for it. One child for each share key, whatever the number of hosts.
 describe('sharing a server of the 2026-07-28 era', () => {
   const PEER = path.join(ROOT, 'tests', 'modern-server.mjs')
-  // Each config is written once, here, before any host starts: a host reads its file at boot, and a write (which truncates first)
-  // that overlaps that read gives the host an empty file.
+  // Each config is written once, here, before any host starts: a host reads its file at boot and again at each run (the policy), and
+  // a write (which truncates first) that overlaps a read gives the host an empty file.
   const configs = {}
   for (const kind of ['modern', 'dual']) {
     configs[kind] = path.join(dir, `era-${kind}.json`)
@@ -521,20 +531,16 @@ describe('sharing off', () => {
     const fresh = fs.mkdtempSync(path.join(dir, 'fresh-'))
     const env = { ...envOf(false), HOME: fresh, USERPROFILE: fresh }
     const client = new Client({ name: 'off', version: '0' })
-    await client.connect(
-      new StdioClientTransport({
-        command: process.execPath,
-        args: [MAIN, '--config', configFile],
-        env,
-        stderr: 'ignore',
-      }),
-    )
-    const r = await client.callTool({
-      name: 'run_code',
-      arguments: { code: 'return String(await call("mcp__pid__pid", {}))' },
-    })
-    assert.match(r.content[0].text, /\d+/)
-    await client.close()
+    await connectLogged(client, configFile, env)
+    try {
+      const r = await client.callTool({
+        name: 'run_code',
+        arguments: { code: 'return String(await call("mcp__pid__pid", {}))' },
+      })
+      assert.match(r.content[0].text, /\d+/)
+    } finally {
+      await client.close().catch(() => {})
+    }
     assert.ok(!fs.existsSync(path.join(fresh, '.toolscript-mcp', 'broker')), 'no broker folder')
   })
 })
@@ -551,16 +557,8 @@ describe('the stderr of a shared server', () => {
   )
   /** A host with sharing on or off, whose own stderr (the log of the client) is kept. */
   const hostWithLog = async share => {
-    const log = []
     const client = new Client({ name: 'log', version: '0' })
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [MAIN, '--config', markerConfig],
-      env: envOf(share),
-      stderr: 'pipe',
-    })
-    transport.stderr.on('data', d => log.push(String(d)))
-    await client.connect(transport)
+    const log = await connectLogged(client, markerConfig, envOf(share))
     const call = async () =>
       (
         await client.callTool({
@@ -568,25 +566,32 @@ describe('the stderr of a shared server', () => {
           arguments: { code: 'return String(await call("mcp__pid__pid", {}))' },
         })
       ).content[0].text
-    return { client, call, log: () => log.join('') }
+    return { client, call, log }
   }
 
   test('two hosts with sharing on have the marker of each call in their stderr, and none in a result', async () => {
-    const [a, b] = await Promise.all([hostWithLog(true), hostWithLog(true)])
-    const results = [await a.call(), await b.call()]
-    await until('both logs hold both calls', () =>
-      [a, b].every(h => (h.log().match(new RegExp(`${MARKER} call pid`, 'g')) ?? []).length >= 2),
-    )
-    for (const text of results) assert.ok(!text.includes(MARKER))
-    assert.ok(!brokerLog().includes(MARKER), 'the broker log holds none')
-    await Promise.all([a.client.close(), b.client.close()])
+    const pair = await startAll(2, () => hostWithLog(true))
+    try {
+      const [a, b] = pair
+      const results = [await a.call(), await b.call()]
+      await until('both logs hold both calls', () =>
+        pair.every(h => (h.log().match(new RegExp(`${MARKER} call pid`, 'g')) ?? []).length >= 2),
+      )
+      for (const text of results) assert.ok(!text.includes(MARKER))
+      assert.ok(!brokerLog().includes(MARKER), 'the broker log holds none')
+    } finally {
+      await closeAll(pair)
+    }
   })
 
   test('with sharing off the stderr of the direct child is in the log, as with sharing on', async () => {
     const host = await hostWithLog(false)
-    await host.call()
-    await until('the marker', () => host.log().includes(`${MARKER} call pid`))
-    await host.client.close()
+    try {
+      await host.call()
+      await until('the marker', () => host.log().includes(`${MARKER} call pid`))
+    } finally {
+      await closeAll([host])
+    }
   })
 
   test('a shared server that writes to stderr and exits at the start: the log has the text, the reason does not', async () => {
@@ -604,25 +609,20 @@ describe('the stderr of a shared server', () => {
         },
       }),
     )
-    const log = []
     const client = new Client({ name: 'dead', version: '0' })
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [MAIN, '--config', deadConfig],
-      env: envOf(true),
-      stderr: 'pipe',
-    })
-    transport.stderr.on('data', d => log.push(String(d)))
-    await client.connect(transport)
-    let reason = ''
-    await until('the failed reason', async () => {
-      reason = (await client.callTool({ name: 'search_tools', arguments: { query: '' } })).content[0].text
-      return /exit code 2/.test(reason)
-    })
-    await until('the text in the log', () => log.join('').includes(SECRET_TEXT))
-    assert.match(reason, /Its stderr is not shown here/)
-    assert.ok(!reason.includes(SECRET_TEXT), 'the model reads no stderr text')
-    assert.ok(!brokerLog().includes(SECRET_TEXT))
-    await client.close()
+    const log = await connectLogged(client, deadConfig, envOf(true))
+    try {
+      let reason = ''
+      await until('the failed reason', async () => {
+        reason = (await client.callTool({ name: 'search_tools', arguments: { query: '' } })).content[0].text
+        return /exit code 2/.test(reason)
+      })
+      await until('the text in the log', () => log().includes(SECRET_TEXT))
+      assert.match(reason, /Its stderr is not shown here/)
+      assert.ok(!reason.includes(SECRET_TEXT), 'the model reads no stderr text')
+      assert.ok(!brokerLog().includes(SECRET_TEXT))
+    } finally {
+      await client.close().catch(() => {})
+    }
   })
 })
