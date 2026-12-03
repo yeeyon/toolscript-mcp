@@ -1,0 +1,93 @@
+{
+  "requestedConcurrency": 8,
+  "nativeBatchMs": 5389,
+  "nativeCalls": [
+    {
+      "number": 1,
+      "startMs": 0,
+      "endMs": 2942
+    },
+    {
+      "number": 2,
+      "startMs": 0,
+      "endMs": 5389
+    },
+    {
+      "number": 3,
+      "startMs": 1,
+      "endMs": 5389
+    },
+    {
+      "number": 4,
+      "startMs": 1,
+      "endMs": 5389
+    },
+    {
+      "number": 5,
+      "startMs": 1,
+      "endMs": 5389
+    },
+    {
+      "number": 6,
+      "startMs": 1,
+      "endMs": 5389
+    },
+    {
+      "number": 7,
+      "startMs": 1,
+      "endMs": 5389
+    },
+    {
+      "number": 8,
+      "startMs": 1,
+      "endMs": 5389
+    }
+  ],
+  "toolscriptBatchMs": 794,
+  "toolscript": {
+    "internalBatchMs": 12,
+    "calls": [
+      {
+        "number": 1,
+        "startMs": 0,
+        "endMs": 12
+      },
+      {
+        "number": 2,
+        "startMs": 2,
+        "endMs": 12
+      },
+      {
+        "number": 3,
+        "startMs": 2,
+        "endMs": 12
+      },
+      {
+        "number": 4,
+        "startMs": 2,
+        "endMs": 12
+      },
+      {
+        "number": 5,
+        "startMs": 2,
+        "endMs": 12
+      },
+      {
+        "number": 6,
+        "startMs": 2,
+        "endMs": 12
+      },
+      {
+        "number": 7,
+        "startMs": 2,
+        "endMs": 12
+      },
+      {
+        "number": 8,
+        "startMs": 2,
+        "endMs": 12
+      }
+    ]
+  },
+  "interpretation": "Completion timing only. This does not prove where requests are serialized. The raw-MCP process control separately bypasses the Droid dispatcher."
+}
