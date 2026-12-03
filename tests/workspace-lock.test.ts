@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { lockKey } from '../src/host/workspace/write.ts'
 import { codeOf, open, rm, tempDir, write, type Rig, type RigOptions } from './workspace-rig.ts'
@@ -78,7 +79,7 @@ describe('the lock inside one process', () => {
   test('two edits of one file with one hash apply exactly one, and the other fails with stale', async t => {
     const root = tree(t)
     write(root, { 'f.txt': 'v' })
-    const rig = await rigOf(t, root)
+    const rig = await rigOf(t, root, { locks: { waitMs: 60_000 } }) // a slow disk must not turn stale into busy
     if (rig === undefined) return
     const began = Date.now()
     let rounds = 0
@@ -118,7 +119,7 @@ describe('the lock inside one process', () => {
     write(root, { 'A.txt': 'one\ntwo\n' })
     // Windows and macOS ignore case by default. Linux does on a bind mount of such a folder, so the probe decides.
     if (!fs.existsSync(path.join(root, 'a.txt'))) return void t.skip('this volume tells A.txt and a.txt apart')
-    const rig = await rigOf(t, root)
+    const rig = await rigOf(t, root, { locks: { waitMs: 60_000 } }) // a slow disk must not turn stale into busy
     if (rig === undefined) return
     const text = 'one\ntwo\n'
     const began = Date.now()
@@ -146,6 +147,98 @@ describe('the lock inside one process', () => {
     t.diagnostic(`${rounds} rounds`)
     assert.ok(rounds >= 2)
     assert.deepEqual(locksOf(rig), [], 'no lock stays')
+  })
+
+  /** A rig whose first lookup after `arm()` parks inside the lock of the first edit until `gate()`. */
+  const parked = async (t: TestContext, waitMs: number) => {
+    const root = tree(t)
+    const text = 'one\ntwo\n'
+    write(root, { 'A.txt': text })
+    if (!fs.existsSync(path.join(root, 'a.txt'))) return void t.skip('this volume tells A.txt and a.txt apart')
+    let armed = false
+    let lookups = 0
+    let gate = () => {}
+    const held = new Promise<void>(resolve => (gate = resolve))
+    let entered = () => {}
+    const inside = new Promise<void>(resolve => (entered = resolve))
+    const rig = await rigOf(t, root, {
+      locks: { waitMs },
+      hook: async () => {
+        if (!armed) return
+        if (++lookups === 1) {
+          entered()
+          await held
+        }
+      },
+    })
+    if (rig === undefined) return
+    const call = (file: string, old: string, now: string) =>
+      rig.client.callTool({
+        name: 'edit',
+        arguments: { path: file, expectedHash: sha(text), edits: [{ old, new: now }] },
+      })
+    return { root, inside, gate, lookups: () => lookups, arm: () => void (armed = true), call }
+  }
+  const messageOf = (r: { content?: unknown }) => (r.content as { text: string }[])[0]!.text
+
+  test('a second spelling waits inside the lock of the first edit, then fails with stale', async t => {
+    const r = await parked(t, 60_000)
+    if (r === undefined) return
+    r.arm()
+    const first = r.call('A.txt', 'one', 'ONE')
+    await r.inside
+    const second = r.call('a.txt', 'two', 'TWO')
+    await sleep(100)
+    assert.equal(r.lookups(), 1, 'the second has not opened the file: it waits for the lock')
+    assert.equal(fs.readFileSync(path.join(r.root, 'A.txt'), 'utf8'), 'one\ntwo\n')
+    r.gate()
+    const [a, b] = await Promise.all([first, second])
+    assert.notEqual(a.isError, true)
+    assert.equal(b.isError, true)
+    assert.equal(codeOf(messageOf(b)), 'stale')
+    assert.equal(fs.readFileSync(path.join(r.root, 'A.txt'), 'utf8'), 'ONE\ntwo\n')
+  })
+
+  test('a first edit that stays inside its lock past the wait gives the second spelling busy', async t => {
+    const r = await parked(t, 300)
+    if (r === undefined) return
+    r.arm()
+    const first = r.call('A.txt', 'one', 'ONE')
+    await r.inside
+    const second = r.call('a.txt', 'two', 'TWO')
+    await sleep(600)
+    r.gate()
+    const [a, b] = await Promise.all([first, second])
+    assert.notEqual(a.isError, true)
+    assert.equal(codeOf(messageOf(b)), 'busy')
+  })
+
+  test('a wait that won the lock leaves no timer behind', async t => {
+    const home = tree(t)
+    const script = `
+      import { createLocker } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, '../src/host/workspace/write.ts')).href)}
+      const locker = createLocker(${JSON.stringify(home)}, { waitMs: 60_000 })
+      const signal = new AbortController().signal
+      const first = await locker.hold('k', signal)
+      const second = locker.hold('k', signal)
+      await new Promise(resolve => setTimeout(resolve, 50))
+      await first.release()
+      await (await second).release()
+    `
+    const proc = spawn(
+      process.execPath,
+      ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', script],
+      {
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'inherit'],
+      },
+    )
+    t.after(() => void proc.kill('SIGKILL'))
+    const code = await Promise.race([
+      new Promise<number | null>(resolve => proc.once('exit', resolve)),
+      sleep(20_000).then(() => 'alive' as const),
+    ])
+    assert.equal(code, 0, 'the process ends by itself: no 60 s timer keeps it alive')
   })
 
   test('the lock file is named for the hash of the real path, and the change takes it before it opens the file', async t => {
