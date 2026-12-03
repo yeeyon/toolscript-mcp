@@ -480,12 +480,17 @@ describe('a call that waits too long for its walk slot answers as not started', 
     const root = tree(t)
     write(root, { 'a.txt': 'hit\n' })
     const h = holding()
-    const rig = await rigOf(t, root, { limits, hook: h.hook })
+    // A queue wait of 3 s, so the walk of the first call can end slowly on a busy runner and the second still gets its slot
+    // before the cap: with the shared 400 ms and a release 150 ms before it, Windows CI missed the cap (PR #299).
+    const roomy = { searchMs: 1000, callMs: 6000 }
+    assert.equal(queueWaitMs(roomy.callMs, roomy.searchMs), 3000)
+    const rig = await rigOf(t, root, { limits: roomy, hook: h.hook })
     if (rig === undefined) return
     const first = rig.call('search', { query: 'hit' })
     await until(() => h.held() === 1)
     const second = rig.call('search', { query: 'hit' })
-    await pause(waitMs - 150)
+    await until(() => rig.bound.provider.inFlight() === 2)
+    await pause(100)
     h.release()
     const [a, b] = await Promise.all([first, second])
     assert.equal(a.matches.length, 1)

@@ -23,9 +23,9 @@ jobs:
         node: ['22.13', '24']
     name: ${{ matrix.os }} node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # Windows took 8.2 minutes on main with the old limit of 10, so a slow runner cancelled the job. The child guard cases add
-    # about 35 s there (memory.e2e 19 s, lazy.e2e 11 s, tests/childguard.test.ts the rest).
-    timeout-minutes: 15
+    # A bound for a hang, not a budget: Windows node 22.13 took 824 to 884 s in green runs of 2026-12-03 (npm test 270 to 300 s,
+    # memory.e2e 180 s), so a slow runner hit the old limit of 15 minutes after its last step (runs 47028447882, 47028673396).
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
