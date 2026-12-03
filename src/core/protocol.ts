@@ -1460,6 +1460,7 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
   const df = new Map<string, number>()
   for (const ws of sets) for (const w of new Set(ws.map(fold))) df.set(w, (df.get(w) ?? 0) + 1)
   const common = (w: string) => (mine.length >= 8 ? df.get(w)! * 4 > mine.length : df.get(w)! * 2 >= mine.length)
+  const wrongWords = new Set(nameWords(tool).map(fold))
   const scored: { name: string; score: number; shared: number; clash: boolean }[] = []
   mine.forEach((name, i) => {
     let score = 0
@@ -1474,7 +1475,9 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
       if (!VERB_CLASS.has(w)) content = true
       score += (sets[i]!.includes(w) ? 2 : 1) / d
     }
-    if (rare && content) scored.push({ name, score, shared, clash: clash(tool, name) })
+    // A name made only of words of the wrong name is a part of it: `fetchAtlassian` holds `fetch`.
+    const part = sets[i]!.every(x => FUNCTION_WORDS.has(x) || wrongWords.has(fold(x)))
+    if (rare && (content || part)) scored.push({ name, score, shared, clash: clash(tool, name) })
   })
   const ranked = scored.sort((a, b) => b.shared - a.shared || b.score - a.score || Number(a.clash) - Number(b.clash))
   // A second name must stand as the first does: as many shared words, and a clash only if the first clashes.

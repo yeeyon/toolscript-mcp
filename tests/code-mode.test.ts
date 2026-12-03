@@ -800,6 +800,13 @@ describe('protocol', () => {
     assert.ok(files.includes('(likely: "mcp__gh__get_pull_request_files"'), files)
     const read = notListedText('mcp__gh__read_pull_request', 'gh', gh)
     assert.ok(!/create_pull_request|push_files|mark_all/.test(read), read)
+    const part = ['fetch', 'atlassianUserInfo', 'getJiraIssue', 'createJiraIssue', 'search', 'listJiraProjects'].map(
+      n => `mcp__at__${n}`,
+    )
+    assert.ok(
+      notListedText('mcp__at__fetchAtlassian', 'at', part).includes('(likely: "mcp__at__fetch"'),
+      'a bare tool whose only word is in the wrong name is likely',
+    )
     const comments = notListedText('mcp__gh__fetch_issue_comments', 'gh', gh)
     assert.ok(!comments.includes('add_issue_comment'), comments)
   })
