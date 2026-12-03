@@ -1,1 +1,0 @@
-- A tool name that does not exist now lists the tool that shares most words with it first, after any tool that does not read where the name writes (or the reverse), and no longer says "did you mean" for a name that replaces a whole word (`read_pull_request`) (#272).
