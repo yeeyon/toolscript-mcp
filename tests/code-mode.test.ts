@@ -840,6 +840,8 @@ describe('protocol', () => {
       ['serach_code', 'search_code'],
       ['get-pull-request', 'get_pull_request'],
       ['getpullrequest', 'get_pull_request'],
+      ['lsit_issues', 'list_issues'],
+      ['gte_pull_request', 'get_pull_request'],
     ] as const)
       assert.ok(notListedText(`mcp__gh__${wrong}`, 'gh', names).includes(`(did you mean "mcp__gh__${right}"?)`), wrong)
   })

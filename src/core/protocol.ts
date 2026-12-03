@@ -1437,6 +1437,13 @@ const clash = (a: string, b: string): boolean => {
   return x !== undefined && y !== undefined && x !== y
 }
 
+// Two words that differ only by two neighbour letters in the other order: `lsit` and `list`.
+const swapped = (a: string, b: string): boolean => {
+  if (a.length !== b.length || a === b) return false
+  const i = [...a].findIndex((c, k) => c !== b[k])
+  return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2)
+}
+
 // A near name is a typo only when each word of the wrong name is a word of it, a slip of one or words written together:
 // `read_pull_request` is not a typo of `create_pull_request` (a whole word is another word).
 const keepsWords = (tool: string, near: string): boolean => {
@@ -1446,7 +1453,10 @@ const keepsWords = (tool: string, near: string): boolean => {
     .every(w => {
       // A short word keeps its first letter, so `get` is not a slip of `set`.
       const most = w.length <= 5 ? 1 : 2
-      return joinedIn(theirs, w) || theirs.some(x => editDistance(x, w) <= most && (w.length > 3 || x[0] === w[0]))
+      return (
+        joinedIn(theirs, w) ||
+        theirs.some(x => swapped(x, w) || (editDistance(x, w) <= most && (w.length > 3 || x[0] === w[0])))
+      )
     })
 }
 
