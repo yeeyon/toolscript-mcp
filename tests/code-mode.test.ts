@@ -748,6 +748,104 @@ describe('protocol', () => {
     assert.ok(!problems[0]!.text.includes('other'))
   })
 
+  test('the likely names rank the tool with most shared words first, not one rare word (issue #272)', () => {
+    const names = [
+      'repo_pull_request',
+      'repo_list_pull_requests',
+      'repo_create_pull_request',
+      'repo_update_pull_request',
+      'repo_reply_pull_request',
+      'repo_list_branches',
+      'repo_create_branch',
+      'testplan_show_test_results_from_build_id',
+      ...Array.from({ length: 16 }, (_, i) => `filler${String.fromCharCode(97 + i)}_thing${i}`),
+    ].map(n => `mcp__ado__${n}`)
+    const text = notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', names)
+    assert.ok(text.includes('(likely: "mcp__ado__repo_pull_request"'), text)
+  })
+
+  test('the first likely name is the same when the list is reversed, the second follows the list (issue #272)', () => {
+    const names = [
+      'repo_pull_request',
+      'repo_list_pull_requests',
+      'repo_create_pull_request',
+      'repo_update_pull_request',
+      'repo_list_branches',
+      'repo_create_branch',
+    ].map(n => `mcp__ado__${n}`)
+    const first = (list: string[]) =>
+      notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', list).match(/likely: "([^"]+)"/)?.[1]
+    assert.equal(first(names), first([...names].reverse()))
+  })
+
+  test('a read intent is not led to a write tool, nor a write tool to a read one (issue #272)', () => {
+    const gh = [
+      'add_issue_comment',
+      'create_pull_request',
+      'get_pull_request',
+      'get_pull_request_files',
+      'push_files',
+      'mark_all_notifications_read',
+      'get_file_contents',
+      'list_branches',
+      'create_branch',
+      'list_commits',
+      'get_issue',
+      'get_issue_comments',
+      'update_issue',
+      'list_issues',
+      'search_code',
+    ].map(n => `mcp__gh__${n}`)
+    const files = notListedText('mcp__gh__list_pr_files', 'gh', gh)
+    assert.ok(files.includes('(likely: "mcp__gh__get_pull_request_files"'), files)
+    const read = notListedText('mcp__gh__read_pull_request', 'gh', gh)
+    assert.ok(!/create_pull_request|push_files|mark_all/.test(read), read)
+    const part = ['fetch', 'atlassianUserInfo', 'getJiraIssue', 'createJiraIssue', 'search', 'listJiraProjects'].map(
+      n => `mcp__at__${n}`,
+    )
+    assert.ok(
+      notListedText('mcp__at__fetchAtlassian', 'at', part).includes('(likely: "mcp__at__fetch"'),
+      'a bare tool whose only word is in the wrong name is likely',
+    )
+    const jira = [
+      'addOrEditJiraIssueComment',
+      'getJiraIssue',
+      'getJiraIssueComments',
+      'createJiraIssue',
+      'search',
+      'listJiraProjects',
+      'fetch',
+      'editJiraIssue',
+      'getTransitions',
+      'lookupJiraAccountId',
+    ].map(n => `mcp__at__${n}`)
+    for (const wrong of ['viewJiraIssueComment', 'read_issue_comment'])
+      assert.ok(!notListedText(`mcp__at__${wrong}`, 'at', jira).includes('likely: "mcp__at__addOrEdit'), wrong)
+    assert.ok(notListedText('mcp__at__getjiraissue', 'at', jira).includes('(did you mean "mcp__at__getJiraIssue"?)'))
+    assert.ok(!notListedText('mcp__gh__read_issue_comment', 'gh', gh).includes('likely: "mcp__gh__add_issue_comment'))
+    const comments = notListedText('mcp__gh__fetch_issue_comments', 'gh', gh)
+    assert.ok(!comments.includes('add_issue_comment'), comments)
+  })
+
+  test('a wrong name that replaces a whole word is not a typo, a slip still is (issue #272)', () => {
+    const names = ['create_pull_request', 'get_pull_request', 'list_issues', 'search_code', 'list_pull_requests'].map(
+      n => `mcp__gh__${n}`,
+    )
+    const read = notListedText('mcp__gh__read_pull_request', 'gh', names)
+    assert.ok(!read.includes('did you mean'), read)
+    assert.ok(!read.includes('(likely: "mcp__gh__create_pull_request"'), read)
+    for (const [wrong, right] of [
+      ['get_pul_request', 'get_pull_request'],
+      ['list_isues', 'list_issues'],
+      ['serach_code', 'search_code'],
+      ['get-pull-request', 'get_pull_request'],
+      ['getpullrequest', 'get_pull_request'],
+      ['lsit_issues', 'list_issues'],
+      ['gte_pull_request', 'get_pull_request'],
+    ] as const)
+      assert.ok(notListedText(`mcp__gh__${wrong}`, 'gh', names).includes(`(did you mean "mcp__gh__${right}"?)`), wrong)
+  })
+
   test('a very long name gets the plain refusal at once, and the cap is 200 characters (issue #174)', () => {
     const names = Array.from({ length: 200 }, (_, i) => `mcp__j__tool${i}Thing`)
     const long = 'mcp__j__' + 'k'.repeat(100000)
@@ -917,7 +1015,12 @@ describe('output projection', () => {
     const calls: CallRecord[] = [
       ...Array.from(
         { length: 8 },
-        (_, i): CallRecord => ({ ref: i + 1, tool: 'mcp__x__get', status: 'ok', chars: 10 }),
+        (_, i): CallRecord => ({
+          ref: i + 1,
+          tool: 'mcp__x__get',
+          status: 'ok',
+          chars: 10,
+        }),
       ),
       { tool: 'mcp__x__get', status: 'failed', chars: 0 },
       { tool: 'mcp__x__get', status: 'unfinished', chars: 0 },

@@ -1385,7 +1385,8 @@ export const INPUT_REQUIRED_TEXT =
 export const notListedText = (tool: string, server: string, all: readonly string[]): string => {
   // A name that a server lists is data: only a plain short one may reach the text, and it is dropped before any work.
   const names = all.filter(n => n.length <= NAME_CAP && SERVER_NAME.test(splitToolName(n)?.name ?? ''))
-  const near = nearest(tool, names, 3)
+  const hit = nearest(tool, names, 3)
+  const near = hit !== undefined && keepsWords(tool, hit) && !clash(tool, hit) ? hit : undefined
   const likely = near === undefined ? likelyNames(tool, server, names) : []
   const help =
     near !== undefined
@@ -1399,7 +1400,68 @@ export const notListedText = (tool: string, server: string, all: readonly string
 // Words that say nothing about what a tool does: "or" and "by" alone never make a name likely.
 const FUNCTION_WORDS: ReadonlySet<string> = new Set(['to', 'for', 'by', 'of', 'or', 'and', 'the'])
 
-// Words that the wrong name shares with tools of the same server, weighted by how few tools use them: at most 2.
+// The verbs that say what a tool does to its subject: a read intent and a write tool never stand for each other.
+const VERB_CLASS: ReadonlyMap<string, 'read' | 'write'> = new Map([
+  ...['get', 'read', 'list', 'show', 'search', 'find', 'fetch', 'view', 'query', 'describe'].map(
+    v => [v, 'read'] as const,
+  ),
+  ...[
+    'create',
+    'update',
+    'delete',
+    'remove',
+    'push',
+    'set',
+    'add',
+    'edit',
+    'write',
+    'merge',
+    'close',
+    'post',
+    'put',
+    'mark',
+    'move',
+    'assign',
+  ].map(v => [v, 'write'] as const),
+])
+
+// The class of a name: that of its verb words, none when it has no verb or both classes.
+const classOf = (name: string): 'read' | 'write' | undefined => {
+  const classes = new Set(nameWords(name).flatMap(w => VERB_CLASS.get(w) ?? []))
+  return classes.size === 1 ? [...classes][0] : undefined
+}
+
+// Two names clash when one reads and the other writes.
+const clash = (a: string, b: string): boolean => {
+  const [x, y] = [classOf(a), classOf(b)]
+  return x !== undefined && y !== undefined && x !== y
+}
+
+// Two words that differ only by two neighbour letters in the other order: `lsit` and `list`.
+const swapped = (a: string, b: string): boolean => {
+  if (a.length !== b.length || a === b) return false
+  const i = [...a].findIndex((c, k) => c !== b[k])
+  return a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2)
+}
+
+// A near name is a typo only when each word of the wrong name is a word of it, a slip of one or words written together:
+// `read_pull_request` is not a typo of `create_pull_request` (a whole word is another word).
+const keepsWords = (tool: string, near: string): boolean => {
+  const theirs = nameWords(near)
+  return nameWords(tool)
+    .filter(w => !FUNCTION_WORDS.has(w))
+    .every(w => {
+      // A short word keeps its first letter, so `get` is not a slip of `set`.
+      const most = w.length <= 5 ? 1 : 2
+      return (
+        joinedIn(theirs, w) ||
+        theirs.some(x => swapped(x, w) || (editDistance(x, w) <= most && (w.length > 3 || x[0] === w[0])))
+      )
+    })
+}
+
+// Words that the wrong name shares with tools of the same server, weighted by how few tools use them:
+// at most 2, the tool with most shared words first, then the one that does not clash with the wrong name's verb class.
 const likelyNames = (tool: string, server: string, names: readonly string[]): string[] => {
   if (tool.length > NAME_CAP) return []
   const mine = names.filter(n => splitToolName(n)?.server === server)
@@ -1408,20 +1470,31 @@ const likelyNames = (tool: string, server: string, names: readonly string[]): st
   const df = new Map<string, number>()
   for (const ws of sets) for (const w of new Set(ws.map(fold))) df.set(w, (df.get(w) ?? 0) + 1)
   const common = (w: string) => (mine.length >= 8 ? df.get(w)! * 4 > mine.length : df.get(w)! * 2 >= mine.length)
-  const scored: { name: string; score: number }[] = []
+  const wrongWords = new Set(nameWords(tool).map(fold))
+  const scored: { name: string; score: number; shared: number; clash: boolean }[] = []
   mine.forEach((name, i) => {
     let score = 0
+    let shared = 0
     let rare = false
+    let content = false
     for (const w of new Set(nameWords(tool).filter(x => !FUNCTION_WORDS.has(x)))) {
       const d = df.get(fold(w))
       if (d === undefined || !sets[i]!.some(x => fold(x) === fold(w))) continue
       if (!common(fold(w))) rare = true
+      shared++
+      if (!VERB_CLASS.has(w)) content = true
       score += (sets[i]!.includes(w) ? 2 : 1) / d
     }
-    if (rare) scored.push({ name, score })
+    // A name made only of words of the wrong name is a part of it: `fetchAtlassian` holds `fetch`.
+    const part = sets[i]!.every(x => FUNCTION_WORDS.has(x) || wrongWords.has(fold(x)))
+    if (rare && (content || part)) scored.push({ name, score, shared, clash: clash(tool, name) })
   })
-  return scored
-    .sort((a, b) => b.score - a.score)
+  // A name that clashes with the wrong name's verb class goes after any that does not, whatever it shares. A tie on
+  // clash, shared words and score keeps the order of the list, so a reversed list may change the pick.
+  const ranked = scored.sort((a, b) => Number(a.clash) - Number(b.clash) || b.shared - a.shared || b.score - a.score)
+  // A second name must stand as the first does: as many shared words, and a clash only if the first clashes.
+  return ranked
+    .filter(s => s.shared === ranked[0]!.shared && s.clash === ranked[0]!.clash)
     .slice(0, 2)
     .map(s => s.name)
 }

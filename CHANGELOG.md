@@ -12,6 +12,7 @@
 - **Plugin skill `/toolscript:functions`.** Name one local Claude Code skill, and it moves the fixed run of MCP calls in that skill into a saved function with `skill: off`. It tests the function with `functions check` and `functions try`, shows the function file and a diff of the skill, and writes both after your yes.
 - **Hint proposals.** On a 2026-07-28 connection with Skills on, the model can propose a usage hint with the new tool `add_hint`. The proposal waits under `~/.toolscript-mcp/hints/pending/` and is no skill until you run `toolscript-mcp hints approve <file> --apply`. `hints list` and `hints discard` manage the queue, and `doctor` has a `hints` line while a proposal waits. A model with a shell can run the approve command, as it can already write `~/.toolscript-mcp/hints/`. A legacy connection, `TOOLSCRIPT_PROTOCOL=legacy` and `TOOLSCRIPT_SKILLS=0` list the two tools of 1.1.0, byte for byte. A hint file with a UTF-8 byte order mark now applies.
 - **Onboard.** Runs of `toolscript-mcp onboard` at once over an unreadable checkpoint now end with one attempt, and a run never lowers a state that another run wrote.
+- **Clearer refusals.** A tool name that does not exist lists the tool that shares most words with it first, and puts a tool that reads before a tool that writes for a name that reads (or the reverse). "Did you mean" stays for a typo and no longer points `read_pull_request` at `create_pull_request` (#272). A Workspace path that is empty says that "." is the root (#271).
 
 ## 1.1.0
 
