@@ -10,7 +10,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { after, describe, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -51,6 +51,29 @@ const envOf = share => ({
   TMP,
 })
 
+/**
+ * Connects a client to a host of the built server. The stderr of the host is piped and its last 2 KB is kept: a host that dies
+ * at the start gives that text to the error of connect, which has no reason of its own (only "Connection closed").
+ */
+const connectLogged = async (client, config, env) => {
+  let tail = ''
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [MAIN, '--config', config],
+    env,
+    stderr: 'pipe',
+  })
+  transport.stderr.on('data', d => {
+    tail = (tail + d).slice(-2048)
+  })
+  try {
+    await client.connect(transport)
+  } catch (err) {
+    await client.close().catch(() => {})
+    throw new Error(`${err.message}\nstderr of the host (last 2 KB):\n${tail}`, { cause: err })
+  }
+}
+
 /** One host with a client that can be asked, and a count of what it was asked. */
 const startHost = async (share, name) => {
   const asked = []
@@ -61,13 +84,7 @@ const startHost = async (share, name) => {
     return { action: 'accept' }
   })
   client.onerror = err => errors.push(err.message)
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [MAIN, '--config', configFile],
-    env: envOf(share),
-    stderr: 'ignore',
-  })
-  await client.connect(transport)
+  await connectLogged(client, configFile, envOf(share))
   const run = async (code, options) => {
     const r = await client.callTool({ name: 'run_code', arguments: { code } }, options)
     return { text: r.content[0].text, isError: r.isError === true }
@@ -75,8 +92,6 @@ const startHost = async (share, name) => {
   const search = async query => (await client.callTool({ name: 'search_tools', arguments: { query } })).content[0].text
   return { client, asked, errors, run, search, name }
 }
-const startHosts = (share, n = 6) => Promise.all(Array.from({ length: n }, (_, i) => startHost(share, `host-${i}`)))
-
 const hosts = []
 const track = async (share, n) => {
   const started = await startHosts(share, n)
@@ -87,6 +102,20 @@ const closeAll = async list => {
   await Promise.all(list.map(h => h.client.close().catch(() => {})))
   hosts.splice(0, hosts.length, ...hosts.filter(h => !list.includes(h)))
 }
+/** Starts n hosts at once. When one fails, the ones that started are closed (so the broker can idle out) and the first reason is thrown. */
+const startAll = async (n, make) => {
+  const results = await Promise.allSettled(Array.from({ length: n }, (_, i) => make(i)))
+  const failed = results.find(r => r.status === 'rejected')
+  if (failed) {
+    await closeAll(results.filter(r => r.status === 'fulfilled').map(r => r.value))
+    throw failed.reason
+  }
+  return results.map(r => r.value)
+}
+const startHosts = (share, n = 6) => startAll(n, i => startHost(share, `host-${i}`))
+/** A test that starts hosts must close them: a host left open keeps the broker alive and fails the tests after it. */
+const assertNoHosts = () =>
+  assert.equal(hosts.length, 0, `hosts of an earlier test are still open: ${hosts.map(h => h.name).join(', ')}`)
 after(async () => {
   await closeAll([...hosts])
   const pid = brokerPid()
@@ -133,6 +162,7 @@ const pidOf = async host => {
 
 describe('sharing on', () => {
   let six
+  after(() => closeAll([...hosts]))
   test('6 hosts start at once: one broker, and one server pid in all 6 results', async () => {
     six = await track(true)
     for (const h of six)
@@ -276,15 +306,33 @@ describe('sharing on', () => {
   })
 })
 
+// A host that dies at the start (here on an empty config file, which a host read when a test of this file truncated its file)
+// fails connect, and the error carries the stderr of the host.
+describe('a host that cannot start', () => {
+  test('an empty config file: connect fails and the error has the stderr of the host', async () => {
+    const empty = path.join(dir, 'empty.json')
+    fs.writeFileSync(empty, '')
+    const client = new Client({ name: 'empty', version: '0' })
+    await assert.rejects(connectLogged(client, empty, envOf(false)), err => {
+      assert.match(err.message, /stderr of the host/)
+      assert.match(err.message, /JSON/i, err.message)
+      return true
+    })
+  })
+})
+
 // The 2026-07-28 era (#154, PR 12), through real hosts of this build: a shared server of the modern kind and the dual kind of
 // tests/modern-server.mjs, on `auto` and on `legacy`. The broker probes the child, tells each host its era, and the host makes its
 // client for it. One child for each share key, whatever the number of hosts.
 describe('sharing a server of the 2026-07-28 era', () => {
   const PEER = path.join(ROOT, 'tests', 'modern-server.mjs')
-  const configOf = kind => {
-    const file = path.join(dir, `era-${kind}.json`)
+  // Each config is written once, here, before any host starts: a host reads its file at boot, and a write (which truncates first)
+  // that overlaps that read gives the host an empty file.
+  const configs = {}
+  for (const kind of ['modern', 'dual']) {
+    configs[kind] = path.join(dir, `era-${kind}.json`)
     fs.writeFileSync(
-      file,
+      configs[kind],
       JSON.stringify({
         sandbox: { timeoutSeconds: 20, callTimeoutSeconds: 15 },
         policy: [{ match: 'mcp__srv__*', action: 'allow' }],
@@ -293,23 +341,17 @@ describe('sharing a server of the 2026-07-28 era', () => {
         },
       }),
     )
-    return file
   }
+  before(assertNoHosts)
+  after(() => closeAll([...hosts]))
   const hostOf = async (kind, protocol, name) => {
     const client = new Client({ name, version: '0' })
     const errors = []
     client.onerror = err => errors.push(err.message)
-    await client.connect(
-      new StdioClientTransport({
-        command: process.execPath,
-        args: [MAIN, '--config', configOf(kind)],
-        env: {
-          ...envOf(true),
-          ...(protocol === 'auto' ? { TOOLSCRIPT_PROTOCOL: 'auto' } : { TOOLSCRIPT_PROTOCOL: 'legacy' }),
-        },
-        stderr: 'ignore',
-      }),
-    )
+    await connectLogged(client, configs[kind], {
+      ...envOf(true),
+      ...(protocol === 'auto' ? { TOOLSCRIPT_PROTOCOL: 'auto' } : { TOOLSCRIPT_PROTOCOL: 'legacy' }),
+    })
     const run = async code => (await client.callTool({ name: 'run_code', arguments: { code } })).content[0].text
     const search = async query =>
       (await client.callTool({ name: 'search_tools', arguments: { query } })).content[0].text
@@ -327,45 +369,60 @@ describe('sharing a server of the 2026-07-28 era', () => {
   for (const kind of ['modern', 'dual']) {
     test(`${kind} server on auto: 6 hosts, one child, each host lists and calls, a tool added at the child reaches all`, async () => {
       const before = childrenStarted()
-      const six = await Promise.all([0, 1, 2, 3, 4, 5].map(i => hostOf(kind, 'auto', `era-${kind}-${i}`)))
-      for (const h of six) assert.ok((await h.search('echo')).includes('mcp__srv__echo'), `${h.name} lists the tool`)
-      const pids = await Promise.all(six.map(h => h.pid()))
-      assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
-      assert.ok(pids[0] > 0)
-      assert.equal(childrenStarted() - before, 1, 'one child for the share key')
-      assert.match(await six[0].run('return JSON.stringify(await call("mcp__srv__grow", {}))'), /grown/)
-      for (const h of six)
-        await until(`${h.name} sees the new tool`, async () => (await h.search('extra')).includes('mcp__srv__extra'))
-      for (const h of six) assert.deepEqual(h.errors, [], h.name)
-      await closeAll(six)
+      const six = await startAll(6, i => hostOf(kind, 'auto', `era-${kind}-${i}`))
+      try {
+        for (const h of six) assert.ok((await h.search('echo')).includes('mcp__srv__echo'), `${h.name} lists the tool`)
+        const pids = await Promise.all(six.map(h => h.pid()))
+        assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
+        assert.ok(pids[0] > 0)
+        assert.equal(childrenStarted() - before, 1, 'one child for the share key')
+        assert.match(await six[0].run('return JSON.stringify(await call("mcp__srv__grow", {}))'), /grown/)
+        for (const h of six)
+          await until(`${h.name} sees the new tool`, async () => (await h.search('extra')).includes('mcp__srv__extra'))
+        for (const h of six) assert.deepEqual(h.errors, [], h.name)
+      } finally {
+        await closeAll(six)
+      }
       await settleBroker()
     })
   }
 
   test('a dual server on legacy: 3 hosts, one child, each lists and calls', async () => {
     const before = childrenStarted()
-    const three = await Promise.all([0, 1, 2].map(i => hostOf('dual', 'legacy', `era-legacy-${i}`)))
-    const pids = await Promise.all(three.map(h => h.pid()))
-    assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
-    assert.equal(childrenStarted() - before, 1)
-    await closeAll(three)
+    const three = await startAll(3, i => hostOf('dual', 'legacy', `era-legacy-${i}`))
+    try {
+      const pids = await Promise.all(three.map(h => h.pid()))
+      assert.equal(new Set(pids).size, 1, `pids: ${pids}`)
+      assert.equal(childrenStarted() - before, 1)
+    } finally {
+      await closeAll(three)
+    }
     await settleBroker()
   })
 
   test('a modern-only server on legacy fails its link with a reason, and the host stays up', async () => {
     const host = await hostOf('modern', 'legacy', 'era-modern-legacy')
-    await until('the reason', async () => /initialize with an error|failed/i.test(await host.search('')))
-    await closeAll([host])
+    try {
+      await until('the reason', async () => /initialize with an error|failed/i.test(await host.search('')))
+    } finally {
+      await closeAll([host])
+    }
     await settleBroker()
   })
 
   test('a legacy host and an auto host of one dual server get 2 children, both answer, and none is left', async () => {
     const before = childrenStarted()
-    const [a, b] = [await hostOf('dual', 'legacy', 'era-key-legacy'), await hostOf('dual', 'auto', 'era-key-auto')]
-    const [pa, pb] = await Promise.all([a.pid(), b.pid()])
-    assert.notEqual(pa, pb)
-    assert.equal(childrenStarted() - before, 2)
-    await closeAll([a, b])
+    const [a, b] = await startAll(2, i =>
+      i === 0 ? hostOf('dual', 'legacy', 'era-key-legacy') : hostOf('dual', 'auto', 'era-key-auto'),
+    )
+    let pa, pb
+    try {
+      ;[pa, pb] = await Promise.all([a.pid(), b.pid()])
+      assert.notEqual(pa, pb)
+      assert.equal(childrenStarted() - before, 2)
+    } finally {
+      await closeAll([a, b])
+    }
     await until('both children end', () => !alive(pa) && !alive(pb), 15_000)
     await settleBroker()
   })
@@ -375,6 +432,7 @@ describe('sharing a server of the 2026-07-28 era', () => {
 // probes, the host makes its client for the era, a tool is listed and a call is answered). A modern kind is a modern session, any
 // other a legacy one, never a direct child in place of the shared one.
 describe('the shared auto rows of the conformance matrix', () => {
+  before(assertNoHosts)
   const ROWS = [
     ['conformance shared | modern | auto', ['modern'], 'modern'],
     ['conformance shared | dual | auto', ['dual'], 'modern'],
@@ -417,14 +475,7 @@ describe('the shared auto rows of the conformance matrix', () => {
         )
         const logFrom = brokerLog().length
         const client = new Client({ name: 'row', version: '0' })
-        await client.connect(
-          new StdioClientTransport({
-            command: process.execPath,
-            args: [MAIN, '--config', file],
-            env: { ...envOf(true), TOOLSCRIPT_PROTOCOL: 'auto' },
-            stderr: 'ignore',
-          }),
-        )
+        await connectLogged(client, file, { ...envOf(true), TOOLSCRIPT_PROTOCOL: 'auto' })
         try {
           assert.ok(
             (await client.callTool({ name: 'search_tools', arguments: { query: 'echo' } })).content[0].text.includes(
@@ -457,10 +508,13 @@ describe('sharing off', () => {
   test('6 hosts have 6 children, and no broker starts', async () => {
     const before = brokerPids().length
     const six = await track(false)
-    const pids = await Promise.all(six.map(pidOf))
-    assert.equal(new Set(pids).size, 6, `pids: ${pids}`)
-    assert.equal(brokerPids().length, before, 'no new broker')
-    await closeAll(six)
+    try {
+      const pids = await Promise.all(six.map(pidOf))
+      assert.equal(new Set(pids).size, 6, `pids: ${pids}`)
+      assert.equal(brokerPids().length, before, 'no new broker')
+    } finally {
+      await closeAll(six)
+    }
   })
 
   test('with sharing off from the start, no broker folder is made', async () => {
