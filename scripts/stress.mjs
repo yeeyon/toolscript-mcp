@@ -382,6 +382,7 @@ export const measuresMemory = platform => platform === 'win32' || platform === '
  * server connected except the ones that the bench makes fail on purpose. A smaller process total divided by 6 would look like
  * a saving. The fixture of bench/memory.mjs has one such server, the HTTP entry `down` that nothing answers (a healthy
  * session of v1.0.4 and of main both record `failed: ["down"]`), so a fixture session is healthy with exactly that failure.
+ * The sample must also have a number for every process (`unmeasured` 0).
  */
 export const hostBytes = data => {
   const idle = healthyIdle(data)
@@ -390,18 +391,31 @@ export const hostBytes = data => {
 }
 
 /**
- * The bytes of the processes of one role in the sample of hostBytes, in the same field, a missing number counting 0 as in its
- * total. `isRole` takes the role of bench/memory.mjs: `host`, `broker`, `runner`, `other` or `server <keys>`. Null when
- * hostBytes is null or the sample lists no process of the role.
+ * The processes of one role in the sample of hostBytes: `bytes` in the same field, a missing number counting 0 as in its total,
+ * and `copies`, the processes of the role whose parent is not of that role (one for each server copy, whatever children it
+ * has, as bench/memory.mjs counts copies). `isRole` takes the role of bench/memory.mjs: `host`, `broker`, `runner`, `other` or
+ * `server <keys>`. Null when hostBytes is null or the sample lists no process of the role.
  */
 export const roleBytes = (data, isRole) => {
   const idle = healthyIdle(data)
   if (hostBytes(data) === null || !Array.isArray(idle.procs)) return null
   const field = typeof idle.privateBytes === 'number' ? 'pb' : 'ws'
+  const roleOf = new Map(idle.procs.map(p => [p?.pid, p?.role]))
   const procs = idle.procs.filter(p => typeof p?.role === 'string' && isRole(p.role))
-  return procs.length === 0 ? null : procs.reduce((sum, p) => sum + (p[field] ?? 0), 0)
+  if (procs.length === 0) return null
+  return {
+    bytes: procs.reduce((sum, p) => sum + (p[field] ?? 0), 0),
+    copies: procs.filter(p => roleOf.get(p.ppid) !== p.role).length,
+  }
 }
 export const isServer = role => role.startsWith('server ')
+
+/**
+ * The server copies of the fixture round with sharing off: 6 hosts with bench1, bench2 and bench3 each. bench4 and the bridge
+ * are lazy, and no call has woken them at the idle sample. A turn with another count has a server that bench/memory.mjs did
+ * not classify as one (its bytes would stay on the host side and lower the cost by about 3.6 MB a host), so it drops out.
+ */
+export const UNSHARED_SERVERS = 18
 
 const healthyIdle = data => {
   const round = data?.rounds?.find(r => r.count === 6)
@@ -420,12 +434,13 @@ const healthyIdle = data => {
         !x.connectTimeout &&
         x.error === undefined,
     )
-  return healthy ? (round.samples?.idle ?? null) : null
+  // A process with no number counts 0 in the total, so a host or the broker without one would look like a saving.
+  return healthy && round.samples?.idle?.unmeasured === 0 ? round.samples.idle : null
 }
 
 /**
- * The memory numbers of one build from its turns, each `{ mem, shared }` with a sample `{ mb, serversMb }` (null when lost)
- * of 6 hosts with sharing off and on, in MB a host.
+ * The memory numbers of one build from its turns, each `{ mem, shared }` with a sample `{ mb, serversMb, servers }` (null when
+ * lost) of 6 hosts with sharing off and on, in MB a host, `servers` being the server copies.
  *
  * The sharing row judges `shareCostMb`: what the hosts with sharing on cost beyond the hosts, without their servers, of the
  * same turn with sharing off. That is the broker, the shared servers and what a broker link costs a host over a direct one,
@@ -434,13 +449,23 @@ const healthyIdle = data => {
  * bench/fake-server.mjs, and their bytes moved the old saving by 1 MB a host between samples of one build on Windows (the 6
  * copies of bench3 hold 3.7 MB more in some samples; run 47019171814), twice its budget. The host memory row still judges
  * them. `hostsMb`, the host processes alone, is kept in baseline.json to explain a change of the cost.
+ *
+ * The noise left is the host processes. In that run head's hosts with sharing off were 0.35 MB heavier than base's in all 4
+ * rounds, a gap between the builds (not noise) that made head's cost 0.52 lower. Around each build's median the turns spread
+ * with a standard deviation of 0.19 MB, and resampling them fails an unchanged build at 0.5 MB in 0.17% of runs (3 turns each).
+ * That holds within one run only, from the 8 turns of that one run: how far the host gap moves from run to run is not yet
+ * measured, and a run whose turns hold it decides.
  */
 export const memoryOf = turns => {
   const mem = turns.map(t => t.mem?.mb).filter(v => typeof v === 'number')
   const shared = turns.map(t => t.shared?.mb).filter(v => typeof v === 'number')
   const costs = turns
     .filter(
-      t => typeof t.mem?.mb === 'number' && typeof t.mem.serversMb === 'number' && typeof t.shared?.mb === 'number',
+      t =>
+        typeof t.mem?.mb === 'number' &&
+        typeof t.mem.serversMb === 'number' &&
+        t.mem.servers === UNSHARED_SERVERS &&
+        typeof t.shared?.mb === 'number',
     )
     .map(t => t.shared.mb - (t.mem.mb - t.mem.serversMb))
   return {
@@ -667,10 +692,11 @@ const hostMb = (dir, share, tmp) => {
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'))
     const total = hostBytes(data)
-    const mb = bytes => (bytes === null ? null : bytes / 6 / MB)
-    return total === null
-      ? null
-      : { mb: mb(total), serversMb: mb(roleBytes(data, isServer)), hostsMb: mb(roleBytes(data, r => r === 'host')) }
+    if (total === null) return null
+    const servers = roleBytes(data, isServer)
+    const hosts = roleBytes(data, r => r === 'host')
+    const mb = role => (role === null ? null : role.bytes / 6 / MB)
+    return { mb: total / 6 / MB, serversMb: mb(servers), servers: servers?.copies ?? 0, hostsMb: mb(hosts) }
   } catch {
     return null
   }
