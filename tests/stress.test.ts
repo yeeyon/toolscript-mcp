@@ -18,6 +18,7 @@ import {
   maskVersion,
   measuresMemory,
   median,
+  memoryOf,
   newestTag,
   pairedStart,
   parseDiffers,
@@ -30,6 +31,8 @@ import {
   runProfile,
   replyHashes,
   runTarget,
+  isServer,
+  roleBytes,
   sha256,
   SYSTEMS,
   summarize,
@@ -436,7 +439,7 @@ const data = (idle: object, round: object = {}, mode = 'fixture') => ({
   meta: { mode, keys: ['bench1', 'bench2', 'bench3', 'bench4', 'claude-code', 'down'] },
   rounds: [
     { count: 1, sessions: sessions(1), samples: { idle: { privateBytes: 1 } } },
-    { count: 6, sessions: sessions(6), samples: { idle }, ...round },
+    { count: 6, sessions: sessions(6), samples: { idle: { unmeasured: 0, ...idle } }, ...round },
   ],
 })
 
@@ -447,6 +450,7 @@ describe('the baseline budgets', () => {
     skillsOnMs: 400,
     hostMb: 80,
     sharedSavingMb: 20,
+    shareCostMb: 14,
     listBytes: 3000,
     instructionBytes: 1500,
     searchBytes: 800,
@@ -474,7 +478,8 @@ describe('the baseline budgets', () => {
     )
     assert.equal(judge(same, { ...same, hostMb: 90 }).find(r => r.metric.startsWith('host memory'))!.ok, true)
     assert.equal(judge(same, { ...same, hostMb: 90.1 }).find(r => r.metric.startsWith('host memory'))!.ok, false)
-    assert.equal(judge(same, { ...same, sharedSavingMb: 10 }).find(r => r.metric.startsWith('sharing'))!.ok, false)
+    assert.equal(verdict({ shareCostMb: 14.5 }, 'sharing'), true)
+    assert.equal(verdict({ shareCostMb: 14.6 }, 'sharing'), false)
     for (const key of ['listBytes', 'instructionBytes', 'searchBytes'] as const) {
       assert.equal(
         judge(same, { ...same, [key]: same[key] }).every(r => r.ok),
@@ -576,6 +581,123 @@ describe('the baseline budgets', () => {
     assert.equal(rows.find(r => r.metric.startsWith('host memory'))!.ok, false)
   })
 
+  test('the bytes of a role come from the field of the total, and only from a healthy round', () => {
+    // Two hosts, a server copy of each (the second with a child process of its own), and the broker.
+    const procs = [
+      { pid: 1, ppid: 0, role: 'host', pb: 70, ws: 7 },
+      { pid: 2, ppid: 0, role: 'host', pb: 71, ws: 7 },
+      { pid: 3, ppid: 1, role: 'server bench1', pb: 20, ws: 2 },
+      { pid: 4, ppid: 2, role: 'server bench1', pb: null, ws: 2 },
+      { pid: 5, ppid: 4, role: 'server bench1', pb: 5, ws: 1 },
+      { pid: 6, ppid: 0, role: 'broker', pb: 21, ws: 3 },
+    ]
+    const servers = roleBytes(data({ privateBytes: 187, procs }), isServer)
+    assert.deepEqual(
+      servers,
+      { bytes: 25, copies: 2 },
+      'a missing number counts 0, as in the total; a child is no copy',
+    )
+    assert.deepEqual(roleBytes(data({ privateBytes: null, workingSetPrivate: 22, procs }), isServer), {
+      bytes: 5,
+      copies: 2,
+    })
+    assert.deepEqual(
+      roleBytes(data({ privateBytes: 187, procs }), r => r === 'host'),
+      { bytes: 141, copies: 2 },
+    )
+    assert.equal(roleBytes(data({ privateBytes: 187, procs: procs.slice(0, 2) }), isServer), null, 'no server process')
+    assert.equal(roleBytes(data({ privateBytes: 187 }), isServer), null, 'no process list')
+    assert.equal(roleBytes(data({ privateBytes: 187, procs }, { sessions: sessions(5) }), isServer), null)
+  })
+
+  test('a sample with a process that has no number gives no memory: it would count 0 and look like a saving', () => {
+    assert.equal(hostBytes(data({ privateBytes: 600, unmeasured: 1 })), null)
+    assert.equal(
+      roleBytes(data({ privateBytes: 600, unmeasured: 1, procs: [{ role: 'host', pb: 600 }] }), isServer),
+      null,
+    )
+    assert.equal(hostBytes(data({ privateBytes: 600, unmeasured: undefined })), null, 'a sample that does not say')
+    assert.equal(hostBytes(data({ privateBytes: 600, unmeasured: 0 })), 600)
+  })
+
+  // Run 47019171814 on Windows, MB a host, in the order of its turns: mem.mb with sharing off, serversMb its 18 server copies
+  // (from per-role lines rounded to 0.1 MB a role), shared.mb with sharing on.
+  const turn = (mb: number, serversMb: number, shared: number, servers = 18) => ({
+    mem: { mb, serversMb, servers },
+    shared: { mb: shared },
+  })
+  const probe = {
+    base: [
+      turn(135.66, 65.3, 84.378),
+      turn(135.626, 65.233, 84.607),
+      turn(136.462, 66.217, 84.317),
+      turn(135.448, 65.267, 84.59),
+    ],
+    head: [
+      turn(136.646, 65.967, 84.164),
+      turn(136.301, 65.483, 84.181),
+      turn(136.757, 66.1, 84.41),
+      turn(136.429, 65.983, 84.264),
+    ],
+  }
+  const sharing = (base: object, head: object) =>
+    judge({ ...same, ...base }, { ...same, ...head }).find(r => r.metric.startsWith('sharing'))!
+
+  test('the sharing row judges what sharing costs a host, so the servers of the unshared hosts do not move it', () => {
+    const [base, head] = [memoryOf(probe.base), memoryOf(probe.head)]
+    // The 0.52 between the builds is a real gap of this run, not noise: head's hosts with sharing off were 0.35 MB heavier in
+    // all 4 rounds. With the builds swapped the same numbers fail (14.14 > 13.62 + 0.5). The 0.17% false fails of memoryOf
+    // hold within one build pair in one run, from these 8 turns only.
+    assert.ok(Math.abs(base.shareCostMb! - 14.14) < 0.01 && Math.abs(head.shareCostMb! - 13.62) < 0.01)
+    assert.equal(sharing(base, head).ok, true)
+    assert.equal(sharing(head, base).ok, false)
+    assert.match(String(sharing(base, head).note), /saves 51\.\d and 52\.\d MB a host/)
+    // The step of run 47019171814: the 6 copies of bench3 hold 3.7 MB more. It moves the saving, not the cost.
+    const heavy = memoryOf(probe.head.map(t => turn(t.mem.mb + 3.7 / 6, t.mem.serversMb + 3.7 / 6, t.shared.mb)))
+    assert.ok(heavy.sharedSavingMb! > head.sharedSavingMb! + 0.6)
+    assert.ok(Math.abs(heavy.shareCostMb! - head.shareCostMb!) < 1e-9)
+  })
+
+  test('each way to lose the saving raises the cost over the budget', () => {
+    const base = memoryOf(probe.base)
+    const worse = (mb: number) => memoryOf(probe.base.map(t => ({ ...t, shared: { mb: t.shared.mb + mb } })))
+    // A second copy of one shared server (21.7 MB), or a broker or links 4 MB heavier, over 6 hosts.
+    assert.equal(sharing(base, worse(21.7 / 6)).ok, false)
+    assert.equal(sharing(base, worse(4 / 6)).ok, false)
+    assert.equal(sharing(base, worse(0.49)).ok, true, 'the budget is 0.5 MB a host')
+    // A host that is heavier in both modes is the host memory row, not this one.
+    const hosts = memoryOf(probe.base.map(t => turn(t.mem.mb + 2, t.mem.serversMb, t.shared.mb + 2)))
+    assert.equal(sharing(base, hosts).ok, true)
+  })
+
+  test('a turn where one unshared server was not classified as a server drops out, so it cannot lower the cost', () => {
+    // 18 copies with sharing off, one of them labelled other (an unreadable command line): its bytes stay with the hosts.
+    const MB = 1048576
+    const procs = Array.from({ length: 6 }, (_, h) => [
+      { pid: 100 + h, ppid: 0, role: 'host', pb: 69 * MB },
+      ...[1, 2, 3].map(k => ({ pid: 10 * h + k, ppid: 100 + h, role: 'server bench' + k, pb: 21.8 * MB })),
+    ]).flat()
+    procs[1] = { ...procs[1], role: 'other' }
+    const sample = data({ privateBytes: procs.reduce((s, p) => s + p.pb, 0), procs })
+    const servers = roleBytes(sample, isServer)!
+    assert.equal(servers.copies, 17)
+    const [a, b, c] = probe.base
+    const missed = turn(a.mem.mb, servers.bytes / 6 / MB, a.shared.mb, servers.copies)
+    assert.ok(a.shared.mb - (missed.mem.mb - missed.mem.serversMb) < a.shared.mb - (a.mem.mb - a.mem.serversMb) - 3)
+    assert.equal(memoryOf([missed, b, c]).shareCostMb, memoryOf([b, c]).shareCostMb)
+    assert.equal(memoryOf([missed]).shareCostMb, null)
+  })
+
+  test('a turn without both samples and the server bytes gives no cost, and no turn fails the row', () => {
+    const [a, b] = probe.base
+    assert.equal(memoryOf([a, { mem: null, shared: b.shared }]).shareCostMb, a.shared.mb - (a.mem.mb - a.mem.serversMb))
+    assert.equal(memoryOf([{ mem: { mb: 135, serversMb: null, servers: 0 }, shared: { mb: 84 } }]).shareCostMb, null)
+    const none = memoryOf([])
+    assert.deepEqual(none, { hostMb: null, sharedSavingMb: null, shareCostMb: null })
+    assert.equal(sharing(memoryOf(probe.base), none).ok, false)
+    assert.equal(sharing(memoryOf(probe.base), none).na, true)
+  })
+
   test('a search or list reply that is an error, an isError result or empty gives no bytes, so its row fails', () => {
     const init = { result: { instructions: 'use run_code' } }
     const list = { result: { tools: [{ name: 'run_code' }] } }
@@ -601,7 +723,7 @@ describe('the baseline budgets', () => {
   })
 
   test('the macOS memory rows are left out with a reason, and a lost number on Linux or Windows fails', () => {
-    const lost = { ...same, hostMb: null, sharedSavingMb: null }
+    const lost = { ...same, hostMb: null, shareCostMb: null }
     assert.equal(judge(lost, lost, { memory: true }).filter(r => !r.ok).length, 2)
     const rows = judge(lost, lost, { memory: false })
     assert.ok(rows.every(r => r.ok))
@@ -674,7 +796,7 @@ describe('the baseline budgets', () => {
   })
 
   test('a metric that was not measured is n/a and fails: it never passes silently', () => {
-    const rows = judge({ ...same, hostMb: null, sharedSavingMb: null }, { ...same, hostMb: 500, sharedSavingMb: null })
+    const rows = judge({ ...same, hostMb: null, shareCostMb: null }, { ...same, hostMb: 500, shareCostMb: null })
     assert.equal(rows.filter(r => !r.ok).length, 2)
     assert.equal(rows.filter(r => r.na).length, 2)
     assert.ok(rows.filter(r => !r.na).every(r => r.ok))
