@@ -71,7 +71,12 @@ export const createLocker = (home: string, options: LockerOptions = {}): Locker 
       const left = deadline - Date.now()
       if (left <= 0) throw busy()
       if (signal.aborted) throw new WorkspaceError('cancelled', 'the call was cancelled')
-      await Promise.race([current, nap(left, signal)])
+      const woke = new AbortController()
+      try {
+        await Promise.race([current, nap(left, AbortSignal.any([signal, woke.signal]))])
+      } finally {
+        woke.abort() // clears the nap timer when `current` won the race
+      }
     }
   }
 
