@@ -1,1 +1,0 @@
-- A Workspace path that is empty now says that "." is the root, so the model names the root at once (#271).
