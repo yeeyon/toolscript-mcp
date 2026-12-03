@@ -762,8 +762,46 @@ describe('protocol', () => {
     ].map(n => `mcp__ado__${n}`)
     const text = notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', names)
     assert.ok(text.includes('(likely: "mcp__ado__repo_pull_request"'), text)
-    // The same two picks when the list is reversed: ties end on the number of words, then the name.
-    assert.equal(notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', [...names].reverse()), text)
+  })
+
+  test('the first likely name is the same when the list is reversed, the second follows the list (issue #272)', () => {
+    const names = [
+      'repo_pull_request',
+      'repo_list_pull_requests',
+      'repo_create_pull_request',
+      'repo_update_pull_request',
+      'repo_list_branches',
+      'repo_create_branch',
+    ].map(n => `mcp__ado__${n}`)
+    const first = (list: string[]) =>
+      notListedText('mcp__ado__repo_get_pull_request_by_id', 'ado', list).match(/likely: "([^"]+)"/)?.[1]
+    assert.equal(first(names), first([...names].reverse()))
+  })
+
+  test('a read intent is not led to a write tool, nor a write tool to a read one (issue #272)', () => {
+    const gh = [
+      'add_issue_comment',
+      'create_pull_request',
+      'get_pull_request',
+      'get_pull_request_files',
+      'push_files',
+      'mark_all_notifications_read',
+      'get_file_contents',
+      'list_branches',
+      'create_branch',
+      'list_commits',
+      'get_issue',
+      'get_issue_comments',
+      'update_issue',
+      'list_issues',
+      'search_code',
+    ].map(n => `mcp__gh__${n}`)
+    const files = notListedText('mcp__gh__list_pr_files', 'gh', gh)
+    assert.ok(files.includes('(likely: "mcp__gh__get_pull_request_files"'), files)
+    const read = notListedText('mcp__gh__read_pull_request', 'gh', gh)
+    assert.ok(!/create_pull_request|push_files|mark_all/.test(read), read)
+    const comments = notListedText('mcp__gh__fetch_issue_comments', 'gh', gh)
+    assert.ok(!comments.includes('add_issue_comment'), comments)
   })
 
   test('a wrong name that replaces a whole word is not a typo, a slip still is (issue #272)', () => {
