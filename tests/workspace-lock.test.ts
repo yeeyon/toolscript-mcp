@@ -236,7 +236,8 @@ describe('the lock inside one process', () => {
     t.after(() => void proc.kill('SIGKILL'))
     const code = await Promise.race([
       new Promise<number | null>(resolve => proc.once('exit', resolve)),
-      sleep(20_000).then(() => 'alive' as const),
+      // Unreferenced, so this watchdog does not itself keep the test process alive once the child has exited.
+      sleep(20_000, undefined, { ref: false }).then(() => 'alive' as const),
     ])
     assert.equal(code, 0, 'the process ends by itself: no 60 s timer keeps it alive')
   })
