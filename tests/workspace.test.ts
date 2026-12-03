@@ -119,6 +119,15 @@ describe('the text of a path', () => {
         )
   })
 
+  test('the refusal of an empty path names the root', () => {
+    for (const windows of [false, true])
+      assert.throws(() => pathParts('', windows), {
+        code: 'bad-path',
+        message:
+          'bad-path: the path is empty. "." is the root. Use a path relative to the workspace root, with / between parts',
+      })
+  })
+
   test('refuses the Windows forms on Windows only', () => {
     for (const text of [
       'f.txt::$DATA',
