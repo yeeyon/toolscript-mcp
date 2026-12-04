@@ -7,9 +7,27 @@ import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 
 const MAIN = fileURLToPath(new URL('../src/host/main.ts', import.meta.url))
-const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+const { version, name, mcpName } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
   version: string
+  name: string
+  mcpName: string
 }
+
+describe('server.json', () => {
+  it('names the npm package and version of package.json, so a version bump cannot skip it', () => {
+    const server = JSON.parse(fs.readFileSync(new URL('../server.json', import.meta.url), 'utf8')) as {
+      name: string
+      version: string
+      packages: { registryType: string; identifier: string; version: string }[]
+    }
+    assert.equal(server.name, mcpName)
+    assert.equal(server.version, version)
+    assert.deepEqual(
+      server.packages.map(p => [p.registryType, p.identifier, p.version]),
+      [['npm', name, version]],
+    )
+  })
+})
 
 describe('toolscript-mcp --version', () => {
   for (const flag of ['--version', '-v']) {
