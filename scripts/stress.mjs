@@ -382,8 +382,42 @@ export const measuresMemory = platform => platform === 'win32' || platform === '
  * server connected except the ones that the bench makes fail on purpose. A smaller process total divided by 6 would look like
  * a saving. The fixture of bench/memory.mjs has one such server, the HTTP entry `down` that nothing answers (a healthy
  * session of v1.0.4 and of main both record `failed: ["down"]`), so a fixture session is healthy with exactly that failure.
+ * The sample must also have a number for every process (`unmeasured` 0).
  */
 export const hostBytes = data => {
+  const idle = healthyIdle(data)
+  const total = idle?.privateBytes ?? idle?.workingSetPrivate
+  return typeof total === 'number' ? total : null
+}
+
+/**
+ * The processes of one role in the sample of hostBytes: `bytes` in the same field, a missing number counting 0 as in its total,
+ * and `copies`, the processes of the role whose parent is not of that role (one for each server copy, whatever children it
+ * has, as bench/memory.mjs counts copies). `isRole` takes the role of bench/memory.mjs: `host`, `broker`, `runner`, `other` or
+ * `server <keys>`. Null when hostBytes is null or the sample lists no process of the role.
+ */
+export const roleBytes = (data, isRole) => {
+  const idle = healthyIdle(data)
+  if (hostBytes(data) === null || !Array.isArray(idle.procs)) return null
+  const field = typeof idle.privateBytes === 'number' ? 'pb' : 'ws'
+  const roleOf = new Map(idle.procs.map(p => [p?.pid, p?.role]))
+  const procs = idle.procs.filter(p => typeof p?.role === 'string' && isRole(p.role))
+  if (procs.length === 0) return null
+  return {
+    bytes: procs.reduce((sum, p) => sum + (p[field] ?? 0), 0),
+    copies: procs.filter(p => roleOf.get(p.ppid) !== p.role).length,
+  }
+}
+export const isServer = role => role.startsWith('server ')
+
+/**
+ * The server copies of the fixture round with sharing off: 6 hosts with bench1, bench2 and bench3 each. bench4 and the bridge
+ * are lazy, and no call has woken them at the idle sample. A turn with another count has a server that bench/memory.mjs did
+ * not classify as one (its bytes would stay on the host side and lower the cost by about 3.6 MB a host), so it drops out.
+ */
+export const UNSHARED_SERVERS = 18
+
+const healthyIdle = data => {
   const round = data?.rounds?.find(r => r.count === 6)
   const sessions = round?.sessions
   const expected = data?.meta?.mode === 'fixture' ? ['down'] : []
@@ -400,10 +434,45 @@ export const hostBytes = data => {
         !x.connectTimeout &&
         x.error === undefined,
     )
-  if (!healthy) return null
-  const idle = round.samples?.idle
-  const total = idle?.privateBytes ?? idle?.workingSetPrivate
-  return typeof total === 'number' ? total : null
+  // A process with no number counts 0 in the total, so a host or the broker without one would look like a saving.
+  return healthy && round.samples?.idle?.unmeasured === 0 ? round.samples.idle : null
+}
+
+/**
+ * The memory numbers of one build from its turns, each `{ mem, shared }` with a sample `{ mb, serversMb, servers }` (null when
+ * lost) of 6 hosts with sharing off and on, in MB a host, `servers` being the server copies.
+ *
+ * The sharing row judges `shareCostMb`: what the hosts with sharing on cost beyond the hosts, without their servers, of the
+ * same turn with sharing off. That is the broker, the shared servers and what a broker link costs a host over a direct one,
+ * so it rises with each way that a build can lose the saving: a heavier broker or link, or a second copy of a server (about
+ * 3.6 MB a host on Windows). The 18 server copies of the run with sharing off are left out: they are the fixture servers of
+ * bench/fake-server.mjs, and their bytes moved the old saving by 1 MB a host between samples of one build on Windows (the 6
+ * copies of bench3 hold 3.7 MB more in some samples; run 47019171814), twice its budget. The host memory row still judges
+ * them. `hostsMb`, the host processes alone, is kept in baseline.json to explain a change of the cost.
+ *
+ * The noise left is the host processes. In that run head's hosts with sharing off were 0.35 MB heavier than base's in all 4
+ * rounds, a gap between the builds (not noise) that made head's cost 0.52 lower. Around each build's median the turns spread
+ * with a standard deviation of 0.19 MB, and resampling them fails an unchanged build at 0.5 MB in 0.17% of runs (3 turns each).
+ * That holds within one run only, from the 8 turns of that one run: how far the host gap moves from run to run is not yet
+ * measured, and a run whose turns hold it decides.
+ */
+export const memoryOf = turns => {
+  const mem = turns.map(t => t.mem?.mb).filter(v => typeof v === 'number')
+  const shared = turns.map(t => t.shared?.mb).filter(v => typeof v === 'number')
+  const costs = turns
+    .filter(
+      t =>
+        typeof t.mem?.mb === 'number' &&
+        typeof t.mem.serversMb === 'number' &&
+        t.mem.servers === UNSHARED_SERVERS &&
+        typeof t.shared?.mb === 'number',
+    )
+    .map(t => t.shared.mb - (t.mem.mb - t.mem.serversMb))
+  return {
+    hostMb: mem.length > 0 ? median(mem) : null,
+    sharedSavingMb: mem.length > 0 && shared.length > 0 ? median(mem) - median(shared) : null,
+    shareCostMb: costs.length > 0 ? median(costs) : null,
+  }
 }
 
 /**
@@ -471,14 +540,18 @@ export const judge = (base, head, { memory = true } = {}) => {
     (b, h) => h <= b + 10,
     'MB',
   )
+  // The cost of sharing a host, not the saving: see memoryOf. The saving itself goes in the result cell.
   memoryRow(
-    'sharing: MB saved a host',
-    base.sharedSavingMb,
-    head.sharedSavingMb,
-    'the saving of base',
-    (b, h) => h >= b - 0.5,
+    'sharing: MB a host for the broker, the shared servers and the links',
+    base.shareCostMb,
+    head.shareCostMb,
+    '+0.5 MB',
+    (b, h) => h <= b + 0.5,
     'MB',
   )
+  if (memory && typeof base.sharedSavingMb === 'number' && typeof head.sharedSavingMb === 'number')
+    rows.at(-1).note =
+      'saves ' + base.sharedSavingMb.toFixed(1) + ' and ' + head.sharedSavingMb.toFixed(1) + ' MB a host'
   row('tools/list bytes', base.listBytes, head.listBytes, '0 on legacy', (b, h) => h <= b, 'bytes')
   row('instructions bytes', base.instructionBytes, head.instructionBytes, '0 on legacy', (b, h) => h <= b, 'bytes')
   row('search_tools bytes', base.searchBytes, head.searchBytes, '0 on legacy', (b, h) => h <= b, 'bytes')
@@ -603,7 +676,9 @@ const skillsMs = (dir, skills, harness) => {
 }
 
 /**
- * Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs. Null when the run lost the number. The sample is
+ * Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs: `mb` for every process of the round, `serversMb`
+ * for its server processes and `hostsMb` for its host processes (each null when the sample lists none), all divided by the 6
+ * hosts. Null when the run lost the number. The sample is
  * taken 30 s after the last session connected: V8's memory reducer shrinks each process's heap 8 to 17 s after its start, and
  * whether a host had its early full GC before then moved a 1 s sample by about 2 MB of committed heap (1.1.1 gate).
  */
@@ -615,8 +690,13 @@ const hostMb = (dir, share, tmp) => {
     share ? { TOOLSCRIPT_SHARE: '1' } : { TOOLSCRIPT_SHARE: '' },
   )
   try {
-    const total = hostBytes(JSON.parse(fs.readFileSync(file, 'utf8')))
-    return total === null ? null : total / 6 / MB
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const total = hostBytes(data)
+    if (total === null) return null
+    const servers = roleBytes(data, isServer)
+    const hosts = roleBytes(data, r => r === 'host')
+    const mb = role => (role === null ? null : role.bytes / 6 / MB)
+    return { mb: total / 6 / MB, serversMb: mb(servers), servers: servers?.copies ?? 0, hostsMb: mb(hosts) }
   } catch {
     return null
   }
@@ -879,11 +959,10 @@ const packBytes = dir => {
   }
 }
 
-/** The metrics of one build, measured with the turns of `runs` already taken: lists of samples. */
-const gather = (samples, dir, tmp) => ({
-  hostMb: median(samples.mem),
-  sharedSavingMb:
-    samples.mem.length > 0 && samples.shared.length > 0 ? median(samples.mem) - median(samples.shared) : null,
+/** The metrics of one build, with its memory turns already taken. */
+const gather = (turns, dir, tmp) => ({
+  ...memoryOf(turns),
+  memoryTurns: turns,
   mainBytes: fs.statSync(path.join(dir, 'dist', 'host', 'main.js')).size,
   packBytes: packBytes(dir),
   tmp,
@@ -893,7 +972,7 @@ const gather = (samples, dir, tmp) => ({
 export const baseline = async (baseDir, headDir, out, deadline = Infinity, differs = []) => {
   baselineEnd = deadline
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'stress-baseline-'))
-  const samples = { base: { mem: [], shared: [] }, head: { mem: [], shared: [] } }
+  const turns = { base: [], head: [] }
   const dirs = { base: baseDir, head: headDir }
   // One start of each build in a round, the order swapped every round: the noise of the runner hits both builds of a round.
   const startPairs = []
@@ -910,17 +989,14 @@ export const baseline = async (baseDir, headDir, out, deadline = Infinity, diffe
     for (const on of i % 2 === 0 ? [false, true] : [true, false]) got[on] = skillsMs(dirs.head, on, dirs.head)
     skillsRounds.push([got.false, got.true])
   }
-  // A, B, B, A, A, B for the memory: 3 samples a build, as the unshared samples of one build spread up to 1 MB at 30 s
-  // idle on Windows (run 47019171814), and a median of 2 could move the saving row by its whole budget.
+  // A, B, B, A, A, B for the memory: 3 turns a build, as the unshared samples of one build spread up to 1 MB at 30 s idle
+  // on Windows (run 47019171814). A turn keeps its pair of samples, which the sharing row compares (memoryOf).
   for (const turn of ['base', 'head', 'head', 'base', 'base', 'head'])
-    for (const key of ['mem', 'shared']) {
-      const v = hostMb(dirs[turn], key === 'shared', tmp)
-      if (v !== null) samples[turn][key].push(v)
-    }
+    turns[turn].push({ mem: hostMb(dirs[turn], false, tmp), shared: hostMb(dirs[turn], true, tmp) })
   const start = pairedStart(startPairs)
   const result = {}
   for (const key of ['base', 'head']) {
-    const g = gather(samples[key], dirs[key], tmp)
+    const g = gather(turns[key], dirs[key], tmp)
     result[key] = { ...g, ...(await textBytes(dirs[key]).catch(() => NO_TEXT)) }
     result[key].startMs = key === 'base' ? start.startMs : start.headStartMs
     result[key].hashes = await collectHashes(dirs[key], dirs.head)

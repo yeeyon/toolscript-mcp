@@ -19,6 +19,7 @@ const binding = await bindWorkspace({
   workspace: { roots: [{ path: root, write: true }], exclude: [], skip: [] },
   start: root,
   home,
+  locks: { waitMs: 60_000 }, // a loser of a race is `stale`, never `busy` after a slow disk
   configFile: path.join(home, 'toolscript.json'),
   log: () => {},
 })
