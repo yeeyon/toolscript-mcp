@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.yeeyon/toolscript-mcp",
+  "description": "Code mode MCP server: the model writes one JavaScript program that calls your MCP tools in a sandbox",
+  "repository": {
+    "url": "https://github.com/yeeyon/toolscript-mcp",
+    "source": "github",
+    "id": "1454799006"
+  },
+  "websiteUrl": "https://github.com/yeeyon/toolscript-mcp#readme",
+  "version": "1.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "toolscript-mcp",
+      "version": "1.1.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
