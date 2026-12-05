@@ -120,6 +120,8 @@ npx -y toolscript-mcp init
 
 `init` imports user-scope servers from Claude Code, Claude Desktop, Cursor and Codex. It writes a config and prints the client changes. See [From npm](docs/install.md#from-npm).
 
+For a live web task without a Parallel account, try [Remote HTTP without an account](docs/install.md#remote-http-without-an-account).
+
 ### Try the demo server
 
 The demo server has sample data and needs no account.
