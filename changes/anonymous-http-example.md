@@ -1,0 +1,1 @@
+- Document an opt-in anonymous HTTP example: search public documentation, fetch sources, and return titles and citations through run_code.
