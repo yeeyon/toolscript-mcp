@@ -26,6 +26,9 @@ jobs:
   # every step one after another (issue #304). Step times of the green main runs of 2026-12-03 and 2026-12-04, slowest leg:
   # unit (npm test) 300 to 370 s on macOS; e2e-a about 300 s and e2e-b about 270 s on Windows node 22.13. The whole leg
   # took 835 to 914 s. Move an e2e step between e2e-a and e2e-b when one grows past the other.
+  # macOS runs two shards, not three: the plan runs 5 macOS jobs at once, and with 6 shards and 2 sandbox jobs one shard
+  # waited 290 s for a runner (PR #306, run 47659970454: 601 s, against 378 s for every other job). On macOS, unit also runs
+  # share.e2e and e2e-a also runs the other e2e-b steps: about 430 s of steps in each, from the macOS node 22.13 step times.
   shard:
     # 22.13 is the first Node with a stable --permission flag.
     strategy:
@@ -34,9 +37,12 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: ['22.13', '24']
         shard: [unit, e2e-a, e2e-b]
+        exclude:
+          - os: macos-latest
+            shard: e2e-b
     name: ${{ matrix.shard }} ${{ matrix.os }} node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # A bound for a hang, not a budget: from the step times, the slowest shard needs about 6 to 7 minutes.
+    # A bound for a hang, not a budget: the slowest shard took 364 s on PR #306, and a macOS shard needs about 8 minutes now.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,7 +55,7 @@ jobs:
       - uses: ./.github/actions/test-volumes
       - if: matrix.shard == 'unit'
         run: npm test
-      - if: matrix.shard != 'unit'
+      - if: matrix.shard != 'unit' || runner.os == 'macOS'
         run: npm run build
       # e2e-a: the memory, lazy and broker tests, and the 2026-07-28 protocol (issue #154): the switch, the downstream with its
       # fallback, the upstream and the approval on a modern connection.
@@ -69,24 +75,25 @@ jobs:
         run: node tests/modern-approval.e2e.mjs
       - if: matrix.shard == 'e2e-a'
         run: node tests/skills-serve.e2e.mjs
-      # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package.
-      - if: matrix.shard == 'e2e-b'
+      # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
+      # runs in unit and the others in e2e-a.
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/server.e2e.mjs
       # The workspace tests of `npm test` and this end-to-end test run on Linux, macOS and Windows. The macOS run shows
       # whether O_NOFOLLOW_ANY refuses a symlink in a middle part.
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/workspace.e2e.mjs
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'unit')
         run: node tests/share.e2e.mjs
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/onboard.e2e.mjs
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/functions.e2e.mjs
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/skills-export.e2e.mjs
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/functions-try.e2e.mjs
-      - if: matrix.shard == 'e2e-b'
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node scripts/pack-check.mjs
 
   test:
