@@ -15,7 +15,8 @@ permissions:
 
 # A new push to a pull request cancels the run of its older commit, so a fix round does not wait behind it for the runners
 # (macOS runs at most 5 jobs at once on this plan). A push to main, a manual run and the call of release.yml get a group of
-# their own run, so they are never cancelled and never queued behind another run.
+# their own run, so they are never cancelled and never queued behind another run. A rerun of an older commit's run joins the
+# group of its pull request too, so it cancels the run of the newer commit.
 concurrency:
   group: test-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -35,7 +36,7 @@ jobs:
         shard: [unit, e2e-a, e2e-b]
     name: ${{ matrix.shard }} ${{ matrix.os }} node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # A bound for a hang, not a budget: the slowest shard took about 6 minutes.
+    # A bound for a hang, not a budget: from the step times, the slowest shard needs about 6 to 7 minutes.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +95,8 @@ jobs:
     needs: shard
     if: always()
     strategy:
+      # Each gate runs and says why it is red, rather than a cancel of the others when the first one fails.
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: ['22.13', '24']
