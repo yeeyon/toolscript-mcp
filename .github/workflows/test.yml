@@ -13,49 +13,112 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of its older commit, so a fix round does not wait behind it for the runners
+# (macOS runs at most 5 jobs at once on this plan). A push to main, a manual run and the call of release.yml get a group of
+# their own run, so they are never cancelled and never queued behind another run. A rerun of an older commit's run joins the
+# group of its pull request too, so it cancels the run of the newer commit.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  # Each OS and Node pair runs in three shards at once, so a run lasts as long as its slowest shard and not as long as
+  # every step one after another (issue #304). Step times of the green main runs of 2026-12-03 and 2026-12-04, slowest leg:
+  # unit (npm test) 300 to 370 s on macOS; e2e-a about 300 s and e2e-b about 270 s on Windows node 22.13. The whole leg
+  # took 835 to 914 s. Move an e2e step between e2e-a and e2e-b when one grows past the other.
+  # macOS runs two shards, not three: the plan runs 5 macOS jobs at once, and with 6 shards and 2 sandbox jobs one shard
+  # waited 290 s for a runner (PR #306, run 47659970454: 601 s, against 378 s for every other job). On macOS, unit also runs
+  # share.e2e and e2e-a also runs the other e2e-b steps: about 430 s of steps in each, from the macOS node 22.13 step times.
+  shard:
     # 22.13 is the first Node with a stable --permission flag.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: ['22.13', '24']
-    name: ${{ matrix.os }} node ${{ matrix.node }}
+        shard: [unit, e2e-a, e2e-b]
+        exclude:
+          - os: macos-latest
+            shard: e2e-b
+    name: ${{ matrix.shard }} ${{ matrix.os }} node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
-    # A bound for a hang, not a budget: Windows node 22.13 took 824 to 884 s in green runs of 2026-12-03 (npm test 270 to 300 s,
-    # memory.e2e 180 s), so a slow runner hit the old limit of 15 minutes after its last step (runs 47028447882, 47028673396).
-    timeout-minutes: 25
+    # A bound for a hang, not a budget: the slowest shard took 364 s on PR #306, and a macOS shard needs about 8 minutes now.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci
-      # The vfat, casefold and APFS images and the Windows child guard switch: .github/actions/test-volumes.
+      # The vfat, casefold and APFS images and the Windows child guard switch: .github/actions/test-volumes. Every shard sets
+      # them up, so each test sees the same disks and switches as when one job ran them all.
       - uses: ./.github/actions/test-volumes
-      - run: npm test
-      - run: npm run build
-      - run: node tests/server.e2e.mjs
+      - if: matrix.shard == 'unit'
+        run: npm test
+      - if: matrix.shard != 'unit' || runner.os == 'macOS'
+        run: npm run build
+      # e2e-a: the memory, lazy and broker tests, and the 2026-07-28 protocol (issue #154): the switch, the downstream with its
+      # fallback, the upstream and the approval on a modern connection.
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/memory.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/lazy.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node --experimental-strip-types tests/broker.integration.ts
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/protocol-flag.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/modern-downstream.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/modern-upstream.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/modern-approval.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/skills-serve.e2e.mjs
+      # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
+      # runs in unit and the others in e2e-a.
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/server.e2e.mjs
       # The workspace tests of `npm test` and this end-to-end test run on Linux, macOS and Windows. The macOS run shows
       # whether O_NOFOLLOW_ANY refuses a symlink in a middle part.
-      - run: node tests/workspace.e2e.mjs
-      - run: node tests/memory.e2e.mjs
-      - run: node tests/share.e2e.mjs
-      - run: node tests/lazy.e2e.mjs
-      - run: node --experimental-strip-types tests/broker.integration.ts
-      # The 2026-07-28 protocol (issue #154): the switch, the downstream with its fallback, the upstream and the approval on a modern
-      # connection. They ran only in the stress profiles before, so a fault that showed on Linux and macOS only reached a PR late.
-      - run: node tests/protocol-flag.e2e.mjs
-      - run: node tests/modern-downstream.e2e.mjs
-      - run: node tests/modern-upstream.e2e.mjs
-      - run: node tests/modern-approval.e2e.mjs
-      - run: node tests/skills-serve.e2e.mjs
-      - run: node tests/onboard.e2e.mjs
-      - run: node tests/functions.e2e.mjs
-      - run: node tests/skills-export.e2e.mjs
-      - run: node tests/functions-try.e2e.mjs
-      - run: node scripts/pack-check.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/workspace.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'unit')
+        run: node tests/share.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/onboard.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/functions.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/skills-export.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/functions-try.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node scripts/pack-check.mjs
+
+  test:
+    # The ruleset of main requires the checks "<os> node <version>". This gate keeps those names. `needs` gives one result
+    # for the whole shard matrix, so a failed or cancelled shard turns all six gates red; the red shard job names the leg.
+    needs: shard
+    if: always()
+    strategy:
+      # Each gate runs and says why it is red, rather than a cancel of the others when the first one fails.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ['22.13', '24']
+    name: ${{ matrix.os }} node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Pass only when every shard passed
+        env:
+          RESULT: ${{ needs.shard.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::a shard ended $RESULT: open the red shard job of this run"
+            exit 1
+          fi
 
   sandbox:
     # The network block is sandbox-exec on macOS and unshare -rn on Linux.
