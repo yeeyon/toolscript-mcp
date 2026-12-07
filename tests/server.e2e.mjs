@@ -643,7 +643,7 @@ test('run (h) a program cannot read an environment variable of the host', async 
 test('run (j) a large result is cut, and recall returns it whole with no new call', async () => {
   const before = benchCalls('list_issues')
   const cut = await run('return (await call("mcp__bench__list_issues", { project: "OPS" })).issues')
-  const ref = /more characters cut; await recall\((\d+)\) returns the whole result/.exec(cut.text)?.[1]
+  const ref = /more characters cut; [^\]]*await recall\((\d+)\) returns the whole result/.exec(cut.text)?.[1]
   assert.ok(ref, cut.text.slice(-600))
   const again = await run(`const issues = await recall(${ref})\nreturn [issues.length, issues[179].key]`)
   assert.ok(again.text.startsWith('[\n  180,\n  "OPS-180"\n]'), again.text)

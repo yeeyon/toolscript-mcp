@@ -613,14 +613,20 @@ export const hiddenImagesNote = (hidden: readonly { file: string; why: HiddenWhy
   return lines.join('\n')
 }
 
-const clip = (text: string, max: number, whole?: number): string => {
+/**
+ * `limit` is the size of a return value that the host shows whole: the cut text of a return value names it, because
+ * it counts the formatted JSON and the number of cut characters counts the compact JSON after the head.
+ */
+const clip = (text: string, max: number, whole?: number, limit?: number): string => {
   if (text.length <= max) return text
   // Do not cut between the two halves of a surrogate pair: one half alone is not valid text.
   const last = text.charCodeAt(max - 1)
   const end = last >= 0xd800 && last <= 0xdbff ? max - 1 : max
   const fix =
     whole === undefined ? 'return less data' : `await recall(${whole}) returns the whole result: return a part of it`
-  return `${text.slice(0, end)}\n… [${text.length - end} more characters cut; ${fix}]`
+  const over =
+    limit === undefined ? '' : `the result limit is ${limit.toLocaleString('en-US')} characters as formatted JSON; `
+  return `${text.slice(0, end)}\n… [${text.length - end} more characters cut; ${over}${fix}]`
 }
 
 /** The text the host shows for a return value: formatted JSON, or the raw text when it is not JSON. */
@@ -643,10 +649,32 @@ const resultText = (json: string, max: number, whole?: number): string => {
   if (shown.length <= max) return shown
   try {
     const value: unknown = JSON.parse(json)
-    return `shape: ${shapeOf(value)}\n${clip(JSON.stringify(value), HEAD_CHARS, whole)}`
+    return `shape: ${shapeOf(value)}\n${clip(JSON.stringify(value), HEAD_CHARS, whole, max)}`
   } catch {
-    return clip(json, HEAD_CHARS, whole)
+    return clip(json, HEAD_CHARS, whole, max)
   }
+}
+
+// Globals that Node and browsers have and the sandbox lacks, each with what to write in its place (none when the
+// sandbox has nothing like it). `missingGlobalNote` names only these, and its text holds no part of the error.
+const MISSING_GLOBALS: ReadonlyMap<string, string | undefined> = new Map([
+  ['URL', 'encodeURIComponent and string methods'],
+  ['URLSearchParams', 'encodeURIComponent and string methods'],
+  ['structuredClone', 'JSON.parse(JSON.stringify(x))'],
+  ['Buffer', undefined],
+  ['TextEncoder', undefined],
+  ['TextDecoder', undefined],
+  ['atob', undefined],
+  ['btoa', undefined],
+  ['crypto', undefined],
+])
+
+/** The note after a run that ended with `ReferenceError: <name> is not defined` for a global that the sandbox lacks, else ''. */
+export const missingGlobalNote = (message: string): string => {
+  const name = /^ReferenceError: (\w+) is not defined(?:\n|$)/.exec(message)?.[1]
+  if (name === undefined || !MISSING_GLOBALS.has(name)) return ''
+  const instead = MISSING_GLOBALS.get(name)
+  return `## A global is missing\n\nThe sandbox has no ${name}.${instead === undefined ? '' : ` Use ${instead} instead.`}`
 }
 
 /**
@@ -1911,7 +1939,8 @@ const wholeWordRe = (word: string): RegExp => new RegExp(`(?<![a-z0-9])${word}s?
  * so "list mr notes" ranks "get_merge_request_notes" above "list_draft_notes". "pr" finds no "project". When some tool
  * holds a query word that is not in `FILLER`, a tool that matches only filler words gets no word score. Equal scores
  * rank by name. Only the first `RANK_QUERY_MAX` characters of the query count, and a token that the cut splits is
- * dropped.
+ * dropped. When every token is the full name (`mcp__<key>__<tool>`) or the alias (`<key>__<tool>`) of a listed tool,
+ * only the tools that a token names are kept, case aside.
  */
 export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: string, limit: number): T[] => {
   const q = rankQuery(query)
@@ -1934,6 +1963,8 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
     .split(/[^a-z0-9_.-]+/)
     .map(trimStop)
     .filter(t => t !== '')
+  // The tokens that are the name or the alias of a listed tool: a query of these only keeps those tools.
+  const hitNames = new Set<string>()
   const serverWords = new Map<string, ReadonlySet<string>>()
   const scored = tools.map(tool => {
     const name = tool.name.toLowerCase()
@@ -1944,10 +1975,19 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
       ofServer = new Set(words(server))
       serverWords.set(server, ofServer)
     }
+    const alias = `${server}__${short}`
     let score = 0
-    if (idents.includes(name)) score += 1000
-    else if (server !== '' && idents.includes(`${server}__${short}`)) score += 900
-    else if (idents.includes(short) && (idents.length === 1 || /[_.-]/.test(short))) score += 800
+    let exact = false
+    if (idents.includes(name)) {
+      score += 1000
+      exact = true
+      hitNames.add(name)
+      if (server !== '' && idents.includes(alias)) hitNames.add(alias)
+    } else if (server !== '' && idents.includes(alias)) {
+      score += 900
+      exact = true
+      hitNames.add(alias)
+    } else if (idents.includes(short) && (idents.length === 1 || /[_.-]/.test(short))) score += 800
     let real = 0
     let filler = 0
     let segs: string[] | undefined
@@ -1982,14 +2022,16 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
       else real += hit
     }
     if (!named) real += phrase
-    return { tool, score, real, filler }
+    return { tool, score, real, filler, exact }
   })
   // When no tool holds a real word of the query (a synonym or an abbreviation), or the query has only filler words,
   // the filler words rank as before.
   const gate = scored.some(s => s.real > 0)
   for (const s of scored) if (s.real > 0 || !gate) s.score += s.real + s.filler
+  const onlyNames = idents.length > 0 && idents.every(id => hitNames.has(id))
   return scored
     .filter(s => wanted.length === 0 || s.score > 0)
+    .filter(s => !onlyNames || s.exact)
     .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
     .slice(0, limit)
     .map(s => s.tool)

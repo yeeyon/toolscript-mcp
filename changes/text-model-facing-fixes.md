@@ -1,0 +1,3 @@
+- The text of a cut `run_code` return value now names the limit of 20,000 characters and says that it counts the result as formatted JSON, so the model knows how much to return.
+- A `search_tools` query that holds only full tool names (`mcp__<key>__<tool>` or `<key>__<tool>`) now returns those tools only, as the names-only list of a server tells the model to do.
+- A run that fails with `ReferenceError` for a global that the sandbox lacks (`URL`, `URLSearchParams`, `Buffer`, `structuredClone`, `TextEncoder`, `TextDecoder`, `atob`, `btoa` or `crypto`) now ends with a fixed note that names it and, where there is one, what to write instead.
