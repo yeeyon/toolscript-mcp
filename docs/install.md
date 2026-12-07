@@ -176,6 +176,69 @@ copy.
 If your client cannot ask for approval, add explicit `allow` rules for the tools that programs need.
 Tools marked for user interaction still cannot run without approval. See [The policy](configuration.md#the-policy).
 
+## Remote HTTP without an account
+
+[Parallel MCP](https://docs.parallel.ai/integrations/mcp/quickstart) offers anonymous web search and page fetch with lower rate limits.
+This example finds public documentation, fetches two sources, and returns only their titles and citation URLs.
+It needs no Parallel account, API key or login. Your MCP client's model account or API credentials are still separate.
+
+Save this as a separate config file. Do not replace your existing config.
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "type": "http",
+      "url": "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",
+      "oauth": false,
+      "untrusted": true
+    }
+  },
+  "policy": [
+    { "match": "mcp__parallel__web_search", "action": "allow" },
+    { "match": "mcp__parallel__web_fetch", "action": "allow" }
+  ]
+}
+```
+
+The URL selects only the two tools. The rules allow those tools only, and `oauth: false` disables login for this entry.
+The `untrusted` flag preserves the warning around web results. Tools marked for user interaction still require approval.
+
+1. Follow [Client setup](#client-setup) with the absolute path of this separate config.
+2. Start a new client session.
+3. Call `search_tools` with `{"query":"parallel"}` to check the tool names and arguments.
+4. Ask the model to send this program to `run_code`:
+
+```js
+const search_queries = ["site:nodejs.org test runner documentation"]
+const sources = await call("mcp__parallel__web_search", {
+  objective: "Find official Node.js documentation for the built-in test runner.",
+  search_queries,
+})
+const urls = sources.results.slice(0, 2).map(source => source.url)
+if (urls.length === 0) throw new Error("Search returned no sources")
+const pages = await call("mcp__parallel__web_fetch", {
+  urls,
+  objective: "Find the Node.js test runner documentation.",
+  search_queries,
+})
+if (pages.errors?.length) throw new Error("A source could not be fetched")
+if (pages.results.length === 0) throw new Error("Fetch returned no sources")
+return pages.results.map(page => ({ title: page.title, citation: page.url }))
+```
+
+Expect at most two title and citation pairs, inside the untrusted-content warning and followed by ToolScript's call summary.
+The source titles and URLs can change. The full search and page text stays outside the model context unless a program returns it.
+
+The host sends the query, objective and selected URLs to Parallel over HTTPS. Parallel fetches the requested public pages.
+This example sends no local files or credentials. The service also receives the connection's IP address and MCP client metadata.
+The model receives the projected titles and URLs. See [Untrusted text](configuration.md#untrusted-text) for result storage and handling.
+
+If the service returns a rate-limit error, wait and retry. Do not add credentials to this anonymous example.
+If `search_tools` reports a connection failure, check network access to `mcp.parallel.ai` and the URL spelling.
+Keep the URL without a trailing slash. A trailing slash returns HTTP 404.
+To return to your previous setup, restore the previous client config path and start a new session.
+
 ## From source
 
 For development on `main`:
