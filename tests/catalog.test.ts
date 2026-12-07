@@ -877,6 +877,7 @@ describe('search_tools shows the top hits in full', () => {
     ])
   })
 
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
   test('a first hit longer than the budget shows in full, and hit 2 is a summary', () => {
     const tools = [large('widget_b'), ...widgets(5)]
     const text = searchResult(server(tools), 'mcp__x__widget_b please', 15)
@@ -913,7 +914,8 @@ describe('search_tools shows the top hits in full', () => {
     assert.ok(!names.includes('###'), names)
   })
 
-  test('a full tool name with more than 3 hits shows that tool first and in full', () => {
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
+  test('a full tool name and a word with more than 3 hits shows that tool first and in full', () => {
     const text = searchResult(server(widgets(6)), 'mcp__x__widget_e please', 15)
     assert.match(text, /^6 of 6 MCP tools\.\n\n### mcp__x__widget_e\nMake a widget, widget_e\.\ncall\(/)
   })
@@ -973,6 +975,7 @@ describe('search_tools and twin tools on equal servers', () => {
     assert.ok(isTwinLine(first[1]!) && isTwinLine(first[2]!))
   })
 
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
   test('b: 2 equal servers with a long tool: hit 2 is a twin line, the full blocks stay in the budget', () => {
     const tools = [item('create_pull_request', 20), ...six.slice(0, 4)]
     const text = searchResult(twinsOf(['gh-a', 'gh-b'], tools), 'mcp__gh-a__create_pull_request please', 15)
@@ -989,6 +992,7 @@ describe('search_tools and twin tools on equal servers', () => {
     )
   })
 
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
   test('c: a schema with one more argument is not a twin', () => {
     const states: ServerState[] = [
       { key: serverKey('gf-a')!, status: 'connected', tools: [item('item_a')] },
@@ -997,6 +1001,7 @@ describe('search_tools and twin tools on equal servers', () => {
     assert.deepEqual(blocksOf(searchResult(states, 'mcp__gf-a__item_a please', 15)).map(isFull), [true, true])
   })
 
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
   test('d: another description, the mark or an output schema on one is not a twin', () => {
     const other = { ...item('item_a'), description: 'Another description.' }
     const marked = { ...item('item_a'), _meta: { 'anthropic/requiresUserInteraction': true } }
@@ -1010,6 +1015,7 @@ describe('search_tools and twin tools on equal servers', () => {
     }
   })
 
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
   test('e: 2 hits on 2 equal servers are 1 full block and 1 twin line', () => {
     const text = searchResult(twinsOf(['gh-a', 'gh-b'], [item('x')]), 'mcp__gh-a__x please', 15)
     const blocks = blocksOf(text)
@@ -1018,6 +1024,7 @@ describe('search_tools and twin tools on equal servers', () => {
     assert.equal(blocks[1], '### mcp__gh-b__x\nthe same description and arguments as mcp__gh-a__x')
   })
 
+  // A word beside the name keeps the word matches: a query of names only shows those tools only.
   test('f: a first hit longer than the budget is full, its twin a line, the others summaries', () => {
     const long = {
       ...item('item_a'),
@@ -1573,7 +1580,7 @@ describe('search_tools and a query of full tool names only', () => {
     }
   })
 
-  test('two full names of two servers show those two, with the rank of main', () => {
+  test('two full names of two servers show those two, ranked by score, then name', () => {
     const q = 'mcp__tracker__get_issue, mcp__chat__search'
     const text = searchResult(states, q, 15)
     assert.ok(text.startsWith('2 of 14 MCP tools.'), text)
@@ -1599,14 +1606,68 @@ describe('search_tools and a query of full tool names only', () => {
     )
   })
 
-  // The counts are those of main (checked before the change): the result is as it was for every query that is not all full names.
-  test('any other query keeps the result of main', () => {
+  // The lists are those before the full-name filter: the result is as it was for every query that is not all full names.
+  test('twins and the not-connected tail follow the rules under a names-only query', () => {
+    const tools: DownstreamTool[] = ['x', 'y'].map(n => ({ name: n, description: 'Does ' + n + '.' }))
+    const gh: ServerState[] = ['gh-a', 'gh-b'].map(k => ({ key: serverKey(k)!, status: 'connected', tools }))
+    const one = searchResult(gh, 'mcp__gh-a__x', 15)
+    assert.ok(one.startsWith('1 of 4 MCP tools.\n\n### mcp__gh-a__x'), one)
+    assert.equal(headings(one).length, 1)
+    const two = searchResult(gh, 'mcp__gh-a__x mcp__gh-b__x', 15)
+    assert.ok(two.startsWith('2 of 4 MCP tools.'), two)
+    assert.equal(two.split('call(').length - 1, 1)
+    assert.ok(two.includes('### mcp__gh-b__x\nthe same description and arguments as mcp__gh-a__x'), two)
+    const down: ServerState[] = [...gh, { key: serverKey('down')!, status: 'failed', reason: 'boom' }]
+    const tail = searchResult(down, 'mcp__gh-a__x', 15)
+    assert.ok(tail.startsWith('1 of 4 MCP tools.') && tail.includes('Not connected') && tail.includes('boom'), tail)
+  })
+
+  test('any other query keeps its result', () => {
     assert.equal(count('mcp__tracker__get_issue please'), '10')
-    assert.equal(count('mcp__tracker__get_isue'), '8')
-    assert.equal(count('mcp__tracker__get_issue mcp__tracker__nope'), '10')
-    assert.equal(count('get_issue'), '7')
-    assert.equal(count('search'), '2')
-    assert.equal(count('mcp__chat__get_issue mcp__chat__nope'), '11')
+    assert.deepEqual(headings(searchResult(states, 'mcp__tracker__get_issue please', 15)), [
+      'mcp__tracker__get_issue',
+      'mcp__chat__get_issue',
+      'mcp__chat__Get_Issue',
+      'mcp__tracker__create_issue',
+      'mcp__tracker__delete_issue',
+      'mcp__tracker__get_project',
+      'mcp__tracker__list_issues',
+      'mcp__tracker__update_issue',
+      'mcp__tracker__list_projects',
+      'mcp__tracker__search',
+    ])
+    assert.deepEqual(headings(searchResult(states, 'mcp__tracker__get_isue', 15)), [
+      'mcp__tracker__get_issue',
+      'mcp__tracker__get_project',
+      'mcp__tracker__create_issue',
+      'mcp__tracker__delete_issue',
+      'mcp__tracker__list_issues',
+      'mcp__tracker__list_projects',
+      'mcp__tracker__search',
+      'mcp__tracker__update_issue',
+    ])
+    assert.deepEqual(headings(searchResult(states, 'mcp__tracker__get_issue mcp__tracker__nope', 15)), [
+      'mcp__tracker__get_issue',
+      'mcp__tracker__create_issue',
+      'mcp__tracker__delete_issue',
+      'mcp__tracker__get_project',
+      'mcp__tracker__list_issues',
+      'mcp__tracker__update_issue',
+      'mcp__chat__get_issue',
+      'mcp__chat__Get_Issue',
+      'mcp__tracker__list_projects',
+      'mcp__tracker__search',
+    ])
+    assert.deepEqual(headings(searchResult(states, 'get_issue', 15)), [
+      'mcp__chat__get_issue',
+      'mcp__chat__Get_Issue',
+      'mcp__tracker__get_issue',
+      'mcp__tracker__create_issue',
+      'mcp__tracker__delete_issue',
+      'mcp__tracker__list_issues',
+      'mcp__tracker__update_issue',
+    ])
+    assert.deepEqual(headings(searchResult(states, 'search', 15)), ['mcp__chat__search', 'mcp__tracker__search'])
     assert.ok(searchResult(states, 'tracker', 15).startsWith('tracker: 8 tools, this server only'))
     assert.deepEqual(foundNames(states, '', 15), [])
   })

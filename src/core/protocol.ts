@@ -625,9 +625,7 @@ const clip = (text: string, max: number, whole?: number, limit?: number): string
   const fix =
     whole === undefined ? 'return less data' : `await recall(${whole}) returns the whole result: return a part of it`
   const over =
-    limit === undefined
-      ? ''
-      : `the result limit is ${String(limit).replace(/\B(?=(\d{3})+$)/g, ',')} characters as formatted JSON; `
+    limit === undefined ? '' : `the result limit is ${limit.toLocaleString('en-US')} characters as formatted JSON; `
   return `${text.slice(0, end)}\n… [${text.length - end} more characters cut; ${over}${fix}]`
 }
 
@@ -1941,7 +1939,8 @@ const wholeWordRe = (word: string): RegExp => new RegExp(`(?<![a-z0-9])${word}s?
  * so "list mr notes" ranks "get_merge_request_notes" above "list_draft_notes". "pr" finds no "project". When some tool
  * holds a query word that is not in `FILLER`, a tool that matches only filler words gets no word score. Equal scores
  * rank by name. Only the first `RANK_QUERY_MAX` characters of the query count, and a token that the cut splits is
- * dropped.
+ * dropped. When every token is the full name (`mcp__<key>__<tool>`) or the alias (`<key>__<tool>`) of a listed tool,
+ * only the tools that a token names are kept, case aside.
  */
 export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: string, limit: number): T[] => {
   const q = rankQuery(query)
@@ -1964,16 +1963,8 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
     .split(/[^a-z0-9_.-]+/)
     .map(trimStop)
     .filter(t => t !== '')
-  // A query of full tool names only (`mcp__<key>__<tool>` or `<key>__<tool>`) shows those tools and no word match.
-  const fullNames = new Set<string>()
-  for (const t of tools) {
-    const name = t.name.toLowerCase()
-    fullNames.add(name)
-    const { server, short } = splitName(name)
-    if (server !== '') fullNames.add(`${server}__${short}`)
-  }
-  const identSet = new Set(idents)
-  const onlyNames = idents.length > 0 && idents.every(id => fullNames.has(id))
+  // The tokens that are the name or the alias of a listed tool: a query of these only keeps those tools.
+  const hitNames = new Set<string>()
   const serverWords = new Map<string, ReadonlySet<string>>()
   const scored = tools.map(tool => {
     const name = tool.name.toLowerCase()
@@ -1984,10 +1975,19 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
       ofServer = new Set(words(server))
       serverWords.set(server, ofServer)
     }
+    const alias = `${server}__${short}`
     let score = 0
-    if (idents.includes(name)) score += 1000
-    else if (server !== '' && idents.includes(`${server}__${short}`)) score += 900
-    else if (idents.includes(short) && (idents.length === 1 || /[_.-]/.test(short))) score += 800
+    let exact = false
+    if (idents.includes(name)) {
+      score += 1000
+      exact = true
+      hitNames.add(name)
+      if (server !== '' && idents.includes(alias)) hitNames.add(alias)
+    } else if (server !== '' && idents.includes(alias)) {
+      score += 900
+      exact = true
+      hitNames.add(alias)
+    } else if (idents.includes(short) && (idents.length === 1 || /[_.-]/.test(short))) score += 800
     let real = 0
     let filler = 0
     let segs: string[] | undefined
@@ -2022,20 +2022,16 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
       else real += hit
     }
     if (!named) real += phrase
-    return { tool, score, real, filler }
+    return { tool, score, real, filler, exact }
   })
   // When no tool holds a real word of the query (a synonym or an abbreviation), or the query has only filler words,
   // the filler words rank as before.
   const gate = scored.some(s => s.real > 0)
   for (const s of scored) if (s.real > 0 || !gate) s.score += s.real + s.filler
+  const onlyNames = idents.length > 0 && idents.every(id => hitNames.has(id))
   return scored
     .filter(s => wanted.length === 0 || s.score > 0)
-    .filter(s => {
-      if (!onlyNames) return true
-      const name = s.tool.name.toLowerCase()
-      const { server, short } = splitName(name)
-      return identSet.has(name) || (server !== '' && identSet.has(`${server}__${short}`))
-    })
+    .filter(s => !onlyNames || s.exact)
     .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
     .slice(0, limit)
     .map(s => s.tool)

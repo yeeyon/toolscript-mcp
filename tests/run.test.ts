@@ -1303,6 +1303,8 @@ describe('output projection', () => {
       'const x = { a: [1, { b: 2 }] }\nconst y = JSON.parse(JSON.stringify(x))\ny.a[1].b = 3\nreturn [x.a[1].b, y.a[1].b]',
     )
     assert.ok(copy.text.startsWith('[\n  2,\n  3\n]'), copy.text)
+    const enc = await run('return encodeURIComponent("a b&c") + "|" + "https://a/b?q=1".split("?")[1]')
+    assert.ok(enc.text.startsWith('"a%20b%26c|q=1"'), enc.text)
     const sc = await run('return structuredClone({ a: 1 })')
     assert.ok(sc.text.includes('Use JSON.parse(JSON.stringify(x)) instead.'), sc.text)
   })
