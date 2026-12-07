@@ -154,6 +154,11 @@ type Lists = {
   /** A call names a tool that the list lacks: list again, and return the number of that list for `until`. */
   readonly miss: () => number
   /**
+   * The number of the list that is in flight or waits for its floor, or else a new ask. A call that finds the list
+   * stale waits for that list and for no later one, so one list serves each group of calls.
+   */
+  readonly join: () => number
+  /**
    * Waits until a list that covers ask `n` ends, the lists stop, or `end` comes. Without `n`, it waits for the
    * list after the last change. True when that list ended.
    */
@@ -181,6 +186,8 @@ export const startLists = (
   const changeStarts: number[] = []
   let running = false
   let stopped = false
+  // The ask that the list in flight covers.
+  let inFlight: number | undefined
   // Settles at the end of each list and when the lists stop, so each `until` looks again.
   let wake = () => {}
   let ended = new Promise<void>(resolve => (wake = resolve))
@@ -199,6 +206,7 @@ export const startLists = (
         await new Promise(resolve => setTimeout(resolve, lastStart + floorMs - performance.now()))
         const ask = asked
         lastStart = performance.now()
+        inFlight = ask
         if (lastChange > covered) {
           while (changeStarts.length > 0 && lastStart - changeStarts[0]! >= CHANGE_WINDOW_MS) changeStarts.shift()
           if (changeStarts.length === MAX_CHANGES)
@@ -207,12 +215,14 @@ export const startLists = (
         }
         tools = await list()
         covered = ask
+        inFlight = undefined
         endList()
       }
     } catch (err) {
       halt(`could not list the tools again: ${sdkErrorText(err)}`, 'could not list the tools again')
     } finally {
       running = false
+      inFlight = undefined
       endList()
     }
   }
@@ -221,10 +231,13 @@ export const startLists = (
     if (!running && !stopped) void run()
     return asked
   }
+  const pending = (): number | undefined =>
+    stopped ? undefined : (inFlight ?? (running && covered < asked ? asked : undefined))
   return {
     tools: () => tools,
     changed: () => void (lastChange = ask()),
     miss: ask,
+    join: () => pending() ?? ask(),
     // The target is read at each look: a change that comes during the wait must be covered too.
     until: async (end, n) => {
       const target = () => n ?? lastChange
@@ -606,7 +619,8 @@ export const connectAll = (
   const attempts = new Map<ServerKey, number[]>()
   const opened = new Set<HostClient>()
   // The time of the last list of each server for a name that its list lacked.
-  const missed = new Map<ServerKey, number>()
+  // The last miss of each server: when, on which lists, and the ask of its list (a second caller waits for that ask).
+  const missed = new Map<ServerKey, { at: number; lists: Lists; n: number }>()
 
   // The cache on disk, read once at the start, and the lists that this process remembered since.
   const lazyServer = (key: ServerKey, server: ServerEntry): server is StdioServer =>
@@ -1084,7 +1098,7 @@ export const connectAll = (
       link.ensureStream?.()
       // A list that passed its `ttlMs` is listed again before the call, never on a timer.
       const stale = link.staleAt?.()
-      if (stale !== undefined && now() >= stale && !(await link.lists.until(end, link.lists.miss())))
+      if (stale !== undefined && now() >= stale && !(await link.lists.until(end, link.lists.join())))
         return {
           ok: false,
           reason: `the tool list of the MCP server "${key}" passed its time, and its new tool list did not come in time. Run the program again`,
@@ -1099,9 +1113,17 @@ export const connectAll = (
     },
     relist: async (key, signal) => {
       const link = links.get(key)
-      if (link?.status !== 'connected' || now() - (missed.get(key) ?? -Infinity) < MISS_WAIT_MS) return
-      missed.set(key, now())
-      await link.lists.until(deadline(signal), link.lists.miss())
+      if (link?.status !== 'connected') return
+      const last = missed.get(key)
+      if (last !== undefined && now() - last.at < MISS_WAIT_MS) {
+        // A second caller waits for the list of the first miss, not for any list in flight: when that list ended, it goes on at once.
+        // After a new connect (new lists) the old miss does not apply, and the caller goes on at once, as before.
+        if (last.lists === link.lists) await link.lists.until(deadline(signal), last.n)
+        return
+      }
+      const n = link.lists.miss()
+      missed.set(key, { at: now(), lists: link.lists, n })
+      await link.lists.until(deadline(signal), n)
     },
     untrusted,
     distrust: key => void distrusted.add(key),

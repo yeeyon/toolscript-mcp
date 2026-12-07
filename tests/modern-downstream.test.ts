@@ -46,14 +46,42 @@ const ids = new WeakMap<ChildTransport, number>()
 let lastChild: ChildTransport | undefined
 // A test sets it to hold a `tools/list` request back for that many ms, so its answer comes late.
 let listDelayMs = 0
+// A test sets it to hold each `tools/list` request back until the promise settles: the order of the calls is then decided, not a clock.
+let listGate: Promise<void> | undefined
+// A test pushes promises here: the answer of each next `tools/list` (in order) is held back until its promise settles, so the server computed the list before.
+const answerHolds: Promise<void>[] = []
+const held = new WeakMap<ChildTransport, Map<unknown, Promise<void>>>()
+// The method of each notification and request that a child sent the host, in order.
+const received: string[] = []
 ChildTransport.prototype.start = function () {
   lastChild = this
   ids.set(this, starts.length)
   starts.push(starts.length)
+  let handler = this.onmessage
+  Object.defineProperty(this, 'onmessage', {
+    configurable: true,
+    get: () =>
+      handler &&
+      ((message: { id?: unknown; method?: string }) => {
+        if (message.method !== undefined) received.push(message.method)
+        const hold = message.method === undefined ? held.get(this)?.get(message.id) : undefined
+        if (hold === undefined) return handler!(message as never)
+        held.get(this)!.delete(message.id)
+        void hold.then(() => handler!(message as never))
+      }),
+    set: value => void (handler = value),
+  })
   return start.call(this)
 }
 ChildTransport.prototype.send = function (message, ...rest) {
   sent.push({ child: ids.get(this) ?? -1, message: message as { method?: string } })
+  const own = message as { id?: unknown; method?: string }
+  if (own.method === 'tools/list' && answerHolds.length > 0) {
+    if (!held.has(this)) held.set(this, new Map())
+    held.get(this)!.set(own.id, answerHolds.shift()!)
+  }
+  if (listGate !== undefined && (message as { method?: string }).method === 'tools/list')
+    return listGate.then(() => send.call(this, message, ...rest))
   if (listDelayMs > 0 && (message as { method?: string }).method === 'tools/list')
     return new Promise(resolve => setTimeout(() => resolve(send.call(this, message, ...rest)), listDelayMs))
   return send.call(this, message, ...rest)
@@ -207,6 +235,208 @@ describe('a list that passed its ttlMs is refreshed before the call, or the call
     const { link, lists } = await stale(50)
     assert.ok(link.ok, link.ok ? '' : link.reason)
     assert.equal(lists(), 1)
+  })
+})
+
+describe('the calls of one Promise.all share the tool list that is in flight', () => {
+  const tick = (ms = 100) => new Promise<void>(resolve => setTimeout(resolve, ms))
+  const listsSent = () => sent.filter(s => s.message.method === 'tools/list').length
+  const untilListsSent = async (n: number): Promise<void> => {
+    const end = Date.now() + 10_000
+    while (listsSent() < n) {
+      assert.ok(Date.now() < end, 'the tool list was not asked for')
+      await tick(10)
+    }
+  }
+  const setup = async (extra: ConnectOptions, flag: Protocol = 'auto') => {
+    let clock = 1_000_000
+    const server: ServerConfig = {
+      kind: 'stdio',
+      command: process.execPath,
+      args: [SERVER, flag === 'auto' ? 'modern' : 'dual'],
+      env: {},
+    }
+    const { downstream } = await open(new Map([[KEY, server]]), flag, { now: () => clock, listFloorMs: 20, ...extra })
+    const gate = (() => {
+      let release = () => {}
+      const held = new Promise<void>(resolve => (release = resolve))
+      return { held, release }
+    })()
+    return { downstream, gate, pass: () => void (clock += 6_000) }
+  }
+  const settleAll = async <T>(promises: Promise<T>[]): Promise<T[]> => Promise.all(promises)
+
+  test('a call that arrives while the refresh is in flight waits for that list, and no second list starts', async () => {
+    const { downstream, gate, pass } = await setup({ retryWaitMs: 5_000 })
+    pass()
+    const before = listsSent()
+    listGate = gate.held
+    try {
+      const first = downstream.client(KEY)
+      await untilListsSent(before + 1)
+      let settled = false
+      const second = downstream.client(KEY).finally(() => void (settled = true))
+      await tick()
+      assert.equal(settled, false, 'the second call went on while the list was in flight')
+      gate.release()
+      const [a, b] = await settleAll([first, second])
+      assert.ok(a.ok && b.ok, JSON.stringify([a, b]))
+      assert.equal(listsSent() - before, 1)
+    } finally {
+      listGate = undefined
+      gate.release()
+    }
+  })
+
+  test('8 calls at once on a stale list: one list, the same tools for all', async () => {
+    const { downstream, gate, pass } = await setup({ retryWaitMs: 5_000 })
+    pass()
+    const before = listsSent()
+    listGate = gate.held
+    try {
+      const calls = [downstream.client(KEY)]
+      await untilListsSent(before + 1)
+      for (let i = 1; i < 8; i++) {
+        calls.push(downstream.client(KEY))
+        if (i % 3 === 0) await tick(10)
+      }
+      gate.release()
+      const links = await settleAll(calls)
+      assert.ok(
+        links.every(l => l.ok),
+        JSON.stringify(links.map(l => l.ok || l.reason)),
+      )
+      const names = links.map(l => (l.ok ? JSON.stringify(l.tools) : ''))
+      assert.equal(new Set(names).size, 1)
+      assert.equal(listsSent() - before, 1)
+    } finally {
+      listGate = undefined
+      gate.release()
+    }
+  })
+
+  test('a refresh that does not answer in time refuses every call of the group with the fixed reason', async () => {
+    const { downstream, gate, pass } = await setup({ retryWaitMs: 400 })
+    pass()
+    listGate = gate.held
+    try {
+      const first = downstream.client(KEY)
+      await untilListsSent(listsSent() + 1)
+      const second = downstream.client(KEY)
+      const links = await settleAll([first, second])
+      for (const link of links) {
+        assert.equal(link.ok, false)
+        assert.match(link.ok ? '' : link.reason, /passed its time, and its new tool list did not come in time/u)
+      }
+    } finally {
+      listGate = undefined
+      gate.release()
+    }
+  })
+
+  test('a change that the server tells of during the refresh is in the list of the call after it', async () => {
+    const { downstream, gate, pass } = await setup({ retryWaitMs: 5_000 })
+    pass()
+    const before = listsSent()
+    const next = (() => {
+      let release = () => {}
+      return { held: new Promise<void>(resolve => (release = resolve)), release }
+    })()
+    // The answer of list 1 is held: the server made it before the tool was added, so only a list after the notification has `extra`.
+    // The answer of that second list is held too, so the call after the change is seen waiting for it.
+    answerHolds.push(gate.held, next.held)
+    try {
+      let settled = false
+      const first = downstream.client(KEY).finally(() => void (settled = true))
+      await untilListsSent(before + 1)
+      received.length = 0
+      await lastChild!.send({ control: 'add-tool', name: 'extra' } as never)
+      const until = Date.now() + 10_000
+      while (!received.includes('notifications/tools/list_changed')) {
+        assert.ok(Date.now() < until, 'the list change did not come')
+        await tick(10)
+      }
+      // The handler of the SDK runs in the microtasks after the message.
+      await new Promise(resolve => setImmediate(resolve))
+      gate.release()
+      await untilListsSent(before + 2)
+      await tick()
+      assert.equal(settled, false, 'the call went on with the list from before the change')
+      next.release()
+      const link = await first
+      assert.ok(link.ok, link.ok ? '' : link.reason)
+      assert.ok(link.ok && link.tools.some(t => t.name === 'extra'))
+      assert.equal(listsSent() - before, 2)
+    } finally {
+      answerHolds.length = 0
+      gate.release()
+      next.release()
+    }
+  })
+
+  for (const flag of ['auto', 'legacy'] as const) {
+    test(`a second relist during the miss list waits for it, a third after it does not list again (${flag})`, async () => {
+      const { downstream, gate } = await setup({ retryWaitMs: 5_000 }, flag)
+      const before = listsSent()
+      listGate = gate.held
+      try {
+        // A tool that the server adds with no notification: only the miss list shows it.
+        await lastChild!.send({ control: 'add-tool', name: 'extra', quiet: true } as never)
+        let secondDone = false
+        const first = downstream.relist(KEY).then(() => downstream.client(KEY))
+        await untilListsSent(before + 1)
+        const second = downstream
+          .relist(KEY)
+          .then(() => void (secondDone = true))
+          .then(() => downstream.client(KEY))
+        await tick()
+        assert.equal(secondDone, false, 'the second relist went on while the list was in flight')
+        gate.release()
+        for (const link of await Promise.all([first, second]))
+          assert.ok(link.ok && link.tools.some(t => t.name === 'extra'), 'the added tool is listed after each relist')
+        assert.equal(listsSent() - before, 1)
+        await downstream.relist(KEY)
+        assert.equal(listsSent() - before, 1, 'one list for a miss in MISS_WAIT_MS')
+      } finally {
+        listGate = undefined
+        gate.release()
+      }
+    })
+  }
+
+  test('a second relist waits for the list of the first miss, not for the list that was already in flight', async () => {
+    const { downstream, gate, pass } = await setup({ retryWaitMs: 5_000 })
+    pass()
+    const before = listsSent()
+    const second = (() => {
+      let release = () => {}
+      return { held: new Promise<void>(resolve => (release = resolve)), release }
+    })()
+    // List 1 (a stale refresh) is held; the miss list 2 is held after it.
+    answerHolds.push(gate.held, second.held)
+    try {
+      const stale = downstream.client(KEY)
+      await untilListsSent(before + 1)
+      await lastChild!.send({ control: 'add-tool', name: 'extra', quiet: true } as never)
+      const b = downstream.relist(KEY)
+      let cDone = false
+      const c = downstream.relist(KEY).then(() => void (cDone = true))
+      await tick()
+      gate.release()
+      await stale
+      await untilListsSent(before + 2)
+      await tick()
+      assert.equal(cDone, false, 'the second relist went on with the list of the stale refresh')
+      second.release()
+      await Promise.all([b, c])
+      const link = await downstream.client(KEY)
+      assert.ok(link.ok && link.tools.some(t => t.name === 'extra'))
+      assert.equal(listsSent() - before, 2)
+    } finally {
+      answerHolds.length = 0
+      gate.release()
+      second.release()
+    }
   })
 })
 
