@@ -51,6 +51,8 @@ let listGate: Promise<void> | undefined
 // A test pushes promises here: the answer of each next `tools/list` (in order) is held back until its promise settles, so the server computed the list before.
 const answerHolds: Promise<void>[] = []
 const held = new WeakMap<ChildTransport, Map<unknown, Promise<void>>>()
+// The method of each notification and request that a child sent the host, in order.
+const received: string[] = []
 ChildTransport.prototype.start = function () {
   lastChild = this
   ids.set(this, starts.length)
@@ -61,6 +63,7 @@ ChildTransport.prototype.start = function () {
     get: () =>
       handler &&
       ((message: { id?: unknown; method?: string }) => {
+        if (message.method !== undefined) received.push(message.method)
         const hold = message.method === undefined ? held.get(this)?.get(message.id) : undefined
         if (hold === undefined) return handler!(message as never)
         held.get(this)!.delete(message.id)
@@ -346,8 +349,15 @@ describe('the calls of one Promise.all share the tool list that is in flight', (
       let settled = false
       const first = downstream.client(KEY).finally(() => void (settled = true))
       await untilListsSent(before + 1)
+      received.length = 0
       await lastChild!.send({ control: 'add-tool', name: 'extra' } as never)
-      await tick(200)
+      const until = Date.now() + 10_000
+      while (!received.includes('notifications/tools/list_changed')) {
+        assert.ok(Date.now() < until, 'the list change did not come')
+        await tick(10)
+      }
+      // The handler of the SDK runs in the microtasks after the message.
+      await new Promise(resolve => setImmediate(resolve))
       gate.release()
       await untilListsSent(before + 2)
       await tick()
@@ -373,15 +383,17 @@ describe('the calls of one Promise.all share the tool list that is in flight', (
         // A tool that the server adds with no notification: only the miss list shows it.
         await lastChild!.send({ control: 'add-tool', name: 'extra', quiet: true } as never)
         let secondDone = false
-        const first = downstream.relist(KEY)
+        const first = downstream.relist(KEY).then(() => downstream.client(KEY))
         await untilListsSent(before + 1)
-        const second = downstream.relist(KEY).then(() => void (secondDone = true))
+        const second = downstream
+          .relist(KEY)
+          .then(() => void (secondDone = true))
+          .then(() => downstream.client(KEY))
         await tick()
         assert.equal(secondDone, false, 'the second relist went on while the list was in flight')
         gate.release()
-        await Promise.all([first, second])
-        const link = await downstream.client(KEY)
-        assert.ok(link.ok && link.tools.some(t => t.name === 'extra'), 'the added tool is listed after both relists')
+        for (const link of await Promise.all([first, second]))
+          assert.ok(link.ok && link.tools.some(t => t.name === 'extra'), 'the added tool is listed after each relist')
         assert.equal(listsSent() - before, 1)
         await downstream.relist(KEY)
         assert.equal(listsSent() - before, 1, 'one list for a miss in MISS_WAIT_MS')
