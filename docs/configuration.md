@@ -294,9 +294,9 @@ servers, the empty query returned 1,409 characters. The key of the server with 2
 - toolscript-mcp never changes its folder. Its folder is the folder where your client started it.
 - A global install or `npx` changes nothing. The folder of the package is never the folder of a server.
 - A stdio server with `cwd` starts in that folder.
-- A `session` or `folder` server with no `cwd` starts in the folder of toolscript-mcp.
-- A `shared` server with no `cwd` starts in your home folder. See [Sharing](sharing.md).
-- A git worktree is one more folder. A client that starts there gives its `folder` servers their own copy.
+- With sharing off, the default, a stdio server with no `cwd` starts in the folder of toolscript-mcp.
+- With [sharing](sharing.md) on, a `session` or `folder` server with no `cwd` also starts there. A `shared` server with no `cwd` starts in your home folder.
+- A git worktree is one more folder. With sharing on, a client that starts there gives its `folder` servers their own copy.
 - The Workspace root of that client follows [the root of a session](workspace.md#the-root-of-a-session).
 - A client that changes its folder during a session moves nothing. toolscript-mcp, its servers and the Workspace root stay where they started.
 - To move them, restart toolscript-mcp.

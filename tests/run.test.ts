@@ -2029,7 +2029,7 @@ describe('a server whose tools change', () => {
         // (2) The server changes its tools and sends one list_changed after its reply.
         assert.equal((await s.run('return await call("mcp__p__change", {})')).isError, false)
         // (3) The order decides: the states list no `old` once the new list is in.
-        for (let i = 0; i < 250 && names().includes('old'); i++) await new Promise(r => setTimeout(r, 20))
+        for (let i = 0; i < 500 && !names().includes('new'); i++) await new Promise(r => setTimeout(r, 20))
         assert.deepEqual(names().sort(), ['change', 'new', 'probe'])
         // (4) The host refuses `old`: the server saw one call of it, never two.
         const gone = await s.run('return await call("mcp__p__old", {})')
@@ -2047,6 +2047,9 @@ describe('a server whose tools change', () => {
         assert.equal((await s.run('return await call("mcp__p__probe", {})')).isError, false)
         const newSchema = (await stored()).mcp__p__probe?.schema
         assert.ok(newSchema && newSchema !== oldSchema, 'the entry has the hash of the new schema')
+        const [listed] = downstream.states()
+        const probeTool = listed?.status === 'connected' ? listed.tools.find(t => t.name === 'probe') : undefined
+        assert.equal(newSchema, schemaHash(probeTool?.inputSchema))
         assert.ok((await shape()) !== undefined, 'the shape is shown again')
         // One child for the whole test: no restart.
         assert.equal(events().filter(e => e.event === 'start').length, 1)
