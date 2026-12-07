@@ -154,11 +154,9 @@ type Lists = {
   /** A call names a tool that the list lacks: list again, and return the number of that list for `until`. */
   readonly miss: () => number
   /**
-   * The number of the list that is in flight or waits for its floor, or undefined with none. A call that arrives
-   * during a list waits for that list and for no later one.
+   * The number of the list that is in flight or waits for its floor, or else a new ask. A call that finds the list
+   * stale waits for that list and for no later one, so one list serves each group of calls.
    */
-  readonly pending: () => number | undefined
-  /** `pending`, or else a new ask: one list serves each group of calls that find the list stale. */
   readonly join: () => number
   /**
    * Waits until a list that covers ask `n` ends, the lists stop, or `end` comes. Without `n`, it waits for the
@@ -239,7 +237,6 @@ export const startLists = (
     tools: () => tools,
     changed: () => void (lastChange = ask()),
     miss: ask,
-    pending,
     join: () => pending() ?? ask(),
     // The target is read at each look: a change that comes during the wait must be covered too.
     until: async (end, n) => {
@@ -622,7 +619,8 @@ export const connectAll = (
   const attempts = new Map<ServerKey, number[]>()
   const opened = new Set<HostClient>()
   // The time of the last list of each server for a name that its list lacked.
-  const missed = new Map<ServerKey, number>()
+  // The last miss of each server: when, on which lists, and the ask of its list (a second caller waits for that ask).
+  const missed = new Map<ServerKey, { at: number; lists: Lists; n: number }>()
 
   // The cache on disk, read once at the start, and the lists that this process remembered since.
   const lazyServer = (key: ServerKey, server: ServerEntry): server is StdioServer =>
@@ -1116,14 +1114,16 @@ export const connectAll = (
     relist: async (key, signal) => {
       const link = links.get(key)
       if (link?.status !== 'connected') return
-      if (now() - (missed.get(key) ?? -Infinity) < MISS_WAIT_MS) {
-        // A second caller waits for the miss list that is in flight; with none in flight it goes on at once.
-        const open = link.lists.pending()
-        if (open !== undefined) await link.lists.until(deadline(signal), open)
+      const last = missed.get(key)
+      if (last !== undefined && now() - last.at < MISS_WAIT_MS) {
+        // A second caller waits for the list of the first miss, not for any list in flight: when that list ended, it goes on at once.
+        // After a new connect (new lists) the old miss does not apply, and the caller goes on at once, as before.
+        if (last.lists === link.lists) await link.lists.until(deadline(signal), last.n)
         return
       }
-      missed.set(key, now())
-      await link.lists.until(deadline(signal), link.lists.miss())
+      const n = link.lists.miss()
+      missed.set(key, { at: now(), lists: link.lists, n })
+      await link.lists.until(deadline(signal), n)
     },
     untrusted,
     distrust: key => void distrusted.add(key),

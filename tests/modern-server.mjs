@@ -14,6 +14,7 @@
 //
 // Every kind lists the same 2 tools (echo, slow). A control line on stdin changes the list, and tells the open streams:
 //   {"control":"add-tool","name":"extra"}    {"control":"remove-tool","name":"extra"}
+//   with "quiet":true the list changes and no stream is told (a server that adds a tool with no notification)
 // The old kinds serve a normal 2025 session after `initialize`. The process ends when stdin ends.
 // Two additions for a server that sits behind a broker, whose stdin no test holds:
 //   MODERN_SERVER_LOG=<file>   appends each line that arrives on stdin to the file, before it is handled
@@ -129,6 +130,7 @@ const route = msg => {
 
 const control = line => {
   if (!changeTools(state, line.control, line.name)) return
+  if (line.quiet === true) return
   notifyToolsChanged([conn], (_c, notification) => send(notification))
 }
 
