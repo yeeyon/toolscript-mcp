@@ -1,0 +1,185 @@
+{
+  "timingScope": "Fresh Node MCP server process + initialize + first workload. Raw local stdio client bypasses Droid Script dispatch, so this is a control, NOT full Droid or agent cold-start latency. ToolScript uses its installed Node entry point, excluding the cmd shim.",
+  "repetitionsPerArmAndWorkload": 4,
+  "maxConcurrentArms": 1,
+  "summaries": [
+    {
+      "workload": "single",
+      "arm": "direct-mcp-control",
+      "n": 4,
+      "medianColdMs": 66.87829999999997,
+      "minColdMs": 60.152000000000044,
+      "maxColdMs": 78.56660000000001
+    },
+    {
+      "workload": "single",
+      "arm": "toolscript-process",
+      "n": 4,
+      "medianColdMs": 364.80814999999996,
+      "minColdMs": 343.0448000000001,
+      "maxColdMs": 372.08310000000006
+    },
+    {
+      "workload": "fanout-100",
+      "arm": "direct-mcp-control",
+      "n": 4,
+      "medianColdMs": 67.48245000000031,
+      "minColdMs": 63.01350000000002,
+      "maxColdMs": 69.76019999999971
+    },
+    {
+      "workload": "fanout-100",
+      "arm": "toolscript-process",
+      "n": 4,
+      "medianColdMs": 554.2005500000001,
+      "minColdMs": 544.9358000000007,
+      "maxColdMs": 583.0095000000001
+    }
+  ],
+  "samples": [
+    {
+      "arm": "direct-mcp-control",
+      "workload": "single",
+      "index": 0,
+      "correct": true,
+      "initializeMs": 77.5849,
+      "firstWorkloadMs": 0.9817000000000036,
+      "totalColdMs": 78.56660000000001
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "single",
+      "index": 0,
+      "correct": true,
+      "initializeMs": 199.29719999999998,
+      "firstWorkloadMs": 171.204,
+      "totalColdMs": 370.5012
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "single",
+      "index": 1,
+      "correct": true,
+      "initializeMs": 201.94010000000003,
+      "firstWorkloadMs": 157.17499999999995,
+      "totalColdMs": 359.1151
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "single",
+      "index": 1,
+      "correct": true,
+      "initializeMs": 64.69399999999996,
+      "firstWorkloadMs": 0.43470000000002074,
+      "totalColdMs": 65.12869999999998
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "single",
+      "index": 2,
+      "correct": true,
+      "initializeMs": 59.827999999999975,
+      "firstWorkloadMs": 0.3240000000000691,
+      "totalColdMs": 60.152000000000044
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "single",
+      "index": 2,
+      "correct": true,
+      "initializeMs": 182.0539000000001,
+      "firstWorkloadMs": 160.9909,
+      "totalColdMs": 343.0448000000001
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "single",
+      "index": 3,
+      "correct": true,
+      "initializeMs": 211.40290000000005,
+      "firstWorkloadMs": 160.6802,
+      "totalColdMs": 372.08310000000006
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "single",
+      "index": 3,
+      "correct": true,
+      "initializeMs": 68.12159999999994,
+      "firstWorkloadMs": 0.5063000000000102,
+      "totalColdMs": 68.62789999999995
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "fanout-100",
+      "index": 0,
+      "correct": true,
+      "initializeMs": 60.40470000000005,
+      "firstWorkloadMs": 5.335499999999911,
+      "totalColdMs": 65.74019999999996
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "fanout-100",
+      "index": 0,
+      "correct": true,
+      "initializeMs": 193.8547000000001,
+      "firstWorkloadMs": 359.3831,
+      "totalColdMs": 553.2378000000001
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "fanout-100",
+      "index": 1,
+      "correct": true,
+      "initializeMs": 207.01400000000012,
+      "firstWorkloadMs": 375.9955,
+      "totalColdMs": 583.0095000000001
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "fanout-100",
+      "index": 1,
+      "correct": true,
+      "initializeMs": 57.990499999999884,
+      "firstWorkloadMs": 5.023000000000138,
+      "totalColdMs": 63.01350000000002
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "fanout-100",
+      "index": 2,
+      "correct": true,
+      "initializeMs": 65.73689999999988,
+      "firstWorkloadMs": 4.023299999999836,
+      "totalColdMs": 69.76019999999971
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "fanout-100",
+      "index": 2,
+      "correct": true,
+      "initializeMs": 188.1207000000004,
+      "firstWorkloadMs": 367.04259999999977,
+      "totalColdMs": 555.1633000000002
+    },
+    {
+      "arm": "toolscript-process",
+      "workload": "fanout-100",
+      "index": 3,
+      "correct": true,
+      "initializeMs": 188.4368000000004,
+      "firstWorkloadMs": 356.49900000000025,
+      "totalColdMs": 544.9358000000007
+    },
+    {
+      "arm": "direct-mcp-control",
+      "workload": "fanout-100",
+      "index": 3,
+      "correct": true,
+      "initializeMs": 63.69040000000041,
+      "firstWorkloadMs": 5.534300000000258,
+      "totalColdMs": 69.22470000000067
+    }
+  ]
+}
