@@ -228,12 +228,6 @@
     }
   ],
   "baseline": {
-    "differs": [
-      {
-        "row": "dist/host/broker.js sha256",
-        "reason": "parseEntry reads the protocol of an entry, so legacy and auto links never share a child (PR 234), the router knows the 2026-07-28 era (PR 232), and the broker opens a child of an auto entry with a discover and tells the host its era (PR 12)",
-        "pr": 234
-      }
-    ]
+    "differs": []
   }
 }
