@@ -67,6 +67,7 @@ import {
   literalCalls,
   mcpReply,
   mentionedTools,
+  missingGlobalNote,
   notListedText,
   problemReport,
   recallReply,
@@ -1052,6 +1053,7 @@ const execute = async (
     approvalNote([...unapproved], ctx.canAsk()),
     interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
     outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
+    outcome?.t === 'error' ? missingGlobalNote(outcome.message) : '',
   ]
     .filter(n => n !== '')
     .join('\n\n')

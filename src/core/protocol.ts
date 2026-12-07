@@ -613,14 +613,22 @@ export const hiddenImagesNote = (hidden: readonly { file: string; why: HiddenWhy
   return lines.join('\n')
 }
 
-const clip = (text: string, max: number, whole?: number): string => {
+/**
+ * `limit` is the size of a return value that the host shows whole: the cut text of a return value names it, because
+ * it counts the formatted JSON and the number of cut characters counts the compact JSON after the head.
+ */
+const clip = (text: string, max: number, whole?: number, limit?: number): string => {
   if (text.length <= max) return text
   // Do not cut between the two halves of a surrogate pair: one half alone is not valid text.
   const last = text.charCodeAt(max - 1)
   const end = last >= 0xd800 && last <= 0xdbff ? max - 1 : max
   const fix =
     whole === undefined ? 'return less data' : `await recall(${whole}) returns the whole result: return a part of it`
-  return `${text.slice(0, end)}\n… [${text.length - end} more characters cut; ${fix}]`
+  const over =
+    limit === undefined
+      ? ''
+      : `the result limit is ${String(limit).replace(/\B(?=(\d{3})+$)/g, ',')} characters as formatted JSON; `
+  return `${text.slice(0, end)}\n… [${text.length - end} more characters cut; ${over}${fix}]`
 }
 
 /** The text the host shows for a return value: formatted JSON, or the raw text when it is not JSON. */
@@ -643,10 +651,32 @@ const resultText = (json: string, max: number, whole?: number): string => {
   if (shown.length <= max) return shown
   try {
     const value: unknown = JSON.parse(json)
-    return `shape: ${shapeOf(value)}\n${clip(JSON.stringify(value), HEAD_CHARS, whole)}`
+    return `shape: ${shapeOf(value)}\n${clip(JSON.stringify(value), HEAD_CHARS, whole, max)}`
   } catch {
-    return clip(json, HEAD_CHARS, whole)
+    return clip(json, HEAD_CHARS, whole, max)
   }
+}
+
+// Globals that Node and browsers have and the sandbox lacks, each with what to write in its place (none when the
+// sandbox has nothing like it). `missingGlobalNote` names only these, and its text holds no part of the error.
+const MISSING_GLOBALS: ReadonlyMap<string, string | undefined> = new Map([
+  ['URL', 'encodeURIComponent and string methods'],
+  ['URLSearchParams', 'encodeURIComponent and string methods'],
+  ['structuredClone', 'JSON.parse(JSON.stringify(x))'],
+  ['Buffer', undefined],
+  ['TextEncoder', undefined],
+  ['TextDecoder', undefined],
+  ['atob', undefined],
+  ['btoa', undefined],
+  ['crypto', undefined],
+])
+
+/** The note after a run that ended with `ReferenceError: <name> is not defined` for a global that the sandbox lacks, else ''. */
+export const missingGlobalNote = (message: string): string => {
+  const name = /^ReferenceError: (\w+) is not defined(?:\n|$)/.exec(message)?.[1]
+  if (name === undefined || !MISSING_GLOBALS.has(name)) return ''
+  const instead = MISSING_GLOBALS.get(name)
+  return `## A global is missing\n\nThe sandbox has no ${name}.${instead === undefined ? '' : ` Use ${instead} instead.`}`
 }
 
 /**
@@ -1934,6 +1964,16 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
     .split(/[^a-z0-9_.-]+/)
     .map(trimStop)
     .filter(t => t !== '')
+  // A query of full tool names only (`mcp__<key>__<tool>` or `<key>__<tool>`) shows those tools and no word match.
+  const fullNames = new Set<string>()
+  for (const t of tools) {
+    const name = t.name.toLowerCase()
+    fullNames.add(name)
+    const { server, short } = splitName(name)
+    if (server !== '') fullNames.add(`${server}__${short}`)
+  }
+  const identSet = new Set(idents)
+  const onlyNames = idents.length > 0 && idents.every(id => fullNames.has(id))
   const serverWords = new Map<string, ReadonlySet<string>>()
   const scored = tools.map(tool => {
     const name = tool.name.toLowerCase()
@@ -1990,6 +2030,12 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
   for (const s of scored) if (s.real > 0 || !gate) s.score += s.real + s.filler
   return scored
     .filter(s => wanted.length === 0 || s.score > 0)
+    .filter(s => {
+      if (!onlyNames) return true
+      const name = s.tool.name.toLowerCase()
+      const { server, short } = splitName(name)
+      return identSet.has(name) || (server !== '' && identSet.has(`${server}__${short}`))
+    })
     .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
     .slice(0, limit)
     .map(s => s.tool)

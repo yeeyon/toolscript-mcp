@@ -8,6 +8,7 @@ import {
   argsText,
   argSpec,
   catalogOf,
+  foundNames,
   learnShape,
   listedNames,
   namesByServer,
@@ -878,7 +879,7 @@ describe('search_tools shows the top hits in full', () => {
 
   test('a first hit longer than the budget shows in full, and hit 2 is a summary', () => {
     const tools = [large('widget_b'), ...widgets(5)]
-    const text = searchResult(server(tools), 'mcp__x__widget_b', 15)
+    const text = searchResult(server(tools), 'mcp__x__widget_b please', 15)
     assert.ok(blocksOf(text)[0]!.length > 4000)
     assert.deepEqual(kindsOf(text), ['full', 'summary', 'summary', 'summary', 'summary', 'summary'])
   })
@@ -913,7 +914,7 @@ describe('search_tools shows the top hits in full', () => {
   })
 
   test('a full tool name with more than 3 hits shows that tool first and in full', () => {
-    const text = searchResult(server(widgets(6)), 'mcp__x__widget_e', 15)
+    const text = searchResult(server(widgets(6)), 'mcp__x__widget_e please', 15)
     assert.match(text, /^6 of 6 MCP tools\.\n\n### mcp__x__widget_e\nMake a widget, widget_e\.\ncall\(/)
   })
 })
@@ -974,7 +975,7 @@ describe('search_tools and twin tools on equal servers', () => {
 
   test('b: 2 equal servers with a long tool: hit 2 is a twin line, the full blocks stay in the budget', () => {
     const tools = [item('create_pull_request', 20), ...six.slice(0, 4)]
-    const text = searchResult(twinsOf(['gh-a', 'gh-b'], tools), 'mcp__gh-a__create_pull_request', 15)
+    const text = searchResult(twinsOf(['gh-a', 'gh-b'], tools), 'mcp__gh-a__create_pull_request please', 15)
     const blocks = blocksOf(text)
     assert.ok(isFull(blocks[0]!) && nameOf(blocks[0]!) === 'mcp__gh-a__create_pull_request')
     assert.equal(nameOf(blocks[1]!), 'mcp__gh-b__create_pull_request')
@@ -993,7 +994,7 @@ describe('search_tools and twin tools on equal servers', () => {
       { key: serverKey('gf-a')!, status: 'connected', tools: [item('item_a')] },
       { key: serverKey('gf-b')!, status: 'connected', tools: [item('item_a', 1)] },
     ]
-    assert.deepEqual(blocksOf(searchResult(states, 'mcp__gf-a__item_a', 15)).map(isFull), [true, true])
+    assert.deepEqual(blocksOf(searchResult(states, 'mcp__gf-a__item_a please', 15)).map(isFull), [true, true])
   })
 
   test('d: another description, the mark or an output schema on one is not a twin', () => {
@@ -1005,12 +1006,12 @@ describe('search_tools and twin tools on equal servers', () => {
         { key: serverKey('gf-a')!, status: 'connected', tools: [item('item_a')] },
         { key: serverKey('gf-b')!, status: 'connected', tools: [second] },
       ]
-      assert.deepEqual(blocksOf(searchResult(states, 'mcp__gf-a__item_a', 15)).map(isFull), [true, true])
+      assert.deepEqual(blocksOf(searchResult(states, 'mcp__gf-a__item_a please', 15)).map(isFull), [true, true])
     }
   })
 
   test('e: 2 hits on 2 equal servers are 1 full block and 1 twin line', () => {
-    const text = searchResult(twinsOf(['gh-a', 'gh-b'], [item('x')]), 'mcp__gh-a__x', 15)
+    const text = searchResult(twinsOf(['gh-a', 'gh-b'], [item('x')]), 'mcp__gh-a__x please', 15)
     const blocks = blocksOf(text)
     assert.equal(blocks.length, 2)
     assert.ok(isFull(blocks[0]!))
@@ -1032,7 +1033,7 @@ describe('search_tools and twin tools on equal servers', () => {
       },
     }
     const tools = [long, item('item_b'), item('item_c')]
-    const blocks = blocksOf(searchResult(twinsOf(['gh-a', 'gh-b'], tools), 'mcp__gh-a__item_a', 15))
+    const blocks = blocksOf(searchResult(twinsOf(['gh-a', 'gh-b'], tools), 'mcp__gh-a__item_a please', 15))
     assert.ok(isFull(blocks[0]!) && blocks[0]!.length > 4000)
     assert.equal(blocks.filter(isFull).length, 1)
     const twin = blocks.filter(isTwinLine)
@@ -1538,5 +1539,75 @@ describe('search_tools overview and server keys', () => {
     assert.ok(lower.includes('mcp__ab__lower') && !lower.includes('upper'), lower)
     // Neither spelling is exact, so the query ranks across the servers.
     assert.doesNotMatch(searchResult(states, 'AB', 15), /this server only|names only/)
+  })
+})
+
+describe('search_tools and a query of full tool names only', () => {
+  const mk = (key: string, names: string[]): ServerState => ({
+    key: serverKey(key)!,
+    status: 'connected',
+    tools: names.map(name => ({ name, description: `Does ${name.replace(/_/g, ' ')} for ${key}.` })),
+  })
+  const states = [
+    mk('tracker', [
+      'get_issue',
+      'list_issues',
+      'create_issue',
+      'update_issue',
+      'search',
+      'get_project',
+      'list_projects',
+      'delete_issue',
+    ]),
+    mk('chat', ['search', 'post_message', 'get_issue', 'list_channels', 'Get_Issue', 'get_user']),
+  ]
+  const count = (q: string) => /^(\d+) of 14 MCP tools\./.exec(searchResult(states, q, 15))?.[1]
+  const headings = (text: string) => [...text.matchAll(/^### (\S+)/gm)].map(m => m[1])
+
+  test('one full name shows that tool only, and foundNames agrees', () => {
+    for (const q of ['mcp__tracker__get_issue', 'tracker__get_issue', 'MCP__Tracker__Get_Issue']) {
+      const text = searchResult(states, q, 15)
+      assert.ok(text.startsWith('1 of 14 MCP tools.\n\n### mcp__tracker__get_issue'), text)
+      assert.deepEqual(headings(text), ['mcp__tracker__get_issue'])
+      assert.deepEqual(foundNames(states, q, 15), ['mcp__tracker__get_issue'])
+    }
+  })
+
+  test('two full names of two servers show those two, with the rank of main', () => {
+    const q = 'mcp__tracker__get_issue, mcp__chat__search'
+    const text = searchResult(states, q, 15)
+    assert.ok(text.startsWith('2 of 14 MCP tools.'), text)
+    assert.deepEqual(headings(text), ['mcp__tracker__get_issue', 'mcp__chat__search'])
+    assert.deepEqual(foundNames(states, q, 15), ['mcp__tracker__get_issue', 'mcp__chat__search'])
+    assert.deepEqual(headings(searchResult(states, 'tracker__search chat__get_issue', 15)).sort(), [
+      'mcp__chat__Get_Issue',
+      'mcp__chat__get_issue',
+      'mcp__tracker__search',
+    ])
+  })
+
+  test('two tools whose names differ only in case both show', () => {
+    const text = searchResult(states, 'mcp__chat__get_issue', 15)
+    assert.ok(text.startsWith('2 of 14 MCP tools.'), text)
+    assert.deepEqual(headings(text).sort(), ['mcp__chat__Get_Issue', 'mcp__chat__get_issue'])
+  })
+
+  test('the limit still applies', () => {
+    assert.equal(
+      headings(searchResult(states, 'mcp__chat__get_issue mcp__tracker__search mcp__chat__search', 2)).length,
+      2,
+    )
+  })
+
+  // The counts are those of main (checked before the change): the result is as it was for every query that is not all full names.
+  test('any other query keeps the result of main', () => {
+    assert.equal(count('mcp__tracker__get_issue please'), '10')
+    assert.equal(count('mcp__tracker__get_isue'), '8')
+    assert.equal(count('mcp__tracker__get_issue mcp__tracker__nope'), '10')
+    assert.equal(count('get_issue'), '7')
+    assert.equal(count('search'), '2')
+    assert.equal(count('mcp__chat__get_issue mcp__chat__nope'), '11')
+    assert.ok(searchResult(states, 'tracker', 15).startsWith('tracker: 8 tools, this server only'))
+    assert.deepEqual(foundNames(states, '', 15), [])
   })
 })
