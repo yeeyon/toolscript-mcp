@@ -1,0 +1,1 @@
+- Fix a half-done `Promise.all`: when the host listed the tools of a server again, a part of the calls could be refused ("did not come in time" or "not listed") or wait a second list while the rest ran. The calls of one group now share the one list that is in flight.
