@@ -201,10 +201,11 @@ Save this as a separate config file. Do not replace your existing config.
 }
 ```
 
-The URL selects only the two tools. The rules allow those tools only, and `oauth: false` disables login for this entry.
-The `untrusted` flag preserves the warning around web results. Tools marked for user interaction still require approval.
+The URL selects only the two tools. The rules allow those tools only, and `"oauth": false` disables login for this entry.
+`"untrusted": true` makes each result of this server untrusted, so the result of a run comes inside the untrusted-content warning.
 
-1. Follow [Client setup](#client-setup) with the absolute path of this separate config.
+1. Follow [Client setup](#client-setup) with the absolute path of this separate config, but use the server name
+   `toolscript-web`. If you already have a `toolscript` entry, it stays as it is.
 2. Start a new client session.
 3. Call `search_tools` with `{"query":"parallel"}` to check the tool names and arguments.
 4. Ask the model to send this program to `run_code`:
@@ -227,7 +228,7 @@ if (pages.results.length === 0) throw new Error("Fetch returned no sources")
 return pages.results.map(page => ({ title: page.title, citation: page.url }))
 ```
 
-Expect at most two title and citation pairs, inside the untrusted-content warning and followed by ToolScript's call summary.
+Expect at most two title and citation pairs, inside the untrusted-content warning and followed by the toolscript-mcp call summary.
 The source titles and URLs can change. The full search and page text stays outside the model context unless a program returns it.
 
 The host sends the query, objective and selected URLs to Parallel over HTTPS. Parallel fetches the requested public pages.
@@ -237,7 +238,10 @@ The model receives the projected titles and URLs. See [Untrusted text](configura
 If the service returns a rate-limit error, wait and retry. Do not add credentials to this anonymous example.
 If `search_tools` reports a connection failure, check network access to `mcp.parallel.ai` and the URL spelling.
 Keep the URL without a trailing slash. A trailing slash returns HTTP 404.
-To return to your previous setup, restore the previous client config path and start a new session.
+The text of this server is untrusted, so a connection failure does not show the server's error text, such as the 404.
+The client's log of toolscript-mcp holds it.
+When you are done, remove the `toolscript-web` entry from your client, for example with
+`claude mcp remove --scope user toolscript-web`, and start a new session.
 
 ## From source
 
