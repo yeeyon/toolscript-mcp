@@ -300,8 +300,8 @@ describe('the profiles', () => {
     assert.deepEqual(Object.keys(config).sort(), ['baseline', 'bench', 'cpu1', 'flakes', 'load'])
     assert.deepEqual(
       parseDiffers(config).map((d: { row: string; pr: number }) => [d.row, d.pr]),
-      [['dist/host/broker.js sha256', 234]],
-      'the list names the rows that a PR changes on purpose',
+      [],
+      'the list names the rows that a PR changes on purpose since the newest release tag, and none since v1.1.1',
     )
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
