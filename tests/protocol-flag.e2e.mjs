@@ -6,8 +6,8 @@
 //   bytes upstream, and the `legacy` row sends the first message of 1.0.5 to one direct, one lazy, one shared and one HTTP link, while
 //   a probing link opens with `server/discover`. `initialize` (version masked),
 //   `tools/list`, the instructions and the empty `search_tools` result have the same SHA-256.
-// Case 2: what a downstream server may not ask (#93). During a call, a direct and a shared stdio server send `roots/list`,
-//   `elicitation/create` and `sampling/createMessage`. Each gets an error, and the program sees the result of the server.
+// Case 2: what a downstream server may not ask (#93). During a call, a direct, a lazy and a shared stdio server and an HTTP one send
+//   `roots/list`, `elicitation/create` and `sampling/createMessage`. Each gets an error, and the program sees the result of the server.
 // Case 3: a legacy link and an auto link of one command never share a child, also across hosts of one HOME. Two links of one
 //   value share one, and a server in `TOOLSCRIPT_LEGACY_SERVERS` shares with `legacy`.
 // Every process has a temp HOME, USERPROFILE and APPDATA. Each wait polls with a deadline, and each case ends its processes.
@@ -170,9 +170,17 @@ const writeConfig = config => {
 }
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 
-/** A raw HTTP MCP server (no session, no auth). It keeps its first request. */
+// The three requests of tests/first-message-server.mjs (it cannot be imported: it reads stdin).
+const REQUESTS = [
+  ['roots/list', {}],
+  ['elicitation/create', { message: 'Allow?', requestedSchema: { type: 'object', properties: {} } }],
+  ['sampling/createMessage', { messages: [], maxTokens: 1 }],
+]
+
+/** A raw HTTP MCP server (no session, no auth). It keeps its first request. `ask` answers on an event stream. */
 const startHttp = async () => {
   const seen = { first: undefined }
+  const waiting = new Map()
   const server = http.createServer(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
@@ -188,7 +196,37 @@ const startHttp = async () => {
       })
     if (req.method !== 'POST') return void res.writeHead(405).end()
     const msg = JSON.parse(body)
+    if (msg.method === undefined && msg.id !== undefined) {
+      waiting.get(msg.id)?.(msg)
+      return void res.writeHead(202).end()
+    }
     if (msg.id === undefined) return void res.writeHead(202).end()
+    if (msg.method === 'tools/call' && msg.params?.name === 'ask') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const event = data => res.write(`event: message\ndata: ${JSON.stringify(data)}\n\n`)
+      const answers = REQUESTS.map(
+        ([method, params], i) =>
+          new Promise(resolve => {
+            const id = `${msg.id}-q${i}`
+            waiting.set(id, resolve)
+            event({ jsonrpc: '2.0', id, method, params })
+          }),
+      )
+      const all = await Promise.all(answers)
+      event({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(all.map((a, i) => ({ method: REQUESTS[i][0], error: a.error, result: a.result }))),
+            },
+          ],
+        },
+      })
+      return void res.end()
+    }
     const result =
       msg.method === 'initialize'
         ? {
@@ -197,7 +235,12 @@ const startHttp = async () => {
             serverInfo: { name: 'http-fake', version: '1' },
           }
         : msg.method === 'tools/list'
-          ? { tools: [{ name: 'ping', description: 'Ping.', inputSchema: { type: 'object' } }] }
+          ? {
+              tools: [
+                { name: 'ping', description: 'Ping.', inputSchema: { type: 'object' } },
+                { name: 'ask', description: 'Asks the host three things.', inputSchema: { type: 'object' } },
+              ],
+            }
           : { content: [{ type: 'text', text: 'pong' }] }
     res
       .writeHead(200, { 'content-type': 'application/json' })
@@ -269,7 +312,7 @@ const bytesCase = async () => {
       const host = await startHost(config, home, extra).open()
       try {
         const answers = {}
-        for (const key of ['direct', 'lazy', 'shared']) {
+        for (const key of ['direct', 'lazy', 'shared', 'web']) {
           const r = await host.run(ASK.replace('KEY', key))
           assert.ok(!r.isError, `${mode}: ${key}: ${r.text.slice(0, 400)}`)
           answers[key] = r.text
@@ -336,7 +379,7 @@ const bytesCase = async () => {
     }
     // Case 2 (#93): the three requests of a downstream server get an error, and the program sees the server's own result.
     for (const row of out)
-      for (const key of ['direct', 'shared']) {
+      for (const key of ['direct', 'lazy', 'shared', 'web']) {
         const text = row.answers[key]
         const parsed = JSON.parse(text.slice(0, text.indexOf('\n\n---') === -1 ? undefined : text.indexOf('\n\n---')))
         const result = typeof parsed === 'string' ? JSON.parse(parsed) : parsed

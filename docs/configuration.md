@@ -245,7 +245,7 @@ hold text with instructions. Return an image only from a source that you trust.
 - `"untrusted": true` on a server of either type marks each of its results as untrusted. See
   [Untrusted text](#untrusted-text).
 - `cwd` is the folder that a stdio server starts in. It must be an absolute path. Without `cwd`, the server starts in
-  the folder of toolscript-mcp.
+  the folder of toolscript-mcp. See [The folder of a server](#the-folder-of-a-server).
 - On Windows, `cwd` needs a drive letter or a share, for example `C:/work/app`.
 - If the `cwd` folder does not exist, only that server fails. toolscript-mcp tries again on the next use.
 - The `url` of an HTTP server must be a valid URL that starts with `http://` or `https://`.
@@ -288,6 +288,20 @@ connect, the result has no such section.
 
 The description of `search_tools` tells the model to read "Not connected" after a reconnect. On a catalog of 640 tools on 10
 servers, the empty query returned 1,409 characters. The key of the server with 210 tools returned 4,106.
+
+## The folder of a server
+
+- toolscript-mcp never changes its folder. Its folder is the folder where your client started it.
+- A global install or `npx` changes nothing. The folder of the package is never the folder of a server.
+- A stdio server with `cwd` starts in that folder.
+- A `session` or `folder` server with no `cwd` starts in the folder of toolscript-mcp.
+- A `shared` server with no `cwd` starts in your home folder. See [Sharing](sharing.md).
+- A git worktree is one more folder. A client that starts there gives its `folder` servers their own copy.
+- The Workspace root of that client follows [the root of a session](workspace.md#the-root-of-a-session).
+- A client that changes its folder during a session moves nothing. toolscript-mcp, its servers and the Workspace root stay where they started.
+- To move them, restart toolscript-mcp.
+- If a server needs one folder, give it an absolute `cwd`.
+- A downstream server cannot ask for the roots of the client. See [Limits](sandbox.md#limits).
 
 ## The protocol of the client
 
