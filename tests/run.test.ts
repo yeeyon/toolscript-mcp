@@ -2052,8 +2052,67 @@ describe('a server whose tools change', () => {
         .readFileSync(`${file}.log`, 'utf8')
         .split('\n')
         .filter(l => l.includes(`"event":"${event}"`)).length
-    return { downstream, lists: () => log('list'), calls: () => log('call') }
+    return { downstream, lists: () => log('list'), calls: () => log('call'), file }
   }
+
+  test(
+    'a tool that its server removes and a schema that it changes through tools/list_changed, with no restart (#93)',
+    { timeout: 30_000 },
+    async () => {
+      const { downstream, file } = probe('--reshape')
+      try {
+        const s = setup({ downstream })
+        const names = (): string[] => {
+          const [p] = downstream.states()
+          return p?.status === 'connected' ? p.tools.map(t => t.name) : []
+        }
+        const events = () =>
+          fs
+            .readFileSync(`${file}.log`, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map(l => JSON.parse(l) as { event: string; name?: string })
+        const stored = () => loadShapes(s.ctx.home, () => {})
+        const shape = async () =>
+          shownShapes(downstream.states(), new Map(), await stored(), schemaHash).get('mcp__p__probe')
+        // (1) Both tools answer, and the shape of probe is learned and stored.
+        const first = await s.run('return [await call("mcp__p__old", {}), await call("mcp__p__probe", {})]')
+        assert.equal(first.isError, false, first.text)
+        const oldSchema = (await stored()).mcp__p__probe?.schema
+        assert.ok(oldSchema, 'a shape of probe is stored')
+        assert.ok((await shape()) !== undefined, 'the stored shape is shown while the schema is the old one')
+        // (2) The server changes its tools and sends one list_changed after its reply.
+        assert.equal((await s.run('return await call("mcp__p__change", {})')).isError, false)
+        // (3) The order decides: the states list no `old` once the new list is in.
+        for (let i = 0; i < 500 && !names().includes('new'); i++) await new Promise(r => setTimeout(r, 20))
+        assert.deepEqual(names().sort(), ['change', 'new', 'probe'])
+        // (4) The host refuses `old`: the server saw one call of it, never two.
+        const gone = await s.run('return await call("mcp__p__old", {})')
+        assert.ok(gone.text.includes('no tool "mcp__p__old" on the connected server "p"'), gone.text)
+        assert.equal(events().filter(e => e.event === 'call' && e.name === 'old').length, 1)
+        // (5) The new tool answers.
+        assert.equal((await s.run('return await call("mcp__p__new", {})')).isError, false)
+        // (6) The search names the new tool and not the old one.
+        const found = searchResult(downstream.states(), '', 15, s.ctx.shapes)
+        assert.match(found, /p: 3 tools: change, new, probe/)
+        assert.ok(!/\bold\b/.test(found), found)
+        // (7) The stored shape has the hash of the old schema, so a new session shows none.
+        assert.equal(await shape(), undefined)
+        // (8) A call of probe stores the new hash, and the shape is shown again.
+        assert.equal((await s.run('return await call("mcp__p__probe", {})')).isError, false)
+        const newSchema = (await stored()).mcp__p__probe?.schema
+        assert.ok(newSchema && newSchema !== oldSchema, 'the entry has the hash of the new schema')
+        const [listed] = downstream.states()
+        const probeTool = listed?.status === 'connected' ? listed.tools.find(t => t.name === 'probe') : undefined
+        assert.equal(newSchema, schemaHash(probeTool?.inputSchema))
+        assert.ok((await shape()) !== undefined, 'the shape is shown again')
+        // One child for the whole test: no restart.
+        assert.equal(events().filter(e => e.event === 'start').length, 1)
+      } finally {
+        await downstream.close()
+      }
+    },
+  )
 
   test(
     'a server that sends tools/list_changed before each list reply: a run with a miss answers',

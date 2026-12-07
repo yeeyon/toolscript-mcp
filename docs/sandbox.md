@@ -33,7 +33,7 @@ code. Read [SECURITY.md](../SECURITY.md).
   SDK. If a server answers a lost session with a different 400, restart toolscript-mcp.
 - A downstream server cannot ask for roots, for input from the person, or for a model answer. If a server sends
   `roots/list`, `elicitation/create` or `sampling/createMessage` during a call, it gets the error -32601 (method not
-  found). This holds for a direct server and for a shared server. The call of the program goes on or fails with the text
+  found). This holds for a direct, a lazy, a shared and an HTTP server. The call of the program goes on or fails with the text
   of the server.
 - With `TOOLSCRIPT_PROTOCOL=auto`, the default, toolscript-mcp first sends `server/discover` to each direct or lazy stdio server and each HTTP server.
   It waits 3 s for the answer at most. A server that answers gets the 2026-07-28 protocol.
