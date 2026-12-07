@@ -1606,7 +1606,6 @@ describe('search_tools and a query of full tool names only', () => {
     )
   })
 
-  // The lists are those before the full-name filter: the result is as it was for every query that is not all full names.
   test('twins and the not-connected tail follow the rules under a names-only query', () => {
     const tools: DownstreamTool[] = ['x', 'y'].map(n => ({ name: n, description: 'Does ' + n + '.' }))
     const gh: ServerState[] = ['gh-a', 'gh-b'].map(k => ({ key: serverKey(k)!, status: 'connected', tools }))
@@ -1622,6 +1621,7 @@ describe('search_tools and a query of full tool names only', () => {
     assert.ok(tail.startsWith('1 of 4 MCP tools.') && tail.includes('Not connected') && tail.includes('boom'), tail)
   })
 
+  // The lists are those before the full-name filter: the result is as it was for every query that is not all full names.
   test('any other query keeps its result', () => {
     assert.equal(count('mcp__tracker__get_issue please'), '10')
     assert.deepEqual(headings(searchResult(states, 'mcp__tracker__get_issue please', 15)), [
