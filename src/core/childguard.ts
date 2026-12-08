@@ -34,6 +34,19 @@ export const minusLine = (pid: number): string | undefined => (isPid(pid) ? `-${
 export const guardLine = (pid: number): string | undefined => (isPid(pid) ? `guard ${pid}\n` : undefined)
 
 /** The file name of the compiled Windows program: a hash of its source, so a changed source never runs the old file. */
+/**
+ * The pid in a `guarded:<pid>:<ok>:<more>` answer of the Windows program (see runtime/child-guard.cs) whose `ok` is
+ * False, that is a child that it could not put in the job. Any other line gives undefined.
+ */
+export const unguardedPid = (line: string): number | undefined => {
+  const m = /^guarded:(\d+):False:\d+$/.exec(line.trim())
+  const pid = m === null ? undefined : Number(m[1])
+  return pid !== undefined && isPid(pid) ? pid : undefined
+}
+
+/** The line of the log (without the prefix) for a child that the guard could not take. */
+export const unguardedLine = (pid: number): string => `child guard: could not guard pid ${pid}`
+
 export const guardExeName = (sourceHash: string): string => `child-guard-${sourceHash.slice(0, 16)}.exe`
 
 /** The line of the log (the caller adds the `toolscript-mcp:` prefix), and the text of `doctor`, when the guard is off. */

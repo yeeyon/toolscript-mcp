@@ -17,6 +17,8 @@ import {
   minusLine,
   offLine,
   plusLine,
+  unguardedLine,
+  unguardedPid,
   windowsFailure,
 } from '../src/core/childguard.ts'
 import { childGuardFolder, guardedDirs } from '../src/core/paths.ts'
@@ -259,4 +261,15 @@ describe('the Windows program', { skip: process.platform !== 'win32' }, () => {
     assert.equal((await guard.settled()).state, 'failed')
     assert.match(lines[0]!, /source of the guard program is missing/)
   })
+})
+
+test('an answer of the Windows program with ok False names the pid that was not guarded, any other line none', () => {
+  assert.equal(unguardedPid('guarded:4242:False:0'), 4242)
+  assert.equal(unguardedPid('guarded:4242:False:3'), 4242)
+  assert.equal(unguardedPid('guarded:4242:True:1'), undefined)
+  assert.equal(unguardedPid('guarded:0:False:0'), undefined)
+  assert.equal(unguardedPid('guarded:-5:False:0'), undefined)
+  assert.equal(unguardedPid('ready'), undefined)
+  assert.equal(unguardedPid('guarded:4242:False'), undefined)
+  assert.equal(unguardedLine(4242), 'child guard: could not guard pid 4242')
 })
