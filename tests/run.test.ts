@@ -1064,24 +1064,24 @@ describe('readFile with base64', () => {
     )
   })
 
-  test('an fs error on the way to the bytes is the fixed text, with no real path', async () => {
+  test('an fs error on the way to the file is the fixed refusal, with no real path', async () => {
     const file = path.join(filesDir, 'unreadable-attachment.png')
     fs.mkdirSync(filesDir, { recursive: true })
     fs.writeFileSync(file, PANEL)
     const written = new Map([[file, { mimeType: 'image/png', bytes: PANEL.length, sha256: sha(PANEL) }]])
     const { run } = setup({ written })
-    const read = fs.promises.readFile
-    fs.promises.readFile = (async (target: fs.PathLike | fs.promises.FileHandle, ...rest: unknown[]) => {
+    const open = fs.promises.open
+    fs.promises.open = (async (target: fs.PathLike, ...rest: unknown[]) => {
       if (String(target).endsWith('unreadable-attachment.png'))
         throw new Error(`EACCES: permission denied, open '${String(target)}'`)
-      return (read as (...a: unknown[]) => unknown)(target, ...rest)
-    }) as typeof fs.promises.readFile
+      return (open as (...a: unknown[]) => unknown)(target, ...rest)
+    }) as typeof fs.promises.open
     try {
       const r = await run('return await readFile("unreadable-attachment.png", "base64").catch(e => e.message)')
-      assert.match(body(r.text), /no longer holds the bytes that the tool returned/)
+      assert.match(body(r.text), /is not a file from saveFile in this session/)
       assert.ok(!r.text.includes('EACCES') && !r.text.includes(filesDir), r.text)
     } finally {
-      fs.promises.readFile = read
+      fs.promises.open = open
     }
   })
 
