@@ -524,6 +524,7 @@ describe('lists', () => {
       () => new Promise(resolve => answers.push(resolve)),
       () => {},
       0,
+      () => {},
     )
     const tick = () => new Promise(resolve => setTimeout(resolve, 20))
     lists.changed()
@@ -539,6 +540,46 @@ describe('lists', () => {
     assert.equal(settled, false, 'the third change has no list yet')
     answers[2]!([])
     assert.equal(await done, true)
+  })
+
+  const held = () => {
+    const calls: { resolve: (tools: []) => void; reject: (err: Error) => void }[] = []
+    const stops: string[] = []
+    const softs: unknown[] = []
+    const lists = startLists(
+      [],
+      () => new Promise((resolve, reject) => calls.push({ resolve, reject })),
+      reason => void stops.push(reason),
+      0,
+      err => void softs.push(err),
+    )
+    return { lists, calls, stops, softs, tick: () => new Promise(resolve => setTimeout(resolve, 20)) }
+  }
+
+  test('a failed list that covered a stale refresh and a change fails the link, once', async () => {
+    const { lists, calls, stops, softs, tick } = held()
+    lists.refresh()
+    await tick()
+    lists.changed()
+    calls[0]!.reject(new Error('boom'))
+    await tick()
+    assert.equal(stops.length, 1)
+    assert.equal(softs.length, 0)
+    assert.equal(await lists.until(performance.now() + 500), false)
+  })
+
+  test('a failed list that covered only a stale refresh keeps the lists, and the next refresh lists again', async () => {
+    const { lists, calls, stops, softs, tick } = held()
+    lists.refresh()
+    await tick()
+    calls[0]!.reject(new Error('boom'))
+    await tick()
+    assert.equal(softs.length, 1)
+    assert.equal(stops.length, 0)
+    assert.equal(await lists.until(performance.now() + 500), true)
+    lists.refresh()
+    await tick()
+    assert.equal(calls.length, 2, 'a second list started')
   })
 })
 

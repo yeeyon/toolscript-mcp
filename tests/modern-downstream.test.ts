@@ -50,6 +50,8 @@ let listDelayMs = 0
 let listGate: Promise<void> | undefined
 // A test sets it to make that many next `tools/list` requests fail with a JSON-RPC error, after `listGate`.
 let failLists = 0
+// A test pushes promises here: the answer of each next `tools/call` (in order) is held back until its promise settles.
+const callHolds: Promise<void>[] = []
 // A test pushes promises here: the answer of each next `tools/list` (in order) is held back until its promise settles, so the server computed the list before.
 const answerHolds: Promise<void>[] = []
 const held = new WeakMap<ChildTransport, Map<unknown, Promise<void>>>()
@@ -78,6 +80,10 @@ ChildTransport.prototype.start = function () {
 ChildTransport.prototype.send = function (message, ...rest) {
   sent.push({ child: ids.get(this) ?? -1, message: message as { method?: string } })
   const own = message as { id?: unknown; method?: string }
+  if (own.method === 'tools/call' && callHolds.length > 0) {
+    if (!held.has(this)) held.set(this, new Map())
+    held.get(this)!.set(own.id, callHolds.shift()!)
+  }
   if (own.method === 'tools/list' && answerHolds.length > 0) {
     if (!held.has(this)) held.set(this, new Map())
     held.get(this)!.set(own.id, answerHolds.shift()!)
@@ -382,11 +388,18 @@ describe('the calls of one Promise.all share the tool list that is in flight', (
     const before = listsSent()
     listGate = gate.held
     failLists = 1
+    // The answer of the `slow` call is held until the refresh failed, so the call is in flight when it does.
+    const answer = (() => {
+      let release = () => {}
+      return { held: new Promise<void>(resolve => (release = resolve)), release }
+    })()
+    callHolds.push(answer.held)
     try {
       const link = await downstream.client(KEY)
       assert.ok(link.ok, link.ok ? '' : link.reason)
+      let slowDone = false
       const slow = link.ok
-        ? link.client.callTool({ name: 'slow', arguments: { ms: 300 } })
+        ? link.client.callTool({ name: 'slow', arguments: { ms: 1 } }).finally(() => void (slowDone = true))
         : Promise.reject(new Error('x'))
       await untilListsSent(before + 1)
       gate.release()
@@ -396,6 +409,9 @@ describe('the calls of one Promise.all share the tool list that is in flight', (
         await tick(10)
       }
       assert.equal(log.filter(line => line.includes('could not refresh')).length, 1, 'one line')
+      await tick()
+      assert.equal(slowDone, false, 'the call is still in flight when the refresh failed')
+      answer.release()
       const result = await slow
       assert.ok(!(result as { isError?: boolean }).isError, 'the call in flight ended ok')
       assert.equal(downstream.states()[0]!.status, 'connected')
@@ -409,6 +425,29 @@ describe('the calls of one Promise.all share the tool list that is in flight', (
       await downstream.client(KEY)
       await untilListsSent(before + 2)
       assert.equal(downstream.states()[0]!.status, 'connected')
+    } finally {
+      failLists = 0
+      callHolds.length = 0
+      answer.release()
+      listGate = undefined
+      gate.release()
+    }
+  })
+
+  test('a refresh that fails after the link was closed prints no line about the held list', async () => {
+    const { downstream, gate, pass, log } = await setup({ retryWaitMs: 5_000 })
+    pass()
+    const before = listsSent()
+    listGate = gate.held
+    failLists = 1
+    try {
+      const link = await downstream.client(KEY)
+      assert.ok(link.ok)
+      await untilListsSent(before + 1)
+      await downstream.close()
+      gate.release()
+      await tick(100)
+      assert.ok(!log.some(line => line.includes('could not refresh')), log.join('\n'))
     } finally {
       failLists = 0
       listGate = undefined

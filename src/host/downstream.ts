@@ -166,7 +166,7 @@ type Lists = {
 }
 
 /**
- * The lists after the list at connect, which gave `first`. Each ask (a change or a miss) takes the next number, and
+ * The lists after the list at connect, which gave `first`. Each ask (a change, a miss or a stale refresh) takes the next number, and
  * a list covers each ask before its start. One list runs at a time, `floorMs` after the start of the one before. So a
  * storm or an endless stream of changes costs one list per `floorMs`. A list that fails, or more than MAX_CHANGES
  * lists for a change in CHANGE_WINDOW_MS, stops the lists and gives `stop` the reason, and the start of the reason
@@ -178,13 +178,14 @@ export const startLists = (
   list: () => Promise<DownstreamTool[]>,
   stop: (reason: string, hidden?: string) => void,
   floorMs: number,
-  soft: (err: unknown) => void = () => {},
+  soft: (err: unknown) => void,
 ): Lists => {
   let tools = first
   let asked = 0
   let covered = 0
   let lastChange = 0
-  // The newest ask of a change or a miss: a failed list that does not cover it only covered staleness.
+  // The newest ask of a change or a miss. A failed list fails the link while one is not covered by a list that ended;
+  // otherwise it covered only staleness.
   let hard = 0
   let lastStart = performance.now()
   const changeStarts: number[] = []
@@ -223,8 +224,7 @@ export const startLists = (
         endList()
       }
     } catch (err) {
-      if (hard > covered || stopped)
-        halt(`could not list the tools again: ${sdkErrorText(err)}`, 'could not list the tools again')
+      if (hard > covered) halt(`could not list the tools again: ${sdkErrorText(err)}`, 'could not list the tools again')
       else {
         // Only staleness asked: the held list stays, and `soft` makes it count as fresh, so the next list comes later.
         covered = asked
@@ -834,6 +834,9 @@ export const connectAll = (
         (reason, sealed) => lost(reason, sealed) && void client.close().catch(() => {}),
         listFloorMs,
         err => {
+          // A client that is no longer the link (shutdown, an ended session, a lazy sleep) has nothing to hold.
+          const now_ = links.get(key)
+          if (closing || now_?.status !== 'connected' || now_.client !== client) return
           staleAt = now() + MIN_TTL_MS
           log(
             `${key}: ${hide(`could not refresh the tool list: ${sdkErrorText(err)}`)}. Calls go on with the held list`,

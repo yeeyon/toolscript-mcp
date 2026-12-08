@@ -94,7 +94,10 @@ enforces; the others rely on discipline.
   lists of a server are in `startLists` (`src/host/downstream.ts`): one at a time, `LIST_FLOOR_MS` apart, and more
   than `MAX_CHANGES` lists for a change in `CHANGE_WINDOW_MS` fail the link. Every wait for a connect or a list ends
   at `RETRY_WAIT_MS` or at the abort of the caller's signal. A call with no list after the last change is refused,
-  and a list that fails fails the link. So no call uses a list that can lack a new mark.
+  and a list that covers a change or a miss and fails fails the link. So no call uses a list that can lack a mark that
+  the server announced. A list that only refreshes a stale list (past its `ttlMs`) never makes a call wait: the call
+  uses the held list, and a failed refresh keeps the link and that list (decision 061). A change that the server sent
+  with no notice is seen one call late.
   `[test: run.test.ts and server.e2e.mjs, cases run (q) and run (r)]`
 - A program can write the config file through a tool. So a policy read at a run applies at once only when
   `onlyTightens` (`src/core/policy.ts`) says it comes from the policy in force by inserted deny rules, removed allow
