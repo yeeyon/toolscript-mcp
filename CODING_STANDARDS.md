@@ -98,7 +98,7 @@ enforces; the others rely on discipline.
   the server announced. A list that only refreshes a stale list (past its `ttlMs`) never makes a call wait: the call
   uses the held list, and a failed refresh keeps the link and that list (decision 061). A change that the server sent
   with no notice is seen one call late.
-  `[test: run.test.ts and server.e2e.mjs, cases run (q) and run (r)]`
+  `[test: run.test.ts and server.e2e.mjs, cases run (q) and run (r); modern-downstream.test.ts, the stale-list rows; downstream.test.ts, describe('lists')]`
 - A program can write the config file through a tool. So a policy read at a run applies at once only when
   `onlyTightens` (`src/core/policy.ts`) says it comes from the policy in force by inserted deny rules, removed allow
   rules and actions lowered in place. Decide it from the rules and the bridges alone: a check that tries tool names

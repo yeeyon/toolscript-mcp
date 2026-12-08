@@ -835,8 +835,8 @@ export const connectAll = (
         listFloorMs,
         err => {
           // A client that is no longer the link (shutdown, an ended session, a lazy sleep) has nothing to hold.
-          const now_ = links.get(key)
-          if (closing || now_?.status !== 'connected' || now_.client !== client) return
+          const current = links.get(key)
+          if (closing || current?.status !== 'connected' || current.client !== client) return
           staleAt = now() + MIN_TTL_MS
           log(
             `${key}: ${hide(`could not refresh the tool list: ${sdkErrorText(err)}`)}. Calls go on with the held list`,
