@@ -4,6 +4,7 @@
 import type { ServerKey } from './config.ts'
 import { decide, shownName, type Action, type Guards, type Policy } from './policy.ts'
 import { MAX_SHAPES, learnedShape, listsAll, rankTools, type ArgSpec, type Shapes, type ToolEntry } from './protocol.ts'
+import { USAGE_CAP_KEY, USAGE_CAP_RANKED, usageHints, type SkillHintFile, type UsageServer } from './skills.ts'
 
 /** A tool as a downstream server lists it. */
 export type DownstreamTool = {
@@ -862,43 +863,19 @@ export const foundNames = (states: readonly ServerState[], query: string, limit:
 }
 
 /**
- * The text of a search_tools result: the best matches, then the servers that
- * are not connected. A query with words shows its first DETAIL_HITS matches in
- * full, with the shape of a result seen earlier in the session (`shapes`, by
- * tool name). With more matches than that, hit 1 shows in full always, and
- * hits 2 and 3 only while all full blocks, hit 1 included, total DETAIL_BUDGET
- * characters or less. The first hit that does not fit and all later ones show as
- * summaries, so the full hits are a prefix of the rank order. A twin of a full
- * hit above (same short name, description, schemas and mark) is a heading and a
- * line that names that hit, anywhere in the result. It takes no place of
- * DETAIL_HITS and no budget, so those count full blocks. A list of all
- * tools is the overview of the servers (`overviewText`), and a query that is a
- * server key lists that server (`keyText`): both are decided before the rank.
- * With no match, the result lists the tool names by server. `canAsk`: the client
- * can show an approval prompt.
+ * The blocks of a ranked result, in rank order, and the tools that show in full. A tool that shows as a summary or as a twin line
+ * is not in `fulls`: `searchResult` matches the hint files against `fulls` only. A query with words shows its first DETAIL_HITS
+ * matches in full, with the shape of a result seen earlier in the session (`shapes`, by tool name). With more matches than that, hit 1
+ * shows in full always, and hits 2 and 3 only while all full blocks, hit 1 included, total DETAIL_BUDGET characters or less. The
+ * first hit that does not fit and all later ones show as summaries, so the full hits are a prefix of the rank order. A twin of a full
+ * hit above (same short name, description, schemas and mark) is a heading and a line that names that hit, anywhere in the result. It
+ * takes no place of DETAIL_HITS and no budget, so those count full blocks.
  */
-export const searchResult = (
-  states: readonly ServerState[],
-  query: string,
-  limit: number,
-  shapes: ReadonlyMap<string, string> = new Map(),
-  canAsk = true,
-): string => {
-  const all = catalogOf(states)
-  const tail = notConnectedText(states)
-  // A server key wins, also one that is a filler word such as `x`: no key is empty, so the empty query is never a key.
-  const key = serverKey(states, query)
-  if (key !== undefined) return `${keyText(key, all, limit, shapes, canAsk)}${tail}`
-  if (all.length > 0 && listsAll(query)) return `${overviewText(all)}${tail}`
-  const found = ranked(all, query, limit)
-  if (found.length === 0) {
-    const shown = query.length > ECHO_MAX ? `${query.slice(0, ECHO_MAX)}... (${query.length} characters)` : query
-    const head = `No MCP tool matches "${shown}". ${all.length} MCP tools are connected.`
-    if (all.length === 0) return `${head}${tail}`
-    const lines = namesByServer(all)
-    const rest = all.length > NAMES_CAP ? '\nA narrower word, or `mcp__<key>__` in the query, finds the rest.' : ''
-    return `${head}\n${lines.join('\n')}${rest}${tail}`
-  }
+const rankedBlocks = (
+  found: readonly CatalogEntry[],
+  shapes: ReadonlyMap<string, string>,
+  canAsk: boolean,
+): { readonly blocks: string[]; readonly fulls: CatalogEntry[] } => {
   const blocks: string[] = []
   // Hit 1 shows in full always. The next hits show in full while they fit, and the first one that does not ends it.
   // A twin of a full hit above is a heading and one line, and takes no full place and no budget.
@@ -922,5 +899,75 @@ export const searchResult = (
       blocks.push(summaryBlock(t, canAsk))
     }
   }
-  return `${found.length} of ${all.length} MCP tools.\n\n${blocks.join('\n\n')}${tail}`
+  return { blocks, fulls }
+}
+
+/** The text after the `## Not connected` part of a result: the hint section of the servers that it shows, or nothing. */
+const withHints = (
+  tail: string,
+  hints: () => readonly SkillHintFile[],
+  servers: readonly UsageServer[],
+  ranked: boolean,
+): string => {
+  if (servers.length === 0) return tail
+  const section = usageHints(hints(), servers, ranked ? USAGE_CAP_RANKED : USAGE_CAP_KEY, ranked)
+  return section === '' ? tail : `${tail}\n\n${section}`
+}
+
+/** The servers of tools that a result shows, in order of first appearance: the tools shown, and all the tools of the server. */
+const serversOf = (shown: readonly CatalogEntry[], all: readonly CatalogEntry[]): UsageServer[] => {
+  const keys = [...new Set(shown.map(t => t.server))]
+  return keys.map(serverKey => ({
+    serverKey,
+    found: shown.filter(t => t.server === serverKey).map(t => t.tool),
+    offered: all.filter(t => t.server === serverKey).map(t => t.tool),
+  }))
+}
+
+/**
+ * The text of a search_tools result: the best matches, then the servers that
+ * are not connected, then the hint files that apply to the tools shown in full
+ * (a ranked result) or to the listed server (`hints` reads them only when a
+ * result can show them). A query with words shows its first DETAIL_HITS matches in
+ * full, with the shape of a result seen earlier in the session (`shapes`, by
+ * tool name). With more matches than that, hit 1 shows in full always, and
+ * hits 2 and 3 only while all full blocks, hit 1 included, total DETAIL_BUDGET
+ * characters or less. The first hit that does not fit and all later ones show as
+ * summaries, so the full hits are a prefix of the rank order. A twin of a full
+ * hit above (same short name, description, schemas and mark) is a heading and a
+ * line that names that hit, anywhere in the result. It takes no place of
+ * DETAIL_HITS and no budget, so those count full blocks. A list of all
+ * tools is the overview of the servers (`overviewText`), and a query that is a
+ * server key lists that server (`keyText`): both are decided before the rank.
+ * With no match, the result lists the tool names by server. `canAsk`: the client
+ * can show an approval prompt. The overview and a result with no match show no hint.
+ */
+export const searchResult = (
+  states: readonly ServerState[],
+  query: string,
+  limit: number,
+  shapes: ReadonlyMap<string, string> = new Map(),
+  canAsk = true,
+  hints: () => readonly SkillHintFile[] = () => [],
+): string => {
+  const all = catalogOf(states)
+  const tail = notConnectedText(states)
+  // A server key wins, also one that is a filler word such as `x`: no key is empty, so the empty query is never a key.
+  const key = serverKey(states, query)
+  if (key !== undefined) {
+    const listed = all.filter(t => t.server === key.key)
+    return `${keyText(key, all, limit, shapes, canAsk)}${withHints(tail, hints, serversOf(listed, all), false)}`
+  }
+  if (all.length > 0 && listsAll(query)) return `${overviewText(all)}${tail}`
+  const found = ranked(all, query, limit)
+  if (found.length === 0) {
+    const shown = query.length > ECHO_MAX ? `${query.slice(0, ECHO_MAX)}... (${query.length} characters)` : query
+    const head = `No MCP tool matches "${shown}". ${all.length} MCP tools are connected.`
+    if (all.length === 0) return `${head}${tail}`
+    const lines = namesByServer(all)
+    const rest = all.length > NAMES_CAP ? '\nA narrower word, or `mcp__<key>__` in the query, finds the rest.' : ''
+    return `${head}\n${lines.join('\n')}${rest}${tail}`
+  }
+  const { blocks, fulls } = rankedBlocks(found, shapes, canAsk)
+  return `${found.length} of ${all.length} MCP tools.\n\n${blocks.join('\n\n')}${withHints(tail, hints, serversOf(fulls, all), true)}`
 }

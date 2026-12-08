@@ -16,6 +16,7 @@ import {
   pendingLine,
 } from '../src/core/proposal.ts'
 import { HINTS_USAGE } from '../src/host/hints.ts'
+import { USAGE_CAP_KEY, USAGE_CAP_RANKED, USAGE_HEADING, USAGE_LINE, usageCutLine } from '../src/core/skills.ts'
 import { SKILL_OFF, SKILL_REASON } from '../src/core/functions.ts'
 import { markerLine, missLines, newCheckpoint, ONBOARD_USAGE, UNVERIFIED_LINE } from '../src/core/onboard.ts'
 import { NO_WORKSPACE_LINE } from '../src/host/workspace/rootsround.ts'
@@ -138,5 +139,16 @@ describe('hint proposals (docs/skills.md and docs/cli.md quote the code)', () =>
     )
     assert.ok(cli.includes(`at most ${PENDING_BYTES.toLocaleString('en-US')} bytes`))
     assert.ok(cli.includes(`at most ${PENDING_MAX} proposals`))
+  })
+
+  test('the hints in search_tools: the heading, the fixed line, both cut lines and both caps', () => {
+    const rank = USAGE_CAP_RANKED.toLocaleString('en-US')
+    assert.ok(skills.includes(`\`${USAGE_HEADING}\``))
+    assert.ok(skills.includes(USAGE_LINE))
+    assert.ok(skills.includes(`\`${usageCutLine('<key>')}\``))
+    assert.ok(skills.includes(`\`${usageCutLine()}\``))
+    assert.ok(skills.includes(`at most ${rank} characters for a search with words`))
+    assert.ok(skills.includes(`${USAGE_CAP_KEY.toLocaleString('en-US')} for a search for a server key`))
+    assert.ok(page('docs/configuration.md').includes(`at most ${rank} characters`))
   })
 })

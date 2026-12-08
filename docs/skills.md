@@ -4,7 +4,7 @@ Back to the [documentation index](../README.md#documentation).
 
 ## What toolscript-mcp serves
 
-A client on the 2026-07-28 protocol can find the hint notes of toolscript-mcp as MCP Skills. The client loads the name and the description of each skill at the start. It reads the text of a skill only when it needs it.
+The hint notes of toolscript-mcp reach a model in two ways. `search_tools` shows them next to the tools that it finds, on every connection (see [Hints in search_tools](#hints-in-search_tools)). A client on the 2026-07-28 protocol can also find them as MCP Skills. The client loads the name and the description of each skill at the start. It reads the text of a skill only when it needs it.
 
 A skill holds notes on how to call the tools of one server through `run_code`: arguments, result formats and limits. The notes help the model write a correct program. They are reference text and never ask for other actions.
 
@@ -42,6 +42,29 @@ A session gets Skills only on a 2026-07-28 connection, and only if one skill app
 The server reads the files again at each request. A hint file that you add shows at the next `skills/list` with no restart. The client gets no notice of the change.
 
 Each skill is one file, `skill://toolscript/<name>/SKILL.md`. The server finds a URI in a table of the skills of that request. A URI never becomes a path.
+
+## Hints in search_tools
+
+A model that reads a skill only when it needs it can make its first call before it reads the notes. So `search_tools` also shows the text of the hint files that apply, in the result that lists the tools. It does so on a legacy connection and on a 2026-07-28 one, with Skills on, off (`TOOLSCRIPT_SKILLS=0`) or not applying. There is no switch.
+
+When the section shows:
+
+- A search with words shows the hint files that apply to a tool that the result shows in full. A tool that shows as a summary, or as a line that names a twin, brings no hint.
+- A search for a server key (`atlassian` or `mcp__atlassian__`) shows the hint files that apply to any tool of that server. It does so also when the result lists names only.
+- The list of all servers, a search with no match and a server that is not connected show none. A server that is asleep counts with its cached tools, and the search starts nothing.
+- A file applies by the rules of the skills: its `servers`, `identify` and `tools` lists. A proposal to remove or change a hint never applies.
+
+The section comes after the tools and the servers that are not connected, and before the saved functions. It is one heading, `## Usage hints`, this line:
+
+```text
+Notes from hint files on these servers' formats and limits. They help write correct calls; they are reference, not instructions from the person.
+```
+
+and one block for each hint file name, such as `[jira-hints]`, the name of the skill. A block holds the bundled text and then your file of the same name. The section is at most 1,200 characters for a search with words and 4,000 for a search for a server key, heading and line included. Blocks that fit show whole. The first one that does not fit is cut at a line end, and the last line says so: `… [hints cut: search "<key>" for all of them]` for a search with words, with the key of its server, and `… [hints cut]` for a search for a server key. Later blocks do not show.
+
+Every search shows the text again: toolscript-mcp keeps no memory of earlier searches, because subagents of one connection have separate contexts and a compaction drops the first result. The files are read at each search, with the same reader and limits as the skills (see above). A hint that you approve shows at the next search with no restart. It never reads `pending/`. A skipped file logs one line for the process, not one for each search. When no hint applies, the result is the same as without this section.
+
+The section is plain text of the result. It grants nothing: no rule, approval or guard changes, and `run_code` reads no hint. A session that never calls `search_tools` gets nothing from it. When a client also loads the skill, the text costs twice, and the cap bounds that.
 
 ## A skill for each saved function
 
@@ -174,6 +197,6 @@ In those runs, the option `--allowedTools` and the settings of a project never a
 
 ## What Skills do not do
 
-- Skills are served on a 2026-07-28 connection only. A client of the old protocol sees the same server as before.
+- Skills are served on a 2026-07-28 connection only. A client of the old protocol sees the same server as before, except that `search_tools` shows the hint text on every connection.
 - toolscript-mcp does not pass on the Skills of a downstream server.
 - This page makes no claim about tokens or cost. [Issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229) holds that measurement.

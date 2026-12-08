@@ -1034,6 +1034,48 @@ test('shapes: a shape that one session learned shows in the next session, with n
   assert.match(second ?? '', /^returned earlier: \{.+\}$/)
 })
 
+test('search_tools shows the bundled Jira hint next to the tools of a server keyed atlassian, the same on legacy and auto', async () => {
+  const home = fs.mkdtempSync(path.join(dir, 'hint-home-'))
+  const config = path.join(dir, 'hint-config.json')
+  fs.writeFileSync(
+    config,
+    JSON.stringify({
+      mcpServers: {
+        atlassian: {
+          command: process.execPath,
+          args: [path.join(ROOT, 'tests', 'names-server.mjs'), 'getJiraIssue', 'getAccessibleAtlassianResources'],
+        },
+      },
+    }),
+  )
+  const searchWith = async protocol => {
+    const c = new Client({ name: 'e2e-hint', version: '0' })
+    await c.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [MAIN, '--config', config],
+        env: { ...SERVER_ENV, HOME: home, USERPROFILE: home, TOOLSCRIPT_PROTOCOL: protocol },
+        stderr: 'ignore',
+      }),
+    )
+    try {
+      const r = await c.callTool({ name: 'search_tools', arguments: { query: 'jira issue' } })
+      assert.equal(r.isError, false)
+      return r.content[0].text
+    } finally {
+      await c.close()
+    }
+  }
+  const legacy = await searchWith('legacy')
+  const auto = await searchWith('auto')
+  assert.equal(auto, legacy)
+  const section = legacy.slice(legacy.indexOf('## Usage hints'))
+  assert.ok(legacy.includes('## Usage hints\n\n'), legacy)
+  assert.match(section, /\[jira-hints\]\n- Most Jira and Confluence tools need a cloudId\./)
+  assert.ok(section.length <= 1200)
+  assert.ok(!section.includes(home) && !section.includes('.md'))
+})
+
 test('(f) stdout holds only JSON-RPC, and (h) the server and its children end when stdin closes', async () => {
   // A run in flight at shutdown gets its sandbox killed and its exchange dir removed.
   const inFlight = run('while (true) {}').catch(err => err)

@@ -21,6 +21,10 @@ import { splitToolName } from '../src/core/protocol.ts'
 import { Client, InMemoryTransport } from './sdk.mjs'
 import { connectAll } from '../src/host/downstream.ts'
 import { createServer } from '../src/host/server.ts'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const NODE = '/usr/bin/node'
 const ok = (value: unknown, env: Record<string, string> = {}, platform = 'linux'): Config => {
@@ -1707,5 +1711,138 @@ describe('the instructions of a session whose Workspace config could not bind (i
     )
     assert.doesNotMatch(down, /MCP servers:[^.]*workspace/)
     assert.match(await instructionsOf(false), /^toolscript connects to these MCP servers: workspace\. Find their tools/)
+  })
+})
+
+describe('search_tools shows the hint files that apply (host, temp HOME)', () => {
+  const NAMES = fileURLToPath(new URL('./names-server.mjs', import.meta.url))
+  const HEADING = '## Usage hints'
+
+  // A host over a fake server `plain` with one tool, in a temp HOME. The folders of the hints and functions are written by the
+  // case. `home` is read by createHost, so it is set before the host is made and put back after.
+  const withHost = async (
+    use: (ctx: {
+      search: (query: string) => Promise<string>
+      hints: string
+      home: string
+      logs: string[]
+    }) => Promise<void>,
+    env: Record<string, string> = {},
+  ): Promise<void> => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-hints-host-'))
+    const saved = {
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      SKILLS: process.env.TOOLSCRIPT_SKILLS,
+    }
+    process.env.HOME = home
+    process.env.USERPROFILE = home
+    for (const [name, value] of Object.entries(env)) process.env[name] = value
+    const config = ok({ mcpServers: { plain: { command: process.execPath, args: [NAMES, 'widget_a'] } } })
+    const logs: string[] = []
+    const downstream = connectAll(config.servers, '0', () => {}, {})
+    const served = createServer(downstream, config, '/c.json', '0', line => void logs.push(line))
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'test', version: '0' })
+    await Promise.all([served.server.connect(a), client.connect(b)])
+    const search = async (query: string): Promise<string> => {
+      const r = await client.callTool({ name: 'search_tools', arguments: { query } })
+      return (r.content as { text: string }[])[0]!.text
+    }
+    try {
+      await use({ search, hints: path.join(home, '.toolscript-mcp', 'hints'), home, logs })
+    } finally {
+      await client.close()
+      await served.stopRuns()
+      await downstream.close()
+      for (const [name, value] of Object.entries(saved)) {
+        const key = name === 'SKILLS' ? 'TOOLSCRIPT_SKILLS' : name
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      for (const name of Object.keys(env)) if (!(name in saved)) delete process.env[name]
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  }
+  const put = (dir: string, name: string, text: string): void => {
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, name), text)
+  }
+  const HINT = '---\nservers: [plain]\n---\n- the plain note\n'
+
+  test('a hint written between two searches shows in the second, with no restart', async () => {
+    await withHost(async ({ search, hints }) => {
+      const first = await search('widget')
+      assert.ok(!first.includes(HEADING), first)
+      put(hints, 'plain.md', HINT)
+      const second = await search('widget')
+      assert.ok(second.includes(`${HEADING}\n\n`) && second.endsWith('[plain-hints]\n- the plain note'), second)
+      fs.rmSync(path.join(hints, 'plain.md'))
+      assert.equal(await search('widget'), first)
+    })
+  })
+
+  test('a proposal in pending/ and a file in a sub-folder show nothing', async () => {
+    await withHost(async ({ search, hints }) => {
+      const bare = await search('widget')
+      put(path.join(hints, 'pending'), 'plain--abc123.md', HINT.replace('plain note', 'PENDING TEXT'))
+      put(path.join(hints, 'sub'), 'plain.md', HINT.replace('plain note', 'SUB TEXT'))
+      put(hints, 'plain.txt', HINT.replace('plain note', 'TXT TEXT'))
+      assert.equal(await search('widget'), bare)
+    })
+  })
+
+  test('a link in the hint folder is not read', async t => {
+    await withHost(async ({ search, hints, home }) => {
+      const real = path.join(home, 'outside.md')
+      fs.writeFileSync(real, HINT.replace('plain note', 'LINKED TEXT'))
+      fs.mkdirSync(hints, { recursive: true })
+      try {
+        fs.symlinkSync(real, path.join(hints, 'plain.md'))
+      } catch {
+        t.skip('no symbolic link on this machine')
+        return
+      }
+      assert.ok(!(await search('widget')).includes('LINKED TEXT'))
+    })
+  })
+
+  test('TOOLSCRIPT_SKILLS=0 gives the same section', async () => {
+    let on = ''
+    await withHost(async ({ search, hints }) => {
+      put(hints, 'plain.md', HINT)
+      on = await search('widget')
+    })
+    await withHost(
+      async ({ search, hints }) => {
+        put(hints, 'plain.md', HINT)
+        assert.equal(await search('widget'), on)
+      },
+      { TOOLSCRIPT_SKILLS: '0' },
+    )
+    assert.ok(on.includes(HEADING))
+  })
+
+  test('the section comes before the saved functions', async () => {
+    await withHost(async ({ search, hints, home }) => {
+      put(hints, 'plain.md', HINT)
+      put(
+        path.join(home, '.toolscript-mcp', 'functions'),
+        'makeWidget.md',
+        '---\nname: makeWidget\ndescription: Makes a widget.\n---\n\n```js\nasync ({ id }) => id\n```\n',
+      )
+      const text = await search('widget')
+      const hint = text.indexOf(HEADING)
+      const fn = text.indexOf('## Saved functions')
+      assert.ok(hint > 0 && fn > hint, text)
+    })
+  })
+
+  test('a skipped hint file logs one line for the process, not one for each search', async () => {
+    await withHost(async ({ search, hints, logs }) => {
+      put(hints, 'big.md', `---\nservers: [plain]\n---\n${'x'.repeat(70_000)}`)
+      for (let i = 0; i < 3; i++) await search('widget')
+      assert.equal(logs.filter(l => l.includes('"big.md"')).length, 1, logs.join('\n'))
+    })
   })
 })

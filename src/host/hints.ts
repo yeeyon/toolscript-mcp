@@ -127,7 +127,7 @@ const proposalLines = (p: Proposal): string[] => {
 }
 
 const LOADS =
-  'It loads as a skill at the next start of toolscript-mcp. A first hint file turns the skills on only at that start; a later one shows at the next skills/list.'
+  'It loads as a skill at the next start of toolscript-mcp. A first hint file turns the skills on only at that start; a later one shows at the next skills/list. search_tools shows it at the next search that finds a tool it applies to.'
 
 /** The dry-run commands of one file, or the lines that say why there are none. */
 const commandLines = (

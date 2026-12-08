@@ -23,6 +23,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { foundNames, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
 import { policyOf, type Config, type ServerKey } from '../core/config.ts'
@@ -56,7 +57,8 @@ import type { Downstream } from './downstream.ts'
 import { runCode, type Approval, type RunContext } from './run.ts'
 import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
-import { readFunctions } from './skills.ts'
+import { readFunctions, readHintFiles } from './skills.ts'
+import type { SkillHintFile } from '../core/skills.ts'
 import type { Roots } from './workspace/roots.ts'
 import { createRootsRound } from './workspace/rootsround.ts'
 import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
@@ -140,6 +142,8 @@ type Context = {
   readonly workspaceWait?: () => Promise<void>
   /** The saved-functions section of a search result for the found tool names and the query, or ''. Reads the function folder now. */
   readonly functions: (tools: readonly string[], query: string) => string
+  /** The hint files that a result can show, read when a result needs them: the bundled ones and the person's own, at each search. */
+  readonly hints: () => readonly SkillHintFile[]
 }
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('base64url')
@@ -159,7 +163,7 @@ const formCapability = (capabilities: unknown): boolean => {
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult>
 
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
     // The two waits run together: the bound on the Workspace counts from now (the settle of the roots), not after the first wait.
@@ -167,7 +171,7 @@ const HANDLERS: Record<ServedName, Handler> = {
     await downstream.retry()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
-    const found = searchResult(states, query, limit, await shapes(states), canAsk())
+    const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints)
     const section = functions(foundNames(states, query, limit), query)
     return text(section === '' ? found : `${found}\n\n${section}`)
   },
@@ -256,6 +260,9 @@ export const createHost = (
   // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
   const functionsText: Context['functions'] = (tools, query) =>
     formatFunctions(functionsFor(readFunctions(home, log), tools, query))
+  // The hint files are read at each search that can show them, not at the start: the bundled ones once for the process.
+  const hintFiles: Context['hints'] = () =>
+    readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log })
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
@@ -513,6 +520,7 @@ export const createHost = (
             downstream: view,
             shapes: shownNow,
             functions: functionsText,
+            hints: hintFiles,
             canAsk: () => canAsk(extra),
             run,
             extra,
