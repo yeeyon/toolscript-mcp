@@ -39,7 +39,8 @@ sees only the answer.
    TypeScript declaration of its `call()`: the nested types and the note of each argument. If 3 or fewer tools match,
    each one shows in full. If more match, match 1 always shows in full. Matches 2 and 3 show in full while all full
    matches total 4,000 characters or less. The other matches show as one summary each. The same tool on a second server
-   shows as one line that names the full match above. That line takes no full place.
+   shows as one line that names the full match above. That line takes no full place. The hint notes that apply to the
+   full matches show below them (at most 1,200 characters).
 3. The model sends one program to `run_code`.
 4. The program runs in a separate Node process. Each nested tool call goes through your allow, deny and ask rules.
 5. The return value of the program goes back to the model. If the formatted value is longer than 20,000 characters,

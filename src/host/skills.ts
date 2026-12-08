@@ -260,6 +260,62 @@ export const readSkillFiles = (
   return { hints: [...bundled, ...user], functions: readFolder(functionsFolder(sources.home), log) }
 }
 
+// A skipped hint file of a search is named one time for each folder in the process, for the same file (name, size and mtime): a
+// search reads the folders again, and must not write one line for each search. A file that is fixed and broken again is named again.
+const hintLines = new Set<string>()
+// The bundled hints are the package's own files: read and checked by hash one time for each folder in the process, when none was skipped.
+const bundledRead = new Map<string, SkillHintFile[]>()
+
+const onceFor =
+  (dir: string, log: (line: string) => void) =>
+  (line: string): void => {
+    let stamp = ''
+    const named = /: skipped ("(?:[^"\\]|\\.)*")/.exec(line)?.[1]
+    if (named !== undefined) {
+      try {
+        const s = fs.lstatSync(path.join(dir, JSON.parse(named) as string), { bigint: true })
+        stamp = `${s.size}:${s.mtimeNs}`
+      } catch {}
+    }
+    const key = `${dir}\0${line}\0${stamp}`
+    if (hintLines.has(key) || hintLines.size >= 1000) return
+    hintLines.add(key)
+    log(line)
+  }
+
+/**
+ * The hint files that a `search_tools` result is made from, through the same reader and limits as the skills: the bundled hints whose
+ * hash the list has, and the `*.md` files directly in the person's hint folder (64 files, 65,536 bytes, UTF-8, no link). It reads the
+ * person's folder each time it is called, so a hint that the person approved shows at the next search. A skipped file gives one line
+ * on `log` for the process, not one for each search. Never `pending/`, a sub-folder or the project folder.
+ */
+export const readHintFiles = (sources: SkillSources): SkillHintFile[] => {
+  const log = sources.log ?? ((line: string) => console.error(line))
+  const bundledDir = sources.bundledDir
+  let bundled = bundledRead.get(bundledDir)
+  if (bundled === undefined) {
+    // Kept only when no file was skipped: a short lock on a file (a scanner) must not stick for the whole process.
+    let skipped = false
+    const once = onceFor(bundledDir, log)
+    bundled = readBundledHints({
+      ...sources,
+      log: line => {
+        skipped = true
+        once(line)
+      },
+    })
+    if (!skipped) {
+      if (bundledRead.size >= 64) bundledRead.clear()
+      bundledRead.set(bundledDir, bundled)
+    }
+  }
+  const dir = hintsFolder(sources.home)
+  const user = readFolder(dir, onceFor(dir, log)).map(
+    ({ file, text }): SkillHintFile => ({ scope: 'user', file, text }),
+  )
+  return [...bundled, ...user]
+}
+
 /** The skills for the servers of a config: the files read, then the pure mapping. */
 export const loadSkills = (
   sources: SkillSources,

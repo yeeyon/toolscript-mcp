@@ -6,7 +6,7 @@
 //   toolscript-legacy   the head build with TOOLSCRIPT_PROTOCOL=legacy in the env of its MCP entry, nothing else changed
 //   toolscript-1.0.5    the build named by --base, the same config and policy as `toolscript`
 //   toolscript-skills   the head build with TOOLSCRIPT_PROTOCOL=auto: it serves the bench hint as an MCP skill (issue #229)
-//   toolscript-noskills the same, with TOOLSCRIPT_SKILLS=0: the same hint file in its home, served as nothing
+//   toolscript-noskills the same, with TOOLSCRIPT_SKILLS=0: the same hint file in its home, no skill (search_tools still shows the hint text)
 //   toolscript-auto     the head build with TOOLSCRIPT_PROTOCOL=auto and no hint file: the budgets on 2026-07-28
 //
 // The two Skills arms need a head build with Skills (#92) and a Claude Code login that shows MCP skills (a Pro, Max or Ultra

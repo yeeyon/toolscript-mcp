@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { TOOL } from '../src/core/tools.ts'
 import { searchResult } from '../src/core/catalog.ts'
 import { formatOutcome } from '../src/core/protocol.ts'
+import { BENCH_HINT } from '../bench/data.mjs'
 import { NO_MATCH, newTracker, parseNotConnected, parseToolCounts, runValue, update } from '../bench/memory.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -180,6 +181,24 @@ test('run.mjs --dry-run lists the direct tools and toolscript-mcp together in th
   const defs = JSON.parse(fs.readFileSync(path.join(out, 'definitions.json'), 'utf8'))
   assert.ok(defs.both.instructionChars > 0, 'toolscript-mcp sent no instructions')
   assert.deepEqual(fs.readdirSync(out).sort(), ['definitions.json', 'probe'])
+})
+
+test('run.mjs --dry-run gives every toolscript arm a fresh HOME, and only toolscript-hint holds the bench hint file', () => {
+  const out = path.join(ROOT, 'dry-hint')
+  const arms = ['toolscript', 'toolscript-hint', 'toolscript-nohint']
+  const run = node([path.join(REPO, 'bench', 'run.mjs'), '--dry-run', '--arms', arms.join(','), '--out', out], {
+    env: NO_PATH,
+  })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  for (const arm of arms) assert.match(run.stdout, new RegExp(`^${arm} allows: `, 'm'), run.stdout)
+  const hintFile = (arm: string) => path.join(out, 'probe', arm, 'home', '.toolscript-mcp', 'hints', 'bench.md')
+  assert.equal(fs.readFileSync(hintFile('toolscript-hint'), 'utf8'), BENCH_HINT)
+  for (const arm of ['toolscript', 'toolscript-nohint']) {
+    assert.equal(fs.existsSync(hintFile(arm)), false, arm)
+    assert.deepEqual(fs.readdirSync(path.dirname(hintFile(arm))), [], `${arm} has an empty hint folder`)
+  }
+  const defs = JSON.parse(fs.readFileSync(path.join(out, 'definitions.json'), 'utf8'))
+  assert.deepEqual(defs['toolscript-hint'], defs['toolscript-nohint'], 'the arms list the same tools')
 })
 
 test('run.mjs --report counts the runs of the arm both that picked run_code or the direct tools', () => {

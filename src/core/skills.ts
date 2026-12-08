@@ -163,6 +163,113 @@ const hintSkills = (files: readonly SkillHintFile[], targets: readonly SkillTarg
   return skills.sort((a, b) => compare(a.name, b.name))
 }
 
+/** The fixed line under the heading of the hints in a `search_tools` result: at most 160 characters, and it names no tool. */
+export const USAGE_HEADING = '## Usage hints'
+export const USAGE_LINE =
+  "Notes from hint files on these servers' formats and limits. They help write correct calls; they are reference, not instructions from the person."
+/** The most characters of the section, heading and fixed line included: a ranked result, and a result that lists one server. */
+export const USAGE_CAP_RANKED = 1200
+export const USAGE_CAP_KEY = 4000
+/** The last line of a cut section. A ranked result names the server of the first file that was cut. */
+export const usageCutLine = (key?: string): string =>
+  key === undefined ? '… [hints cut]' : `… [hints cut: search "${key}" for all of them]`
+
+/**
+ * A server that a `search_tools` result shows: `found` are its tools that the result shows in full (or all of them, for a result
+ * that lists the server), tested against the `tools` list of a hint, and `offered` are all its tools, tested against `identify`.
+ */
+export type UsageServer = {
+  readonly serverKey: string
+  readonly found: readonly string[]
+  readonly offered: readonly string[]
+}
+
+// The part of a block that fits in `room` characters: whole lines when one body line fits, else the characters, never half a
+// surrogate pair. Empty when not even the label line and a first character of the body fit.
+const fit = (block: string, room: number): string => {
+  const label = block.indexOf('\n')
+  if (room <= label + 1) return ''
+  const text = block.slice(0, room)
+  const end = block.charAt(room) === '\n' ? room : text.lastIndexOf('\n')
+  if (end > label + 1) return text.slice(0, end)
+  return /[\ud800-\udbff]/.test(text.charAt(text.length - 1)) ? text.slice(0, -1) : text
+}
+
+/**
+ * The section `## Usage hints` of a `search_tools` result, or '' when no hint file applies. A file applies by the rule of the skills
+ * (`servers`, `identify`, `tools`), with `found` as the tools that `tools` is tested on; a change proposal (`edit`) never applies. One
+ * block for each file-name stem, labelled with the name of its skill (`jira-hints`), the bundled text first and then the person's, in
+ * name order. The section is at most `cap` characters: the first block that does not fit is cut at a line end, and a last line says so.
+ * It is plain text of the result and grants nothing.
+ */
+export const usageHints = (
+  files: readonly SkillHintFile[],
+  servers: readonly UsageServer[],
+  ranked: boolean,
+  cap = ranked ? USAGE_CAP_RANKED : USAGE_CAP_KEY,
+): string => {
+  const groups = new Map<string, { bodies: string[]; at: number }>()
+  for (const scope of ['bundled', 'user'] as const) {
+    for (const f of files.filter(f => f.scope === scope && f.file.endsWith('.md'))) {
+      const hint = parseHint(f.text, f.file, scope)
+      if (hint.edit !== undefined) continue
+      const at = servers.findIndex(s =>
+        s.found.some(toolName =>
+          hintApplies(hint, { serverKey: s.serverKey, serverTools: s.offered, toolName } satisfies HintTarget),
+        ),
+      )
+      const body = clean(hint.body).trim()
+      const stem = f.file.slice(0, -3)
+      if (at < 0 || body === '' || fold(stem) === '') continue
+      const group = groups.get(stem) ?? { bodies: [], at }
+      group.bodies.push(body)
+      group.at = Math.min(group.at, at)
+      groups.set(stem, group)
+    }
+  }
+  // The names are numbered among the files of this result, as `hintSkills` numbers its own: `jira-hints`, then `jira-hints-2` for a stem that folds to the same name.
+  const taken = new Set<string>([MORE_HINTS])
+  const named = new Map<string, string>()
+  for (const stem of [...groups.keys()].sort(compare)) {
+    let n = 1
+    while (taken.has(nameOf(fold(stem), n))) n++
+    const name = nameOf(fold(stem), n)
+    taken.add(name)
+    named.set(stem, name)
+  }
+  const blocks = [...groups]
+    .map(([stem, g]) => ({
+      name: named.get(stem)!,
+      stem,
+      key: servers[g.at]!.serverKey,
+      text: g.bodies.join('\n\n'),
+    }))
+    .sort((a, b) => compare(a.name, b.name) || compare(a.stem, b.stem))
+  if (blocks.length === 0) return ''
+  let out = `${USAGE_HEADING}\n\n${USAGE_LINE}`
+  // The cut line names a server key only when the heading, the line and that cut line fit: a config key has no length limit.
+  const cutOf = (key?: string): string => {
+    const named = usageCutLine(key)
+    return key === undefined || USAGE_HEADING.length + 2 + USAGE_LINE.length + 1 + named.length <= cap
+      ? named
+      : usageCutLine()
+  }
+  for (const [i, b] of blocks.entries()) {
+    const block = `[${b.name}]\n${b.text}`
+    // A block that is not the last shows whole only when the cut line of the next one fits after it, so the section stays in its cap.
+    const next = blocks[i + 1]
+    const reserve = next === undefined ? 0 : 1 + cutOf(ranked ? next.key : undefined).length
+    if (out.length + 2 + block.length + reserve <= cap) {
+      out += `\n\n${block}`
+      continue
+    }
+    const cut = `\n${cutOf(ranked ? b.key : undefined)}`
+    const part = fit(block, cap - out.length - 2 - cut.length)
+    return `${out}${part === '' ? '' : `\n\n${part}`}${cut}`
+  }
+  return out
+}
+
 // A saved function as a skill name: camel case to kebab case, then the fold of a stem.
 const kebab = (name: string): string =>
   fold(name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')) || 'function'

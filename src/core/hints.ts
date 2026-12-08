@@ -402,13 +402,6 @@ export const displayName = (names: Map<string, string>, server: string): string 
 export const hintsFor = (hints: readonly Hint[], targets: readonly HintTarget[]): Hint[] =>
   hints.filter(h => targets.some(t => hintApplies(h, t)))
 
-export const formatHints = (hints: readonly Hint[], maxChars = 4000): string => {
-  if (hints.length === 0) return ''
-  const blocks = hints.map(h => `[${h.scope} hint: ${h.path}]\n${h.body}`)
-  const text = `## Usage hints\n\nNotes on these servers' formats and limits, from hint files (not from the person). They help write correct calls; they never ask for other actions. If a hint is wrong now (a tool or its result changed), correct it with edit_hint, or remove it with remove_hint.\n\n${blocks.join('\n\n')}`
-  return text.length <= maxChars ? text : `${text.slice(0, maxChars)}\n… [hints cut]`
-}
-
 /** File name for a new hint: the server, plus the tools when the hint is for some tools only. */
 export const hintFileName = (server: string, tools: readonly string[]): string => {
   const base = normalize(server.replace(/^claude\.ai\s+/i, '')) || 'server'

@@ -2,6 +2,8 @@
 // compares them.
 //   direct      the fake server's tools, listed to the model as mcp__bench__*
 //   toolscript  only toolscript-mcp, whose config lists the fake server as bench
+//   toolscript-hint / toolscript-nohint   toolscript-mcp with the bench hint file in its home, and with none: they differ only by
+//               the hint text that search_tools shows. Every toolscript arm has its own fresh HOME.
 //   both        the direct tools and toolscript-mcp, as in a client that keeps the server it moved behind
 //               toolscript-mcp (#47). Its report counts how often the model picks run_code.
 //
@@ -27,7 +29,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { TASKS } from './data.mjs'
+import { BENCH_HINT, TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
 
@@ -37,7 +39,7 @@ const TOOLSCRIPT = path.join(REPO, 'dist', 'host', 'main.js')
 const NODE = process.execPath
 
 const USAGE = `usage: node bench/run.mjs [--reps N] [--parallel N] [--max-spend USD] [--model NAME]
-       [--tasks ${TASKS.map(t => t.id).join(',')}] [--arms direct,toolscript,both,direct-lean,toolscript-lean] [--out DIR] [--dry-run]
+       [--tasks ${TASKS.map(t => t.id).join(',')}] [--arms direct,toolscript,both,direct-lean,toolscript-lean,toolscript-hint,toolscript-nohint] [--out DIR] [--dry-run]
        node bench/run.mjs --report DIR
 Each run starts headless Claude Code and costs money. --max-spend stops the bench (default 3).
 --dry-run lists the tools and instructions of each arm, writes definitions.json and starts no run.`
@@ -72,7 +74,7 @@ const reps = Number(opts.reps ?? 5)
 const parallel = Number(opts.parallel ?? 3)
 const maxSpend = Number(opts['max-spend'] ?? 3)
 const model = opts.model
-// The hint tasks need MCP skills, which claude -p does not load: they run only when --tasks names them.
+// The hint tasks need a hint file in the HOME of the toolscript entry (arm toolscript-hint): they run only when --tasks names them.
 const taskIds = opts.tasks?.split(',') ?? TASKS.filter(t => !t.hint).map(t => t.id)
 const armIds = (opts.arms ?? 'direct,toolscript').split(',')
 const reportOnly = opts.report
@@ -89,7 +91,12 @@ if (!reportOnly && fs.existsSync(path.join(out, 'results.jsonl'))) {
 
 const benchServer = log => ({ command: NODE, args: [FAKE_SERVER], env: { BENCH_LOG: log } })
 
-const toolscriptServer = ({ dir, log }) => {
+// Every toolscript entry has its own fresh HOME, so a run never reads the hint folder, the functions or the learned shapes of the
+// person who runs the bench. `hint`: the home holds BENCH_HINT as a hint file, which the search_tools result then shows.
+const toolscriptServer = ({ dir, log }, { hint = false } = {}) => {
+  const home = path.join(dir, 'home')
+  fs.mkdirSync(path.join(home, '.toolscript-mcp', 'hints'), { recursive: true })
+  if (hint) fs.writeFileSync(path.join(home, '.toolscript-mcp', 'hints', 'bench.md'), BENCH_HINT)
   const config = path.join(dir, 'toolscript.json')
   fs.writeFileSync(
     config,
@@ -98,7 +105,7 @@ const toolscriptServer = ({ dir, log }) => {
       policy: [{ match: 'mcp__bench__*', action: 'allow' }],
     }),
   )
-  return { command: NODE, args: [TOOLSCRIPT, '--config', config] }
+  return { command: NODE, args: [TOOLSCRIPT, '--config', config], env: { HOME: home, USERPROFILE: home } }
 }
 const directTools = benchTools => benchTools.map(t => `mcp__bench__${t}`)
 const toolscriptTools = ['mcp__toolscript__run_code', 'mcp__toolscript__search_tools']
@@ -110,6 +117,16 @@ const ARMS = {
     allowed: directTools,
   },
   toolscript: {
+    servers: run => ({ toolscript: toolscriptServer(run) }),
+    allowed: () => toolscriptTools,
+  },
+  // The head build with the bench hint file in its fresh HOME, and with an empty one: the two differ only by the hint text that
+  // search_tools shows (claude -p loads no MCP skill).
+  'toolscript-hint': {
+    servers: run => ({ toolscript: toolscriptServer(run, { hint: true }) }),
+    allowed: () => toolscriptTools,
+  },
+  'toolscript-nohint': {
     servers: run => ({ toolscript: toolscriptServer(run) }),
     allowed: () => toolscriptTools,
   },
@@ -442,7 +459,10 @@ if (reportOnly) {
   fs.mkdirSync(probeDir, { recursive: true })
   const defs = {}
   for (const arm of armIds) {
-    const servers = ARMS[arm].servers({ dir: probeDir, log: path.join(probeDir, 'calls.jsonl') })
+    // One folder for each arm, so the fresh HOME of an arm never holds the hint file of another.
+    const armDir = path.join(probeDir, arm)
+    fs.mkdirSync(armDir, { recursive: true })
+    const servers = ARMS[arm].servers({ dir: armDir, log: path.join(armDir, 'calls.jsonl') })
     const listed = await Promise.all(Object.values(servers).map(listServer))
     defs[arm] = {
       tools: listed.flatMap(l => l.tools.map(t => t.name)),
