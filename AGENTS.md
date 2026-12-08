@@ -75,7 +75,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
-    readFile, recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
+    readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
     The run log line has `functions`.
   - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on

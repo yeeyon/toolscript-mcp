@@ -472,19 +472,39 @@ const showImages = async (
   return { images, note: hiddenImagesNote(hidden, returned.unsearched) }
 }
 
+/**
+ * The bytes of an open file of `size` bytes, read in a loop until the end. Undefined when more than `size` bytes come:
+ * the file grew after its stat.
+ */
+const readExactly = async (handle: fs.promises.FileHandle, size: number): Promise<Buffer | undefined> => {
+  const buffer = Buffer.alloc(size + 1)
+  let total = 0
+  while (total < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null)
+    if (bytesRead === 0) break
+    total += bytesRead
+  }
+  return total > size ? undefined : buffer.subarray(0, total)
+}
+
 /** Most characters of the asked path that a refusal echoes, as the search echo of a long query. */
 const ASKED_MAX = 200
 
 // readFile reads only a file in the session's saveFile folder: a program can
 // send what it reads to an MCP tool. The real paths stop a link out of the folder.
-// `untrusted`: the file is one of `untrustedFiles`.
+// With `encoding` 'base64' it gives the bytes of an attachment of a tool result of
+// this session (a file in `written`) while the file still holds them, never a
+// saveFile file. `untrusted`: the file is one of `untrustedFiles`.
 const readFile = async (
   dir: string,
   asked: string,
+  encoding: unknown,
+  written: Written,
   untrustedFiles: ReadonlySet<string>,
   workspaceOn: boolean,
 ): Promise<{ reply: Reply; untrusted: boolean }> => {
   const fail = (error: string) => ({ reply: { ok: false, error } as const, untrusted: false })
+  if (encoding !== undefined && encoding !== 'base64') return fail('readFile: the encoding must be "base64" or absent')
   // One text for every refused path, so it tells a program nothing about the path. It names the next step.
   const next = workspaceOn
     ? `, or read a file inside the Workspace root with mcp__${WORKSPACE_KEY}__${'read' satisfies keyof typeof WORKSPACE_TOOLS}`
@@ -498,12 +518,41 @@ const readFile = async (
     fs.promises.realpath(dir).catch(() => undefined),
   ])
   if (real === undefined || realDir === undefined || !isInside(real, realDir)) return refusal
-  const stat = await fs.promises.stat(real)
-  if (!stat.isFile()) return refusal
-  if (stat.size > MAX_READ_BYTES) return fail(`readFile: ${asked} is ${stat.size} bytes, more than readFile loads`)
-  return {
-    reply: { ok: true, value: await fs.promises.readFile(real, 'utf8') },
-    untrusted: untrustedFiles.has(path.relative(realDir, real).toLowerCase()),
+  // O_NONBLOCK: the open of a FIFO in the folder does not wait for a writer. isFile then refuses it.
+  // O_NOFOLLOW: a link swapped in for the last part of the path since the realpath fails the open (ELOOP).
+  // One open: the checks and the read go through this handle, so the file cannot change into another between them.
+  // An fs error carries the real path: it is the refusal, never the text of the error.
+  const handle = await fs.promises
+    .open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0))
+    .catch(() => undefined)
+  if (handle === undefined) return refusal
+  try {
+    const stat = await handle.stat()
+    if (!stat.isFile()) return refusal
+    const name = path.relative(realDir, real)
+    const untrusted = untrustedFiles.has(name.toLowerCase())
+    const tooBig = fail(`readFile: ${shown} is ${stat.size} bytes, more than readFile loads`)
+    if (encoding === undefined) {
+      if (stat.size > MAX_READ_BYTES) return tooBig
+      const text = await readExactly(handle, stat.size)
+      return text === undefined ? refusal : { reply: { ok: true, value: text.toString('utf8') }, untrusted }
+    }
+    const record = written.get(path.join(dir, name))
+    if (record === undefined)
+      return fail(
+        `readFile: ${shown} is not an attachment of a tool result in this session: "base64" reads only such a file`,
+      )
+    if (stat.size > MAX_READ_BYTES) return tooBig
+    const changed = fail(`readFile: ${shown} no longer holds the bytes that the tool returned`)
+    if (stat.size !== record.bytes) return changed
+    // One read: the bytes that are hashed are the bytes that are encoded. saveFile can write over the file.
+    const bytes = await readExactly(handle, stat.size)
+    if (bytes === undefined || bytes.length !== record.bytes || sha256(bytes) !== record.sha256) return changed
+    return { reply: { ok: true, value: bytes.toString('base64') }, untrusted }
+  } catch {
+    return refusal
+  } finally {
+    await handle.close().catch(() => {})
   }
 }
 
@@ -941,7 +990,7 @@ const execute = async (
       case 'read':
         answer(
           answerLocal(m.id, async () => {
-            const read = await readFile(ctx.filesDir, m.path, ctx.untrustedFiles, workspaceOn)
+            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
             if (read.untrusted) untrusted = true
             return read.reply
           }),
