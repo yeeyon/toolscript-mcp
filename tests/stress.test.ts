@@ -300,8 +300,15 @@ describe('the profiles', () => {
     assert.deepEqual(Object.keys(config).sort(), ['baseline', 'bench', 'cpu1', 'flakes', 'load'])
     assert.deepEqual(
       parseDiffers(config).map((d: { row: string; pr: number }) => [d.row, d.pr]),
-      [],
-      'the list names the rows that a PR changes on purpose since the newest release tag, and none since v1.1.1',
+      [
+        ['tools/list sha256 (empty config, protocol legacy)', 314],
+        ['tools/list sha256 (empty config, protocol unset)', 314],
+        ['tools/list sha256 (demo config, protocol legacy)', 314],
+        ['tools/list sha256 (demo config, protocol unset)', 314],
+        ['tools/list sha256 (bench config, protocol legacy)', 314],
+        ['tools/list sha256 (bench config, protocol unset)', 314],
+      ],
+      'the list names the rows that a PR changes on purpose since the newest release tag: the readFile line of #287 (PR 314)',
     )
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
