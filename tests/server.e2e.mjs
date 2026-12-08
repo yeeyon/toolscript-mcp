@@ -1086,6 +1086,9 @@ test('search_tools shows the bundled Jira hint next to the tools of a server key
     try {
       const found = await raw.discover()
       assert.ok(found.error === undefined, JSON.stringify(found.error))
+      if (skills === undefined)
+        assert.deepEqual(found.result.capabilities.extensions, { 'io.modelcontextprotocol/skills': {} })
+      else assert.ok(!('extensions' in found.result.capabilities))
       const reply = await raw.request('tools/call', { name: 'search_tools', arguments: { query: 'jira issue' } })
       assert.ok(reply.error === undefined && reply.result.isError !== true, JSON.stringify(reply))
       return reply.result.content.map(b => b.text ?? '').join('')

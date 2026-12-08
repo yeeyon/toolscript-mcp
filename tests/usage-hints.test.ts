@@ -305,6 +305,15 @@ describe('the caps of the section', () => {
     }
   })
 
+  test('a server key of 1,100 characters: the cut line has no key, and the section is in its cap', () => {
+    const key = 'k'.repeat(1100)
+    const server = { serverKey: key, found: ['t'], offered: ['t'] }
+    const files = [file('a', `servers: [${key}]`, lines(30)), file('b', `servers: [${key}]`, 'b'.repeat(200))]
+    const text = usageHints(files, [server], true)
+    assert.ok(text.length <= USAGE_CAP_RANKED, String(text.length))
+    assert.ok(text.endsWith('\n… [hints cut]') && !text.includes(key), text.slice(-60))
+  })
+
   test('two stems that fold to one name are numbered as the skills are', () => {
     const server = { serverKey: 'x', found: ['t'], offered: ['t'] }
     const files = [file('Jira', 'servers: [x]', 'one'), file('jira.', 'servers: [x]', 'two')]

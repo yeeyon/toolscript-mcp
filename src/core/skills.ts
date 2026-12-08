@@ -227,7 +227,7 @@ export const usageHints = (
       groups.set(stem, group)
     }
   }
-  // The names are numbered as `hintSkills` does: the stems in order, `jira-hints`, then `jira-hints-2` for a stem that folds to the same name.
+  // The names are numbered among the files of this result, as `hintSkills` numbers its own: `jira-hints`, then `jira-hints-2` for a stem that folds to the same name.
   const taken = new Set<string>([MORE_HINTS])
   const named = new Map<string, string>()
   for (const stem of [...groups.keys()].sort(compare)) {
@@ -247,16 +247,23 @@ export const usageHints = (
     .sort((a, b) => compare(a.name, b.name) || compare(a.stem, b.stem))
   if (blocks.length === 0) return ''
   let out = `${USAGE_HEADING}\n\n${USAGE_LINE}`
+  // The cut line names a server key only when the heading, the line and that cut line fit: a config key has no length limit.
+  const cutOf = (key?: string): string => {
+    const named = usageCutLine(key)
+    return key === undefined || USAGE_HEADING.length + 2 + USAGE_LINE.length + 1 + named.length <= cap
+      ? named
+      : usageCutLine()
+  }
   for (const [i, b] of blocks.entries()) {
     const block = `[${b.name}]\n${b.text}`
     // A block that is not the last shows whole only when the cut line of the next one fits after it, so the section stays in its cap.
     const next = blocks[i + 1]
-    const reserve = next === undefined ? 0 : 1 + usageCutLine(ranked ? next.key : undefined).length
+    const reserve = next === undefined ? 0 : 1 + cutOf(ranked ? next.key : undefined).length
     if (out.length + 2 + block.length + reserve <= cap) {
       out += `\n\n${block}`
       continue
     }
-    const cut = `\n${usageCutLine(ranked ? b.key : undefined)}`
+    const cut = `\n${cutOf(ranked ? b.key : undefined)}`
     const part = fit(block, cap - out.length - 2 - cut.length)
     return `${out}${part === '' ? '' : `\n\n${part}`}${cut}`
   }
