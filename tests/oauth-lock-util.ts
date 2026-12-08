@@ -72,6 +72,8 @@ export const startChild = (home: string, configFile: string, refreshMs: number |
       ended = new Promise<void>(resolve => (endNow = resolve))
       proc.stdin.write('go\n')
     },
+    /** The refresh timeout of the next rounds, in ms. */
+    refreshTime: (ms: number) => void proc.stdin.write(`refresh ${ms}\n`),
     ended: () => ended,
     lines: () => lines,
     stop: async () => {

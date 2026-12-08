@@ -117,6 +117,9 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
     assert.ok(requests(fake) <= 2, `${requests(fake)} requests`)
     assert.deepEqual(s.leftovers(), [])
     fake.change.stallRefreshes = false
+    // The short time only made the hang end quickly. The next use has the time of the server, as the slow endpoint case above: with 2 s,
+    // a waiter on a busy runner can give up before a live holder's refresh ends, and this test is not about that.
+    for (const c of children) c.refreshTime(20_000)
     const before = requests(fake)
     const { lines } = await round(s, children)
     assert.deepEqual(
