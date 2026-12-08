@@ -2,6 +2,7 @@
 
 import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { REFRESH_TIMEOUT_MS } from '../src/host/oauth.ts'
 import { PONG, cleanup, until, setup, group, round, requests, revocations, stop, type Fake } from './oauth-lock-util.ts'
 
 after(cleanup)
@@ -117,17 +118,19 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
     assert.ok(requests(fake) <= 2, `${requests(fake)} requests`)
     assert.deepEqual(s.leftovers(), [])
     fake.change.stallRefreshes = false
-    // The short time only made the hang end quickly. The next use has the time of the server, as the slow endpoint case above: with 2 s,
-    // a waiter on a busy runner can give up before a live holder's refresh ends, and this test is not about that.
-    for (const c of children) c.refreshTime(20_000)
+    // The short time only made the hang end quickly. The next use has the time of the server, as the slow endpoint
+    // case above: with 2 s, a waiter on a busy runner can give up before a live holder's refresh ends.
+    for (const c of children) c.refreshTime(REFRESH_TIMEOUT_MS)
     const before = requests(fake)
     const { lines } = await round(s, children)
+    const why = () => children.map(c => c.stderr()).join('')
     assert.deepEqual(
       lines.map(l => l.text),
       Array(6).fill(PONG),
+      why(),
     )
-    assert.equal(requests(fake) - before, 1)
-    assert.equal(revocations(s), 0)
+    assert.equal(requests(fake) - before, 1, why())
+    assert.equal(revocations(s), 0, why())
     await stop(children)
   })
 

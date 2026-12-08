@@ -1,8 +1,8 @@
 // One toolscript-mcp process of tests/oauth-lock.test.ts. It runs the real connect and a tool call of
 // src/host/downstream.ts for each server of the config, over the store in HOME. The parent drives it on stdin:
-// `go` runs one round, `refresh <ms>` sets the refresh timeout of the next rounds, `exit` ends it. It answers on stdout, one JSON line each: `ready`, then for each round one
-// `{ key, text, at }` line for each server and `end`. Arguments: the home folder, the config file and the refresh
-// timeout in ms.
+// `go` runs one round, `refresh <ms>` sets the refresh timeout of the next rounds, `exit` ends it. It answers on
+// stdout, one JSON line each: `ready`, then for each round one `{ key, text, at }` line for each server and `end`.
+// Arguments: the home folder, the config file and the refresh timeout in ms.
 
 import fs from 'node:fs'
 import readline from 'node:readline'
