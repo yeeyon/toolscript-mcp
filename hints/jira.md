@@ -2,5 +2,5 @@
 servers: [Jira, Atlassian]
 identify: [getJiraIssue, atlassianUserInfo]
 ---
-- Most Jira and Confluence tools need a cloudId. The site hostname (for example "example.atlassian.net") usually works; else get it from getAccessibleAtlassianResources.
+- Most Jira and Confluence tools need a cloudId. If the person gave the site host name (for example "example.atlassian.net"), you can use it as the cloudId. If not, call getAccessibleAtlassianResources first. Use the `cloudId` field of the right site in `data.resources`, not `id`. Do not guess a cloudId or a host name: a site that the person did not grant fails with "isn't explicitly granted".
 - atlassianUserInfo and getAccessibleAtlassianResources take no arguments: pass {}.

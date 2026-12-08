@@ -1,0 +1,1 @@
+- On Windows with `TOOLSCRIPT_CHILD_GUARD=1`, the host logs `child guard: could not guard pid <pid>` to stderr when the guard program could not take a child into its job, once for each pid. Before, such a child left no trace.
