@@ -39,6 +39,10 @@ const BRIDGE_KEY = 'claude-code'
 const ALL_KEYS = [...FIXTURE_KEYS, BRIDGE_KEY]
 // The line of a host that a lazy server logs when a call starts it: <key>: started on first use, <ms> ms, <n> tools.
 const WAKE_LINE = /^toolscript-mcp: ([A-Za-z0-9_-]+): started on first use, (\d+) ms, \d+ tools$/
+// The line of a host when its child guard is ready (`src/host/childguard.ts`). On Windows the guard program is compiled
+// and started at the first child, and a child is guarded only once it says ready.
+const GUARD_ON = /^toolscript-mcp: child guard: on\b/
+const GUARD_WAIT_MS = 60_000
 /** The longest wait for a start, a connect and a table read, in ms. */
 const LIMIT = 120_000
 const EXIT_WAIT = 15_000
@@ -362,6 +366,8 @@ class Session {
     this.buffer = ''
     // The wake lines of the host, as {key, ms}: nothing else of its stderr is kept.
     this.wakes = []
+    // Settles when the host logs that its child guard is on.
+    this.guardOn = new Promise(resolve => (this.guardSeen = resolve))
     this.errBuffer = ''
     this.exited = new Promise(resolve => {
       this.child = spawn(command, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
@@ -383,7 +389,9 @@ class Session {
       this.errBuffer += d
       let i
       while ((i = this.errBuffer.indexOf('\n')) >= 0) {
-        const m = WAKE_LINE.exec(this.errBuffer.slice(0, i).replace(/\r$/, ''))
+        const line = this.errBuffer.slice(0, i).replace(/\r$/, '')
+        const m = WAKE_LINE.exec(line)
+        if (GUARD_ON.test(line)) this.guardSeen()
         this.errBuffer = this.errBuffer.slice(i + 1)
         if (m) this.wakes.push({ key: m[1], ms: Number(m[2]) })
       }
@@ -714,6 +722,13 @@ const runRound = async (ctx, data, count) => {
     if (ctx.calls.length > 0) {
       log('  run: each --call tool once per session')
       for (const s of sessions) await callTools(ctx, s, round.sessions[s.n - 1])
+    }
+    // BENCH_WAIT_GUARD=1: do not start the after-run phase before every host says that its child guard is on, so a
+    // test that kills a host then tests the guard and not the first moments, which are not guarded (docs/sharing.md).
+    if (process.env.BENCH_WAIT_GUARD === '1') {
+      const timer = new Promise(resolve => setTimeout(() => resolve(false), GUARD_WAIT_MS).unref())
+      const ready = await Promise.race([Promise.all(sessions.map(s => s.guardOn)).then(() => true), timer])
+      log(ready ? '  guard: on' : `  guard: not on after ${GUARD_WAIT_MS / 1000} s`)
     }
     log(`  after-run: ${ctx.afterRun} s`)
     await sleep(ctx.afterRun * 1000)

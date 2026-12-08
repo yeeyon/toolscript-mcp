@@ -354,7 +354,9 @@ test('a hard kill of the bench leaves no host and no fake server, and the next s
 // wrapper process, BENCH_WRAP) and the fake bridge: no `close()` runs, and the children can only learn of it from the
 // end of their stdin. The fake servers here ignore that EOF
 // (BENCH_IGNORE_EOF, as a real server can), so only the child guard ends them: a /bin/sh watchdog outside Windows, and on
-// Windows the Job Object program, which TOOLSCRIPT_CHILD_GUARD=1 turns on in this case. A leftover is a failure.
+// Windows the Job Object program, which TOOLSCRIPT_CHILD_GUARD=1 turns on in this case. The guard is compiled and started at
+// the first child and guards a child only once it says ready, so the bench waits for the `child guard: on` line of each
+// host (BENCH_WAIT_GUARD) before the test kills them: a kill before that is the documented first moments, not a leftover. A leftover is a failure.
 // The case that ignores EOF needs the guard. On Windows the guard compiles a program, which raises a Defender audit event for
 // each new program, so a laptop runs the case without it (servers that end on EOF) and CI sets TOOLSCRIPT_TEST_CHILD_GUARD=1.
 const guardCase = process.platform !== 'win32' || process.env.TOOLSCRIPT_TEST_CHILD_GUARD === '1'
@@ -375,7 +377,11 @@ for (const [label, base, limit] of [
       },
     )
     const child = spawn(process.execPath, [BENCH, ...FAST, '--counts', '2', '--idle', '1', '--after-run', '60'], {
-      env: { ...base, BENCH_WRAP: '1', ...(guardCase ? { BENCH_IGNORE_EOF: '1', TOOLSCRIPT_CHILD_GUARD: '1' } : {}) },
+      env: {
+        ...base,
+        BENCH_WRAP: '1',
+        ...(guardCase ? { BENCH_IGNORE_EOF: '1', BENCH_WAIT_GUARD: '1', TOOLSCRIPT_CHILD_GUARD: '1' } : {}),
+      },
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     })
@@ -386,6 +392,8 @@ for (const [label, base, limit] of [
       const seen = await waitFor(child, /after-run: 60 s/, 120_000)
       const pids = [...seen.matchAll(/host pid (\d+)/g)].map(m => Number(m[1]))
       assert.equal(pids.length, 2)
+      // A child is guarded only once the guard is ready (docs/sharing.md): the bench waits for it, so the kill tests the guard.
+      if (guardCase) assert.match(seen, /^ {2}guard: on$/m, 'the child guard of each host is on before the kill')
       const table = await readTable()
       tree = treeOf(table, pids)
       // The lazy servers are awake: below each host, one copy of each key, and bench4 has its wrapper above its node.
