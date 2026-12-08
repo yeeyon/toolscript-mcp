@@ -1053,8 +1053,15 @@ describe('readFile with base64', () => {
     const { run } = setup({ written })
     const r = await run('return await readFile("big-attachment.png", "base64").catch(e => e.message)')
     assert.match(body(r.text), /^"readFile: big-attachment\.png is 4194305 bytes, more than readFile loads"$/)
-    const long = await run(`return await readFile("${'a'.repeat(300)}", "base64").catch(e => e.message)`)
-    assert.ok(!body(long.text).includes('a'.repeat(300)), 'the refusal cuts the asked path')
+    // A long spelling of the same file: the refusal holds the cut path.
+    const spelled = `${'./'.repeat(150)}big-attachment.png`
+    const long = await run(`return await readFile(${JSON.stringify(spelled)}, "base64").catch(e => e.message)`)
+    assert.equal(
+      body(long.text),
+      JSON.stringify(
+        `readFile: ${spelled.slice(0, 200)}... (${spelled.length} characters) is 4194305 bytes, more than readFile loads`,
+      ),
+    )
   })
 
   test('an fs error on the way to the bytes is the fixed text, with no real path', async () => {
@@ -1082,9 +1089,9 @@ describe('readFile with base64', () => {
   test('the host answers a read message with an encoding other than base64 with an error, never the text of the file', async () => {
     fs.mkdirSync(filesDir, { recursive: true })
     fs.writeFileSync(path.join(filesDir, 'secret.txt'), 'SECRET-FILE-TEXT')
-    const fake = path.join(ROOT, 'fake-runner.mjs')
+    const fakeFile = path.join(ROOT, 'fake-runner.mjs')
     fs.writeFileSync(
-      fake,
+      fakeFile,
       `import fs from 'node:fs'
 const xdir = process.argv[2]
 const send = m => process.stdout.write('\\u0001cm ' + JSON.stringify(m) + '\\n')
@@ -1102,6 +1109,8 @@ const timer = setInterval(() => {
 }, 5)
 `,
     )
+    // The launch realpaths the runner, and --permission stops a main script that goes through a link (macOS /var).
+    const fake = fs.realpathSync(fakeFile)
     const real = fs.realpathSync(RUNNER)
     const spawn = childProcess.spawn
     childProcess.spawn = ((file: string, args: string[], ...rest: unknown[]) =>
@@ -1127,20 +1136,34 @@ const timer = setInterval(() => {
   })
 
   test('make it fail: an attachment of an untrusted result marks the run that reads it with "base64"', async () => {
-    const { run, ctx } = setup()
+    const { run } = setup()
     const first = await run('return (await call("mcp__f__itemshot", {})).attachments[0].file')
     const file = JSON.parse(hostMark(first.text)!.inside) as string
     const read = (f: string) => `return (await readFile(${JSON.stringify(f)}, "base64")).length`
     assert.ok(hostMark((await run(read(file))).text) !== undefined, 'untrusted')
-    // A call before the read: the run is untrusted, so it saves no shape.
-    await run(`await call("mcp__f__echo", { n: 1 })\n${read(file)}`)
-    assert.equal(fs.existsSync(shapesFile(ctx.home)), false, 'no shape is saved')
     // The server of the first run is untrusted now: a trusted attachment comes from a session of its own.
     const other = setup().run
     const trusted = JSON.parse(
       body((await other('return (await call("mcp__f__render")).attachments[0].file')).text),
     ) as string
     assert.equal(hostMark((await other(read(trusted))).text), undefined, 'a trusted attachment')
+  })
+
+  test('a base64 read of an untrusted file, and nothing else untrusted, keeps the run from saving shapes', async () => {
+    // Server f is trusted here: the file is marked as the attachment of an untrusted result would be.
+    const control = setup()
+    assert.equal((await control.run('await call("mcp__f__echo", { n: 1 })\nreturn 1')).isError, false)
+    assert.equal(fs.existsSync(shapesFile(control.ctx.home)), true, 'a trusted run saves shapes')
+    const tainted = setup()
+    const first = await tainted.run('return (await call("mcp__f__render")).attachments[0].file')
+    const file = JSON.parse(body(first.text)) as string
+    tainted.ctx.untrustedFiles.add(path.basename(file).toLowerCase())
+    fs.rmSync(shapesFile(tainted.ctx.home), { force: true })
+    const r = await tainted.run(
+      `await call("mcp__f__echo", { n: 1 })\nawait readFile(${JSON.stringify(file)}, "base64")\nreturn 1`,
+    )
+    assert.ok(hostMark(r.text) !== undefined, 'the read marks the run')
+    assert.equal(fs.existsSync(shapesFile(tainted.ctx.home)), false, 'no shape is saved')
   })
 
   test('the base64 text of an image is data to the guard of the folders', async () => {
