@@ -48,9 +48,15 @@ export const startChild = (home: string, configFile: string, refreshMs: number |
       refreshMs === undefined ? '' : String(refreshMs),
     ],
     // os.homedir() reads USERPROFILE on Windows and HOME elsewhere.
-    { env: { ...process.env, HOME: home, USERPROFILE: home }, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] },
+    { env: { ...process.env, HOME: home, USERPROFILE: home }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
   )
   procs.push(proc)
+  // The last 4 KiB of the child's stderr, so a failed assert can show why a process gave up.
+  let err = ''
+  proc.stderr.on('data', (d: Buffer) => {
+    process.stderr.write(d)
+    err = (err + d).slice(-4096)
+  })
   let lines: Line[] = []
   let readyNow = () => {}
   let endNow = () => {}
@@ -72,8 +78,11 @@ export const startChild = (home: string, configFile: string, refreshMs: number |
       ended = new Promise<void>(resolve => (endNow = resolve))
       proc.stdin.write('go\n')
     },
+    /** The refresh timeout of the next rounds, in ms. */
+    refreshTime: (ms: number) => void proc.stdin.write(`refresh ${ms}\n`),
     ended: () => ended,
     lines: () => lines,
+    stderr: () => err,
     stop: async () => {
       if (proc.exitCode === null) proc.stdin.write('exit\n')
       await new Promise<void>(resolve => (proc.exitCode === null ? proc.once('exit', () => resolve()) : resolve()))
