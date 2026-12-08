@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import readline from 'node:readline'
 import { parseConfig } from '../src/core/config.ts'
-import { connectAll } from '../src/host/downstream.ts'
+import { CONNECT_TIMEOUT_MS, connectAll } from '../src/host/downstream.ts'
 
 const [home = '', configFile = '', firstRefreshMs = ''] = process.argv.slice(2)
 let refreshMs = firstRefreshMs
@@ -18,6 +18,10 @@ const say = (value: unknown) => void process.stdout.write(`${JSON.stringify(valu
 const round = async () => {
   const downstream = connectAll(parsed.config.servers, '0', () => {}, {
     home,
+    // This file tests the refresh and its lock, not the wait of a run for a server that is still connecting (RETRY_WAIT_MS,
+    // 5 s, which tests/downstream tests prove). Each caller here waits for its own connect to end, so on a loaded runner a
+    // slow connect cannot end a round with "still connecting" in place of the answer under test.
+    retryWaitMs: CONNECT_TIMEOUT_MS,
     ...(refreshMs !== '' && { refreshTimeoutMs: Number(refreshMs) }),
   })
   try {
