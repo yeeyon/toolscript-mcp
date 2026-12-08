@@ -1,0 +1,1 @@
+- The bundled Jira hint no longer says that a site host name usually works as `cloudId`: it says to use a host name only when the person gave it, and otherwise to call `getAccessibleAtlassianResources` with `{}` first and take the `cloudId` field of the right site. In real sessions the model guessed a host name, and its first Jira call failed with "isn't explicitly granted".
