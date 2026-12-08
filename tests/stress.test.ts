@@ -307,8 +307,10 @@ describe('the profiles', () => {
         ['tools/list sha256 (demo config, protocol unset)', 314],
         ['tools/list sha256 (bench config, protocol legacy)', 314],
         ['tools/list sha256 (bench config, protocol unset)', 314],
+        ['tools/list bytes', 314],
+        ['dist/host/broker.js sha256', 318],
       ],
-      'the list names the rows that a PR changes on purpose since the newest release tag: the readFile line of #287 (PR 314)',
+      'the list names the rows that a PR changes on purpose since the newest release tag: the readFile line of #287 (PR 314), and the broker bundle of #318 (unguardedPid, unguardedLine)',
     )
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
@@ -1008,6 +1010,56 @@ describe('the hash rows of the upgrade gate', () => {
     ])
       assert.throws(() => parseDiffers({ baseline: { differs: [bad] } }), /baseline\.differs/)
     assert.throws(() => parseDiffers({ baseline: { differs: 'x' } }), /must be a list/)
+  })
+
+  test('a byte row in differs passes while base < head <= max, fails over the cap or when it did not grow', () => {
+    const base = {
+      startMs: 400,
+      hostMb: 80,
+      shareCostMb: 1,
+      listBytes: 2849,
+      instructionBytes: 100,
+      searchBytes: 100,
+      packBytes: 1000,
+      mainBytes: 1000,
+    }
+    const entry = { row: 'tools/list bytes', reason: 'the new line', pr: 314, max: 2933 }
+    const find = (head: object, differs: object[]) =>
+      judge(base, { ...base, ...head }, { differs }).find(r => r.metric === 'tools/list bytes')!
+    const grown = find({ listBytes: 2933 }, [entry])
+    assert.equal(grown.ok, true)
+    assert.equal(grown.differs, 'the new line, PR 314')
+    assert.match(renderBaseline([grown]), /| differs (expected: the new line, PR 314) |/)
+    assert.equal(find({ listBytes: 2934 }, [entry]).ok, false)
+    for (const listBytes of [2849, 2800]) {
+      const stale = find({ listBytes }, [entry])
+      assert.equal(stale.ok, false)
+      assert.equal(stale.stale, true)
+    }
+    // No entry: any growth fails, and no growth passes.
+    assert.equal(find({ listBytes: 2850 }, []).ok, false)
+    assert.equal(find({ listBytes: 2849 }, []).ok, true)
+    // The entry names one row: another byte row still fails on growth.
+    const other = judge(base, { ...base, searchBytes: 101 }, { differs: [entry] }).find(
+      r => r.metric === 'search_tools bytes',
+    )!
+    assert.equal(other.ok, false)
+  })
+
+  test('a byte row in differs needs an integer max, a hash row takes none', () => {
+    const byte = { row: 'tools/list bytes', reason: 'why', pr: 314, max: 2933 }
+    assert.deepEqual(parseDiffers({ baseline: { differs: [byte] } }), [byte])
+    for (const bad of [
+      { ...byte, max: undefined },
+      { ...byte, max: 0 },
+      { ...byte, max: 2933.5 },
+      { ...byte, max: '2933' },
+    ])
+      assert.throws(() => parseDiffers({ baseline: { differs: [bad] } }), /needs an integer max/)
+    assert.throws(
+      () => parseDiffers({ baseline: { differs: [{ row: instruction, reason: 'why', pr: 13, max: 5 }] } }),
+      /takes max on a byte row only/,
+    )
   })
 
   test('the version mask hides the toolscript version and nothing else', () => {
