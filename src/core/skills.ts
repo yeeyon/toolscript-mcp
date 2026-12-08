@@ -205,8 +205,8 @@ const fit = (block: string, room: number): string => {
 export const usageHints = (
   files: readonly SkillHintFile[],
   servers: readonly UsageServer[],
-  cap: number,
   ranked: boolean,
+  cap = ranked ? USAGE_CAP_RANKED : USAGE_CAP_KEY,
 ): string => {
   const groups = new Map<string, { bodies: string[]; at: number }>()
   for (const scope of ['bundled', 'user'] as const) {
@@ -227,9 +227,19 @@ export const usageHints = (
       groups.set(stem, group)
     }
   }
+  // The names are numbered as `hintSkills` does: the stems in order, `jira-hints`, then `jira-hints-2` for a stem that folds to the same name.
+  const taken = new Set<string>([MORE_HINTS])
+  const named = new Map<string, string>()
+  for (const stem of [...groups.keys()].sort(compare)) {
+    let n = 1
+    while (taken.has(nameOf(fold(stem), n))) n++
+    const name = nameOf(fold(stem), n)
+    taken.add(name)
+    named.set(stem, name)
+  }
   const blocks = [...groups]
     .map(([stem, g]) => ({
-      name: hintSkillName(stem),
+      name: named.get(stem)!,
       stem,
       key: servers[g.at]!.serverKey,
       text: g.bodies.join('\n\n'),
@@ -237,9 +247,12 @@ export const usageHints = (
     .sort((a, b) => compare(a.name, b.name) || compare(a.stem, b.stem))
   if (blocks.length === 0) return ''
   let out = `${USAGE_HEADING}\n\n${USAGE_LINE}`
-  for (const b of blocks) {
+  for (const [i, b] of blocks.entries()) {
     const block = `[${b.name}]\n${b.text}`
-    if (out.length + 2 + block.length <= cap) {
+    // A block that is not the last shows whole only when the cut line of the next one fits after it, so the section stays in its cap.
+    const next = blocks[i + 1]
+    const reserve = next === undefined ? 0 : 1 + usageCutLine(ranked ? next.key : undefined).length
+    if (out.length + 2 + block.length + reserve <= cap) {
       out += `\n\n${block}`
       continue
     }

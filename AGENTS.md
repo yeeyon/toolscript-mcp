@@ -64,7 +64,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `server.ts`: `createHost` makes the state of the process one time (the kept results, the `saveFile` folder, the learned shapes, the
     policy and the runs in flight) and gives `make(era)`, a factory of `HostServer` instances (a v2 `Server`, built in `sdk/server.ts`),
     each with a handler for each tool in `SERVED`, the approval prompt (elicitation, legacy era only) and the policy read again at each
-    run (a looser one waits for the person or a restart). `main.ts` stops the runs at shutdown. `createServer` is one legacy instance.
+    run (a looser one waits for the person or a restart). `main.ts` stops the runs at shutdown. `createServer` is one legacy instance. `Context.hints` is a thunk over `readHintFiles` (home and the package `hints/` folder): `searchResult` calls it only for a result that can show a hint, so the overview and a result with no match read no file.
     `serve.ts` (issue #154, PR 13): with `TOOLSCRIPT_PROTOCOL=auto`, `serveStdio` calls the factory for a `server/discover` probe and
     again for the connection, so the factory only builds an instance (no file, child, log line or timer). A modern instance asks by
     `input_required` (issue #154, P3-1): the approval stage that would push a prompt throws `NeedsInput`, and the `tools/call` handler
@@ -122,7 +122,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
   - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1; `readFunctionFolder` gives `doctor` the files and the count of skipped ones): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
     `*.md` files directly in the person's hint folder and function folder (never `pending/`, a project folder or a link; 64 files,
-    65,536 bytes, UTF-8), one stderr line for a skipped file. `skillsServing` (S2) loads the list one time at the start (on `auto`
+    65,536 bytes, UTF-8), one stderr line for a skipped file. `readHintFiles` is the same reader for `search_tools`, run at each search that can show a hint: the bundled read is kept for the process only when no file was skipped, and a skipped file logs one line for the process, not one for each search (`onceFor`, keyed by folder, line, size and mtime). `skillsServing` (S2) loads the list one time at the start (on `auto`
     with `TOOLSCRIPT_SKILLS` not 0; nothing is read otherwise) and gives the serving of `sdk/skills.ts` only when the list holds a
     skill. `sdk/skills.ts` (the one import of `@modelcontextprotocol/server/ext/skills`) sets `resources`, the Skills extension,
     `skills/list`, `skills/get`, `resources/list` and `resources/read` on each modern instance, from the list of that request, for

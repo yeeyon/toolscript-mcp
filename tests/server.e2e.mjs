@@ -7,6 +7,7 @@
 //   node tests/server.e2e.mjs
 
 import { Client, StdioClientTransport } from './sdk.mjs'
+import { CLAUDE_CODE_CAPABILITIES, createClient, streamTransport, within } from './modern-client.mjs'
 // The one peer that stays on SDK v1 here (tests/sdk-v1.mjs): a client that opens with `initialize`, as the clients of 1.0.x do.
 import { Client as ClientV1, StdioClientTransport as StdioClientTransportV1 } from './sdk-v1.mjs'
 import assert from 'node:assert/strict'
@@ -1066,9 +1067,38 @@ test('search_tools shows the bundled Jira hint next to the tools of a server key
       await c.close()
     }
   }
+  // A 2026-07-28 connection through the raw client, with Skills on (the variable unset: the server matches the Jira hint) and off.
+  const modernSearch = async skills => {
+    const env = { ...SERVER_ENV, HOME: home, USERPROFILE: home, TOOLSCRIPT_PROTOCOL: 'auto' }
+    delete env.TOOLSCRIPT_SKILLS
+    if (skills !== undefined) env.TOOLSCRIPT_SKILLS = skills
+    const child = spawn(process.execPath, [MAIN, '--config', config], {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    child.stderr.resume()
+    const exited = new Promise(resolve => child.once('exit', code => resolve(code)))
+    const raw = createClient(streamTransport(child.stdout, child.stdin), {
+      capabilities: CLAUDE_CODE_CAPABILITIES,
+      timeoutMs: 60_000,
+    })
+    try {
+      const found = await raw.discover()
+      assert.ok(found.error === undefined, JSON.stringify(found.error))
+      const reply = await raw.request('tools/call', { name: 'search_tools', arguments: { query: 'jira issue' } })
+      assert.ok(reply.error === undefined && reply.result.isError !== true, JSON.stringify(reply))
+      return reply.result.content.map(b => b.text ?? '').join('')
+    } finally {
+      raw.close()
+      await within(exited, 20_000, 'the host exit').catch(() => child.kill())
+    }
+  }
   const legacy = await searchWith('legacy')
   const auto = await searchWith('auto')
   assert.equal(auto, legacy)
+  assert.equal(await modernSearch(undefined), legacy, 'a 2026-07-28 connection with Skills on')
+  assert.equal(await modernSearch('0'), legacy, 'a 2026-07-28 connection with TOOLSCRIPT_SKILLS=0')
   const section = legacy.slice(legacy.indexOf('## Usage hints'))
   assert.ok(legacy.includes('## Usage hints\n\n'), legacy)
   assert.match(section, /\[jira-hints\]\n- Most Jira and Confluence tools need a cloudId\./)

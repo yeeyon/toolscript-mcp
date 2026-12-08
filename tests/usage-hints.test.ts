@@ -289,16 +289,39 @@ describe('the caps of the section', () => {
     assert.ok(!text.includes('[c-third-hints]') && text.length <= USAGE_CAP_RANKED)
   })
 
+  test('a first block that nearly fills the cap, and a second file: the section is in its cap and ends with the cut line', () => {
+    const server = { serverKey: 'x', found: ['t'], offered: ['t'] }
+    for (const ranked of [true, false]) {
+      const cap = ranked ? USAGE_CAP_RANKED : USAGE_CAP_KEY
+      const end = ranked ? `\n${cutRanked}` : '\n… [hints cut]'
+      for (let k = 1; k <= 60; k++) {
+        const room = cap - k - `${HEAD}\n\n[a-hints]\n`.length
+        const files = [file('a', 'servers: [x]', 'a'.repeat(room)), file('b', 'servers: [x]', 'b'.repeat(200))]
+        const text = usageHints(files, [server], ranked)
+        assert.ok(text.length <= cap, `${ranked} ${k}: ${text.length}`)
+        assert.ok(text.startsWith(HEAD) && text.endsWith(end), `${ranked} ${k}: ${text.slice(-70)}`)
+        assert.ok(!text.includes('b'.repeat(200)), `${ranked} ${k}`)
+      }
+    }
+  })
+
+  test('two stems that fold to one name are numbered as the skills are', () => {
+    const server = { serverKey: 'x', found: ['t'], offered: ['t'] }
+    const files = [file('Jira', 'servers: [x]', 'one'), file('jira.', 'servers: [x]', 'two')]
+    const text = usageHints(files, [server], true)
+    assert.ok(text.includes('[jira-hints]\none') && text.includes('[jira-hints-2]\ntwo'), text)
+  })
+
   test('the pure function holds the cap for any cap', () => {
     const server = { serverKey: 'x', found: ['t'], offered: ['t'] }
     const files = [file('n', 'servers: [x]', lines(30))]
     for (const cap of [300, 500, 1200]) {
-      const text = usageHints(files, [server], cap, true)
+      const text = usageHints(files, [server], true, cap)
       assert.ok(text.length <= cap && text.startsWith(HEAD), `${cap}: ${text.length}`)
     }
     // A cap with room for the label and a part of the first line is cut inside that line; one with none gives only the cut line.
     assert.equal(
-      usageHints(files, [server], HEAD.length + 10, false),
+      usageHints(files, [server], false, HEAD.length + 20),
       `${HEAD}
 … [hints cut]`,
     )
@@ -310,7 +333,7 @@ describe('the name of a block', () => {
     const files = [file('Jira.Notes_v2', 'servers: [x]', 'a')]
     const server = { serverKey: 'x', found: ['t'], offered: ['t'] }
     assert.equal(hintSkillName('Jira.Notes_v2'), 'jira-notes-v2-hints')
-    assert.ok(usageHints(files, [server], 1200, true).includes('\n[jira-notes-v2-hints]\na'))
+    assert.ok(usageHints(files, [server], true, 1200).includes('\n[jira-notes-v2-hints]\na'))
   })
 
   test('no path, home folder or scope word is in the block', () => {

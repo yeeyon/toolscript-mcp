@@ -1727,40 +1727,37 @@ describe('search_tools shows the hint files that apply (host, temp HOME)', () =>
       home: string
       logs: string[]
     }) => Promise<void>,
-    env: Record<string, string> = {},
   ): Promise<void> => {
+    const names = ['HOME', 'USERPROFILE'] as const
+    const saved = new Map<string, string | undefined>(names.map(name => [name, process.env[name]]))
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-hints-host-'))
-    const saved = {
-      HOME: process.env.HOME,
-      USERPROFILE: process.env.USERPROFILE,
-      SKILLS: process.env.TOOLSCRIPT_SKILLS,
-    }
-    process.env.HOME = home
-    process.env.USERPROFILE = home
-    for (const [name, value] of Object.entries(env)) process.env[name] = value
-    const config = ok({ mcpServers: { plain: { command: process.execPath, args: [NAMES, 'widget_a'] } } })
     const logs: string[] = []
-    const downstream = connectAll(config.servers, '0', () => {}, {})
-    const served = createServer(downstream, config, '/c.json', '0', line => void logs.push(line))
-    const [a, b] = InMemoryTransport.createLinkedPair()
-    const client = new Client({ name: 'test', version: '0' })
-    await Promise.all([served.server.connect(a), client.connect(b)])
-    const search = async (query: string): Promise<string> => {
-      const r = await client.callTool({ name: 'search_tools', arguments: { query } })
-      return (r.content as { text: string }[])[0]!.text
-    }
+    let downstream: ReturnType<typeof connectAll> | undefined
+    let served: ReturnType<typeof createServer> | undefined
+    let client: Client | undefined
     try {
+      process.env.HOME = home
+      process.env.USERPROFILE = home
+      const config = ok({ mcpServers: { plain: { command: process.execPath, args: [NAMES, 'widget_a'] } } })
+      downstream = connectAll(config.servers, '0', () => {}, {})
+      served = createServer(downstream, config, '/c.json', '0', line => void logs.push(line))
+      const [a, b] = InMemoryTransport.createLinkedPair()
+      client = new Client({ name: 'test', version: '0' })
+      const connected = client
+      await Promise.all([served.server.connect(a), connected.connect(b)])
+      const search = async (query: string): Promise<string> => {
+        const r = await connected.callTool({ name: 'search_tools', arguments: { query } })
+        return (r.content as { text: string }[])[0]!.text
+      }
       await use({ search, hints: path.join(home, '.toolscript-mcp', 'hints'), home, logs })
     } finally {
-      await client.close()
-      await served.stopRuns()
-      await downstream.close()
-      for (const [name, value] of Object.entries(saved)) {
-        const key = name === 'SKILLS' ? 'TOOLSCRIPT_SKILLS' : name
-        if (value === undefined) delete process.env[key]
-        else process.env[key] = value
+      await client?.close().catch(() => {})
+      await served?.stopRuns().catch(() => {})
+      await downstream?.close().catch(() => {})
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
       }
-      for (const name of Object.keys(env)) if (!(name in saved)) delete process.env[name]
       fs.rmSync(home, { recursive: true, force: true })
     }
   }
@@ -1805,22 +1802,6 @@ describe('search_tools shows the hint files that apply (host, temp HOME)', () =>
       }
       assert.ok(!(await search('widget')).includes('LINKED TEXT'))
     })
-  })
-
-  test('TOOLSCRIPT_SKILLS=0 gives the same section', async () => {
-    let on = ''
-    await withHost(async ({ search, hints }) => {
-      put(hints, 'plain.md', HINT)
-      on = await search('widget')
-    })
-    await withHost(
-      async ({ search, hints }) => {
-        put(hints, 'plain.md', HINT)
-        assert.equal(await search('widget'), on)
-      },
-      { TOOLSCRIPT_SKILLS: '0' },
-    )
-    assert.ok(on.includes(HEADING))
   })
 
   test('the section comes before the saved functions', async () => {

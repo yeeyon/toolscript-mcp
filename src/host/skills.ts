@@ -263,7 +263,7 @@ export const readSkillFiles = (
 // A skipped hint file of a search is named one time for each folder in the process, for the same file (name, size and mtime): a
 // search reads the folders again, and must not write one line for each search. A file that is fixed and broken again is named again.
 const hintLines = new Set<string>()
-// The bundled hints are the package's own files: read and checked by hash one time for each folder in the process.
+// The bundled hints are the package's own files: read and checked by hash one time for each folder in the process, when none was skipped.
 const bundledRead = new Map<string, SkillHintFile[]>()
 
 const onceFor =
@@ -294,9 +294,20 @@ export const readHintFiles = (sources: SkillSources): SkillHintFile[] => {
   const bundledDir = sources.bundledDir
   let bundled = bundledRead.get(bundledDir)
   if (bundled === undefined) {
-    bundled = readBundledHints({ ...sources, log: onceFor(bundledDir, log) })
-    if (bundledRead.size >= 64) bundledRead.clear()
-    bundledRead.set(bundledDir, bundled)
+    // Kept only when no file was skipped: a short lock on a file (a scanner) must not stick for the whole process.
+    let skipped = false
+    const once = onceFor(bundledDir, log)
+    bundled = readBundledHints({
+      ...sources,
+      log: line => {
+        skipped = true
+        once(line)
+      },
+    })
+    if (!skipped) {
+      if (bundledRead.size >= 64) bundledRead.clear()
+      bundledRead.set(bundledDir, bundled)
+    }
   }
   const dir = hintsFolder(sources.home)
   const user = readFolder(dir, onceFor(dir, log)).map(

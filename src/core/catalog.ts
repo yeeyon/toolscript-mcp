@@ -4,7 +4,7 @@
 import type { ServerKey } from './config.ts'
 import { decide, shownName, type Action, type Guards, type Policy } from './policy.ts'
 import { MAX_SHAPES, learnedShape, listsAll, rankTools, type ArgSpec, type Shapes, type ToolEntry } from './protocol.ts'
-import { USAGE_CAP_KEY, USAGE_CAP_RANKED, usageHints, type SkillHintFile, type UsageServer } from './skills.ts'
+import { usageHints, type SkillHintFile, type UsageServer } from './skills.ts'
 
 /** A tool as a downstream server lists it. */
 export type DownstreamTool = {
@@ -910,7 +910,7 @@ const withHints = (
   ranked: boolean,
 ): string => {
   if (servers.length === 0) return tail
-  const section = usageHints(hints(), servers, ranked ? USAGE_CAP_RANKED : USAGE_CAP_KEY, ranked)
+  const section = usageHints(hints(), servers, ranked)
   return section === '' ? tail : `${tail}\n\n${section}`
 }
 
