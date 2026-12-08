@@ -1,1 +1,0 @@
-- Document the controlled ToolScript 1.1.0 comparison with Droid native Script, with raw execution measurements and their limits.

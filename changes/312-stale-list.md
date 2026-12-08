@@ -1,1 +1,0 @@
-- The first call to a server on the 2026-07-28 protocol after 5 s idle no longer waits for a whole new tool list (1.5 to 2 s on GitHub): the call goes on with the list it holds and starts one refresh in the background. A refresh that fails keeps the link and the held list. A tool that the list lacks, and a change notice from the server, still make a call wait for a new list.

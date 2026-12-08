@@ -1,1 +1,0 @@
-- `readFile(path, "base64")` gives the bytes of an attachment file of this session as base64 text, so a program can pass an image that one tool returned to another tool without the bytes entering the context (#287).
