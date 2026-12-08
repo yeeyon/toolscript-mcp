@@ -49,7 +49,7 @@ const echo = m =>
       : m.t === 'save'
         ? { ok: true, value: { saved: m.name, data: m.data } }
         : m.t === 'read'
-          ? { ok: true, value: `text of ${m.path}` }
+          ? { ok: true, value: m.encoding === undefined ? `text of ${m.path}` : `${m.encoding} of ${m.path}` }
           : m.t === 'recall'
             ? m.ref === 4
               ? { ok: true, value: { recalled: m.ref } }
@@ -286,6 +286,17 @@ const cases = {
       ['TypeError', 'TypeError', 'TypeError'],
     ])
   },
+
+  'readFile with "base64" sends the encoding, and any other second argument throws before a message is sent':
+    async () => {
+      const r = await run(`
+      const bad = []
+      for (const e of ["hex", 1, null]) bad.push(await Promise.resolve().then(() => readFile("a", e)).catch(x => x.name))
+      return [await readFile("a", "base64"), await readFile("a", undefined), bad]`)
+      assert.deepEqual(value(r), ['base64 of a', 'text of a', ['TypeError', 'TypeError', 'TypeError']])
+      // The three bad calls sent nothing: only the two good reads reached the host.
+      assert.equal(takeMessages(r.stdout).messages.filter(m => m.t === 'read').length, 2)
+    },
 
   'resources and readResource go through the host': async () => {
     const r = await run(`

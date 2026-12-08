@@ -477,14 +477,19 @@ const ASKED_MAX = 200
 
 // readFile reads only a file in the session's saveFile folder: a program can
 // send what it reads to an MCP tool. The real paths stop a link out of the folder.
-// `untrusted`: the file is one of `untrustedFiles`.
+// With `encoding` 'base64' it gives the bytes of an attachment of a tool result of
+// this session (a file in `written`) while the file still holds them, never a
+// saveFile file. `untrusted`: the file is one of `untrustedFiles`.
 const readFile = async (
   dir: string,
   asked: string,
+  encoding: string | undefined,
+  written: Written,
   untrustedFiles: ReadonlySet<string>,
   workspaceOn: boolean,
 ): Promise<{ reply: Reply; untrusted: boolean }> => {
   const fail = (error: string) => ({ reply: { ok: false, error } as const, untrusted: false })
+  if (encoding !== undefined && encoding !== 'base64') return fail('readFile: the encoding must be "base64" or absent')
   // One text for every refused path, so it tells a program nothing about the path. It names the next step.
   const next = workspaceOn
     ? `, or read a file inside the Workspace root with mcp__${WORKSPACE_KEY}__${'read' satisfies keyof typeof WORKSPACE_TOOLS}`
@@ -500,11 +505,20 @@ const readFile = async (
   if (real === undefined || realDir === undefined || !isInside(real, realDir)) return refusal
   const stat = await fs.promises.stat(real)
   if (!stat.isFile()) return refusal
+  const name = path.relative(realDir, real)
+  const untrusted = untrustedFiles.has(name.toLowerCase())
+  const record = encoding === undefined ? undefined : written.get(path.join(dir, name))
+  if (encoding !== undefined && record === undefined)
+    return fail(
+      `readFile: ${shown} is not an attachment of a tool result in this session: "base64" reads only such a file`,
+    )
   if (stat.size > MAX_READ_BYTES) return fail(`readFile: ${asked} is ${stat.size} bytes, more than readFile loads`)
-  return {
-    reply: { ok: true, value: await fs.promises.readFile(real, 'utf8') },
-    untrusted: untrustedFiles.has(path.relative(realDir, real).toLowerCase()),
-  }
+  if (record === undefined) return { reply: { ok: true, value: await fs.promises.readFile(real, 'utf8') }, untrusted }
+  // One read: the bytes that are hashed are the bytes that are encoded. saveFile can write over the file.
+  const bytes = await fs.promises.readFile(real)
+  if (bytes.length !== record.bytes || sha256(bytes) !== record.sha256)
+    return fail(`readFile: ${shown} no longer holds the bytes that the tool returned`)
+  return { reply: { ok: true, value: bytes.toString('base64') }, untrusted }
 }
 
 const NO_RESOURCES: Reply = { ok: false, error: 'resources() and readResource() are not available in toolscript-mcp' }
@@ -941,7 +955,7 @@ const execute = async (
       case 'read':
         answer(
           answerLocal(m.id, async () => {
-            const read = await readFile(ctx.filesDir, m.path, ctx.untrustedFiles, workspaceOn)
+            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
             if (read.untrusted) untrusted = true
             return read.reply
           }),

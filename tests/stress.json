@@ -228,6 +228,37 @@
     }
   ],
   "baseline": {
-    "differs": []
+    "differs": [
+      {
+        "row": "tools/list sha256 (empty config, protocol legacy)",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314
+      },
+      {
+        "row": "tools/list sha256 (empty config, protocol unset)",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314
+      },
+      {
+        "row": "tools/list sha256 (demo config, protocol legacy)",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314
+      },
+      {
+        "row": "tools/list sha256 (demo config, protocol unset)",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314
+      },
+      {
+        "row": "tools/list sha256 (bench config, protocol legacy)",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314
+      },
+      {
+        "row": "tools/list sha256 (bench config, protocol unset)",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314
+      }
+    ]
   }
 }

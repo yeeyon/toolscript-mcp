@@ -10,7 +10,7 @@ const REQUEST_TIMEOUT = -32001
 import { after, describe, mock, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import childProcess, { type ChildProcess } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
@@ -50,6 +50,13 @@ const PANEL_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42m
 const PANEL = Buffer.from(PANEL_BASE64, 'base64')
 // A GIF of 1 by 1 pixel. Its first bytes are ASCII, so saveFile can write text that starts as a GIF.
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
+// A JPEG of 71 bytes (a length of 2 mod 3), with the bytes of its markers.
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(65, 0x41), Buffer.from([0xff, 0xd9])])
+// The PNG signature, then every byte value in turn, up to `size` bytes: invalid UTF-8, NUL and 0xFF are all in it.
+const patterned = (size: number): Buffer =>
+  Buffer.concat([PANEL.subarray(0, 8), Buffer.from(Array.from({ length: size - 8 }, (_, i) => i % 256))])
+/** What the fake `upload` tool received. */
+const uploads: { data: string; mimeType: string }[] = []
 
 let sizedHold: { need: number; seen: number; opened: Promise<void>; release: () => void } | undefined
 
@@ -160,6 +167,19 @@ const TOOLS: Record<string, Tool> = {
       })),
     ],
   }),
+  // An image of `size` bytes, or a JPEG when `jpeg` is set.
+  pattern: args => ({
+    content: [
+      args.jpeg === true
+        ? { type: 'image', data: JPEG.toString('base64'), mimeType: 'image/jpeg' }
+        : { type: 'image', data: patterned(Number(args.size)).toString('base64'), mimeType: 'image/png' },
+    ],
+  }),
+  // Takes image data as a tool argument and records it.
+  upload: args => (
+    uploads.push({ data: String(args.data), mimeType: String(args.mimeType) }),
+    json({ received: String(args.data).length })
+  ),
   gif: () => ({ content: [{ type: 'image', data: GIF.toString('base64'), mimeType: 'image/gif' }] }),
   // An image block whose bytes are not the PNG that its type says.
   notpng: () => ({
@@ -898,6 +918,151 @@ describe('untrusted content', () => {
     const first = await run('return (await call("mcp__f__itemshot", {})).attachments[0].file')
     const file = JSON.parse(hostMark(first.text)!.inside) as string
     assert.ok(hostMark((await run(`return (await readFile(${JSON.stringify(file)})).length`)).text) !== undefined)
+  })
+})
+
+describe('readFile with base64', () => {
+  const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
+  const body = (text: string) => text.slice(0, text.indexOf('\n\n---'))
+  const FORWARD = (call: string) =>
+    `const r = await call("mcp__f__${call})\nconst a = r.attachments[0]\nconst data = await readFile(a.file, "base64")\nreturn await call("mcp__f__upload", { data, mimeType: a.mimeType })`
+  const bytesOf = (data: string) => Buffer.from(data, 'base64')
+
+  test('an image that one tool returned reaches another tool byte for byte, for each padding of base64', async () => {
+    const cases: [string, Buffer][] = [
+      ['render"', PANEL], // 70 bytes: 1 mod 3
+      ['pattern", { "jpeg": true }', JPEG], // 71 bytes: 2 mod 3
+      ['pattern", { "size": 72 }', patterned(72)], // 72 bytes: 0 mod 3
+    ]
+    const { run, lines } = setup()
+    for (const [call, expected] of cases) {
+      uploads.length = 0
+      const r = await run(FORWARD(call))
+      assert.equal(r.isError, false, r.text)
+      assert.equal(uploads.length, 1)
+      const got = bytesOf(uploads[0]!.data)
+      assert.deepEqual(got, expected)
+      assert.equal(sha(got), sha(expected))
+      assert.equal(uploads[0]!.data, expected.toString('base64'), 'standard base64 with padding, no break')
+      assert.equal(r.text.includes(uploads[0]!.data), false, 'no base64 in the result text')
+      assert.equal(JSON.stringify(lines()).includes(uploads[0]!.data), false, 'no base64 in the run log')
+    }
+  })
+
+  test('an image of 3,750,000 bytes with every byte value reaches another tool byte for byte', async () => {
+    const expected = patterned(3_750_000)
+    uploads.length = 0
+    const r = await setup().run(FORWARD('pattern", { "size": 3750000 }'))
+    assert.equal(r.isError, false, r.text)
+    assert.equal(uploads.length, 1)
+    assert.equal(sha(bytesOf(uploads[0]!.data)), sha(expected))
+    assert.ok(r.text.length < 2000, 'the result text holds no part of the image')
+  })
+
+  test('a file of an earlier run of the session reads', async () => {
+    const { run } = setup()
+    const first = await run('return (await call("mcp__f__render")).attachments[0].file')
+    const file = JSON.parse(body(first.text)) as string
+    uploads.length = 0
+    const second = await run(
+      `return await call("mcp__f__upload", { data: await readFile(${JSON.stringify(file)}, "base64"), mimeType: "image/png" })`,
+    )
+    assert.equal(second.isError, false, second.text)
+    assert.deepEqual(bytesOf(uploads[0]!.data), PANEL)
+    // The bare name of the file reads too.
+    uploads.length = 0
+    await run(
+      `return await call("mcp__f__upload", { data: await readFile(${JSON.stringify(path.basename(file))}, "base64"), mimeType: "image/png" })`,
+    )
+    assert.deepEqual(bytesOf(uploads[0]!.data), PANEL)
+  })
+
+  test('readFile(path) with no encoding reads the text as before', async () => {
+    const r = await setup().run('const f = await saveFile("t.txt", "plain text")\nreturn await readFile(f)')
+    assert.equal(r.isError, false, r.text)
+    assert.equal(body(r.text), JSON.stringify('plain text'))
+  })
+
+  test('an encoding other than base64 throws a TypeError in the sandbox', async () => {
+    const { run } = setup()
+    const r = await run(
+      'const out = []\nfor (const e of ["hex", 1, null, "BASE64"]) out.push(await Promise.resolve().then(() => readFile("a.txt", e)).catch(x => x.name + ": " + x.message))\nreturn out',
+    )
+    assert.deepEqual(
+      JSON.parse(body(r.text)),
+      Array(4).fill('TypeError: readFile(path, encoding): encoding must be "base64"'),
+    )
+  })
+
+  test('"base64" refuses a file that saveFile wrote, also with the name of an image', async () => {
+    const r = await setup().run(
+      'const f = await saveFile("x.png", "not an image")\nreturn await readFile(f, "base64").catch(e => e.message)',
+    )
+    assert.match(
+      body(r.text),
+      /not an attachment of a tool result in this session: \\"base64\\" reads only such a file/,
+    )
+  })
+
+  test('"base64" refuses a file that was written over, with other bytes of the same size or of another size', async () => {
+    const { run } = setup()
+    const file = JSON.parse(
+      body((await run('return (await call("mcp__f__render")).attachments[0].file')).text),
+    ) as string
+    const read = `return await readFile(${JSON.stringify(file)}, "base64").catch(e => e.message)`
+    fs.writeFileSync(file, Buffer.alloc(PANEL.length, 7))
+    assert.match(body((await run(read)).text), /no longer holds the bytes that the tool returned/)
+    fs.writeFileSync(file, 'other')
+    assert.match(body((await run(read)).text), /no longer holds the bytes that the tool returned/)
+    const viaSave = await run(`await saveFile(${JSON.stringify(path.basename(file))}, "other")\n${read}`)
+    assert.match(body(viaSave.text), /no longer holds the bytes that the tool returned/)
+  })
+
+  test('"base64" gives the refusal of readFile for a path outside the folder, and reads no target', async t => {
+    const outside = path.join(ROOT, 'outside.png')
+    fs.writeFileSync(outside, PANEL)
+    const linkName = 'link-out.png'
+    const link = path.join(filesDir, linkName)
+    fs.mkdirSync(filesDir, { recursive: true })
+    let linked = true
+    try {
+      fs.rmSync(link, { force: true })
+      fs.symlinkSync(outside, link)
+    } catch {
+      linked = false // a link needs a privilege on some Windows setups
+      t.diagnostic('no symbolic link here')
+    }
+    const { run } = setup()
+    // The text read of the same path is the reference refusal.
+    const paths = ['../outside.png', outside, ...(linked ? [linkName] : [])]
+    for (const p of paths) {
+      const code = (arg: string) => `return await readFile(${JSON.stringify(p)}${arg}).catch(e => e.message)`
+      const text = body((await run(code(''))).text)
+      assert.match(text, /is not a file from saveFile in this session/, p)
+      assert.equal(body((await run(code(', "base64"'))).text), text, p)
+    }
+  })
+
+  test('make it fail: an attachment of an untrusted result marks the run that reads it with "base64"', async () => {
+    const { run } = setup()
+    const first = await run('return (await call("mcp__f__itemshot", {})).attachments[0].file')
+    const file = JSON.parse(hostMark(first.text)!.inside) as string
+    const read = (f: string) => `return (await readFile(${JSON.stringify(f)}, "base64")).length`
+    assert.ok(hostMark((await run(read(file))).text) !== undefined, 'untrusted')
+    // The server of the first run is untrusted now: a trusted attachment comes from a session of its own.
+    const other = setup().run
+    const trusted = JSON.parse(
+      body((await other('return (await call("mcp__f__render")).attachments[0].file')).text),
+    ) as string
+    assert.equal(hostMark((await other(read(trusted))).text), undefined, 'a trusted attachment')
+  })
+
+  test('the base64 text of an image is data to the guard of the folders', async () => {
+    uploads.length = 0
+    const r = await setup().run(FORWARD('pattern", { "jpeg": true }'))
+    assert.equal(r.isError, false, r.text)
+    assert.ok(uploads[0]!.data.startsWith('/9j/'), 'the text has a slash in it')
+    assert.equal(uploads.length, 1)
   })
 })
 

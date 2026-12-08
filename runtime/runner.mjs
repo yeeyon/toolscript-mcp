@@ -84,7 +84,7 @@ const post = (kind, a, b, c) => {
       waiting.add(id)
     } else if (kind === 'read') {
       const id = Number(a)
-      emit({ t: 'read', id, path: String(b) })
+      emit({ t: 'read', id, path: String(b), ...(c === '' ? {} : { encoding: String(c) }) })
       waiting.add(id)
     } else if (kind === 'resources') {
       const id = Number(a)
@@ -190,9 +190,11 @@ const BOOTSTRAP = String.raw`
     if (json === undefined) throw new TypeError('saveFile(name, data): data must be text or JSON')
     return ask('save', name, json)
   }
-  const readFile = path => {
+  const readFile = (path, encoding) => {
     if (typeof path !== 'string') throw new TypeError('readFile(path): path must be a string')
-    return ask('read', path)
+    if (encoding !== undefined && encoding !== 'base64')
+      throw new TypeError('readFile(path, encoding): encoding must be "base64"')
+    return ask('read', path, encoding === undefined ? '' : encoding)
   }
   // resources(server?) and readResource(server, uri): the MCP resources
   const resources = server => {

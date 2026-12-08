@@ -6,7 +6,8 @@ export const MARK = '\u0001cm '
 export type RunnerCall = { t: 'call'; id: number; tool: string; args: Record<string, unknown> }
 export type RunnerRecall = { t: 'recall'; id: number; ref: number }
 export type RunnerSave = { t: 'save'; id: number; name: string; data: unknown }
-export type RunnerRead = { t: 'read'; id: number; path: string }
+/** `encoding`: absent for the text of a file, `'base64'` for the bytes of an attachment file. The host checks the value. */
+export type RunnerRead = { t: 'read'; id: number; path: string; encoding?: string }
 export type RunnerResources = { t: 'resources'; id: number; server?: string }
 export type RunnerResource = { t: 'resource'; id: number; server: string; uri: string }
 export type RunnerDone = { t: 'done'; value: string; logs: string[] }
@@ -2079,7 +2080,7 @@ The program is the body of an async function. Available:
 - await recall(n) -> result #n of an earlier run, with no new call
 - await sleep(ms) -> waits, to poll a slow job; the time limit of the run still applies
 - await saveFile(name, data) -> writes data to a file and returns its path: text as it is, CSV or JSON lines for an array with a .csv or .jsonl name, else JSON; use it for data too large to return
-- await readFile(path) -> the text of a file from saveFile
+- await readFile(path) -> the text of a file from saveFile; readFile(path, "base64") -> the bytes of an attachment file, for a tool argument
 - console.log(...) -> shown after the result
 - return <value> -> the result, as JSON
 

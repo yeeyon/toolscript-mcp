@@ -62,6 +62,18 @@ describe('protocol', () => {
     assert.equal(rest, `${MARK}{"t":"do`)
   })
 
+  test('takeMessages keeps the encoding of a read message, as the runner sent it', () => {
+    const lines = [
+      { t: 'read', id: 1, path: 'a' },
+      { t: 'read', id: 2, path: 'a', encoding: 'base64' },
+      { t: 'read', id: 3, path: 'a', encoding: 'hex' },
+    ].map(m => `${MARK}${JSON.stringify(m)}\n`)
+    assert.deepEqual(
+      takeMessages(lines.join('')).messages.map(m => (m.t === 'read' ? m.encoding : 'other')),
+      [undefined, 'base64', 'hex'],
+    )
+  })
+
   test('takeMessages skips a message of an unknown kind or with a field of the wrong type', () => {
     const lines = [
       { t: 'call', id: 1, tool: 'mcp__a__b', args: {} },
@@ -1330,9 +1342,10 @@ describe('the tool table', () => {
   // + 76 (#47): limit 1 and the "Not connected" section. The check after a reconnect shows one summary line: with
   // fake servers, 86 to 820 characters, against 1,039 to 8,512 for an empty query with the default limit.
   // #208: the empty query is the overview and a server key lists a server, so the text about limit 1 went: no change.
+  // + 71 (#287): readFile(path, "base64") in the run_code line of readFile: without it no model finds how to forward an image.
   test('the listed tools do not grow', () => {
     const size = SERVED.reduce((sum, n) => sum + JSON.stringify(registration(n)).length, 0)
-    assert.ok(size <= 2847, `size ${size} is over 2847`)
+    assert.ok(size <= 2918, `size ${size} is over 2918`)
   })
 
   test('each example of the run_code description runs and returns only the small result', async () => {
