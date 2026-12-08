@@ -388,12 +388,20 @@ for (const [label, base, limit] of [
     let tree = new Set()
     let left = []
     let ended = true
+    let output = ''
     try {
       const seen = await waitFor(child, /after-run: 60 s/, 120_000)
+      output = seen
       const pids = [...seen.matchAll(/host pid (\d+)/g)].map(m => Number(m[1]))
       assert.equal(pids.length, 2)
       // A child is guarded only once the guard is ready (docs/sharing.md): the bench waits for it, so the kill tests the guard.
-      if (guardCase) assert.match(seen, /^ {2}guard: on$/m, 'the child guard of each host is on before the kill')
+      if (guardCase)
+        assert.match(
+          seen,
+          /^ {2}guard: on$/m,
+          `the child guard of each host is on before the kill:
+${seen}`,
+        )
       const table = await readTable()
       tree = treeOf(table, pids)
       // The lazy servers are awake: below each host, one copy of each key, and bench4 has its wrapper above its node.
@@ -435,7 +443,12 @@ for (const [label, base, limit] of [
       other.kill()
       for (const d of benchDirs().filter(d => d.startsWith(`toolscript-memory-${child.pid}-`)))
         fs.rmSync(path.join(dir, d), { recursive: true, force: true, maxRetries: 5 })
-      assert.deepEqual(names, [], 'a process of the killed hosts is still running')
+      assert.deepEqual(
+        names,
+        [],
+        `a process of the killed hosts is still running; bench output:
+${output}`,
+      )
     }
     assert.equal(ended, false, 'the process of another run still lives')
   })
