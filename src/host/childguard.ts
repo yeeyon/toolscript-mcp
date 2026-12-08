@@ -19,6 +19,8 @@ import {
   minusLine,
   offLine,
   plusLine,
+  unguardedLine,
+  unguardedPid,
   windowsFailure,
 } from '../core/childguard.ts'
 import { childGuardFolder } from '../core/paths.ts'
@@ -282,7 +284,25 @@ const windowsGuard = (options: GuardOptions, env: Readonly<Record<string, string
       if (!/^ready$/m.test(text)) return
       clearTimeout(timer)
       guard.stdout?.removeAllListeners('data')
-      guard.stdout?.resume()
+      // The answers after `ready`: a child that the program could not take is logged one time, and nothing else changes.
+      let rest = text.slice(text.search(/^ready$/m) + 'ready'.length)
+      const logged = new Set<number>()
+      const answer = (): void => {
+        for (let i = rest.indexOf('\n'); i >= 0; i = rest.indexOf('\n')) {
+          const pid = unguardedPid(rest.slice(0, i))
+          rest = rest.slice(i + 1)
+          if (pid !== undefined && !logged.has(pid)) {
+            logged.add(pid)
+            options.log(unguardedLine(pid))
+          }
+        }
+        if (rest.length > 4096) rest = ''
+      }
+      answer()
+      guard.stdout?.on('data', (more: string) => {
+        rest += more
+        answer()
+      })
       own.on('Job Object, child-guard.exe')
       for (const pid of waiting) send(pid)
       waiting.clear()
