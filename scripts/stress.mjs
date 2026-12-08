@@ -19,7 +19,8 @@
 // instructions and the empty `search_tools` result, for the empty, the demo and the bench config, with TOOLSCRIPT_PROTOCOL=legacy
 // and unset), the answer to a `server/discover` probe, and dist/host/broker.js. A row that may differ on purpose is named in
 // `baseline.differs` of tests/stress.json, with a reason and a PR number: it prints `differs (expected: ...)` and passes, and a
-// named row that is in fact equal fails. tests/upgrade.e2e.mjs runs both builds on one HOME (stress.yml runs it after this).
+// named row that is in fact equal fails. A "0 on legacy" byte row may be listed too, with an integer `max`: it passes while
+// base < head <= max, and fails over the cap or when it did not grow. tests/upgrade.e2e.mjs runs both builds on one HOME (stress.yml runs it after this).
 //
 // The summary goes to stdout and to $GITHUB_STEP_SUMMARY, a profile writes the block of each target when the target ends, so a job
 // that is killed still shows the targets that finished. The junit file, the stdout and the stderr of each failed repeat go
@@ -480,7 +481,7 @@ export const memoryOf = turns => {
  * passes silently. `memory: false` (a system with no private memory number, see measuresMemory) leaves out the two memory
  * rows with the reason, and they do not fail.
  */
-export const judge = (base, head, { memory = true } = {}) => {
+export const judge = (base, head, { memory = true, differs = [] } = {}) => {
   const rows = []
   const row = (metric, b, h, budget, ok, unit) =>
     rows.push({
@@ -552,9 +553,19 @@ export const judge = (base, head, { memory = true } = {}) => {
   if (memory && typeof base.sharedSavingMb === 'number' && typeof head.sharedSavingMb === 'number')
     rows.at(-1).note =
       'saves ' + base.sharedSavingMb.toFixed(1) + ' and ' + head.sharedSavingMb.toFixed(1) + ' MB a host'
-  row('tools/list bytes', base.listBytes, head.listBytes, '0 on legacy', (b, h) => h <= b, 'bytes')
-  row('instructions bytes', base.instructionBytes, head.instructionBytes, '0 on legacy', (b, h) => h <= b, 'bytes')
-  row('search_tools bytes', base.searchBytes, head.searchBytes, '0 on legacy', (b, h) => h <= b, 'bytes')
+  // A "0 on legacy" byte row may be listed in baseline.differs with a cap: it passes while base < head <= max.
+  const legacyBytes = (metric, b, h) => {
+    row(metric, b, h, '0 on legacy', (x, y) => y <= x, 'bytes')
+    const entry = differs.find(d => d.row === metric)
+    const r = rows.at(-1)
+    if (entry === undefined || r.na) return
+    if (h > entry.max) r.ok = false
+    else if (h <= b) Object.assign(r, { ok: false, stale: true })
+    else Object.assign(r, { ok: true, differs: entry.reason + ', PR ' + entry.pr })
+  }
+  legacyBytes('tools/list bytes', base.listBytes, head.listBytes)
+  legacyBytes('instructions bytes', base.instructionBytes, head.instructionBytes)
+  legacyBytes('search_tools bytes', base.searchBytes, head.searchBytes)
   row('npm pack size bytes', base.packBytes, head.packBytes, '+25%', (b, h) => h <= b * 1.25, 'bytes')
   row('dist/host/main.js bytes', base.mainBytes, head.mainBytes, '+25%', (b, h) => h <= b * 1.25, 'bytes')
   return rows
@@ -864,15 +875,23 @@ export const judgeHashes = (base, head, differs = []) => {
   })
 }
 
-/** The `baseline.differs` list of the targets file, checked: each row names a known metric, a reason and a PR number. */
+/** The three byte rows with a budget of 0 on legacy: a `baseline.differs` entry for one of them needs a cap `max`. */
+export const BYTE_METRICS = ['tools/list bytes', 'instructions bytes', 'search_tools bytes']
+
+/** The `baseline.differs` list of the targets file, checked: each row names a known metric, a reason and a PR number; a byte row also a `max`, a hash row none. */
 export const parseDiffers = config => {
   const list = config?.baseline?.differs ?? []
   if (!Array.isArray(list)) throw new Error('baseline.differs must be a list')
   for (const d of list) {
-    if (!HASH_METRICS.includes(d?.row)) throw new Error('baseline.differs names no row: ' + JSON.stringify(d?.row))
+    if (!HASH_METRICS.includes(d?.row) && !BYTE_METRICS.includes(d?.row))
+      throw new Error('baseline.differs names no row: ' + JSON.stringify(d?.row))
     if (typeof d.reason !== 'string' || d.reason.trim() === '')
       throw new Error('baseline.differs needs a reason: ' + d.row)
     if (!Number.isInteger(d.pr) || d.pr < 1) throw new Error('baseline.differs needs a PR number: ' + d.row)
+    if (BYTE_METRICS.includes(d.row)) {
+      if (!Number.isInteger(d.max) || d.max < 1)
+        throw new Error('baseline.differs needs an integer max of 1 or more: ' + d.row)
+    } else if (d.max !== undefined) throw new Error('baseline.differs takes max on a byte row only: ' + d.row)
   }
   return list
 }
@@ -1013,7 +1032,7 @@ export const baseline = async (baseDir, headDir, out, deadline = Infinity, diffe
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 })
   baselineEnd = Infinity
   const rows = [
-    ...judge(result.base, result.head, { memory: measuresMemory(process.platform) }),
+    ...judge(result.base, result.head, { memory: measuresMemory(process.platform), differs }),
     ...judgeHashes(result.base.hashes, result.head.hashes, differs),
   ]
   fs.mkdirSync(out, { recursive: true })

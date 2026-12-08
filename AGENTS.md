@@ -216,7 +216,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   `tests/stress.json`. `scripts/stress.mjs` (Node built-ins only; `tests/stress.test.ts`) repeats one target with the junit
   reporter and writes the summary of each test that failed (runs, fails, rate, first failing run and seed), the budgets of
   `baseline` (with the SHA-256 rows of the upgrade gate: a row that may differ on purpose is named in `baseline.differs` of
-  `tests/stress.json`, with a reason and a PR number), and the jobs of a run (`plan`). `.github/actions/test-volumes` holds the vfat, casefold and APFS setup that
+  `tests/stress.json`, with a reason and a PR number; a "0 on legacy" byte row may be listed too, with an integer `max` cap), and the jobs of a run (`plan`). `.github/actions/test-volumes` holds the vfat, casefold and APFS setup that
   `test.yml` and `stress.yml` share. `stress/**` branches are deleted by the session that pushed them, when the run is read.
 - The protocol switch (#154, PR 9) is two environment variables and never a config key (1.0.5 refuses an unknown key, and turns an
   entry with one into an invalid server): `TOOLSCRIPT_PROTOCOL=legacy|auto` (default `auto`, decision 048) and `TOOLSCRIPT_LEGACY_SERVERS=<key>,<key>`

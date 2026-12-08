@@ -258,6 +258,17 @@
         "row": "tools/list sha256 (bench config, protocol unset)",
         "reason": "the readFile line of the run_code description names the base64 read",
         "pr": 314
+      },
+      {
+        "row": "tools/list bytes",
+        "reason": "the readFile line of the run_code description names the base64 read",
+        "pr": 314,
+        "max": 2933
+      },
+      {
+        "row": "dist/host/broker.js sha256",
+        "reason": "the broker bundles childguard.ts, which gained unguardedPid and unguardedLine",
+        "pr": 318
       }
     ]
   }
