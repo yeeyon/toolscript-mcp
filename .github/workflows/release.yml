@@ -1,6 +1,6 @@
-# Publishes the version in package.json to npm with provenance, then tags that
-# commit v<version> and makes the GitHub release with the tarball and the
-# CHANGELOG.md section of the version. Start it from the Actions tab: Run
+# Publishes the version in package.json to npm with provenance, then server.json
+# to the official MCP Registry, then tags that commit v<version> and makes the
+# GitHub release with the tarball and the CHANGELOG.md section of the version. Start it from the Actions tab: Run
 # workflow, branch main.
 #
 # test runs every job of test.yml. build packs and checks the tarball with read
@@ -10,6 +10,9 @@
 #
 # npm auth: npm trusted publishing (OIDC) only, with no token. The trusted
 # publisher on npmjs.com names this file and allows npm publish.
+# MCP Registry auth: `mcp-publisher login github-oidc`, with no token. The name
+# io.github.yeeyon/... belongs to the owner of this repository. The registry
+# checks that npm holds the version and that its mcpName is the server name.
 name: release
 
 on:
@@ -61,6 +64,17 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: node scripts/pack-check.mjs --out release
+      - name: Check server.json and add it to the artifact
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          for v in "$(node -p "require('./server.json').version")" "$(node -p "require('./server.json').packages[0].version")"; do
+            if [ "$v" != "$VERSION" ]; then
+              echo "::error::server.json names version $v, package.json $VERSION"
+              exit 1
+            fi
+          done
+          cp server.json release/server.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -102,6 +116,38 @@ jobs:
             echo "::error::npm holds a different tarball for toolscript-mcp@$VERSION. Raise the version in package.json."
             exit 1
           fi
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      # The steps of https://modelcontextprotocol.io/registry/github-actions, pinned to one mcp-publisher.
+      - name: Publish to the MCP Registry
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          MCP_PUBLISHER_VERSION: v1.8.1
+        run: |
+          set -euo pipefail
+          name=$(node -p "require('./release/server.json').name")
+          url="https://registry.modelcontextprotocol.io/v0/servers/$(node -p "encodeURIComponent(process.argv[1])" "$name")/versions/$VERSION"
+          if [ "$(curl --silent --output /dev/null --write-out '%{http_code}' "$url")" = 200 ]; then
+            echo "$name $VERSION is in the MCP Registry already"
+            exit 0
+          fi
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+          ./mcp-publisher login github-oidc
+          # mcp-publisher reads server.json in the current folder.
+          cd release
+          ../mcp-publisher publish
       - name: Tag and make the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

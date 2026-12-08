@@ -23,7 +23,7 @@ npm run check
 - Keep the change small. One problem per pull request.
 - Add a test when the change touches behavior.
 - A user-visible change adds a file in `changes/`, as [changes/README.md](changes/README.md) says, and never edits `CHANGELOG.md`.
-- The version-bump pull request runs `node scripts/changelog.mjs <version> --apply`. Then the person rewrites the section by hand as a summary. The script does not summarize. It also sets the new version in both places of `server.json`: `tests/version.test.ts` fails until they match `package.json`. After the npm release, the owner runs `mcp-publisher publish` from the repo root.
+- The version-bump pull request runs `node scripts/changelog.mjs <version> --apply`. Then the person rewrites the section by hand as a summary. The script does not summarize. It also sets the new version in both places of `server.json`: `tests/version.test.ts` fails until they match `package.json`. The release workflow publishes `server.json` to the official MCP Registry right after npm, with GitHub OIDC and no token, and skips a version that the registry holds already.
 - Do not add a runtime dependency without a reason.
 - Use short sentences. Give a measured number only when you have a method.
 
