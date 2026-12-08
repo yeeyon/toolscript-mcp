@@ -1085,6 +1085,23 @@ describe('readFile with base64', () => {
     }
   })
 
+  test(
+    'a FIFO in the session folder is the refusal and does not hang, with and without "base64"',
+    { skip: process.platform === 'win32' },
+    async () => {
+      fs.mkdirSync(filesDir, { recursive: true })
+      const fifo = path.join(filesDir, 'a-fifo')
+      fs.rmSync(fifo, { force: true })
+      childProcess.execFileSync('mkfifo', [fifo], { windowsHide: true })
+      const { run } = setup()
+      for (const arg of ['', ', "base64"'])
+        assert.match(
+          body((await run(`return await readFile("a-fifo"${arg}).catch(e => e.message)`)).text),
+          /is not a file from saveFile in this session/,
+        )
+    },
+  )
+
   // The sandbox never sends another encoding: the host checks the field again for a message that it did not make.
   test('the host answers a read message with an encoding other than base64 with an error, never the text of the file', async () => {
     fs.mkdirSync(filesDir, { recursive: true })

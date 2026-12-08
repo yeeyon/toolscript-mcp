@@ -503,9 +503,12 @@ const readFile = async (
     fs.promises.realpath(dir).catch(() => undefined),
   ])
   if (real === undefined || realDir === undefined || !isInside(real, realDir)) return refusal
+  // O_NONBLOCK: the open of a FIFO in the folder does not wait for a writer. isFile then refuses it.
   // One open: the checks and the read go through this handle, so the file cannot change into another between them.
   // An fs error carries the real path: it is the refusal, never the text of the error.
-  const handle = await fs.promises.open(real, 'r').catch(() => undefined)
+  const handle = await fs.promises
+    .open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0))
+    .catch(() => undefined)
   if (handle === undefined) return refusal
   try {
     const stat = await handle.stat()
