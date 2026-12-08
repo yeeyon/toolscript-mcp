@@ -1,5 +1,36 @@
 # Bench results: direct MCP tools, Claude Code Code Mode and toolscript-mcp
 
+## MCP Skills bench, issue #229 (2026-12-08)
+
+- Date: 2026-12-08. Windows 11, Node v24.23.0, Claude Code 2.1.339 on a Team plan login, which shows MCP skills (the skill
+  shows in the slash menu with `MCP_PROTOCOL_NEGOTIATION=auto`). Model: `--model haiku` (`claude-haiku-5-5`).
+- Build: the branch of #315 at `96b4710`, whose files are those of main `7ca6123` (package version 1.1.1, before the
+  version bump). It has hints in `search_tools` (#315).
+- Command: `node bench/interactive.mjs --head <build> --arms direct,codemode,toolscript-noskills,toolscript-skills --tasks
+  messages,issues,logs,ticket,deploys,cross,archive,oldlogs,sev1 --reps 2 --model haiku --max-spend 2`, after a first pass of
+  `ticket` with 1 rep for the estimate. 72 runs, $0.39. `toolscript-noskills` sets `TOOLSCRIPT_SKILLS=0`.
+
+Warm runs, median per run:
+
+| | direct | codemode | toolscript, Skills off | toolscript, Skills on |
+|---|---:|---:|---:|---:|
+| correct | 11/17 | 11/17 | 17/17 | 18/18 |
+| cost USD | 0.0079 | 0.0043 | 0.0039 | 0.0041 |
+| tool result chars in context | 5,440 | 17,189 | 3,434 | 3,421 |
+| seconds | 8.5 | 6.3 | 6.9 | 8.3 |
+
+- The 6 wrong answers of `direct` and `codemode` are the hint tasks (`archive`, `oldlogs`, `sev1`). Each needs a fact that
+  only the bench hint gives. Both toolscript arms answered all of them right: `search_tools` showed the hint in every
+  toolscript run.
+- Skills on against Skills off: no measurable difference in correctness or cost. The model loaded the skill in 3 of 18
+  runs (`logs` once, `deploys` twice), and never through `resources/read`. With hints in `search_tools`, a served skill
+  adds nothing on these tasks.
+- Cost per task:
+  - On the 4 tasks with large results (messages, issues, deploys, cross), the two toolscript arms cost 44% to 56% less than
+    direct.
+  - Against Code Mode, they cost 21% to 37% less on issues, deploys and cross, and up to 7% more on messages.
+  - On the small tasks (logs, ticket), the four arms cost about the same.
+
 ## 1.1.0 regression bench
 
 The release run of 1.1.0 fills this section (PR 14). It compares toolscript 1.0.5, the head build on `legacy` and the head

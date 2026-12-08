@@ -1133,10 +1133,13 @@ const send = m => process.stdout.write('\\u0001cm ' + JSON.stringify(m) + '\\n')
 fs.readFileSync(0, 'utf8')
 ;['hex', null, '', 1].forEach((encoding, i) => send({ t: 'read', id: i + 1, path: 'secret.txt', encoding }))
 const got = {}
+const until = Date.now() + 20000
 const timer = setInterval(() => {
   for (let id = 1; id <= 4; id++) {
-    if (got[id] === undefined) try { got[id] = fs.readFileSync(xdir + '/r' + id + '.json', 'utf8') } catch {}
+    // The host writes a reply in place, so the file can be empty or partial: keep the first text that parses, as the real runner does.
+    if (got[id] === undefined) try { const t = fs.readFileSync(xdir + '/r' + id + '.json', 'utf8'); JSON.parse(t); got[id] = t } catch {}
   }
+  if (Date.now() > until) process.exit(1)
   if (Object.keys(got).length === 4) {
     clearInterval(timer)
     process.stdout.write('\\u0001cm ' + JSON.stringify({ t: 'done', value: JSON.stringify(Object.values(got)), logs: [] }) + '\\n', () => process.exit(0))
