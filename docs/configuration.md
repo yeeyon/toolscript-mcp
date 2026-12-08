@@ -116,9 +116,9 @@ server. The program can catch the error and continue.
   macOS, only your user account can read it. toolscript-mcp does not delete these files.
 - `await readFile(path)` reads only the files that `saveFile` wrote in the same session, as text.
 - `await readFile(path, "base64")` gives the bytes of an attachment file (see "Non-text results") as base64 text, so a
-  program can pass an image to another tool. It reads only a file that a tool result of this session wrote, up to 4 MiB, while it still
-  holds those bytes. A file that `saveFile` wrote, a file that was written over
-  and a file over 4 MiB are refused. Any other second argument throws a `TypeError`.
+  program can pass an image to another tool. It reads only a file that a tool result of this session wrote, up to
+  4 MiB, while it still holds those bytes. A file that `saveFile` wrote, a file that was written over and a file over
+  4 MiB are refused. Any other second argument throws a `TypeError`.
 - `await recall(n)` returns result `#n` of an earlier call again, with no new call. The result of `run_code` shows these
   numbers.
 - Recall keeps at most 50 results and 8,000,000 JSON characters per session. The oldest results leave first.
@@ -168,7 +168,7 @@ const data = await readFile(panel.attachments[0].file, "base64")
 return await call("mcp__chat__upload_image", { data, mimeType: panel.attachments[0].mimeType })
 ```
 
-Never return or log the base64 text: it enters the context, and the result keeps it for `recall(n)`.
+Do not return or log the base64 text: it enters the context, and the result keeps it for `recall(n)`.
 
 To show an image to the model, return its attachment:
 

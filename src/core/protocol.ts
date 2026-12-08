@@ -6,8 +6,8 @@ export const MARK = '\u0001cm '
 export type RunnerCall = { t: 'call'; id: number; tool: string; args: Record<string, unknown> }
 export type RunnerRecall = { t: 'recall'; id: number; ref: number }
 export type RunnerSave = { t: 'save'; id: number; name: string; data: unknown }
-/** `encoding`: absent for the text of a file, `'base64'` for the bytes of an attachment file. The host checks the value. */
-export type RunnerRead = { t: 'read'; id: number; path: string; encoding?: string }
+/** `encoding`: absent for the text of a file, `'base64'` for the bytes of an attachment file. The host checks the value: it is untrusted. */
+export type RunnerRead = { t: 'read'; id: number; path: string; encoding?: unknown }
 export type RunnerResources = { t: 'resources'; id: number; server?: string }
 export type RunnerResource = { t: 'resource'; id: number; server: string; uri: string }
 export type RunnerDone = { t: 'done'; value: string; logs: string[] }

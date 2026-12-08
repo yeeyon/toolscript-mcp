@@ -26,6 +26,7 @@ import { newKept, type Kept } from '../src/core/protocol.ts'
 import { TOOL } from '../src/core/tools.ts'
 import { LIMITS, WORKSPACE_KEY, WORKSPACE_TOOLS, queueWaitMs } from '../src/core/workspace.ts'
 import { connectAll, type ConnectOptions, type Downstream } from '../src/host/downstream.ts'
+import { RUNNER } from '../src/host/launch.ts'
 import { runCode, type Approval, type RunContext } from '../src/host/run.ts'
 import { loadShapes, schemaHash } from '../src/host/shapes.ts'
 import { bindWorkspace, linkOf } from '../src/host/workspace/bind.ts'
@@ -1034,7 +1035,7 @@ describe('readFile with base64', () => {
     }
     const { run } = setup()
     // The text read of the same path is the reference refusal.
-    const paths = ['../outside.png', outside, ...(linked ? [linkName] : [])]
+    const paths = ['../../outside.png', outside, ...(linked ? [linkName] : [])]
     for (const p of paths) {
       const code = (arg: string) => `return await readFile(${JSON.stringify(p)}${arg}).catch(e => e.message)`
       const text = body((await run(code(''))).text)
@@ -1043,12 +1044,97 @@ describe('readFile with base64', () => {
     }
   })
 
+  test('a base64 read of a file over 4 MiB is refused with the size text, with the cut path', async () => {
+    const big = Buffer.alloc(4 * 1024 * 1024 + 1, 1)
+    fs.mkdirSync(filesDir, { recursive: true })
+    const file = path.join(filesDir, 'big-attachment.png')
+    fs.writeFileSync(file, big)
+    const written = new Map([[file, { mimeType: 'image/png', bytes: big.length, sha256: sha(big) }]])
+    const { run } = setup({ written })
+    const r = await run('return await readFile("big-attachment.png", "base64").catch(e => e.message)')
+    assert.match(body(r.text), /^"readFile: big-attachment\.png is 4194305 bytes, more than readFile loads"$/)
+    const long = await run(`return await readFile("${'a'.repeat(300)}", "base64").catch(e => e.message)`)
+    assert.ok(!body(long.text).includes('a'.repeat(300)), 'the refusal cuts the asked path')
+  })
+
+  test('an fs error on the way to the bytes is the fixed text, with no real path', async () => {
+    const file = path.join(filesDir, 'unreadable-attachment.png')
+    fs.mkdirSync(filesDir, { recursive: true })
+    fs.writeFileSync(file, PANEL)
+    const written = new Map([[file, { mimeType: 'image/png', bytes: PANEL.length, sha256: sha(PANEL) }]])
+    const { run } = setup({ written })
+    const read = fs.promises.readFile
+    fs.promises.readFile = (async (target: fs.PathLike | fs.promises.FileHandle, ...rest: unknown[]) => {
+      if (String(target).endsWith('unreadable-attachment.png'))
+        throw new Error(`EACCES: permission denied, open '${String(target)}'`)
+      return (read as (...a: unknown[]) => unknown)(target, ...rest)
+    }) as typeof fs.promises.readFile
+    try {
+      const r = await run('return await readFile("unreadable-attachment.png", "base64").catch(e => e.message)')
+      assert.match(body(r.text), /no longer holds the bytes that the tool returned/)
+      assert.ok(!r.text.includes('EACCES') && !r.text.includes(filesDir), r.text)
+    } finally {
+      fs.promises.readFile = read
+    }
+  })
+
+  // The sandbox never sends another encoding: the host checks the field again for a message that it did not make.
+  test('the host answers a read message with an encoding other than base64 with an error, never the text of the file', async () => {
+    fs.mkdirSync(filesDir, { recursive: true })
+    fs.writeFileSync(path.join(filesDir, 'secret.txt'), 'SECRET-FILE-TEXT')
+    const fake = path.join(ROOT, 'fake-runner.mjs')
+    fs.writeFileSync(
+      fake,
+      `import fs from 'node:fs'
+const xdir = process.argv[2]
+const send = m => process.stdout.write('\\u0001cm ' + JSON.stringify(m) + '\\n')
+fs.readFileSync(0, 'utf8')
+;['hex', null, '', 1].forEach((encoding, i) => send({ t: 'read', id: i + 1, path: 'secret.txt', encoding }))
+const got = {}
+const timer = setInterval(() => {
+  for (let id = 1; id <= 4; id++) {
+    if (got[id] === undefined) try { got[id] = fs.readFileSync(xdir + '/r' + id + '.json', 'utf8') } catch {}
+  }
+  if (Object.keys(got).length === 4) {
+    clearInterval(timer)
+    process.stdout.write('\\u0001cm ' + JSON.stringify({ t: 'done', value: JSON.stringify(Object.values(got)), logs: [] }) + '\\n', () => process.exit(0))
+  }
+}, 5)
+`,
+    )
+    const real = fs.realpathSync(RUNNER)
+    const spawn = childProcess.spawn
+    childProcess.spawn = ((file: string, args: string[], ...rest: unknown[]) =>
+      (spawn as (...a: unknown[]) => ChildProcess)(
+        file,
+        args.map(a => a.split(real).join(fake)),
+        ...rest,
+      )) as typeof spawn
+    syncBuiltinESMExports()
+    try {
+      const r = await setup().run('return 1')
+      assert.equal(r.isError, false, r.text)
+      assert.equal(r.text.includes('SECRET-FILE-TEXT'), false, r.text)
+      const replies = (JSON.parse(body(r.text)) as string[]).map(x => JSON.parse(x))
+      assert.deepEqual(
+        replies,
+        Array(4).fill({ ok: false, error: 'readFile: the encoding must be "base64" or absent' }),
+      )
+    } finally {
+      childProcess.spawn = spawn
+      syncBuiltinESMExports()
+    }
+  })
+
   test('make it fail: an attachment of an untrusted result marks the run that reads it with "base64"', async () => {
-    const { run } = setup()
+    const { run, ctx } = setup()
     const first = await run('return (await call("mcp__f__itemshot", {})).attachments[0].file')
     const file = JSON.parse(hostMark(first.text)!.inside) as string
     const read = (f: string) => `return (await readFile(${JSON.stringify(f)}, "base64")).length`
     assert.ok(hostMark((await run(read(file))).text) !== undefined, 'untrusted')
+    // A call before the read: the run is untrusted, so it saves no shape.
+    await run(`await call("mcp__f__echo", { n: 1 })\n${read(file)}`)
+    assert.equal(fs.existsSync(shapesFile(ctx.home)), false, 'no shape is saved')
     // The server of the first run is untrusted now: a trusted attachment comes from a session of its own.
     const other = setup().run
     const trusted = JSON.parse(

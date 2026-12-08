@@ -483,7 +483,7 @@ const ASKED_MAX = 200
 const readFile = async (
   dir: string,
   asked: string,
-  encoding: string | undefined,
+  encoding: unknown,
   written: Written,
   untrustedFiles: ReadonlySet<string>,
   workspaceOn: boolean,
@@ -503,21 +503,28 @@ const readFile = async (
     fs.promises.realpath(dir).catch(() => undefined),
   ])
   if (real === undefined || realDir === undefined || !isInside(real, realDir)) return refusal
-  const stat = await fs.promises.stat(real)
-  if (!stat.isFile()) return refusal
+  // An fs error carries the real path: it is the refusal, never the text of the error.
+  const stat = await fs.promises.stat(real).catch(() => undefined)
+  if (stat === undefined || !stat.isFile()) return refusal
   const name = path.relative(realDir, real)
   const untrusted = untrustedFiles.has(name.toLowerCase())
-  const record = encoding === undefined ? undefined : written.get(path.join(dir, name))
-  if (encoding !== undefined && record === undefined)
+  const tooBig = fail(`readFile: ${shown} is ${stat.size} bytes, more than readFile loads`)
+  if (encoding === undefined) {
+    if (stat.size > MAX_READ_BYTES) return tooBig
+    const text = await fs.promises.readFile(real, 'utf8').catch(() => undefined)
+    return text === undefined ? refusal : { reply: { ok: true, value: text }, untrusted }
+  }
+  const record = written.get(path.join(dir, name))
+  if (record === undefined)
     return fail(
       `readFile: ${shown} is not an attachment of a tool result in this session: "base64" reads only such a file`,
     )
-  if (stat.size > MAX_READ_BYTES) return fail(`readFile: ${asked} is ${stat.size} bytes, more than readFile loads`)
-  if (record === undefined) return { reply: { ok: true, value: await fs.promises.readFile(real, 'utf8') }, untrusted }
+  if (stat.size > MAX_READ_BYTES) return tooBig
+  const changed = fail(`readFile: ${shown} no longer holds the bytes that the tool returned`)
+  if (stat.size !== record.bytes) return changed
   // One read: the bytes that are hashed are the bytes that are encoded. saveFile can write over the file.
-  const bytes = await fs.promises.readFile(real)
-  if (bytes.length !== record.bytes || sha256(bytes) !== record.sha256)
-    return fail(`readFile: ${shown} no longer holds the bytes that the tool returned`)
+  const bytes = await fs.promises.readFile(real).catch(() => undefined)
+  if (bytes === undefined || bytes.length !== record.bytes || sha256(bytes) !== record.sha256) return changed
   return { reply: { ok: true, value: bytes.toString('base64') }, untrusted }
 }
 
