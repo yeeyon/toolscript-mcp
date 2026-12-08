@@ -26,8 +26,8 @@ connection, and lets a program pass the bytes of an image from one tool to anoth
   - A `search_tools` query of full tool names returns only those tools.
   - A `ReferenceError` for a global that the sandbox lacks (`URL`, `Buffer`, `TextEncoder`, `atob`, `crypto` and
     others) ends with a note that names it, and what to write instead.
-- **Official MCP Registry.** The package names the server `io.github.yeeyon/toolscript-mcp` in `mcpName`, so the
-  registry can list it.
+- **Official MCP Registry.** The package names the server `io.github.yeeyon/toolscript-mcp` in `mcpName`, and each
+  release now publishes `server.json` there after npm. 1.1.2 is the first version that the registry lists.
 - **Windows child guard.** With `TOOLSCRIPT_CHILD_GUARD=1`, the host logs `child guard: could not guard pid <pid>` to
   stderr when the guard program could not take a child into its job.
 - **Docs and bench.**
