@@ -472,6 +472,21 @@ const showImages = async (
   return { images, note: hiddenImagesNote(hidden, returned.unsearched) }
 }
 
+/**
+ * The bytes of an open file of `size` bytes, read in a loop until the end. Undefined when more than `size` bytes come:
+ * the file grew after its stat.
+ */
+const readExactly = async (handle: fs.promises.FileHandle, size: number): Promise<Buffer | undefined> => {
+  const buffer = Buffer.alloc(size + 1)
+  let total = 0
+  while (total < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null)
+    if (bytesRead === 0) break
+    total += bytesRead
+  }
+  return total > size ? undefined : buffer.subarray(0, total)
+}
+
 /** Most characters of the asked path that a refusal echoes, as the search echo of a long query. */
 const ASKED_MAX = 200
 
@@ -504,10 +519,11 @@ const readFile = async (
   ])
   if (real === undefined || realDir === undefined || !isInside(real, realDir)) return refusal
   // O_NONBLOCK: the open of a FIFO in the folder does not wait for a writer. isFile then refuses it.
+  // O_NOFOLLOW: a link swapped in for the last part of the path since the realpath fails the open (ELOOP).
   // One open: the checks and the read go through this handle, so the file cannot change into another between them.
   // An fs error carries the real path: it is the refusal, never the text of the error.
   const handle = await fs.promises
-    .open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0))
+    .open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0))
     .catch(() => undefined)
   if (handle === undefined) return refusal
   try {
@@ -518,7 +534,8 @@ const readFile = async (
     const tooBig = fail(`readFile: ${shown} is ${stat.size} bytes, more than readFile loads`)
     if (encoding === undefined) {
       if (stat.size > MAX_READ_BYTES) return tooBig
-      return { reply: { ok: true, value: await handle.readFile('utf8') }, untrusted }
+      const text = await readExactly(handle, stat.size)
+      return text === undefined ? refusal : { reply: { ok: true, value: text.toString('utf8') }, untrusted }
     }
     const record = written.get(path.join(dir, name))
     if (record === undefined)
@@ -529,8 +546,8 @@ const readFile = async (
     const changed = fail(`readFile: ${shown} no longer holds the bytes that the tool returned`)
     if (stat.size !== record.bytes) return changed
     // One read: the bytes that are hashed are the bytes that are encoded. saveFile can write over the file.
-    const bytes = await handle.readFile()
-    if (bytes.length !== record.bytes || sha256(bytes) !== record.sha256) return changed
+    const bytes = await readExactly(handle, stat.size)
+    if (bytes === undefined || bytes.length !== record.bytes || sha256(bytes) !== record.sha256) return changed
     return { reply: { ok: true, value: bytes.toString('base64') }, untrusted }
   } catch {
     return refusal

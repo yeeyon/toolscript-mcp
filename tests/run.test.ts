@@ -1064,41 +1064,59 @@ describe('readFile with base64', () => {
     )
   })
 
-  test('an fs error on the way to the file is the fixed refusal, with no real path', async () => {
+  test('an fs error on the way to the file, or while it is read, is the fixed refusal with no real path', async () => {
     const file = path.join(filesDir, 'unreadable-attachment.png')
     fs.mkdirSync(filesDir, { recursive: true })
     fs.writeFileSync(file, PANEL)
     const written = new Map([[file, { mimeType: 'image/png', bytes: PANEL.length, sha256: sha(PANEL) }]])
     const { run } = setup({ written })
     const open = fs.promises.open
-    fs.promises.open = (async (target: fs.PathLike, ...rest: unknown[]) => {
-      if (String(target).endsWith('unreadable-attachment.png'))
-        throw new Error(`EACCES: permission denied, open '${String(target)}'`)
-      return (open as (...a: unknown[]) => unknown)(target, ...rest)
-    }) as typeof fs.promises.open
-    try {
-      const r = await run('return await readFile("unreadable-attachment.png", "base64").catch(e => e.message)')
-      assert.match(body(r.text), /is not a file from saveFile in this session/)
-      assert.ok(!r.text.includes('EACCES') && !r.text.includes(filesDir), r.text)
-    } finally {
-      fs.promises.open = open
+    for (const failAt of ['open', 'read'] as const) {
+      fs.promises.open = (async (target: fs.PathLike, ...rest: unknown[]) => {
+        if (!String(target).endsWith('unreadable-attachment.png'))
+          return (open as (...a: unknown[]) => unknown)(target, ...rest)
+        const error = new Error(`EACCES: permission denied, open '${String(target)}'`)
+        if (failAt === 'open') throw error
+        // A good open, then an error from the read: the real handle with a read that throws.
+        const handle = await (open as (...a: unknown[]) => Promise<fs.promises.FileHandle>)(target, ...rest)
+        handle.read = (async () => {
+          throw error
+        }) as unknown as typeof handle.read
+        return handle
+      }) as typeof fs.promises.open
+      try {
+        for (const arg of ['"base64"', 'undefined']) {
+          const r = await run(`return await readFile("unreadable-attachment.png", ${arg}).catch(e => e.message)`)
+          assert.match(body(r.text), /is not a file from saveFile in this session|is not an attachment/, failAt + arg)
+          assert.ok(!r.text.includes('EACCES') && !r.text.includes(filesDir), r.text)
+        }
+      } finally {
+        fs.promises.open = open
+      }
     }
   })
 
   test(
     'a FIFO in the session folder is the refusal and does not hang, with and without "base64"',
-    { skip: process.platform === 'win32' },
+    { skip: process.platform === 'win32', timeout: 20_000 },
     async () => {
       fs.mkdirSync(filesDir, { recursive: true })
       const fifo = path.join(filesDir, 'a-fifo')
       fs.rmSync(fifo, { force: true })
       childProcess.execFileSync('mkfifo', [fifo], { windowsHide: true })
       const { run } = setup()
-      for (const arg of ['', ', "base64"'])
-        assert.match(
-          body((await run(`return await readFile("a-fifo"${arg}).catch(e => e.message)`)).text),
-          /is not a file from saveFile in this session/,
-        )
+      try {
+        for (const arg of ['', ', "base64"'])
+          assert.match(
+            body((await run(`return await readFile("a-fifo"${arg}).catch(e => e.message)`)).text),
+            /is not a file from saveFile in this session/,
+          )
+      } finally {
+        // A reader that blocked on the open is released by a writer.
+        try {
+          fs.closeSync(fs.openSync(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK))
+        } catch {}
+      }
     },
   )
 
