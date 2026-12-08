@@ -61,7 +61,7 @@ import type { WorkspaceLink } from './workspace/bind.ts'
 /** A server entry that starts: any entry but an invalid one. */
 type Live = Exclude<ServerEntry, InvalidServer>
 
-/** A `ttlMs` under this counts as this (decision 048). */
+/** A `ttlMs` under this counts as this (decision 061). */
 const MIN_TTL_MS = 5_000
 
 /** The least time between two opens of the `subscriptions/listen` stream of a link. */
@@ -151,13 +151,13 @@ type Lists = {
   readonly tools: () => readonly DownstreamTool[]
   /** The server says that its tools changed: list again, and each call waits for that list. */
   readonly changed: () => void
+  /**
+   * The list is stale (past its `ttlMs`): starts one list when none is in flight or waits for its floor, and returns at
+   * once. No call waits for it. A list that fails and covers only staleness keeps the link and the held list.
+   */
+  readonly refresh: () => void
   /** A call names a tool that the list lacks: list again, and return the number of that list for `until`. */
   readonly miss: () => number
-  /**
-   * The number of the list that is in flight or waits for its floor, or else a new ask. A call that finds the list
-   * stale waits for that list and for no later one, so one list serves each group of calls.
-   */
-  readonly join: () => number
   /**
    * Waits until a list that covers ask `n` ends, the lists stop, or `end` comes. Without `n`, it waits for the
    * list after the last change. True when that list ended.
@@ -166,22 +166,27 @@ type Lists = {
 }
 
 /**
- * The lists after the list at connect, which gave `first`. Each ask (a change or a miss) takes the next number, and
+ * The lists after the list at connect, which gave `first`. Each ask (a change, a miss or a stale refresh) takes the next number, and
  * a list covers each ask before its start. One list runs at a time, `floorMs` after the start of the one before. So a
  * storm or an endless stream of changes costs one list per `floorMs`. A list that fails, or more than MAX_CHANGES
  * lists for a change in CHANGE_WINDOW_MS, stops the lists and gives `stop` the reason, and the start of the reason
- * without the error text of the server when the reason holds such text.
+ * without the error text of the server when the reason holds such text. The exception is a list that covers only
+ * `refresh` asks (staleness): when it fails, `soft` gets the error, the lists go on, and no call is touched.
  */
 export const startLists = (
   first: readonly DownstreamTool[],
   list: () => Promise<DownstreamTool[]>,
   stop: (reason: string, hidden?: string) => void,
   floorMs: number,
+  soft: (err: unknown) => void,
 ): Lists => {
   let tools = first
   let asked = 0
   let covered = 0
   let lastChange = 0
+  // The newest ask of a change or a miss. A failed list fails the link while one is not covered by a list that ended;
+  // otherwise it covered only staleness.
+  let hard = 0
   let lastStart = performance.now()
   const changeStarts: number[] = []
   let running = false
@@ -219,15 +224,21 @@ export const startLists = (
         endList()
       }
     } catch (err) {
-      halt(`could not list the tools again: ${sdkErrorText(err)}`, 'could not list the tools again')
+      if (hard > covered) halt(`could not list the tools again: ${sdkErrorText(err)}`, 'could not list the tools again')
+      else {
+        // Only staleness asked: the held list stays, and `soft` makes it count as fresh, so the next list comes later.
+        covered = asked
+        soft(err)
+      }
     } finally {
       running = false
       inFlight = undefined
       endList()
     }
   }
-  const ask = (): number => {
+  const ask = (isHard = true): number => {
     asked++
+    if (isHard) hard = asked
     if (!running && !stopped) void run()
     return asked
   }
@@ -237,7 +248,7 @@ export const startLists = (
     tools: () => tools,
     changed: () => void (lastChange = ask()),
     miss: ask,
-    join: () => pending() ?? ask(),
+    refresh: () => void (pending() ?? ask(false)),
     // The target is read at each look: a change that comes during the wait must be covered too.
     until: async (end, n) => {
       const target = () => n ?? lastChange
@@ -263,7 +274,7 @@ type Link =
       /** True when this link probed, or ended on the old protocol after a probe: only then do `doctor` and `tools` name its protocol. */
       readonly probed: boolean
       readonly fell?: ProbeCause
-      /** The time after which a modern list is stale (its `ttlMs`, at least 5 s), or undefined for none. */
+      /** The time after which a modern list is stale (its `ttlMs`, at least 5 s), or undefined for none. A call past it starts a refresh and does not wait. */
       readonly staleAt?: () => number | undefined
       /** Opens the `subscriptions/listen` stream of a modern link again, once a minute at most. */
       readonly ensureStream?: () => void
@@ -307,7 +318,8 @@ export type Downstream = {
    * The client of a server, for a nested call. A failed server connects again
    * first when the cap allows, and every caller waits for the same attempt. Then the call waits for the list after
    * the last change of the server. A list that does not come up to RETRY_WAIT_MS, or before `signal` aborts, fails
-   * the call: an older list can lack a new mark.
+   * the call: an older list can lack a new mark. A list that is only stale (past its `ttlMs`) does not make the call
+   * wait: the call gets the held list and starts one refresh in the background.
    */
   client(key: ServerKey, signal?: AbortSignal): Promise<Linked>
   /**
@@ -715,7 +727,8 @@ export const connectAll = (
       known.set(cacheId, { at: Date.now(), tools: kept })
       await lazy!.cache.save(cacheId, kept)
     }
-    // A list of a modern server can say how long it holds (`ttlMs`): after it, the next use lists again, never on a timer.
+    // A list of a modern server can say how long it holds (`ttlMs`): after it, the next call starts a list that it does
+    // not wait for, never a timer.
     let staleAt: number | undefined
     const list = async () => {
       const tools = await listAll(
@@ -820,6 +833,15 @@ export const connectAll = (
         list,
         (reason, sealed) => lost(reason, sealed) && void client.close().catch(() => {}),
         listFloorMs,
+        err => {
+          // A client that is no longer the link (shutdown, an ended session, a lazy sleep) has nothing to hold.
+          const current = links.get(key)
+          if (closing || current?.status !== 'connected' || current.client !== client) return
+          staleAt = now() + MIN_TTL_MS
+          log(
+            `${key}: ${hide(`could not refresh the tool list: ${sdkErrorText(err)}`)}. Calls go on with the held list`,
+          )
+        },
       )
       if (early) lists.changed()
       // The idle clock of a lazy server runs while it is connected with no open request, and each message sets it back.
@@ -968,8 +990,8 @@ export const connectAll = (
 
   /**
    * Waits until `key` is ready for a call, or until `end`: for one connect attempt at most (a new one when the cap
-   * allows it, or the one in progress, whoever started it), and for the list after the last change. A list that
-   * fails fails the link, and then the attempt lists anew.
+   * allows it, or the one in progress, whoever started it), and for the list after the last change. A list for a
+   * change or a miss that fails fails the link, and then the attempt lists anew.
    */
   const settle = async (key: ServerKey, end: Deadline): Promise<void> => {
     let attempted = false
@@ -1096,13 +1118,10 @@ export const connectAll = (
       const link = links.get(key)!
       if (link.status !== 'connected') return { ok: false, reason: notConnected(stateOf(key, link))! }
       link.ensureStream?.()
-      // A list that passed its `ttlMs` is listed again before the call, never on a timer.
+      // A list that passed its `ttlMs` serves this call, and the call starts one list that no call waits for: only a
+      // change or a miss makes a call wait. Never a timer.
       const stale = link.staleAt?.()
-      if (stale !== undefined && now() >= stale && !(await link.lists.until(end, link.lists.join())))
-        return {
-          ok: false,
-          reason: `the tool list of the MCP server "${key}" passed its time, and its new tool list did not come in time. Run the program again`,
-        }
+      if (stale !== undefined && now() >= stale) link.lists.refresh()
       if (!(await link.lists.until(end)))
         return {
           ok: false,
