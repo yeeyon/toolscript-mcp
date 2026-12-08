@@ -1,5 +1,42 @@
 # Bench results: direct MCP tools against toolscript-mcp
 
+## Hints in search_tools (2026-12-08)
+
+- Date: 2026-12-08. Windows 11, Node v24.23.0, Claude Code 2.1.339. Model: `--model haiku` (`claude-haiku-5-5`).
+- toolscript-mcp at `b5d8d85` (the first commit of this change; the later commits only fix the cap and the tests).
+- Arms: `toolscript-hint` has a fresh HOME with `BENCH_HINT` as `bench.md`, and `toolscript-nohint` has a fresh
+  empty HOME. From this change on, every toolscript arm has a fresh HOME, so a run never reads the real hint folder,
+  saved functions or learned shapes. So a new row of `toolscript`, `toolscript-lean` or `both` is not like for like
+  with the rows above.
+- Commands:
+  - `node bench/run.mjs --model haiku --arms toolscript-hint,toolscript-nohint --tasks archive,oldlogs,sev1,logs,ticket,cross --reps 5 --parallel 2 --max-spend 1`
+    (60 runs, $0.147);
+  - then `--tasks logs,ticket,cross` with 5 more reps (30 runs, $0.077).
+
+Median per run. The old tasks have 10 runs per arm, and the hint tasks 5.
+
+| task | correct (hint / none) | seconds | cost USD |
+|---|---|---:|---:|
+| archive | 5/5 / 0/5 | 12.3 / 11.5 | 0.0028 / 0.0027 |
+| oldlogs | 5/5 / 0/5 | 7.4 / 7.6 | 0.0021 / 0.0019 |
+| sev1 | 5/5 / 0/5 | 7.5 / 6.2 | 0.0018 / 0.0016 |
+| logs | 10/10 / 10/10 | 6.6 / 7.0 | 0.0021 / 0.0020 |
+| ticket | 10/10 / 10/10 | 7.1 / 6.4 | 0.0017 / 0.0015 |
+| cross | 10/10 / 10/10 | 18.7 / 15.5 | 0.0043 / 0.0036 |
+
+Without the hint, every run of the hint tasks gave a wrong answer, and none of those answers said it might be wrong:
+- `archive` missed the archived issues;
+- `oldlogs` counted the last 24 hours, not the day asked;
+- `sev1` made a ticket without the `[SEV1] ` prefix.
+
+With the hint, all 15 runs were right.
+
+On the three old tasks, the summed median cost is 1.12 times that of the no-hint arm. The bar's limit was 1.10, and the
+owner accepted 1.12.
+- `logs` and `ticket` together cost 1.04 times as much. That is the hint text in each search.
+- `cross` costs 1.20 times as much, in both runs. The bench hint says that `list_issues` of OPS leaves out the archived
+  issues, so the model also listed the archived project, which a question about open issues does not need.
+
 ## Rerun for issue #89 (2026-11-27)
 
 The numbers in this section replace the ones in the earlier run below. The earlier run is kept as it was, with its commit.
