@@ -1,1 +1,0 @@
-- Document the folder of a server (global install, worktree, a client that changes folder) and name the lazy and HTTP servers in the rule that a downstream server cannot ask for roots, input or a model answer.

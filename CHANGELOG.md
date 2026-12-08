@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.1.2
+
+1.1.2 makes the first call of a run faster on the 2026-07-28 protocol, puts the hints in front of the model on every
+connection, and lets a program pass the bytes of an image from one tool to another.
+
+- **No wait for a tool list.** On a 2026-07-28 link, the first call after 5 s idle waited for a whole new tool list
+  (on GitHub: 2.9 s, against 1.2 s on the old protocol). The call now goes on with the list it holds and starts one
+  refresh in the background. A refresh that fails keeps the link and the list. A tool that the list lacks, and a change
+  notice from the server, still make a call wait for a new list. The calls of one `Promise.all` now share the one list
+  that is in flight, so none of them is refused or waits a second list.
+- **Hints in `search_tools`.** `search_tools` shows the text of the hint files that apply to the tools it shows in full,
+  or to the server it lists, with Skills on or off and on both protocols. The section is at most 1,200 characters for a
+  search with words and 4,000 for a search for a server key, and never reads `pending/`. A result with no applying hint
+  is unchanged. In a bench on Haiku, the hint tasks went from 0 of 15 right to 15 of 15.
+- **Jira `cloudId`.** The bundled Jira hint now says to use a site host name only when the person gave it, and
+  otherwise to call `getAccessibleAtlassianResources` first and take the `cloudId` field of the right site. A guessed
+  cloudId or host name failed the first Jira call with "isn't explicitly granted".
+- **`readFile(path, "base64")`.** It gives the bytes of an attachment file of this session as base64 text, so a program
+  can pass an image that one tool returned to another tool, and the bytes never enter the context (#287). It reads only
+  a file that the host wrote for a tool result, and only while its SHA-256 still matches.
+- **Clearer texts for the model.**
+  - A cut return value names the limit of 20,000 characters and says that the limit counts the result as formatted
+    JSON.
+  - A `search_tools` query of full tool names returns only those tools.
+  - A `ReferenceError` for a global that the sandbox lacks (`URL`, `Buffer`, `TextEncoder`, `atob`, `crypto` and
+    others) ends with a note that names it, and what to write instead.
+- **Official MCP Registry.** The package names the server `io.github.yeeyon/toolscript-mcp` in `mcpName`, and each
+  release now publishes `server.json` there after npm. 1.1.2 is the first version that the registry lists.
+- **Windows child guard.** With `TOOLSCRIPT_CHILD_GUARD=1`, the host logs `child guard: could not guard pid <pid>` to
+  stderr when the guard program could not take a child into its job.
+- **Docs and bench.**
+  - New docs: the folder of a server (global install, worktree, a client that changes folder), and an opt-in
+    anonymous HTTP example.
+  - New bench: a comparison of ToolScript 1.1.0 with Droid native Script.
+  - `bench/run.mjs` gives every toolscript arm a fresh HOME.
+
 ## 1.1.1
 
 1.1.1 makes saved functions work, and gives a local skill a way to call them. It also fixes an argument injection on Windows.
