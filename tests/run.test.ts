@@ -2508,6 +2508,25 @@ describe('a server whose tools change', () => {
 describe('the run log', () => {
   const SECRET = 'sk-fake-secret-1234567890'
 
+  test('gain counts UTF-8 and the full returned text, and skips mixed media and recall', async () => {
+    const { run, lines } = setup({ policyNote: 'policy note' })
+    const r = await run('return await call("mcp__f__echo", {x:"火🚆"})')
+    assert.equal(r.isError, false, r.text)
+    assert.ok(r.text.includes('policy note'))
+    assert.deepEqual(lines()[0]!.gain, {
+      downstreamBytes: Buffer.byteLength(JSON.stringify({ echoed: { x: '火🚆' } })),
+      returnedBytes: Buffer.byteLength(r.text),
+    })
+    await run('return await call("mcp__f__itemshot", {})')
+    await run('await recall(1); return await call("mcp__f__echo", {})')
+    assert.deepEqual(
+      lines()
+        .slice(1)
+        .map(l => l.gain),
+      [undefined, undefined],
+    )
+  })
+
   test('a run writes one line with its calls, and no value from the arguments, results or messages', async () => {
     const { run, lines } = setup({
       policy: rules(['mcp__f__fail', 'deny'], ['mcp__f__echo', 'allow'], ['mcp__*', 'ask']),
@@ -2534,6 +2553,7 @@ describe('the run log', () => {
         { tool: 'mcp__f__big', decision: 'unapproved', ok: false, error: 'unapproved' },
       ],
     )
+    assert.equal(record!.gain, undefined, 'a partially failed run has no direct comparison')
     assert.equal(JSON.stringify(record).includes(SECRET), false)
   })
 
