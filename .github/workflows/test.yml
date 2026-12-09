@@ -74,6 +74,8 @@ jobs:
       - if: matrix.shard == 'e2e-a'
         run: node tests/modern-approval.e2e.mjs
       - if: matrix.shard == 'e2e-a'
+        run: node tests/mcp-tasks.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
         run: node tests/skills-serve.e2e.mjs
       # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
       # runs in unit and the others in e2e-a.

@@ -14,10 +14,13 @@ import {
   inputRequired,
   onCallTool,
   onListTools,
+  type CreateTaskResult,
   type CallExtra,
   type CallToolResult,
   type InputRequiredResult,
 } from './sdk/server.ts'
+import { onTasks } from './sdk/tasks.ts'
+import { createTasks, supportsTasks, TASKS_EXTENSION, type AskForm } from './mcptasks.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -136,7 +139,7 @@ type Context = {
   /** The shapes that `search_tools` shows now: the session's, and the stored ones that match their tool's schema. */
   readonly shapes: (states: readonly ServerState[]) => Promise<ReadonlyMap<string, string>>
   readonly canAsk: () => boolean
-  readonly run: (code: string, extra: Extra) => Promise<CallToolResult>
+  readonly run: (code: string, extra: Extra) => Promise<CallToolResult | CreateTaskResult>
   readonly extra: Extra
   /** A modern connection only: waits (bounded, once for the process) for a Workspace attempt that is still connecting. */
   readonly workspaceWait?: () => Promise<void>
@@ -160,7 +163,7 @@ const formCapability = (capabilities: unknown): boolean => {
   return modes.form !== undefined || Object.keys(elicitation).length === 0
 }
 
-type Handler = (args: object, ctx: Context) => Promise<CallToolResult>
+type Handler = (args: object, ctx: Context) => Promise<CallToolResult | CreateTaskResult>
 
 const HANDLERS: Record<ServedName, Handler> = {
   search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints }) => {
@@ -208,6 +211,8 @@ export type HostHooks = {
    * applies yet. A legacy instance never lists it, so its `tools/list` is the two tools of 1.0.5 byte for byte.
    */
   readonly proposals?: boolean
+  /** The configured trusted downstream server whose forms can suspend a modern run. */
+  readonly taskInputServer?: string
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
   readonly sealer?: Sealer
   /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
@@ -266,6 +271,7 @@ export const createHost = (
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
+  const tasks = hooks.taskInputServer === undefined ? undefined : createTasks()
 
   // The policy is read again at each run, so an edit needs no restart. A
   // program can write the config through a tool that the policy allows, so a
@@ -410,13 +416,29 @@ export const createHost = (
       throw new NeedsInput(subject.kind, message, number, tools, policyH)
     }
 
-    const run = async (code: string, extra: Extra): Promise<CallToolResult> => {
+    const runInline = async (
+      code: string,
+      extra: Extra,
+      taskInput?: { readonly server: string; readonly ask: AskForm },
+      taskSignal?: AbortSignal,
+    ): Promise<CallToolResult> => {
       const fresh = await freshPolicy(extra, prompt)
       // No run starts on a root wider than the effective one: the prompt and the guard use the settled root. A modern
       // connection waits for none: it has no Workspace.
       const bound = noWorkspace ? undefined : await workspace
       const workspaceRoot = bound?.root
       const workspaceTasks = bound?.tasks
+      const stale = taskInput === undefined ? undefined : new AbortController()
+      const currentPolicy = async (): Promise<boolean> => {
+        // Do not resume a held request under a policy that changed while the person read the form.
+        const read = await fs.promises.readFile(configFile, 'utf8').then(policyOf, () => undefined)
+        const current = read?.ok === true && samePolicy(read.policy, fresh.policy) && samePolicy(policy, fresh.policy)
+        if (!current && stale !== undefined) {
+          log('a task did not resume: the policy changed or could not be read')
+          stale.abort()
+        }
+        return current
+      }
       const ctx: RunContext = {
         downstream: view,
         config: { ...config, policy: fresh.policy },
@@ -447,7 +469,13 @@ export const createHost = (
             },
           ),
         canAsk: () => canAsk(extra),
-        signal: AbortSignal.any([extra.signal, stopping.signal]),
+        signal: AbortSignal.any([
+          extra.signal,
+          stopping.signal,
+          ...(taskSignal ? [taskSignal] : []),
+          ...(stale ? [stale.signal] : []),
+        ]),
+        ...(taskInput !== undefined && { taskInput: { ...taskInput, currentPolicy } }),
         log,
         home,
         ...(workspaceRoot !== undefined && { workspaceRoot }),
@@ -464,12 +492,20 @@ export const createHost = (
       }
     }
 
+    const inputServer = hooks.taskInputServer
+    const modernTasks = era === 'modern' ? tasks : undefined
+    if (modernTasks !== undefined) onTasks(mcp, TASKS_EXTENSION, supportsTasks, modernTasks)
+    const run: Context['run'] = (code, extra) =>
+      modernTasks !== undefined && inputServer !== undefined && canAsk(extra) && supportsTasks(extra.capabilities)
+        ? modernTasks.run((ask: AskForm, signal) => runInline(code, extra, { server: inputServer, ask }, signal))
+        : runInline(code, extra)
+
     // Skills (S2) are for a modern connection only: a legacy instance has no `resources` and no extension, as 1.0.5.
     if (era === 'modern') hooks.skills?.()?.attach(mcp)
     // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
     const proposing = era === 'modern' && hooks.proposals === true
     onListTools(mcp, () => ({ tools: listedFor(proposing).map(registration) }))
-    onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult> => {
+    onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult | CreateTaskResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)
       // The state that a 2026-07-28 retry carries, and its kind in the sealer (a peek: nothing is used up yet). A state that is not a
@@ -546,6 +582,7 @@ export const createHost = (
   return {
     make,
     stopRuns: async () => {
+      tasks?.stop()
       stopping.abort()
       await Promise.allSettled(runs)
     },

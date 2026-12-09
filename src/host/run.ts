@@ -2,7 +2,8 @@
 // that no policy rule allows, runs the program in the sandbox and answers its
 // nested calls through the downstream clients. The exchange dir goes in every case.
 
-import { callClientTool, isInputRequired } from './sdk/client.ts'
+import { callClientTool, isInputRequired, protocolOfClient } from './sdk/client.ts'
+import { formOf, type AskForm } from './mcptasks.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -161,6 +162,12 @@ export type RunContext = {
   readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
   /** True when the client can show an approval prompt. */
   readonly canAsk: () => boolean
+  /** Opt-in form relay for one trusted downstream server. */
+  readonly taskInput?: {
+    readonly server: string
+    readonly ask: AskForm
+    readonly currentPolicy: () => Promise<boolean>
+  }
   /** Aborts when the server shuts down or the client cancels the call: the sandbox is killed. */
   readonly signal: AbortSignal
   readonly log: (line: string) => void
@@ -773,19 +780,61 @@ const execute = async (
     cancel.signal.addEventListener('abort', stop, { once: true })
     try {
       // At the timeout the SDK sends notifications/cancelled, so the server can stop the work.
-      const r = await callClientTool(
-        link.client,
-        { name: target.name, arguments: args },
-        {
-          timeout: callSeconds * 1000,
-          signal: own.signal,
-        },
-        link.tools.find(t => t.name === target.name),
-      )
-      // A server of the 2026-07-28 protocol can answer a call with a request for input. The host declares no capability for
-      // it and gives none, so the call fails with one fixed reason.
-      if (isInputRequired(r))
-        return { ok: false, error: INPUT_REQUIRED_TEXT, code: 'input-refused', ...fromUntrusted() }
+      const definition = link.tools.find(t => t.name === target.name)
+      const params = { name: target.name, arguments: args }
+      const options = { timeout: callSeconds * 1000, signal: own.signal }
+      const relay =
+        ctx.taskInput?.server === server &&
+        !fromUntrusted().untrusted &&
+        !untrusted &&
+        protocolOfClient(link.client) === 'modern'
+          ? ctx.taskInput
+          : undefined
+      const scoped =
+        relay === undefined
+          ? params
+          : { ...params, _meta: { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } } }
+      let r = await callClientTool(link.client, scoped, options, definition)
+      for (let round = 0; isInputRequired(r); round++) {
+        const inputs = Object.entries(r.inputRequests ?? {})
+        const entry = inputs[0]
+        const form = entry === undefined ? undefined : formOf(entry[1], server)
+        if (
+          relay === undefined ||
+          round >= 4 ||
+          inputs.length !== 1 ||
+          entry === undefined ||
+          form === undefined ||
+          typeof r.requestState !== 'string' ||
+          r.requestState.length > 65_536
+        )
+          return { ok: false, error: INPUT_REQUIRED_TEXT, code: 'input-refused', ...fromUntrusted() }
+        const requestState = r.requestState
+        const response = await relay.ask(form, own.signal)
+        if (response === undefined || own.signal.aborted || ended)
+          return { ok: false, error: INPUT_REQUIRED_TEXT, code: 'input-refused', ...fromUntrusted() }
+        const live = await downstream.client(server, own.signal)
+        if (
+          !live.ok ||
+          live.client !== link.client ||
+          !listed(live.tools).includes(tool) ||
+          fromUntrusted().untrusted ||
+          untrusted ||
+          !(await relay.currentPolicy()) ||
+          own.signal.aborted ||
+          ended
+        )
+          return { ok: false, error: INPUT_REQUIRED_TEXT, code: 'input-refused', ...fromUntrusted() }
+        const refusedAgain = check(interactiveTools([{ key: server, status: 'connected', tools: live.tools }]))
+        if (refusedAgain !== undefined) return refusedAgain
+        // Resume only the outstanding nested exchange. No preceding call or sandbox code is replayed.
+        r = await callClientTool(
+          link.client,
+          { ...scoped, requestState, inputResponses: { [entry[0]]: response } },
+          options,
+          live.tools.find(t => t.name === target.name),
+        )
+      }
       const { reply, files, ...mark } = mcpReply(
         {
           content: Array.isArray(r.content) ? r.content : [],
