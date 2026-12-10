@@ -18,7 +18,8 @@ const until = async (ok: () => boolean): Promise<void> => {
   for (let i = 0; i < 100 && !ok(); i++) await new Promise(go => setTimeout(go, 50))
 }
 
-describe('regex scanner: a worker that ends', () => {
+// A scan that never settles must fail, not run forever: node:test has no default timeout.
+describe('regex scanner: a worker that ends', { timeout: 60_000 }, () => {
   for (const how of ['throw', 'exit']) {
     test(`a worker that does a ${how} mid-scan fails the call with the fixed text and ends the worker`, async t => {
       const s = scanner({ workerFile: failing })

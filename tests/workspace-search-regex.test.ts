@@ -144,7 +144,8 @@ describe('search regex: modes, arrays and caps', () => {
   })
 })
 
-describe('search regex: terms and concurrency', () => {
+// A scan that never settles must fail, not run forever: node:test has no default timeout.
+describe('search regex: terms and concurrency', { timeout: 60_000 }, () => {
   test('with ignoreCase, \\d+ and \\D+ are two terms, and an exact repeat is refused', async t => {
     const rig = await rigOf(t, { 'a.txt': 'ab 12\n' })
     if (rig === undefined) return
@@ -202,7 +203,7 @@ describe('search regex: bad input', () => {
   })
 })
 
-describe('search regex: a slow pattern', () => {
+describe('search regex: a slow pattern', { timeout: 60_000 }, () => {
   const bad = { 'a.txt': `${'a'.repeat(40)}b\n` }
 
   const run = async (t: TestContext, query: string | string[]) => {
