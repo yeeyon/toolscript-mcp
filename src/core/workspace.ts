@@ -535,7 +535,6 @@ export type SearchMode = (typeof SEARCH_MODES)[number]
 const isSearchMode = (v: unknown): v is SearchMode => (SEARCH_MODES as readonly unknown[]).includes(v)
 
 /** One tool of the provider as tools/list shows it. */
-
 export const WORKSPACE_TOOLS = {
   list: {
     class: 'read',
