@@ -913,7 +913,7 @@ export const parseSearchInput = (args: unknown): SearchInput => {
     const list = o.query.map((v, i) => compiled(one(v, `query[${i}]`), `query[${i}]`))
     const seen = new Set<string>()
     list.forEach((term, i) => {
-      const key = ignoreCase === true ? lowered(term) : term
+      const key = ignoreCase === true && regex !== true ? lowered(term) : term
       if (seen.has(key)) bad(`query[${i}] repeats an earlier text`)
       seen.add(key)
     })

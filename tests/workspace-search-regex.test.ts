@@ -144,6 +144,43 @@ describe('search regex: modes, arrays and caps', () => {
   })
 })
 
+describe('search regex: terms and concurrency', () => {
+  test('with ignoreCase, \\d+ and \\D+ are two terms, and an exact repeat is refused', async t => {
+    const rig = await rigOf(t, { 'a.txt': 'ab 12\n' })
+    if (rig === undefined) return
+    for (const pair of [
+      ['\\d+', '\\D+'],
+      ['\\w', '\\W'],
+      ['\\s', '\\S'],
+      ['\\b', '\\B'],
+    ]) {
+      const r = await rig.call('search', { query: pair, regex: true, ignoreCase: true, mode: 'count' })
+      assert.ok(Array.isArray(r.counts), pair.join(' '))
+    }
+    assert.match(
+      await rig.fail('search', { query: ['a+', 'a+'], regex: true, ignoreCase: true }),
+      /^bad-input: query\[1\] repeats an earlier text/,
+    )
+    assert.match(
+      await rig.fail('search', { query: ['Ab', 'ab'], ignoreCase: true }),
+      /^bad-input: query\[1\] repeats an earlier text/,
+    )
+  })
+
+  test('two regex searches at once with two walk slots both answer', async t => {
+    const files: Record<string, string> = {}
+    for (let i = 0; i < 40; i++) files[`d${i % 4}/f${i}.txt`] = `line a\n${'x'.repeat(2000)} b\nend\n`
+    const rig = await rigOf(t, files, { limits: { walkSlots: 2 } })
+    if (rig === undefined) return
+    const [a, b] = await Promise.all([
+      rig.call('search', { query: 'line \\w', regex: true }),
+      rig.call('search', { query: 'x+ b', regex: true, mode: 'count' }),
+    ])
+    assert.equal(a.matches.length, 40)
+    assert.equal(b.counts.length, 40)
+  })
+})
+
 describe('search regex: bad input', () => {
   test('a pattern that does not compile fails before the walk and takes no slot', async t => {
     let lookups = 0

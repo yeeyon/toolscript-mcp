@@ -25,12 +25,15 @@ export type RegexResult = {
   readonly found: boolean
 }
 
-/** The scans of one search call. After one fails, every later scan of the session fails at once with the same error. */
+/** The scans of one search call. After one fails, every later scan of the session fails at once with the same error. The scanner runs one scan at a time, for all sessions. */
 export type RegexSession = { readonly scan: (job: RegexJob) => Promise<RegexResult> }
 
 export type RegexScanner = {
-  /** `remaining`: ms left of the walk budget of the call. A scan gets the smaller of that and `fileMs`, at least 250. */
-  readonly session: (remaining: () => number) => RegexSession
+  /**
+   * `remaining`: ms left of the walk budget of the call. A scan gets the smaller of that and `fileMs`, at least 250, counted
+   * from the time it starts, worker start included. `signal`: the cancel of the call; it ends a running scan and the worker.
+   */
+  readonly session: (remaining: () => number, signal: AbortSignal) => RegexSession
   readonly alive: () => boolean
   readonly close: () => void
 }
@@ -38,6 +41,8 @@ export type RegexScanner = {
 export type RegexScannerOptions = {
   readonly fileMs?: number
   readonly idleMs?: number
+  /** Tests only: the worker file, in place of the real one. */
+  readonly workerFile?: string
   readonly log: (line: string) => void
 }
 
@@ -47,19 +52,16 @@ export const createRegexScanner = (options: RegexScannerOptions): RegexScanner =
   const fileMs = options.fileMs ?? LIMITS.regexFileMs
   const idleMs = options.idleMs ?? LIMITS.regexIdleMs
   let worker: Worker | undefined
-  let online: Promise<void> | undefined
-  let stopOnline: (() => void) | undefined
   let current: Current | undefined
   let idle: NodeJS.Timeout | undefined
   let next = 0
   let closed = false
+  // One scan at a time for the whole scanner, so each scan has its own deadline and `current` is one slot by construction.
+  let tail: Promise<unknown> = Promise.resolve()
 
   const drop = (w: Worker): void => {
     if (worker === w) {
       worker = undefined
-      online = undefined
-      stopOnline?.()
-      stopOnline = undefined
     }
     w.removeAllListeners()
     // An error of a worker that is going away has nobody to tell.
@@ -75,7 +77,7 @@ export const createRegexScanner = (options: RegexScannerOptions): RegexScanner =
   }
 
   const start = (): Worker => {
-    const w = new Worker(REGEX_WORKER, {
+    const w = new Worker(options.workerFile ?? REGEX_WORKER, {
       stdout: true,
       stderr: true,
       env: {},
@@ -83,13 +85,6 @@ export const createRegexScanner = (options: RegexScannerOptions): RegexScanner =
       resourceLimits: { maxOldGenerationSizeMb: LIMITS.regexWorkerMb, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 },
     })
     w.unref()
-    online = new Promise<void>((go, stop) => {
-      stopOnline = () => stop(new WorkspaceError('cancelled', 'the call was cancelled'))
-      w.once('online', go)
-      w.once('error', () => stop(new WorkspaceError('bad-input', REGEX_FAILED)))
-      w.once('exit', () => stop(new WorkspaceError('bad-input', REGEX_FAILED)))
-    })
-    online.catch(() => {})
     w.on('message', (m: { id: number; failed?: boolean } & RegexResult) => {
       const was = current
       if (was === undefined || was.id !== m.id) return
@@ -118,29 +113,29 @@ export const createRegexScanner = (options: RegexScannerOptions): RegexScanner =
     idle.unref()
   }
 
-  const send = async (job: RegexJob, limitMs: number): Promise<RegexResult> => {
-    if (closed) throw new WorkspaceError('cancelled', 'the call was cancelled')
-    if (idle !== undefined) clearTimeout(idle)
-    const w = worker ?? start()
-    await online
-    if (worker !== w) throw new WorkspaceError('bad-input', REGEX_FAILED)
-    const id = ++next
-    return new Promise<RegexResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (current?.id === id) {
-          current = undefined
-          drop(w)
-          reject(new WorkspaceError('bad-input', REGEX_SLOW))
-        }
-      }, limitMs)
-      current = {
-        id,
-        done: r => {
-          clearTimeout(timer)
-          if (r instanceof WorkspaceError) reject(r)
-          else resolve(r)
-        },
+  /** One scan. The deadline starts here, so it covers the start of a new worker too. */
+  const send = (job: RegexJob, limitMs: number, signal: AbortSignal): Promise<RegexResult> =>
+    new Promise<RegexResult>((resolve, reject) => {
+      if (closed || signal.aborted) return reject(new WorkspaceError('cancelled', 'the call was cancelled'))
+      if (idle !== undefined) clearTimeout(idle)
+      const w = worker ?? start()
+      const id = ++next
+      const end = (r: RegexResult | WorkspaceError): void => {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', onAbort)
+        if (r instanceof WorkspaceError) reject(r)
+        else resolve(r)
       }
+      const stop = (error: WorkspaceError): void => {
+        if (current?.id !== id) return
+        current = undefined
+        drop(w)
+        end(error)
+      }
+      const timer = setTimeout(() => stop(new WorkspaceError('bad-input', REGEX_SLOW)), limitMs)
+      const onAbort = (): void => stop(new WorkspaceError('cancelled', 'the call was cancelled'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      current = { id, done: end }
       w.postMessage({
         id,
         patterns: job.patterns,
@@ -150,17 +145,15 @@ export const createRegexScanner = (options: RegexScannerOptions): RegexScanner =
         cap: job.cap,
       })
     })
-  }
 
   return {
-    session: remaining => {
+    session: (remaining, signal) => {
       let failure: WorkspaceError | undefined
-      let tail: Promise<unknown> = Promise.resolve()
       return {
         scan: job => {
           const result = tail.then(() => {
             if (failure !== undefined) throw failure
-            return send(job, Math.min(fileMs, Math.max(250, remaining())))
+            return send(job, Math.min(fileMs, Math.max(250, remaining())), signal)
           })
           tail = result.catch(() => {})
           return result.catch((err: unknown) => {

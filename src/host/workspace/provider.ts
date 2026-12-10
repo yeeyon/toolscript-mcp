@@ -455,7 +455,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const over = written.map(() => false)
     const began = performance.now()
     const session =
-      input.regex === true ? scanner.session(() => limits.searchMs - (performance.now() - began)) : undefined
+      input.regex === true ? scanner.session(() => limits.searchMs - (performance.now() - began), signal) : undefined
     const matches: { path: string; line: number; column: number; text: string; query?: string; term: number }[] = []
     const within = budget()
     let truncated = false
