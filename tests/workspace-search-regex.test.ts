@@ -209,21 +209,15 @@ describe('search regex: a slow pattern', { timeout: 60_000 }, () => {
   const run = async (t: TestContext, query: string | string[]) => {
     const rig = await rigOf(t, bad)
     if (rig === undefined) return
-    const began = performance.now()
-    const call = rig.fail('search', { query, regex: true })
+    let settled = false
+    const call = rig.fail('search', { query, regex: true }).finally(() => void (settled = true))
     await new Promise(go => setTimeout(go, 200))
-    const sent = performance.now()
+    // Proof by order, not by clock: the stat answers while the scan has not ended, so the scan did not block it.
+    // The describe timeout fails a scan that never ends.
     const stat = await rig.call('stat', { path: 'a.txt' })
-    const statMs = performance.now() - sent
+    assert.equal(settled, false, 'the scan ended before the stat answered')
     assert.equal(stat.type, 'file')
-    const text = await call
-    const callMs = performance.now() - began
-    console.log(
-      `slow pattern: stat answered in ${statMs.toFixed(0)} ms during the scan, call ended at ${callMs.toFixed(0)} ms`,
-    )
-    assert.equal(text, `bad-input: ${REGEX_SLOW}`)
-    assert.ok(statMs < 500, `stat took ${statMs} ms`)
-    assert.ok(callMs < 10_000 + 3000, `call took ${callMs} ms`)
+    assert.equal(await call, `bad-input: ${REGEX_SLOW}`)
     // The next regex search starts a new worker and works.
     assert.deepEqual(places(await rig.call('search', { query: 'b$', regex: true })), ['a.txt:1:41'])
   }

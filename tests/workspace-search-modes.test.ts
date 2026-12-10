@@ -4,7 +4,7 @@ import { describe, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { LIMITS } from '../src/core/workspace.ts'
+import { LIMITS, parseSearchInput } from '../src/core/workspace.ts'
 import { open, rm, tempDir, write, type Rig, type RigOptions } from './workspace-rig.ts'
 
 const mac = process.platform === 'darwin'
@@ -78,24 +78,35 @@ describe('search mode', () => {
     for (const { path: p, count } of counts) assert.equal(matches.filter(m => m.path === p).length, count)
   })
 
-  test('maxMatches caps the rows at 1 and at 5,000, and a row past the cap sets truncated', async t => {
+  // The row cap is a number the parser puts in the request, and the walk obeys whatever number it is given. So the
+  // walk is proven on a small tree with small caps (no clock involved), and the real number is proven by the parser.
+  test('maxMatches caps the rows in files and count, and a row past the cap sets truncated', async t => {
     const many: Record<string, string> = {}
-    for (let i = 0; i < 5002; i++) many[`f/n${String(i).padStart(4, '0')}.txt`] = 'hit\n'
-    // 5,002 files can pass the 10 s search budget on a loaded machine; this test is about the row cap, not time.
-    const rig = await rigOf(t, many, { limits: { searchFiles: 20_000, searchMs: 120_000 } })
+    for (let i = 0; i < 7; i++) many[`f/n${i}.txt`] = 'hit\n'
+    const rig = await rigOf(t, many)
     if (rig === undefined) return
-    const one = await rig.call('search', { query: 'hit', mode: 'files', maxMatches: 1 })
-    assert.equal(one.files.length, 1)
-    assert.equal(one.truncated, true)
-    const oneCount = await rig.call('search', { query: 'hit', mode: 'count', maxMatches: 1 })
-    assert.equal(oneCount.counts.length, 1)
-    assert.equal(oneCount.truncated, true)
-    const top = await rig.call('search', { query: 'hit', mode: 'files' })
-    assert.equal(top.files.length, LIMITS.listEntries)
-    assert.equal(top.truncated, true)
-    const exact = await rig.call('search', { query: 'hit', mode: 'files', maxMatches: 5000, include: ['f/n0*.txt'] })
-    assert.equal(exact.files.length, 1000)
-    assert.equal(exact.truncated, false)
+    for (const mode of ['files', 'count'] as const) {
+      const rows = (r: Record<string, unknown>) => (mode === 'files' ? r.files : r.counts) as unknown[]
+      for (const [maxMatches, length, truncated] of [
+        [1, 1, true],
+        [6, 6, true],
+        [7, 7, false],
+        [8, 7, false],
+      ] as const) {
+        const got = await rig.call('search', { query: 'hit', mode, maxMatches })
+        assert.equal(rows(got).length, length, `${mode} ${maxMatches}`)
+        assert.equal(got.truncated, truncated, `${mode} ${maxMatches}`)
+      }
+    }
+  })
+
+  test('the cap of files and count is 5,000 by default and at most', () => {
+    for (const mode of ['files', 'count']) {
+      assert.equal(LIMITS.listEntries, 5000)
+      assert.equal(parseSearchInput({ query: 'x', mode }).maxMatches, 5000)
+      assert.equal(parseSearchInput({ query: 'x', mode, maxMatches: 5000 }).maxMatches, 5000)
+      assert.throws(() => parseSearchInput({ query: 'x', mode, maxMatches: 5001 }), /maxMatches/)
+    }
   })
 
   test('ignoreCase folds each line, so a file with a dotted capital I keeps its final sigma in each mode', async t => {
