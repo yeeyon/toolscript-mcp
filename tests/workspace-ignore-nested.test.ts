@@ -3,8 +3,10 @@
 
 import { describe, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { LIMITS } from '../src/core/workspace.ts'
-import { open, rm, tempDir, write, type Rig, type RigOptions } from './workspace-rig.ts'
+import { open, rm, tempDir, trySymlink, write, type Rig, type RigOptions } from './workspace-rig.ts'
 
 const tree = (t: TestContext): string => {
   const root = tempDir()
@@ -30,24 +32,33 @@ const found = async (rig: Rig, args: Record<string, unknown> = {}): Promise<stri
 ]
 
 type Counts = { open: number; realpath: number; lstat: number; readdir: number }
+type Counted = { method: string; counts: Counts; shown: string[] }
 
-/** The lookups that one call makes, after a first call that pays the one-time costs of a rig. */
+/** The lookups that one call makes, after a first call that pays the one-time costs of a rig, and what the call shows. */
 const counted = async (
   t: TestContext,
   root: string,
   tool: 'list' | 'search',
   args: Record<string, unknown>,
   options: RigOptions = {},
-): Promise<Counts | undefined> => {
+): Promise<Counted | undefined> => {
   const n: Counts = { open: 0, realpath: 0, lstat: 0, readdir: 0 }
   let on = false
   const rig = await rigOf(t, root, { ...options, hook: lookup => void (on && n[lookup]++) })
   if (rig === undefined) return undefined
   await rig.call(tool, args)
   on = true
-  await rig.call(tool, args)
-  return n
+  const shown = tool === 'list' ? await paths(rig, args) : await found(rig, args)
+  on = false
+  return { method: rig.bound.method, counts: n, shown }
 }
+
+const minus = (a: Counts, b: Counts): Counts => ({
+  open: a.open - b.open,
+  realpath: a.realpath - b.realpath,
+  lstat: a.lstat - b.lstat,
+  readdir: a.readdir - b.readdir,
+})
 
 const REPO = ['bin/', 'obj/', '*.log', '!keep.log'].join('\n')
 
@@ -68,12 +79,87 @@ const TWO_REPOS: Record<string, string> = {
   'repoB/bin/d.txt': 'needle',
 }
 
-/** The counted calls of main (1436fe7) for the tree of the test below, taken by running that test there. */
-const PINNED: Record<string, Counts> = {
-  'list {"depth":8}': { open: 5, realpath: 10, lstat: 44, readdir: 4 },
-  'search {"query":"needle"}': { open: 10, realpath: 20, lstat: 30, readdir: 4 },
-  'list {"depth":8,"path":"one"}': { open: 4, realpath: 8, lstat: 31, readdir: 3 },
-  'search {"query":"needle","path":"one"}': { open: 7, realpath: 14, lstat: 22, readdir: 3 },
+const ROOT_ONLY: Record<string, string> = {
+  '.gitignore': '*.log',
+  'a.txt': 'needle',
+  'x.log': 'needle',
+  'one/b.txt': 'needle',
+  'one/two/c.txt': 'needle',
+  'one/two/z.log': 'needle',
+  'one/two/three/d.txt': 'needle',
+}
+
+const ROWS = [
+  ['list', { depth: 8 }],
+  ['search', { query: 'needle' }],
+  ['list', { depth: 8, path: 'one' }],
+  ['search', { query: 'needle', path: 'one' }],
+  ['list', { depth: 8, path: 'one/two' }],
+  ['search', { query: 'needle', path: 'one/two' }],
+] as const
+
+const rowKey = (tool: string, args: object): string => `${tool} ${JSON.stringify(args)}`
+
+/** What each call of ROWS shows on the tree ROOT_ONLY: the same on every system. */
+const SHOWN: Record<string, string[]> = {
+  [rowKey(...ROWS[0])]: [
+    '.gitignore',
+    'a.txt',
+    'one',
+    'one/b.txt',
+    'one/two',
+    'one/two/c.txt',
+    'one/two/three',
+    'one/two/three/d.txt',
+  ],
+  [rowKey(...ROWS[1])]: ['a.txt', 'one/b.txt', 'one/two/c.txt', 'one/two/three/d.txt'],
+  [rowKey(...ROWS[2])]: ['one/b.txt', 'one/two', 'one/two/c.txt', 'one/two/three', 'one/two/three/d.txt'],
+  [rowKey(...ROWS[3])]: ['one/b.txt', 'one/two/c.txt', 'one/two/three/d.txt'],
+  [rowKey(...ROWS[4])]: ['one/two/c.txt', 'one/two/three', 'one/two/three/d.txt'],
+  [rowKey(...ROWS[5])]: ['one/two/c.txt', 'one/two/three/d.txt'],
+}
+
+/** One folder read for each folder that is entered, on every system. */
+const READDIR: Record<string, number> = {
+  [rowKey(...ROWS[0])]: 4,
+  [rowKey(...ROWS[1])]: 4,
+  [rowKey(...ROWS[2])]: 3,
+  [rowKey(...ROWS[3])]: 3,
+  [rowKey(...ROWS[4])]: 2,
+  [rowKey(...ROWS[5])]: 2,
+}
+
+/**
+ * The counted calls of ROWS on ROOT_ONLY, by the method that confines the system ('realpath': Windows, 'proc': Linux).
+ * Taken by running this test: Windows on the laptop, Linux in Docker with --cpus 1 (node 22), one run each. Main
+ * (1436fe7) gives the same numbers for the first four rows on both; the last two rows have each one failed open more at
+ * this head for the folder between the root and the `path` (the deviation of rule 31 of the bar): main gives open 3,
+ * realpath 6, lstat 21 and open 5, realpath 10, lstat 16 on Windows, open 4 and open 6 (the rest equal) on Linux.
+ * macOS ('nofollow-any') has no pin: its rows assert what does not depend on the method, here and in the next test.
+ */
+const PINNED: Record<string, Record<string, Counts>> = {
+  realpath: {
+    [rowKey(...ROWS[0])]: { open: 5, realpath: 10, lstat: 44, readdir: 4 },
+    [rowKey(...ROWS[1])]: { open: 10, realpath: 20, lstat: 30, readdir: 4 },
+    [rowKey(...ROWS[2])]: { open: 4, realpath: 8, lstat: 31, readdir: 3 },
+    [rowKey(...ROWS[3])]: { open: 7, realpath: 14, lstat: 22, readdir: 3 },
+    [rowKey(...ROWS[4])]: { open: 4, realpath: 6, lstat: 22, readdir: 2 },
+    [rowKey(...ROWS[5])]: { open: 6, realpath: 10, lstat: 17, readdir: 2 },
+  },
+  proc: {
+    [rowKey(...ROWS[0])]: { open: 4, realpath: 0, lstat: 8, readdir: 4 },
+    [rowKey(...ROWS[1])]: { open: 9, realpath: 0, lstat: 0, readdir: 4 },
+    [rowKey(...ROWS[2])]: { open: 4, realpath: 0, lstat: 5, readdir: 3 },
+    [rowKey(...ROWS[3])]: { open: 7, realpath: 0, lstat: 0, readdir: 3 },
+    [rowKey(...ROWS[4])]: { open: 6, realpath: 0, lstat: 3, readdir: 2 },
+    [rowKey(...ROWS[5])]: { open: 8, realpath: 0, lstat: 0, readdir: 2 },
+  },
+}
+
+/** What the open of one `.gitignore` adds to a call, by method: measured with the test of that cost below. */
+const FILE_COST: Record<string, Counts> = {
+  realpath: { open: 1, realpath: 2, lstat: 2, readdir: 0 },
+  proc: { open: 1, realpath: 0, lstat: 0, readdir: 0 },
 }
 
 describe('.gitignore files below the root', () => {
@@ -103,31 +189,48 @@ describe('.gitignore files below the root', () => {
     const on = await counted(t, root, 'list', { depth: 8 })
     const off = await counted(t, root, 'list', { depth: 8 }, { gitignore: false })
     if (on === undefined || off === undefined) return
-    assert.equal(on.readdir, 5)
-    assert.ok(off.readdir > 5, 'the walk with the rules off reads the ignored folders')
+    assert.equal(on.counts.readdir, 5)
+    assert.ok(off.counts.readdir > 5, 'the walk with the rules off reads the ignored folders')
   })
 
-  test('with no .gitignore below the root, the results and the counted calls are those of the root file alone', async t => {
+  test('with no .gitignore below the root, the results and the counted calls are those of the root file alone, and a path has one failed open for each folder above it', async t => {
     const root = tree(t)
-    write(root, {
-      '.gitignore': '*.log',
-      'a.txt': 'needle',
-      'x.log': 'needle',
-      'one/b.txt': 'needle',
-      'one/two/c.txt': 'needle',
-      'one/two/z.log': 'needle',
-      'one/two/three/d.txt': 'needle',
-    })
-    const seen: Record<string, Counts | undefined> = {}
+    write(root, ROOT_ONLY)
+    for (const [tool, args] of ROWS) {
+      const row = await counted(t, root, tool, args)
+      if (row === undefined) return
+      const key = rowKey(tool, args)
+      assert.deepEqual(row.shown, SHOWN[key], key)
+      assert.equal(row.counts.readdir, READDIR[key], key)
+      const pins = PINNED[row.method]
+      if (pins === undefined) t.diagnostic(`no pin for ${row.method}: ${key} counted ${JSON.stringify(row.counts)}`)
+      else assert.deepEqual(row.counts, pins[key], `${row.method} ${key}`)
+    }
+  })
+
+  test('a .gitignore below the root that hides nothing costs the open of that one file and nothing else, on every system', async t => {
+    // The same tree twice: one folder holds a file named like a .gitignore (never opened) or the .gitignore itself.
+    const costs: Counts[] = []
     for (const [tool, args] of [
       ['list', { depth: 8 }],
       ['search', { query: 'needle' }],
-      ['list', { depth: 8, path: 'one' }],
-      ['search', { query: 'needle', path: 'one' }],
-    ] as const)
-      seen[`${tool} ${JSON.stringify(args)}`] = await counted(t, root, tool, args)
-    if (Object.values(seen).includes(undefined)) return
-    assert.deepEqual(seen, PINNED)
+    ] as const) {
+      const decoy = tree(t)
+      write(decoy, { ...ROOT_ONLY, 'one/.gitignorf': 'nothing.zzz' })
+      const real = tree(t)
+      write(real, { ...ROOT_ONLY, 'one/.gitignore': 'nothing.zzz' })
+      const without = await counted(t, decoy, tool, args)
+      const with_ = await counted(t, real, tool, args)
+      if (without === undefined || with_ === undefined) return
+      assert.equal(with_.shown.length, without.shown.length, tool)
+      const cost = minus(with_.counts, without.counts)
+      assert.equal(cost.open, 1, `${tool}: one open`)
+      assert.equal(cost.readdir, 0, `${tool}: no folder read`)
+      const pin = FILE_COST[without.method]
+      if (pin !== undefined) assert.deepEqual(cost, pin, `${without.method} ${tool}`)
+      costs.push(cost)
+    }
+    assert.deepEqual(costs[0], costs[1], 'the same cost for list and for search')
   })
 
   test('a deeper file decides over a higher one, a later line over an earlier one, and a pattern is read below its folder', async t => {
@@ -264,5 +367,75 @@ describe('.gitignore files below the root', () => {
     const rig = await rigOf(t, root)
     if (rig === undefined) return
     assert.deepEqual(await found(rig), ['nul/a.txt', 'one/a.txt'])
+  })
+
+  test('an exclusion that names only the .gitignore of the session root does not turn off the files below it', async t => {
+    // The entry is the folder above `app`, so the glob `app/.gitignore` holds for the file of the root of the session only.
+    const entry = tree(t)
+    write(entry, {
+      'app/.gitignore': '*.log',
+      'app/x.log': 'needle',
+      'app/sub/.gitignore': 'b.txt',
+      'app/sub/a.txt': 'needle',
+      'app/sub/b.txt': 'needle',
+    })
+    const rig = await rigOf(t, entry, { start: path.join(entry, 'app'), exclude: ['app/.gitignore'] })
+    if (rig === undefined) return
+    assert.deepEqual(await found(rig), ['sub/a.txt', 'x.log'])
+    const listed = await paths(rig)
+    assert.ok(!listed.includes('.gitignore'))
+    assert.ok(listed.includes('sub/.gitignore') && !listed.includes('sub/b.txt'))
+  })
+
+  test('a .gitignore below the root that is a hard link or a link to a file outside gives no rules and no error', async t => {
+    const outside = tree(t)
+    write(outside, { 'rules.txt': 'b.txt' })
+    const hard = tree(t)
+    write(hard, { 'one/a.txt': 'needle', 'one/b.txt': 'needle' })
+    fs.linkSync(path.join(outside, 'rules.txt'), path.join(hard, 'one', '.gitignore'))
+    const roots = [hard]
+    const sym = tree(t)
+    write(sym, { 'one/a.txt': 'needle', 'one/b.txt': 'needle' })
+    if (trySymlink(path.join(outside, 'rules.txt'), path.join(sym, 'one', '.gitignore'), 'file')) roots.push(sym)
+    for (const root of roots) {
+      const rig = await rigOf(t, root)
+      if (rig === undefined) return
+      assert.deepEqual(await found(rig), ['one/a.txt', 'one/b.txt'], root)
+      const listed = await paths(rig)
+      assert.ok(listed.includes('one/a.txt') && listed.includes('one/b.txt'), root)
+    }
+  })
+
+  test('a .gitignore below the root that is swapped for a link between the listing and the open gives no rules and no error', async t => {
+    const probe = tree(t)
+    write(probe, { 'f.txt': '' })
+    const canSymlink = trySymlink(path.join(probe, 'f.txt'), path.join(probe, 'link.txt'), 'file')
+    for (const how of canSymlink ? (['hard', 'symbolic'] as const) : (['hard'] as const)) {
+      for (const tool of ['list', 'search'] as const) {
+        const outside = tree(t)
+        write(outside, { 'rules.txt': 'b.txt' })
+        const root = tree(t)
+        write(root, { 'one/.gitignore': 'b.txt', 'one/a.txt': 'needle', 'one/b.txt': 'needle' })
+        const file = path.join(root, 'one', '.gitignore')
+        let folders = 0
+        let swapped = false
+        const rig = await rigOf(t, root, {
+          hook: lookup => {
+            if (lookup === 'readdir') folders++
+            // The second folder read is the one of `one`: the next open is the one of its .gitignore.
+            if (lookup !== 'open' || folders !== 2 || swapped) return
+            swapped = true
+            fs.rmSync(file)
+            if (how === 'hard') fs.linkSync(path.join(outside, 'rules.txt'), file)
+            else fs.symlinkSync(path.join(outside, 'rules.txt'), file, 'file')
+          },
+        })
+        if (rig === undefined) return
+        const shown = tool === 'list' ? await paths(rig) : await found(rig)
+        assert.ok(swapped, `${how} ${tool}: the swap happened`)
+        assert.ok(shown.includes('one/b.txt'), `${how} ${tool}: nothing is hidden`)
+        assert.ok(shown.includes('one/a.txt'), `${how} ${tool}`)
+      }
+    }
   })
 })

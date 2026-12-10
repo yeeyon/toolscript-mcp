@@ -423,7 +423,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
    * `path` can name a folder of `skip`. Undefined: the rules are off.
    */
   const hidesFor = async (start: readonly string[]): Promise<{ hides: Hides | undefined; nest: Nest } | undefined> => {
-    if (options.gitignore === false || excluded(['.gitignore'])) return undefined
+    if (options.gitignore === false) return undefined
     const nest: Nest = { left: LIMITS.ignoreFiles, covered: Math.max(start.length - 1, 0) }
     let hides: Hides | undefined
     for (let k = 0; k <= nest.covered; k++) {

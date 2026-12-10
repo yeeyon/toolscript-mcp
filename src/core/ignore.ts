@@ -19,7 +19,7 @@ type Segment = readonly Token[] | undefined
 export type IgnoreRule = {
   readonly negate: boolean
   readonly foldersOnly: boolean
-  /** A `/` at the start or in the middle: the pattern matches the path from the root, not a name at any depth. */
+  /** A `/` at the start or in the middle: the pattern matches the path from the folder of its file, not a name at any depth. */
   readonly anchored: boolean
   readonly segments: readonly Segment[]
 }
@@ -191,10 +191,3 @@ export const decide = (
 /** True when the rules ignore the path: the last rule that matches decides, and a `!` rule un-ignores. */
 export const ignored = (rules: IgnoreRules, parts: readonly string[], isFolder: boolean, folded: boolean): boolean =>
   decide(rules, parts, isFolder, folded) === true
-
-/**
- * True when a call that starts at `start` applies the rules: a start that is ignored, or inside an ignored folder, applies
- * none, as `path` can name a folder of `skip`.
- */
-export const startsClear = (rules: IgnoreRules, start: readonly string[], folded: boolean): boolean =>
-  !start.some((_, k) => ignored(rules, start.slice(0, k + 1), true, folded))

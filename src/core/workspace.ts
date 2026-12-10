@@ -63,7 +63,7 @@ export const LIMITS = {
   lockWaitMs: 2_000,
   /** A lock file older than this, or of a dead process, is taken over. */
   lockStaleMs: 30_000,
-  /** The `.gitignore` of the root: a larger file gives no rules. */
+  /** A `.gitignore`: a larger file gives no rules. */
   ignoreBytes: 64 * 1024,
   /** `.gitignore` files that one `list` or `search` reads, the one of the root and those below it. */
   ignoreFiles: 200,
@@ -463,7 +463,7 @@ export type WorkspaceConfig = {
   readonly exclude: readonly string[]
   /** The folder names that `list` and `search` do not enter. */
   readonly skip: readonly string[]
-  /** `false`: `list` and `search` never read the `.gitignore` of the root. Absent: they do. */
+  /** `false`: `list` and `search` never read a `.gitignore`. Absent: they do. */
   readonly gitignore?: boolean
 }
 
