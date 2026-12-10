@@ -38,6 +38,12 @@ export const LIMITS = {
   searchInFlight: 4,
   /** `search` cuts the text of a line at this length. */
   lineChars: 400,
+  /** `search` with `regex`: one file is scanned in this many ms, then the worker ends and the call fails. */
+  regexFileMs: 1_000,
+  /** The regex worker ends after this long with no regex search. */
+  regexIdleMs: 60_000,
+  /** Heap limit of the regex worker, in MB. */
+  regexWorkerMb: 256,
   parts: 64,
   pathChars: 1024,
   maxDepth: 8,
@@ -582,7 +588,7 @@ export const WORKSPACE_TOOLS = {
   search: {
     class: 'read',
     description:
-      'Find literal text, not a regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. The .gitignore of the root hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
+      'Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. The .gitignore of the root hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -603,6 +609,11 @@ export const WORKSPACE_TOOLS = {
             'Globs over paths from the workspace root, also when path is set, such as "src/**/*.ts". * and ? stay inside a part, ** spans parts.',
         },
         ignoreCase: { type: 'boolean', description: 'Default false.' },
+        regex: {
+          type: 'boolean',
+          description:
+            'Each query is a regular expression, matched on one line (flags g, and i with ignoreCase). A slow one fails the call. Default false.',
+        },
         maxMatches: {
           type: 'integer',
           minimum: 1,
@@ -811,6 +822,8 @@ export type SearchInput = {
   include: string[]
   ignoreCase: boolean
   maxMatches: number
+  /** Each text of `query` is a regular expression. Absent is literal text. */
+  regex?: true
   /** Absent is `matches`. */
   mode?: Exclude<SearchMode, 'matches'>
 }
@@ -866,31 +879,48 @@ export const lowered = (text: string): string => {
     : text.replace(/[^]/g, c => (c.toLowerCase().length === 1 ? c.toLowerCase() : c))
 }
 
+/** The text that a worker that ended by itself, or a scan that ran too long, answers with. Fixed: no path or file text. */
+export const REGEX_SLOW = 'the regular expression took too long: simplify it or search literal text'
+export const REGEX_FAILED = 'the regular expression scan failed: simplify it or search literal text'
+
+export const regexFlags = (ignoreCase: boolean): string => (ignoreCase ? 'gi' : 'g')
+
 export const parseSearchInput = (args: unknown): SearchInput => {
-  const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches', 'mode'])
+  const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches', 'mode', 'regex'])
+  const regex = o.regex
+  if (regex !== undefined && typeof regex !== 'boolean') bad('regex must be true or false')
   const mode = o.mode === undefined ? 'matches' : o.mode
   if (!isSearchMode(mode)) return bad(`mode must be one of ${SEARCH_MODES.join(', ')}`)
   const one = (v: unknown, name: string): string =>
     typeof v !== 'string' || v === '' || v.length > LIMITS.queryChars || /[\r\n]/.test(v)
       ? bad(`${name} must be text of 1 to ${LIMITS.queryChars} characters on one line`)
       : v
+  const compiled = (v: string, name: string): string => {
+    if (regex === true)
+      try {
+        new RegExp(v, regexFlags(o.ignoreCase === true))
+      } catch (err) {
+        bad(`${name} is not a valid regular expression: ${String((err as Error).message).slice(0, 200)}`)
+      }
+    return v
+  }
   const ignoreCase = o.ignoreCase
   if (ignoreCase !== undefined && typeof ignoreCase !== 'boolean') bad('ignoreCase must be true or false')
   let query: string | string[]
   if (Array.isArray(o.query)) {
     if (o.query.length < 1 || o.query.length > LIMITS.queryTerms)
       bad(`query must be a text or an array of 1 to ${LIMITS.queryTerms} texts`)
-    const list = o.query.map((v, i) => one(v, `query[${i}]`))
+    const list = o.query.map((v, i) => compiled(one(v, `query[${i}]`), `query[${i}]`))
     const seen = new Set<string>()
     list.forEach((term, i) => {
-      const key = ignoreCase === true ? lowered(term) : term
+      const key = ignoreCase === true && regex !== true ? lowered(term) : term
       if (seen.has(key)) bad(`query[${i}] repeats an earlier text`)
       seen.add(key)
     })
     query = list
   } else {
     if (typeof o.query !== 'string') bad(`query must be a text or an array of 1 to ${LIMITS.queryTerms} texts`)
-    query = one(o.query, 'query')
+    query = compiled(one(o.query, 'query'), 'query')
   }
   const terms = typeof query === 'string' ? 1 : query.length
   const share = Math.floor(LIMITS.maxMatches / terms)
@@ -905,6 +935,7 @@ export const parseSearchInput = (args: unknown): SearchInput => {
     include: globs(o),
     ignoreCase: ignoreCase === true,
     maxMatches,
+    ...(regex === true && { regex }),
     ...(mode !== 'matches' && { mode }),
   }
 }

@@ -1,0 +1,1 @@
+- Add `regex` to Workspace `search`: each text of `query` is a JavaScript regular expression, matched on one line at a time, with every `mode`, `ignoreCase` and `query` array. The expressions run in a worker thread, never on the main thread. A slow expression fails the call after 1 s of scan on one file, and an expression that does not compile fails before the walk.

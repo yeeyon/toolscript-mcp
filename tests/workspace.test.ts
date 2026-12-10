@@ -527,7 +527,7 @@ describe('the tool table', () => {
       // search is the longest: the .gitignore sentence, the query array sentence and the truncated sentence.
       assert.ok(
         WORKSPACE_TOOLS[name].description.length > 20 &&
-          WORKSPACE_TOOLS[name].description.length < (name === 'search' ? 520 : 360),
+          WORKSPACE_TOOLS[name].description.length < (name === 'search' ? 560 : 360),
       )
     }
     assert.equal(workspaceClass('mcp__workspace__read'), 'read')
@@ -576,7 +576,7 @@ describe('the tool table', () => {
       { query: 'x'.repeat(1001) },
       { query: 'x', maxMatches: 2001 },
       { query: 'x', ignoreCase: 'yes' },
-      { query: 'x', regex: true },
+      { query: 'x', regex: 'yes' },
     ])
       assert.equal(
         code(() => parseSearchInput(bad)),
