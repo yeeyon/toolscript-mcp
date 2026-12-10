@@ -242,6 +242,16 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /**
+   * What `list` adds to `walk`: the kind of a name comes from the listing, and only a name that `shown` accepts (it is
+   * returned, so its kind and size need an `lstat` between two proofs of its folder) gets one. `kinds`: take the kind from
+   * the listing.
+   */
+  type Look = {
+    readonly kinds: boolean
+    readonly shown: (parts: readonly string[], folder: boolean) => boolean
+  }
+
+  /**
    * Visits each entry below `dir` in sorted order, down to `levels` levels. The names of a folder are read to its end
    * or to the budget before any folder below it is entered. A name from the listing is a candidate: `lstat` and each
    * open prove it. An excluded name is never read into the walk, a link is visited and never entered, and a folder
@@ -257,12 +267,13 @@ export const createProvider = (options: ProviderOptions): Provider => {
     hides?: Hides,
     reach?: (folder: readonly string[]) => boolean,
     pool?: Pool,
+    look?: Look,
   ): Promise<boolean> => {
     const read = await dir.names({
       keep: name => !excluded([...dir.parts, name]),
       room: within.left,
       alive: () => (cancelled(signal), within.timely()),
-      ...(pool?.kinds === true && { kinds: true }),
+      ...((pool?.kinds === true || look?.kinds === true) && { kinds: true }),
     })
     within.left -= read.names.length
     if (read.more) within.cut = true
@@ -273,10 +284,15 @@ export const createProvider = (options: ProviderOptions): Provider => {
     // listing was made in a folder that a swap had changed) ends in a refusal of that open (`not-file`, `not-folder`, a
     // link) and the name is skipped. No size, no metadata and no name that did not come through a proven handle can come
     // back: a match shows the path and the text of an opened and proven file. `list` and `stat` show the kind and the size
-    // of an entry, so they keep the proof of the folder right before and right after each `lstat`. A name whose kind the
-    // listing does not give has its `lstat` with both proofs, for up to `ahead` entries of the folder at the same time,
-    // each with its own bracket, and the answers are taken in the order of the listing.
+    // of an entry, so each entry that they return keeps the proof of the folder right before and right after its `lstat`
+    // (`look.shown`: `list` steers by the listed kind for a name that it drops, and returns none of those). A name whose
+    // kind the listing does not give has its `lstat` with both proofs, shown or not. `search` runs up to `ahead` of them
+    // at the same time, each with its own bracket, and the answers are taken in the order of the listing. `list` runs one at a
+    // time: the sweep of the swap tests of `list` (tests/workspace-fs.test.ts) numbers the lookups of a call in order.
     const listed = read.kinds
+    const wants = (name: string, kind: Kind | undefined) =>
+      kind === undefined || look?.shown([...dir.parts, name], kind === 'folder') === true
+    const ahead = pool?.ahead ?? 1
     const looked = new Map<string, Promise<{ entry: Awaited<ReturnType<Dir['lstat']>> } | { error: unknown }>>()
     let started = 0
     try {
@@ -285,11 +301,11 @@ export const createProvider = (options: ProviderOptions): Provider => {
         if (!within.timely()) return false
         let entry: { kind: Kind; size: number } | undefined
         const kind = listed?.get(name)
-        if (kind !== undefined) entry = { kind, size: 0 }
+        if (kind !== undefined && !wants(name, kind)) entry = { kind, size: 0 }
         else {
-          for (; started < names.length && looked.size < (pool?.ahead ?? 1); started++) {
+          for (; started < names.length && looked.size < ahead; started++) {
             const next = names[started]!
-            if (listed?.has(next) !== true && !looked.has(next))
+            if (wants(next, listed?.get(next)) && !looked.has(next))
               looked.set(
                 next,
                 dir.lstat(next).then(
@@ -323,7 +339,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
         })
         if (child === undefined) continue
         try {
-          const complete = await walk(child, levels - 1, visit, signal, within, hides, reach, pool)
+          const complete = await walk(child, levels - 1, visit, signal, within, hides, reach, pool, look)
           // The visits that ran in this folder count, also when the walk ended here.
           if (!complete || (pool !== undefined && !(await pool.take()))) return false
         } finally {
@@ -404,6 +420,11 @@ export const createProvider = (options: ProviderOptions): Provider => {
         within,
         hides,
         reachOf(input.include),
+        undefined,
+        {
+          kinds: options.listedKinds !== false,
+          shown: (parts, folder) => inList(parts) && hides?.(parts, folder) !== true,
+        },
       )
       if (!complete || within.cut) truncated = true
     } finally {
@@ -431,7 +452,9 @@ export const createProvider = (options: ProviderOptions): Provider => {
       try {
         if (excluded(opened.parts)) return 'none'
         const bytes =
-          opened.size > LIMITS.searchFileBytes ? undefined : await readCapped(opened.handle, LIMITS.searchFileBytes)
+          opened.size > LIMITS.searchFileBytes
+            ? undefined
+            : await readCapped(opened.handle, LIMITS.searchFileBytes, { size: opened.size, nul: true })
         const text = bytes === undefined ? 'binary' : decoded(bytes)
         return typeof text === 'string' ? 'skip' : { parts: opened.parts, text: text.text }
       } finally {

@@ -1,0 +1,1 @@
+- Make Workspace `list` and `search` walk with fewer file system calls: `list` takes the kind of a name from the folder listing and looks at only the entries that it returns, and `search` opens a file with one handle stat and one read when the file is small (#332).
