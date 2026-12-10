@@ -132,9 +132,10 @@ const READDIR: Record<string, number> = {
 /**
  * The counted calls of ROWS on ROOT_ONLY, by the method that confines the system ('realpath': Windows, 'proc': Linux).
  * Taken by running this test: Windows on the laptop, Linux in Docker with --cpus 1 (node 22), one run each. Main
- * (1436fe7) gives the same numbers for the first four rows on both; the last two rows have each one failed open more at
- * this head for the folder between the root and the `path` (the deviation of rule 31 of the bar): main gives open 3,
- * realpath 6, lstat 21 and open 5, realpath 10, lstat 16 on Windows, open 4 and open 6 (the rest equal) on Linux.
+ * (1436fe7) gives the same numbers for the first four rows on both. The last two rows look up the `.gitignore` of the
+ * folder between the root and the `path` (the deviation of rule 31 of the bar). On Windows that is one failed open and
+ * one lstat more: main gives open 3, realpath 6, lstat 21 and open 5, realpath 10, lstat 16. On Linux it is two opens
+ * more, because the lookup reopens the folders above it: main gives open 4 and open 6, the rest equal.
  * macOS ('nofollow-any') has no pin: its rows assert what does not depend on the method, here and in the next test.
  */
 const PINNED: Record<string, Record<string, Counts>> = {
