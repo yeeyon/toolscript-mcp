@@ -179,6 +179,73 @@ for (const env of [AUTO, {}])
     }
   })
 
+test('raising the count lists 12 skills when the default character budget fits them', async () => {
+  const host = start(CONFIGS.plain, {
+    env: { TOOLSCRIPT_SKILLS_MAX: '20' },
+    setup: home => {
+      for (let i = 0; i < 8; i++)
+        putFunctionAt(home, `f${i}`, 'Returns the identifier for the case.', 'async ({ id }) => { return id }')
+      for (let i = 0; i < 4; i++) putHintAt(home, `ref-${i}.md`, `---\nservers: [bench]\n---\n- Note ${i}\n`)
+    },
+  })
+  try {
+    ok(await host.client.discover())
+    const skills = await skillsOf(host)
+    const names = skills.map(s => s.frontmatter.name)
+    assert.deepEqual(names, [
+      'f0',
+      'f1',
+      'f2',
+      'f3',
+      'f4',
+      'f5',
+      'f6',
+      'f7',
+      'ref-0-hints',
+      'ref-1-hints',
+      'ref-2-hints',
+      'ref-3-hints',
+    ])
+    const resources = ok(await host.client.request('resources/list', {})).resources
+    assert.deepEqual(
+      resources.map(r => r.name),
+      names,
+    )
+  } finally {
+    await host.close()
+  }
+})
+
+test('the character cap merges before the count cap, while off hints remain search-only', async () => {
+  const host = start(CONFIGS.plain, {
+    env: { TOOLSCRIPT_SKILLS_MAX: '20', TOOLSCRIPT_SKILLS_CHARS: '200' },
+    setup: home => {
+      for (let i = 0; i < 4; i++) putHintAt(home, `ref-${i}.md`, `---\nservers: [bench]\n---\n- Note ${i}\n`)
+      putHintAt(home, 'disabled.md', '---\nservers: [bench]\nskill: off\n---\n- Search-only note.\n')
+      putHintAt(home, 'invalid.md', '---\nservers: [bench]\nskill: FAKE-PRIVATE-VALUE\n---\n- Invalid hint note.\n')
+    },
+  })
+  try {
+    ok(await host.client.discover())
+    const skills = await skillsOf(host)
+    assert.ok(skills.length < 4)
+    assert.ok(skills.reduce((n, s) => n + s.frontmatter.name.length + s.frontmatter.description.length, 0) <= 200)
+    const more = skills.at(-1)
+    assert.equal(more.frontmatter.name, 'more-hints')
+    const body = ok(await host.client.request('resources/read', { uri: more.uri })).contents[0].text
+    assert.match(body, /## ref-3-hints/)
+    assert.doesNotMatch(body, /Search-only note|Invalid hint note|disabled-hints|invalid-hints/)
+    const result = ok(await host.client.request('tools/call', { name: 'search_tools', arguments: { query: 'bench' } }))
+    const found = result.content[0].text
+    assert.match(found, /Search-only note/)
+    assert.doesNotMatch(found, /Invalid hint note/)
+    assert.match(host.stderr(), /skills: skipped "invalid\.md": skill must be off, or leave the line out/)
+    assert.doesNotMatch(host.stderr(), /FAKE-PRIVATE-VALUE/)
+  } finally {
+    await host.close()
+  }
+})
+
 test('a hint file in the temp HOME shows at the next skills/list, and is gone when it is removed', async () => {
   const host = start(CONFIGS.jira, { env: AUTO })
   try {
@@ -409,6 +476,20 @@ test('TOOLSCRIPT_SKILLS with another value is a config error that does not repea
   assert.match(host.stderr(), /TOOLSCRIPT_SKILLS: must be 0 or 1/)
   assert.ok(!host.stderr().includes('SECRETVALUE'))
   await host.close()
+})
+
+test('invalid skill caps stop startup without logging their values', async () => {
+  const host = start(CONFIGS.plain, {
+    env: { TOOLSCRIPT_SKILLS_MAX: 'FAKE-PRIVATE-VALUE', TOOLSCRIPT_SKILLS_CHARS: '2.5' },
+  })
+  try {
+    assert.equal(await within(host.exited, 20_000, 'the exit'), 1)
+    assert.match(host.stderr(), /TOOLSCRIPT_SKILLS_MAX: must be an integer from 1 to 100/)
+    assert.match(host.stderr(), /TOOLSCRIPT_SKILLS_CHARS: must be an integer from 200 to 8000/)
+    assert.doesNotMatch(host.stderr(), /FAKE-PRIVATE-VALUE|2\.5/)
+  } finally {
+    await host.close()
+  }
 })
 
 test('a skill grants nothing: an ask rule gives the same answer with and without a loaded skill, and the config is not written', async () => {

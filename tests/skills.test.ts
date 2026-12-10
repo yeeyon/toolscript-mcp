@@ -2,6 +2,7 @@
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,8 +14,10 @@ import {
   SKILL_BODY_CHARS,
   SKILL_DESCRIPTION_CHARS,
   SKILL_NAME_CHARS,
+  describeSkills,
   functionSkills,
   skillsOf,
+  usageHints,
   type Skill,
   type SkillInput,
   type SkillFunctionFile,
@@ -67,6 +70,73 @@ const checkAll = (skills: readonly Skill[]) => {
     assert.ok(!/\r/.test(s.text))
   }
 }
+
+describe('configurable skill caps', () => {
+  const hints = Array.from({ length: 12 }, (_, i) => hint(`ref-${String(i).padStart(2, '0')}.md`, `- Note ${i}`))
+  const functions = [fn('check', undefined, 'Checks the result that the person approved.')]
+  const input = { hints, functions, targets: FAKE }
+
+  test('the default list and skill text match the 1.1.2 bytes with and without a function', () => {
+    for (const [files, digest] of [
+      [[], '249624c95a84736274c142d45b239f19dda55ab5cae83321722870aaa225369e'],
+      [functions, '95acc829f37dfa6befb43654fdc5d9b229a028c979a69935cea073bca657651b'],
+    ] as const) {
+      const list = skillsOf({ ...input, functions: files })
+      assert.equal(createHash('sha256').update(JSON.stringify(list)).digest('hex'), digest)
+    }
+  })
+
+  test('the count and character caps both include more-hints', () => {
+    const mix = { ...input, functions: Array.from({ length: 8 }, (_, i) => fn(`f${i}`)), hints: hints.slice(0, 4) }
+    const full = skillsOf({ ...mix, caps: { max: 20, chars: 1000 } })
+    assert.equal(full.length, 12)
+    assert.ok(!full.some(s => s.name === 'more-hints'))
+    const tight = { ...input, caps: { max: 20, chars: 200 } }
+    const limited = skillsOf(tight)
+    assert.ok(limited.length < 12)
+    assert.ok(listChars(limited) <= 200)
+    assert.equal(limited.at(-1)?.name, 'more-hints')
+    assert.deepEqual(
+      describeSkills(tight).mergedHints,
+      hints.map(h => h.file.replace('.md', '-hints')),
+    )
+    const one = skillsOf({ ...input, caps: { max: 1, chars: 8000 } })
+    assert.deepEqual(
+      one.map(s => s.name),
+      ['more-hints'],
+    )
+  })
+
+  test('only visible hint headings are reported as merged when the body is full', () => {
+    const plan = describeSkills({
+      ...input,
+      hints: [hint('a.md', 'x'.repeat(8000)), ...hints],
+      caps: { max: 1, chars: 8000 },
+    })
+    assert.deepEqual(plan.mergedHints, ['a-hints'])
+  })
+
+  test('an off hint contributes no skill, including when it shares a bundled stem, but still reaches search', () => {
+    const hints = [
+      hint('a.md', 'bundled note', 'servers: [fake]', 'bundled'),
+      hint('a.md', 'search only shared note', 'servers: [fake]\nskill: off'),
+      hint('b.md', 'search only unique note', 'servers: [fake]\nskill: off'),
+      hint('c.md', 'invalid note', 'servers: [fake]\nskill: on'),
+      hint('d.md', 'duplicate note', 'servers: [fake]\nskill: off\nskill: off'),
+      hint('e.md', 'uppercase note', 'servers: [fake]\nSkill: off'),
+      hint('z.md', 'another note'),
+    ]
+    const plan = { hints, functions: [], targets: FAKE, caps: { max: 1, chars: 200 } }
+    assert.deepEqual(describeSkills(plan).mergedHints, ['a-hints', 'z-hints'])
+    const [merged] = skillsOf(plan)
+    assert.match(merged!.text, /bundled note/)
+    assert.doesNotMatch(merged!.text, /search only|invalid note|duplicate note|uppercase note/)
+    const search = usageHints(hints, [{ serverKey: 'fake', found: ['list'], offered: ['list'] }], false)
+    assert.match(search, /search only shared note/)
+    assert.match(search, /search only unique note/)
+    assert.doesNotMatch(search, /invalid note|duplicate note|uppercase note/)
+  })
+})
 
 describe('the bundled hints', () => {
   test('a Jira-like target gets the jira skill, a Datadog-like one the datadog skill, an unrelated one none', () => {
