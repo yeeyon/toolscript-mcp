@@ -4237,25 +4237,14 @@ describe('workspace', () => {
     })
 
     test('a task that runs too long is ended at its time limit and the program gets timedOut', async t => {
-      const dir = fs.mkdtempSync(path.join(ROOT, 'ws-tree-'))
-      const slow = { ...taskOf('hang', 'tree', dir), timeoutSeconds: 1 }
+      // `sleep` has nothing to do before the limit, so no start of a child can race it. The end of a tree is
+      // tests/workspace-task.test.ts.
+      const slow = { ...taskOf('hang', 'sleep'), timeoutSeconds: 1 }
       const r = await rig(t, { policy: rules([TASK, 'allow']), callSeconds: 10 }, [slow])
       if (r === undefined) return
       const out = await r.run(`const r = await call("${TASK}", { task: "hang" })\nreturn [r.timedOut, r.exitCode]`)
       assert.equal(out.isError, false, out.text)
       assert.ok(hostMark(out.text)?.inside.replace(/\s/g, '') === '[true,null]', out.text)
-      const pid = Number(fs.readFileSync(path.join(dir, 'grand.pid'), 'utf8'))
-      const end = Date.now() + 6000
-      const alive = () => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch {
-          return false
-        }
-      }
-      while (alive() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 50))
-      assert.equal(alive(), false, 'the grandchild is gone')
     })
   })
 

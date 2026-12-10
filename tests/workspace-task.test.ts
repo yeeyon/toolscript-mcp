@@ -506,6 +506,17 @@ describe('run_task: the end of a task and its tree', () => {
     assert.ok(await gone(pids.child, pids.grand), `child ${alive(pids.child)}, grandchild ${alive(pids.grand)}`)
   })
 
+  test('a timeout through the provider uses the seconds of the task: timedOut, no exit code, and not before the limit', async t => {
+    // `sleep` has nothing to do before the limit, so no start of a child can race it. Only the lower bound of the time
+    // is asserted: a slow machine can end it later, never sooner.
+    const r = await rigOf(t, [task('hang', ['sleep'], { timeoutSeconds: 1 })])
+    if (r === undefined) return
+    const out = await r.call('run_task', { task: 'hang' })
+    assert.equal(out.timedOut, true)
+    assert.equal(out.exitCode, null)
+    assert.ok(out.ms >= 900, `${out.ms} ms`)
+  })
+
   test('a cancel of the call ends the tree, and the call fails with cancelled', async t => {
     const dir = folders(t)()
     const r = await rigOf(t, [task('hang', ['tree', dir])])

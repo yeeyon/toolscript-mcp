@@ -467,7 +467,8 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
         }
         if (gated) return
         gated = true
-        void options.timeLimit(task).then(() => stop('timeout'))
+        const fire = (): void => stop('timeout')
+        void options.timeLimit(task).then(fire, fire)
       }
       entry.kill = () => stop('cancel')
 
