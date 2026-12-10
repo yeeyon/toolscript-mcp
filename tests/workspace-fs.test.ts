@@ -868,6 +868,21 @@ describe('the bytes that one read takes', () => {
       }
     }
   })
+
+  test('readCapped goes on after a read that is shorter than the size that the hint gave', async () => {
+    const bytes = Buffer.alloc(1000, 0x62)
+    let at = 0
+    // A file system that returns 400 bytes at a time, as a network file system can.
+    const handle = {
+      read: async (buffer: Buffer, offset: number, length: number) => {
+        const n = Math.min(400, length, bytes.length - at)
+        bytes.copy(buffer, offset, at, at + n)
+        at += n
+        return { bytesRead: n, buffer }
+      },
+    }
+    assert.equal((await readCapped(handle as never, 300 * 1024, { size: 1000 }))?.length, 1000)
+  })
 })
 
 describe('the root of a Linux server', { skip: process.platform !== 'linux' }, () => {
@@ -1072,7 +1087,7 @@ describe('a swap of a folder while a file is read, a folder is listed or a path 
    */
   const nestedFree = (lookups: readonly string[]): number[] =>
     lookups.map((_, i) => i).filter(i => i >= 1 && i !== 6 && i < 11)
-  const probes: Record<'read' | 'list' | 'stat' | 'listNested' | 'statNested', Probe> = {
+  const probes: Record<'read' | 'list' | 'listInclude' | 'stat' | 'listNested' | 'statNested', Probe> = {
     read: {
       tool: 'read',
       args: { path: 'b/id.txt' },
@@ -1106,6 +1121,17 @@ describe('a swap of a folder while a file is read, a folder is listed or a path 
       ],
       // macOS reads kind and size through a handle that the kernel opened with no link in any part: no leak.
       known: (mask, lookups) => win && alternating(mask, lookups),
+    },
+    // The include drops the outside names with no lookup: the kind of a dropped name comes from the listing.
+    listInclude: {
+      tool: 'list',
+      args: { path: 'b', include: ['**/id.txt'] },
+      safe: r => r.entries.every((e: unknown) => JSON.stringify(e) === JSON.stringify(inside)),
+      windows: (lookups, cut) => [
+        [0, cut],
+        [cut, lookups.length],
+      ],
+      known: (mask, lookups) => (win || mac) && alternating(mask, lookups),
     },
     // One range over the proof and the lookups after it, so that a pattern of the proof followed by any other is tried.
     listNested: {
@@ -1214,6 +1240,10 @@ describe('a swap of a folder while a file is read, a folder is listed or a path 
 
   test('every pattern of in and out over the lookups of a listing of a nested folder refuses or lists only the inside entries', async t => {
     await sweep(t, 'listNested')
+  })
+
+  test('every pattern of in and out over the lookups of a listing with an include refuses or lists only the inside entries', async t => {
+    await sweep(t, 'listInclude')
   })
 
   test('every pattern of in and out over the lookups of a stat of a nested file refuses or shows only the inside file', async t => {
