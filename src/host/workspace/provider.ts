@@ -120,6 +120,15 @@ const sha = (bytes: Uint8Array): string => `sha256:${createHash('sha256').update
 
 const excludedError = (): WorkspaceError => new WorkspaceError('excluded', 'the path is excluded from Workspace')
 
+// Only the caller's validated spelling goes in the error, including a trailing slash if supplied.
+const walkStartError = (err: unknown, start: readonly string[], requested: string): unknown =>
+  start.length > 0 && err instanceof WorkspaceError && err.code === 'not-found'
+    ? new WorkspaceError(
+        'not-found',
+        `nothing is at path ${JSON.stringify(requested)}. Call list with no path to see the folders at the workspace root.`,
+      )
+    : err
+
 /** A file whose bytes were read: the bytes, their text without the byte order mark, and the hash of the bytes. */
 type Loaded = { readonly bytes: Buffer; readonly text: string; readonly bom: boolean; readonly hash: string }
 
@@ -453,7 +462,9 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const entries: { path: string; type: Kind; size?: number }[] = []
     const within = budget()
     let truncated = false
-    const dir = await folder(start)
+    const dir = await folder(start).catch((err: unknown) => {
+      throw walkStartError(err, start, input.path)
+    })
     try {
       // No glob can match below the folder: the call answers with no walk, also with the prune off.
       cancelled(signal)
@@ -648,12 +659,12 @@ export const createProvider = (options: ProviderOptions): Provider => {
     try {
       dir = await folder(start)
     } catch (err) {
-      if (start.length === 0 || !(err instanceof WorkspaceError) || err.code !== 'not-folder') throw err
-      // A path that names a file: the one file is searched, opened as `read` opens it. A path below a file, or that is gone,
-      // answers as the folder open did.
+      if (start.length === 0 || !(err instanceof WorkspaceError) || err.code !== 'not-folder')
+        throw walkStartError(err, start, input.path)
+      // A path that names a file: the one file is searched, opened as `read` opens it.
       const opened = await confined.file(start).catch((second: unknown) => {
-        if (second instanceof WorkspaceError && (second.code === 'not-folder' || second.code === 'not-found')) throw err
-        throw second
+        if (second instanceof WorkspaceError && second.code === 'not-folder') throw err
+        throw walkStartError(second, start, input.path)
       })
       const refused = excluded(opened.parts)
       if (refused || !inList(opened.parts)) {
