@@ -45,7 +45,7 @@ import {
   type WorkspaceToolName,
   type WriteInput,
 } from '../../core/workspace.ts'
-import { ignored, parseIgnore, startsClear } from '../../core/ignore.ts'
+import { decide, parseIgnore, type IgnoreRules } from '../../core/ignore.ts'
 import { readCapped, type Confined, type Dir, type Kind, type Opened } from './confined.ts'
 import type { TaskRunner } from './task.ts'
 import { createLocker, lockKey, type Hold, type LockerOptions } from './write.ts'
@@ -98,8 +98,11 @@ export type Provider = {
 
 type Entry = { readonly parts: readonly string[]; readonly kind: Kind; readonly size: number }
 
-/** True for a path that the `.gitignore` of the root hides from the walk. */
+/** True for a path that the `.gitignore` files hide from the walk. */
 type Hides = (parts: readonly string[], isFolder: boolean) => boolean
+
+/** The `.gitignore` files of one call: how many may still be read, and how many levels of folders `hidesFor` read already. */
+type Nest = { left: number; readonly covered: number }
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -248,7 +251,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
    */
   type Look = {
     readonly kinds: boolean
-    readonly shown: (parts: readonly string[], folder: boolean) => boolean
+    readonly shown: (parts: readonly string[], folder: boolean, here: Hides | undefined) => boolean
   }
 
   /**
@@ -268,6 +271,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     reach?: (folder: readonly string[]) => boolean,
     pool?: Pool,
     look?: Look,
+    nest?: Nest,
   ): Promise<boolean> => {
     const read = await dir.names({
       keep: name => !excluded([...dir.parts, name]),
@@ -290,8 +294,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     // at the same time, each with its own bracket, and the answers are taken in the order of the listing. `list` runs one at a
     // time: the sweep of the swap tests of `list` (tests/workspace-fs.test.ts) numbers the lookups of a call in order.
     const listed = read.kinds
+    // A `.gitignore` in this folder, seen in its listing, hides names below it. The rules of a folder that has none cost no call.
+    const here = await nested(dir, read.names, listed, hides, nest)
     const wants = (name: string, kind: Kind | undefined) =>
-      kind === undefined || look?.shown([...dir.parts, name], kind === 'folder') === true
+      kind === undefined || look?.shown([...dir.parts, name], kind === 'folder', here) === true
     const ahead = pool?.ahead ?? 1
     const looked = new Map<string, Promise<{ entry: Awaited<ReturnType<Dir['lstat']>> } | { error: unknown }>>()
     let started = 0
@@ -322,7 +328,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
         const parts = [...dir.parts, name]
         if (entry === undefined) continue
         // An ignored name still counted as a visited one above. An ignored folder is never entered.
-        if (hides?.(parts, entry.kind === 'folder') === true) continue
+        if (here?.(parts, entry.kind === 'folder') === true) continue
         if (!(await visit({ parts, kind: entry.kind, size: entry.size }, dir, name))) return false
         if (entry.kind !== 'folder' || levels <= 1 || read.more || skip.has(fold(name))) continue
         // The visits of the files before this folder are taken first: if they stopped the search, the folder is not opened.
@@ -339,7 +345,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
         })
         if (child === undefined) continue
         try {
-          const complete = await walk(child, levels - 1, visit, signal, within, hides, reach, pool, look)
+          const complete = await walk(child, levels - 1, visit, signal, within, here, reach, pool, look, nest)
           // The visits that ran in this folder count, also when the walk ended here.
           if (!complete || (pool !== undefined && !(await pool.take()))) return false
         } finally {
@@ -361,14 +367,17 @@ export const createProvider = (options: ProviderOptions): Provider => {
   // Names compare with no regard to case on Windows and macOS, as the exclusions do.
   const folds = windows || confined.method === 'nofollow-any'
 
-  /** The rules of the `.gitignore` of the root, read again at each call. A file that cannot be used gives no rules. */
-  const ignoreRules = async () => {
-    if (options.gitignore === false || excluded(['.gitignore'])) return []
-    const opened = await confined.file(['.gitignore']).catch((err: unknown) => {
+  /**
+   * The rules of one `.gitignore`, read through a proven open. A file that cannot be used gives no rules. Undefined: no
+   * file was opened (it is not there, or it is no file), so it does not count against `LIMITS.ignoreFiles`.
+   */
+  const ignoreRules = async (open: () => Promise<Opened>, nest: Nest): Promise<IgnoreRules | undefined> => {
+    const opened = await open().catch((err: unknown) => {
       if (err instanceof WorkspaceError && err.code !== 'cancelled' && err.code !== 'root-changed') return undefined
       throw err
     })
-    if (opened === undefined) return []
+    if (opened === undefined) return undefined
+    nest.left--
     try {
       if (excluded(opened.parts) || opened.size > LIMITS.ignoreBytes) return []
       const bytes = await readCapped(opened.handle, LIMITS.ignoreBytes)
@@ -380,13 +389,52 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /**
-   * What the `.gitignore` hides from one `list` or `search` that starts at `start`: discovery only. A start that is
-   * ignored, or inside an ignored folder, hides nothing, as `path` can name a folder of `skip`.
+   * The names that the file at `base` levels deep hides, over those of the files above it: git's precedence, a deeper file
+   * over a higher one, and inside a file a later line over an earlier one. Its patterns compare with the path below its folder.
    */
-  const hidesFor = async (start: readonly string[]): Promise<Hides | undefined> => {
-    const rules = await ignoreRules()
-    if (rules.length === 0 || !startsClear(rules, start, folds)) return undefined
-    return (parts, isFolder) => ignored(rules, parts, isFolder, folds)
+  const layered =
+    (above: Hides | undefined, base: number, rules: IgnoreRules): Hides =>
+    (parts, isFolder) =>
+      decide(rules, parts.slice(base), isFolder, folds) ?? above?.(parts, isFolder) ?? false
+
+  /**
+   * The hides of `dir` over those of its parent. Only a `.gitignore` that the listing of `dir` names is opened, so a folder
+   * with none makes no call. An excluded name is not in the listing, so an excluded file is never read. A file counts
+   * against `LIMITS.ignoreFiles` for the call; the rest give no rules.
+   */
+  const nested = async (
+    dir: Dir,
+    names: readonly string[],
+    kinds: ReadonlyMap<string, Kind> | undefined,
+    above: Hides | undefined,
+    nest: Nest | undefined,
+  ): Promise<Hides | undefined> => {
+    if (nest === undefined || nest.left <= 0 || dir.parts.length <= nest.covered) return above
+    const name = names.find(n => (folds ? fold(n) : n) === '.gitignore')
+    if (name === undefined || (kinds?.get(name) ?? 'file') !== 'file') return above
+    const rules = await ignoreRules(() => dir.openFile(name), nest)
+    return rules === undefined || rules.length === 0 ? above : layered(above, dir.parts.length, rules)
+  }
+
+  /**
+   * What the `.gitignore` files hide from one `list` or `search` that starts at `start`: discovery only. The files of the
+   * folders from the root down to `start` are read here (the root's file as one open, as ever); those below `start` are
+   * read by the walk. A start that is ignored, or inside an ignored folder, hides nothing and no file below it is read, as
+   * `path` can name a folder of `skip`. Undefined: the rules are off.
+   */
+  const hidesFor = async (start: readonly string[]): Promise<{ hides: Hides | undefined; nest: Nest } | undefined> => {
+    if (options.gitignore === false || excluded(['.gitignore'])) return undefined
+    const nest: Nest = { left: LIMITS.ignoreFiles, covered: Math.max(start.length - 1, 0) }
+    let hides: Hides | undefined
+    for (let k = 0; k <= nest.covered; k++) {
+      const at = start.slice(0, k)
+      if (!excluded([...at, '.gitignore']) && nest.left > 0) {
+        const rules = await ignoreRules(() => confined.file([...at, '.gitignore']), nest)
+        if (rules !== undefined && rules.length > 0) hides = layered(hides, k, rules)
+      }
+      if (k < start.length && hides?.(start.slice(0, k + 1), true) === true) return undefined
+    }
+    return { hides, nest }
   }
 
   const reachOf = (globs: readonly string[]) => (options.prune === false ? undefined : includeReach(globs))
@@ -403,7 +451,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
       cancelled(signal)
       if (includeUnreachable(input.include, dir.parts))
         return { entries: [], truncated: false, includeUnreachable: true }
-      const hides = await hidesFor(dir.parts)
+      const scope = await hidesFor(dir.parts)
       const complete = await walk(
         dir,
         input.depth,
@@ -418,13 +466,14 @@ export const createProvider = (options: ProviderOptions): Provider => {
         },
         signal,
         within,
-        hides,
+        scope?.hides,
         reachOf(input.include),
         undefined,
         {
           kinds: options.listedKinds !== false,
-          shown: (parts, folder) => inList(parts) && hides?.(parts, folder) !== true,
+          shown: (parts, folder, here) => inList(parts) && here?.(parts, folder) !== true,
         },
+        scope?.nest,
       )
       if (!complete || within.cut) truncated = true
     } finally {
@@ -563,7 +612,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
       cancelled(signal)
       if (includeUnreachable(input.include, dir.parts))
         return { ...emptyOf(input), truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
-      const hides = await hidesFor(dir.parts)
+      const scope = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
       // answers are taken in the order of the walk, so the matches, the counts and the cut do not depend on the timing.
       const load = async (parent: Dir, name: string): Promise<Seen> => {
@@ -607,7 +656,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
           },
           signal,
           within,
-          hides,
+          scope?.hides,
           reachOf(input.include),
           {
             take: async () => (await drain(0), !stopped),
@@ -615,6 +664,8 @@ export const createProvider = (options: ProviderOptions): Provider => {
             ahead: limits.searchInFlight,
             kinds: options.listedKinds !== false,
           },
+          undefined,
+          scope?.nest,
         )
         await drain(0)
         if (!complete || within.cut) truncated = true

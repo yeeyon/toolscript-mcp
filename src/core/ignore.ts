@@ -165,11 +165,19 @@ const pathMatches = (segments: readonly Segment[], names: readonly (readonly str
   return below[0]!
 }
 
-/** True when the rules ignore the path: the last rule that matches decides, and a `!` rule un-ignores. */
-export const ignored = (rules: IgnoreRules, parts: readonly string[], isFolder: boolean, folded: boolean): boolean => {
-  if (parts.length === 0 || rules.length === 0) return false
+/**
+ * What the rules say about the path: the last rule that matches decides (`true` ignores, a `!` rule gives `false`), and
+ * `undefined` when no rule matches. A deeper `.gitignore` asks this and passes an `undefined` up to the file above it.
+ */
+export const decide = (
+  rules: IgnoreRules,
+  parts: readonly string[],
+  isFolder: boolean,
+  folded: boolean,
+): boolean | undefined => {
+  if (parts.length === 0 || rules.length === 0) return undefined
   const names = parts.map(part => Array.from(cased(part, folded)))
-  let hidden = false
+  let hidden: boolean | undefined
   for (const rule of rules) {
     if (rule.foldersOnly && !isFolder) continue
     const hit = rule.anchored
@@ -179,6 +187,10 @@ export const ignored = (rules: IgnoreRules, parts: readonly string[], isFolder: 
   }
   return hidden
 }
+
+/** True when the rules ignore the path: the last rule that matches decides, and a `!` rule un-ignores. */
+export const ignored = (rules: IgnoreRules, parts: readonly string[], isFolder: boolean, folded: boolean): boolean =>
+  decide(rules, parts, isFolder, folded) === true
 
 /**
  * True when a call that starts at `start` applies the rules: a start that is ignored, or inside an ignored folder, applies

@@ -229,7 +229,10 @@ never access control: `read`, `stat`, `diff`, `edit`, `write` and `run_task` nev
   ignored name.
 - The two descriptions of `list` and `search` add one sentence. No text of the file reaches an error, a log line or a
   description.
-- Deferred: `.gitignore` files below or above the root, `.git/info/exclude`, the global ignore file, a count of ignored
+- Issue #332 widened this to the `.gitignore` files below the root (decision 064): one in each folder that the walk enters
+  hides the names below its folder, a deeper file over a higher one, at most `LIMITS.ignoreFiles` (200) files for a call,
+  each read as the root's file is. A `path` below the root applies the files of the folders down to it.
+- Deferred: `.gitignore` files above the root, `.git/info/exclude`, the global ignore file, a count of ignored
   names in a result, and a new field of a result.
 
 ## Parallel walks
