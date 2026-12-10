@@ -32,7 +32,7 @@ The public server still lists only `search_tools` and `run_code`. The sandbox ge
 | Several files in one `edit` call | It adds partial states and no guarantee. A program previews each file, then edits each file. |
 | Regular expressions in `search` | A pattern from the model can stall the host. The program filters the lines in the sandbox. |
 | `git ls-files` or `git check-ignore` | A child process, and a git binary on `PATH`. The ignore rules are discovery only, so a matcher of our own is enough. |
-| `.gitignore` as access control | A rule is a convenience of the project, not a grant. Exclusions and the grant stay in the config. See [The `.gitignore` of the root](#the-gitignore-of-the-root). |
+| `.gitignore` as access control | A rule is a convenience of the project, not a grant. Exclusions and the grant stay in the config. See [`.gitignore` files](#gitignore-files). |
 | MCP client roots that widen the root | They are advisory. Client roots only narrow the bound root. See [The root of a session](#the-root-of-a-session), step 4. |
 | A strict key that turns Workspace off when every client root is outside the grant | A follow-up. Today such a root grants nothing and the bound root stays. |
 | A shell, or `cross-spawn`, for tasks | A shell parses the command line. `cross-spawn` starts `cmd.exe` for a `.cmd` file. |
@@ -67,7 +67,7 @@ The policy reload of each run never reads it, so no reload can widen a root, a w
   entry path, and a folder that it names takes each path below it. Up to 64 globs of 200 characters, with at most 6 wildcards. A glob is relative to the entry path, not to the session root, so it holds when a client root or a start folder narrows the root. A start folder that an exclude glob hides makes Workspace unavailable. A client root that a glob hides is dropped.
 - `skip`: folder names that `list` and `search` do not enter. It replaces the default list.
 - `gitignore`: `true` by default. `false` turns off the read of the `.gitignore` of the root. Any other value is a config
-  error that names the key. See [The `.gitignore` of the root](#the-gitignore-of-the-root).
+  error that names the key. See [`.gitignore` files](#gitignore-files).
 - An error in the section, or a clash with an `mcpServers` entry of the key `workspace`, makes only the entry
   `workspace` invalid. The other servers start. Every error names its key and holds no value of the file.
 
@@ -205,13 +205,14 @@ The generic guard of `src/core/guard.ts` still runs on each call. It is not the 
 The default `skip` list is not access control: `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage`, `.venv`,
 `venv` and `__pycache__`.
 
-## The `.gitignore` of the root
+## `.gitignore` files
 
-`list` and `search` leave out the names that the `.gitignore` in the root ignores (issue #150). It is discovery only and
+`list` and `search` leave out the names that a `.gitignore` ignores (issue #150 for the root's file, issue #332
+for the files below it). It is discovery only and
 never access control: `read`, `stat`, `diff`, `edit`, `write` and `run_task` never read the rules.
 
-- One file counts: `.gitignore` in the effective root. Each call reads it again through the confined open, with the
-  proofs that `search` asks of a file. A file that is missing, excluded, a link, has more than one hard link, is not
+- The file in the effective root counts, and the file of each folder that the walk enters (see the last bullet). Each
+  call reads them again through the confined open, with the proofs that `search` asks of a file. A file that is missing, excluded, a link, has more than one hard link, is not
   UTF-8 or is over 64 KiB (`LIMITS.ignoreBytes`) gives no rules and no error.
 - Syntax: blank lines and `#` comments, `\#` and `\!` at the start, trailing spaces cut, `!` negation (the last rule that
   matches wins), a trailing `/` for folders only, a `/` at the start or in the middle that anchors the pattern to the
@@ -229,7 +230,10 @@ never access control: `read`, `stat`, `diff`, `edit`, `write` and `run_task` nev
   ignored name.
 - The two descriptions of `list` and `search` add one sentence. No text of the file reaches an error, a log line or a
   description.
-- Deferred: `.gitignore` files below or above the root, `.git/info/exclude`, the global ignore file, a count of ignored
+- Issue #332 widened this to the `.gitignore` files below the root (decision 064): one in each folder that the walk enters
+  hides the names below its folder, a deeper file over a higher one, at most `LIMITS.ignoreFiles` (200) files for a call,
+  each read as the root's file is. A `path` below the root applies the files of the folders down to it.
+- Deferred: `.gitignore` files above the root, `.git/info/exclude`, the global ignore file, a count of ignored
   names in a result, and a new field of a result.
 
 ## Parallel walks

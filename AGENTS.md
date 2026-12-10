@@ -26,7 +26,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   texts of the cap and of an unknown task), `taskjob.ts` (the reports of the task helpers, the decision from them, the
   frames and the environment block), `roots.ts` (issue #150: `fileUriPath`, the path of a client root URI, and
   `narrowRoot`, the root that client roots narrow to, never wider than the bound root) and `ignore.ts` (the parse of a
-  `.gitignore` and the test of a path, for `list` and `search` only), `childenv.ts` (the variables that a stdio child inherits: the
+  `.gitignore` and the test of a path, for `list` and `search` only; a `.gitignore` below the root hides names below
+  its folder, with git's precedence: `decide` says what one file decides, and the walk of `provider.ts` reads the file
+  of each folder it enters), `childenv.ts` (the variables that a stdio child inherits: the
   list of the first SDK, as our own constant) and `issuer.ts` (the texts of the two issuer checks of a login). An allow
   rule allows a tool of the exec class (`run_task`) only when its match is the exact name. An allow rule allows a tool
   of a bridge or a change tool of Workspace only when its match starts with `mcp__<key>__` (`needs` and `counts` in

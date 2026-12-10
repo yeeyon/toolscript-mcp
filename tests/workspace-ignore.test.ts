@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ignored, parseIgnore, startsClear } from '../src/core/ignore.ts'
+import { ignored, parseIgnore } from '../src/core/ignore.ts'
 import { LIMITS } from '../src/core/workspace.ts'
 
 const hides = (rules: string, path: string, folder = false, folded = false): boolean =>
@@ -92,15 +92,6 @@ describe('the rules of a .gitignore', () => {
     assert.equal(hides('Out/', 'out', true, true), true)
     assert.equal(hides('[A-C]x', 'bx', false, true), true)
     assert.equal(hides('[A-C]x', 'bx', false, false), false)
-  })
-
-  test('a start that is ignored, or inside an ignored folder, applies no rule', () => {
-    const rules = parseIgnore('out/\n*.log', false)
-    assert.equal(startsClear(rules, [], false), true)
-    assert.equal(startsClear(rules, ['src'], false), true)
-    assert.equal(startsClear(rules, ['out'], false), false)
-    assert.equal(startsClear(rules, ['out', 'deep', 'er'], false), false)
-    assert.equal(startsClear(rules, ['src', 'out'], false), false)
   })
 
   test('a line that is not taken is skipped whole, with no error', () => {

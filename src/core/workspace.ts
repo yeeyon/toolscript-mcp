@@ -69,8 +69,10 @@ export const LIMITS = {
   lockWaitMs: 2_000,
   /** A lock file older than this, or of a dead process, is taken over. */
   lockStaleMs: 30_000,
-  /** The `.gitignore` of the root: a larger file gives no rules. */
+  /** A `.gitignore`: a larger file gives no rules. */
   ignoreBytes: 64 * 1024,
+  /** `.gitignore` files that one `list` or `search` reads, the one of the root and those below it. */
+  ignoreFiles: 200,
   /** Rules that count. The rest of the file is skipped. */
   ignoreRules: 500,
   /** A line of the `.gitignore` with more characters, or more wildcards, is skipped. */
@@ -467,7 +469,7 @@ export type WorkspaceConfig = {
   readonly exclude: readonly string[]
   /** The folder names that `list` and `search` do not enter. */
   readonly skip: readonly string[]
-  /** `false`: `list` and `search` never read the `.gitignore` of the root. Absent: they do. */
+  /** `false`: `list` and `search` never read a `.gitignore`. Absent: they do. */
   readonly gitignore?: boolean
 }
 
@@ -545,7 +547,7 @@ export const WORKSPACE_TOOLS = {
   list: {
     class: 'read',
     description:
-      'List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. The .gitignore of the root hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).',
+      'List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. A .gitignore hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -588,7 +590,7 @@ export const WORKSPACE_TOOLS = {
   search: {
     class: 'read',
     description:
-      'Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. The .gitignore of the root hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
+      'Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. A .gitignore hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
     inputSchema: {
       type: 'object',
       properties: {
