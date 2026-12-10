@@ -20,7 +20,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   the stale decision, and the reason text of a silent token endpoint), `spawn.ts` (the reason text of a stdio command that cannot start: the command only, never an argument or a variable), `serial.ts` (the calls of one tool that a program awaited one after another, for the footer
   note on `Promise.all`), `workspace.ts` (the built-in Workspace, issue #144: the tool table with a class for each
   tool, the limits, the check of a path text, globs, exclusions, the refusal of a root, the binding of a session to its
-  root, the input of each tool, the application of edits and the unified diff) and `task.ts` (its named tasks: the
+  root, the input of each tool (`search` has `mode`: `matches`, `files`, `count`, done in `provider.ts`), the application of edits and the unified diff) and `task.ts` (its named tasks: the
   shape of a task, the checks of its text, the variable list, `argumentLine` (the command-line text of Windows), the
   texts of the cap and of an unknown task), `taskjob.ts` (the reports of the task helpers, the decision from them, the
   frames and the environment block), `roots.ts` (issue #150: `fileUriPath`, the path of a client root URI, and

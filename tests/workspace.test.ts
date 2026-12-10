@@ -628,8 +628,8 @@ describe('the tool table', () => {
     assert.match(refused({ query: ['a', 'x'.repeat(1001)] }), /query\[1\] must be text/)
     assert.match(refused({ query: ['a', 'b', 'a'] }), /query\[2\] repeats an earlier text/)
     assert.match(refused({ query: ['Foo', 'FOO'], ignoreCase: true }), /query\[1\] repeats an earlier text/)
-    assert.match(refused({ query: terms(11), maxMatches: 200 }), /at most 181/)
-    assert.match(refused({ query: terms(2), maxMatches: 1001 }), /at most 1000/)
+    assert.equal(parseSearchInput({ query: terms(11), maxMatches: 200 }).maxMatches, 181)
+    assert.equal(parseSearchInput({ query: terms(2), maxMatches: 1001 }).maxMatches, 1000)
     assert.match(refused({ query: 5 }), /query must be a text or an array of 1 to 20 texts/)
     assert.match(refused({ query: { a: 1 } }), /query must be a text or an array of 1 to 20 texts/)
     // One fold for the duplicate check and the search: a fold that changes the length keeps the unit as it is.
