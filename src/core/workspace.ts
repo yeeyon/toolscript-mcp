@@ -529,9 +529,12 @@ const changeSchema = {
   ],
 } as const
 
-/** One tool of the provider as tools/list shows it. */
 export const SEARCH_MODES = ['matches', 'files', 'count'] as const
 export type SearchMode = (typeof SEARCH_MODES)[number]
+
+const isSearchMode = (v: unknown): v is SearchMode => (SEARCH_MODES as readonly unknown[]).includes(v)
+
+/** One tool of the provider as tools/list shows it. */
 
 export const WORKSPACE_TOOLS = {
   list: {
@@ -604,7 +607,7 @@ export const WORKSPACE_TOOLS = {
         maxMatches: {
           type: 'integer',
           minimum: 1,
-          maximum: LIMITS.maxMatches,
+          maximum: LIMITS.listEntries,
           description:
             'matches: for each query, default 200, at most 2,000 divided by the queries. files and count: rows, default and most 5,000.',
         },
@@ -867,7 +870,7 @@ export const lowered = (text: string): string => {
 export const parseSearchInput = (args: unknown): SearchInput => {
   const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches', 'mode'])
   const mode = o.mode === undefined ? 'matches' : o.mode
-  if (!(SEARCH_MODES as readonly unknown[]).includes(mode)) bad(`mode must be one of ${SEARCH_MODES.join(', ')}`)
+  if (!isSearchMode(mode)) return bad(`mode must be one of ${SEARCH_MODES.join(', ')}`)
   const one = (v: unknown, name: string): string =>
     typeof v !== 'string' || v === '' || v.length > LIMITS.queryChars || /[\r\n]/.test(v)
       ? bad(`${name} must be text of 1 to ${LIMITS.queryChars} characters on one line`)
@@ -903,7 +906,7 @@ export const parseSearchInput = (args: unknown): SearchInput => {
     include: globs(o),
     ignoreCase: ignoreCase === true,
     maxMatches,
-    ...(mode !== 'matches' && { mode: mode as 'files' | 'count' }),
+    ...(mode !== 'matches' && { mode }),
   }
 }
 

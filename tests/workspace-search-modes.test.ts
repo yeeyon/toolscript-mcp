@@ -97,15 +97,26 @@ describe('search mode', () => {
     assert.equal(exact.truncated, false)
   })
 
+  test('ignoreCase folds each line, so a file with a dotted capital I keeps its final sigma in each mode', async t => {
+    const rig = await rigOf(t, { 'g.txt': 'İ\nΟΔΟΣ\n' })
+    if (rig === undefined) return
+    const q = { query: 'ΟΣ', ignoreCase: true }
+    assert.equal((await rig.call('search', q)).matches.length, 1)
+    assert.deepEqual((await rig.call('search', { ...q, mode: 'count' })).counts, [{ path: 'g.txt', count: 1 }])
+    assert.deepEqual((await rig.call('search', { ...q, mode: 'files' })).files, ['g.txt'])
+  })
+
   test('the share of 2,000 lowers maxMatches in matches mode, and the other modes allow 5,000', async t => {
-    const rig = await rigOf(t, { 'a.txt': 'x y\n' })
+    const rig = await rigOf(t, { 'a.txt': 'x y\n', 'big.txt': 't0 '.repeat(200) + '\n' })
     if (rig === undefined) return
     const terms = Array.from({ length: 11 }, (_, i) => `t${i}`)
-    assert.equal((await rig.call('search', { query: terms, maxMatches: 2000 })).truncated, false)
+    const shared = await rig.call('search', { query: terms, maxMatches: 2000, path: 'big.txt' })
+    assert.equal(shared.matches.length, 181)
+    assert.equal(shared.truncated, true)
     assert.deepEqual(await rig.call('search', { query: terms, mode: 'files', maxMatches: 5000 }), {
-      files: [],
+      files: ['big.txt'],
       truncated: false,
-      filesScanned: 1,
+      filesScanned: 2,
       skipped: 0,
     })
     for (const bad of [{ mode: 'rows' }, { mode: 'files', maxMatches: 5001 }, { mode: 'matches', maxMatches: 2001 }])

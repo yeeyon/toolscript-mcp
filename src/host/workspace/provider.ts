@@ -447,7 +447,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const files: string[] = []
     const counts: { path: string; count: number; query?: string }[] = []
     const rowsOf = (path: string, text: string): boolean => {
-      const hay = input.ignoreCase ? lowered(text) : text
+      const hay = input.ignoreCase ? text.split('\n').map(lowered).join('\n') : text
       const found: { count: number; term: number }[] = []
       for (let t = 0; t < needles.length; t++) {
         const needle = needles[t]!
