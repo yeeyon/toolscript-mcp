@@ -25,6 +25,7 @@ const REQUIRED = [
   'runtime/task-job.ps1',
   'runtime/child-guard.cs',
   'runtime/task-reap.pl',
+  'runtime/regex-worker.mjs',
   'demo/server.mjs',
   'demo/data.mjs',
 ]
@@ -53,7 +54,7 @@ try {
   for (const f of REQUIRED) assert.ok(files.includes(f), `the package has no ${f}`)
   const extra = files.filter(f => FORBIDDEN.test(f))
   assert.deepEqual(extra, [], 'the package holds files that are not for users')
-  assert.equal(files.length, 16, `the package holds ${files.length} files, not 16`)
+  assert.equal(files.length, 17, `the package holds ${files.length} files, not 17`)
   // The bundle holds one SDK generation. build.mjs asserts it on the inputs of the bundle (the metafile). The bundle has no
   // comment per input file since it is minified, so this checks the file that build.mjs writes from the same inputs and that the
   // package ships: its list of packages names no first SDK (`@modelcontextprotocol/sdk`).

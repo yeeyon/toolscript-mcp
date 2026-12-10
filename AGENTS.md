@@ -20,7 +20,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   the stale decision, and the reason text of a silent token endpoint), `spawn.ts` (the reason text of a stdio command that cannot start: the command only, never an argument or a variable), `serial.ts` (the calls of one tool that a program awaited one after another, for the footer
   note on `Promise.all`), `workspace.ts` (the built-in Workspace, issue #144: the tool table with a class for each
   tool, the limits, the check of a path text, globs, exclusions, the refusal of a root, the binding of a session to its
-  root, the input of each tool, with `mode` of `search`: `matches`, `files`, `count`, the application of edits and the
+  root, the input of each tool, with `mode` of `search`: `matches`, `files`, `count`, and its `regex` argument, the application of edits and the
   unified diff) and `task.ts` (its named tasks: the
   shape of a task, the checks of its text, the variable list, `argumentLine` (the command-line text of Windows), the
   texts of the cap and of an unknown task), `taskjob.ts` (the reports of the task helpers, the decision from them, the
@@ -130,11 +130,13 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     skill. `sdk/skills.ts` (the one import of `@modelcontextprotocol/server/ext/skills`) sets `resources`, the Skills extension,
     `skills/list`, `skills/get`, `resources/list` and `resources/read` on each modern instance, from the list of that request, for
     `skill://toolscript/<name>/SKILL.md`; a URI is a map key and never a path. Tests: `tests/skills-serve.test.ts`, `tests/skills-serve.e2e.mjs`.
+  - `regexscan.ts` and `runtime/regex-worker.mjs`: the regex scan of Workspace `search` (issue #332). One worker thread for each provider, started at the first regex search, fixed code with Node built-ins only: it gets the patterns, the flags and the text of a file that the walk opened and proved, reads no file and writes nothing. A scan over `LIMITS.regexFileMs` (or past the walk budget) ends it and fails the call with `bad-input`; the next regex search starts a new one. It ends after `LIMITS.regexIdleMs` idle and at close. The worker file ships in `runtime/` (`pack-check.mjs` requires it). Tests: `tests/workspace-search-regex.test.ts` and `tests/regexscan.test.ts`, with the failing test worker
+    `tests/fixtures/regex-worker-fail.mjs`.
   - `workspace/`: the built-in Workspace (issue #144, `docs/adr/0144-workspace-provider.md`). `confined.ts`: the
     confined file system, with a proof of each open for each OS, the first-use test of the method, the identity of the
     root and a `Hook` that runs before each lookup of a name, so a test swaps a folder between two lookups. `provider.ts`:
     the in-process MCP server over an SDK `InMemoryTransport`, one handler for each entry of `WORKSPACE_TOOLS` (`search`
-    answers its `files` and `count` modes from the whole text of each file). `bind.ts`:
+    answers its `files` and `count` modes from the whole text of each file, and with `regex` hands the text of each proven file to the worker of `regexscan.ts`). `bind.ts`:
     the binding of a session to its root at the start (`bindWorkspace`), and the link that `downstream.ts` takes. The
     broker never shares it, and it is never lazy. `write.ts`: the lock of a change (one in the process, and a lock file
     under `~/.toolscript-mcp/locks` through `takeLock`). `confined.ts` also holds the proven write for each OS. The

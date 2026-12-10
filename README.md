@@ -188,7 +188,7 @@ projection and the hint format are his work.
 Do you use only Claude Code? Then use his plugin. It reuses the MCP connections and the permission checks of Claude
 Code.
 
-The result modes of the Workspace `search` tool follow ideas of fastsh (https://github.com/QwinkleTee/fastsh), under the
+The result modes and the regular expression search of the Workspace `search` tool follow ideas of fastsh (https://github.com/QwinkleTee/fastsh), under the
 MIT License. No fastsh code is in this project.
 
 toolscript-mcp is an independent project. Gabriele Pavanello does not endorse it. It is not affiliated with or
