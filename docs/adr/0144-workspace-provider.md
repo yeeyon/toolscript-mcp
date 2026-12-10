@@ -205,13 +205,14 @@ The generic guard of `src/core/guard.ts` still runs on each call. It is not the 
 The default `skip` list is not access control: `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage`, `.venv`,
 `venv` and `__pycache__`.
 
-## The `.gitignore` of the root
+## `.gitignore` files
 
-`list` and `search` leave out the names that the `.gitignore` in the root ignores (issue #150). It is discovery only and
+`list` and `search` leave out the names that a `.gitignore` ignores (issue #150 for the root's file, issue #332
+for the files below it). It is discovery only and
 never access control: `read`, `stat`, `diff`, `edit`, `write` and `run_task` never read the rules.
 
-- One file counts: `.gitignore` in the effective root. Each call reads it again through the confined open, with the
-  proofs that `search` asks of a file. A file that is missing, excluded, a link, has more than one hard link, is not
+- The file in the effective root counts, and the file of each folder that the walk enters (see the last bullet). Each
+  call reads them again through the confined open, with the proofs that `search` asks of a file. A file that is missing, excluded, a link, has more than one hard link, is not
   UTF-8 or is over 64 KiB (`LIMITS.ignoreBytes`) gives no rules and no error.
 - Syntax: blank lines and `#` comments, `\#` and `\!` at the start, trailing spaces cut, `!` negation (the last rule that
   matches wins), a trailing `/` for folders only, a `/` at the start or in the middle that anchors the pattern to the

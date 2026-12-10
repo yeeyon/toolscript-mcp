@@ -307,6 +307,34 @@ describe('.gitignore files below the root', () => {
     assert.deepEqual(same, without)
   })
 
+  test('a regex search honours the files below the root in every mode, and a path that names an ignored folder', async t => {
+    const root = tree(t)
+    write(root, {
+      '.gitignore': '*.log',
+      'repo/.gitignore': 'bin/\n*.tmp',
+      'repo/bin/x.txt': 'needle 1',
+      'repo/a.tmp': 'needle 2',
+      'repo/src/.gitignore': '!keep.log\nhide.txt',
+      'repo/src/keep.log': 'needle 3',
+      'repo/src/hide.txt': 'needle 4',
+      'repo/src/ok.txt': 'needle 5',
+      'repo/src/other.log': 'needle 6',
+    })
+    const rig = await rigOf(t, root)
+    if (rig === undefined) return
+    const shown = ['repo/src/keep.log', 'repo/src/ok.txt']
+    const regex = { query: 'needle [0-9]', regex: true }
+    assert.deepEqual(await found(rig, regex), shown)
+    assert.deepEqual(await found(rig, { ...regex, path: 'repo/src' }), shown)
+    assert.deepEqual((await rig.call('search', { ...regex, mode: 'files' })).files, shown)
+    const counts = (await rig.call('search', { ...regex, mode: 'count' })).counts as { path: string }[]
+    assert.deepEqual(
+      counts.map(c => c.path),
+      shown,
+    )
+    assert.deepEqual(await found(rig, { ...regex, path: 'repo/bin' }), ['repo/bin/x.txt'])
+  })
+
   test('read and stat of an ignored file work as before, and "gitignore": false turns every file off', async t => {
     const root = tree(t)
     write(root, TWO_REPOS)
