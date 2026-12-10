@@ -529,6 +529,11 @@ const changeSchema = {
   ],
 } as const
 
+export const SEARCH_MODES = ['matches', 'files', 'count'] as const
+export type SearchMode = (typeof SEARCH_MODES)[number]
+
+const isSearchMode = (v: unknown): v is SearchMode => (SEARCH_MODES as readonly unknown[]).includes(v)
+
 /** One tool of the provider as tools/list shows it. */
 export const WORKSPACE_TOOLS = {
   list: {
@@ -577,7 +582,7 @@ export const WORKSPACE_TOOLS = {
   search: {
     class: 'read',
     description:
-      'Find literal text, not a regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. Filter the lines in your program. The .gitignore of the root hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
+      'Find literal text, not a regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. The .gitignore of the root hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -601,9 +606,11 @@ export const WORKSPACE_TOOLS = {
         maxMatches: {
           type: 'integer',
           minimum: 1,
-          maximum: LIMITS.maxMatches,
-          description: 'For each query. Default 200, or 2,000 divided by the number of queries if less.',
+          maximum: LIMITS.listEntries,
+          description:
+            'matches: for each query, default 200, at most 2,000 divided by the queries. files and count: rows, default and most 5,000.',
         },
+        mode: { type: 'string', enum: SEARCH_MODES, description: 'Default "matches".' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -625,13 +632,22 @@ export const WORKSPACE_TOOLS = {
             required: ['path', 'line', 'column', 'text'],
           },
         },
+        files: { type: 'array', items: { type: 'string' } },
+        counts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { path: { type: 'string' }, count: { type: 'integer' }, query: { type: 'string' } },
+            required: ['path', 'count'],
+          },
+        },
         truncated: { type: 'boolean' },
         filesScanned: { type: 'integer' },
         skipped: { type: 'integer' },
         notStarted: { type: 'boolean' },
         includeUnreachable: { type: 'boolean' },
       },
-      required: ['matches', 'truncated', 'filesScanned', 'skipped'],
+      required: ['truncated', 'filesScanned', 'skipped'],
     },
   },
   read: {
@@ -795,6 +811,8 @@ export type SearchInput = {
   include: string[]
   ignoreCase: boolean
   maxMatches: number
+  /** Absent is `matches`. */
+  mode?: Exclude<SearchMode, 'matches'>
 }
 export type PathInput = { path: string }
 
@@ -849,7 +867,9 @@ export const lowered = (text: string): string => {
 }
 
 export const parseSearchInput = (args: unknown): SearchInput => {
-  const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches'])
+  const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches', 'mode'])
+  const mode = o.mode === undefined ? 'matches' : o.mode
+  if (!isSearchMode(mode)) return bad(`mode must be one of ${SEARCH_MODES.join(', ')}`)
   const one = (v: unknown, name: string): string =>
     typeof v !== 'string' || v === '' || v.length > LIMITS.queryChars || /[\r\n]/.test(v)
       ? bad(`${name} must be text of 1 to ${LIMITS.queryChars} characters on one line`)
@@ -873,11 +893,20 @@ export const parseSearchInput = (args: unknown): SearchInput => {
     query = one(o.query, 'query')
   }
   const terms = typeof query === 'string' ? 1 : query.length
-  const share = Math.min(LIMITS.defaultMatches, Math.floor(LIMITS.maxMatches / terms))
-  const maxMatches = whole(o, 'maxMatches', share, 1, LIMITS.maxMatches)
-  if (maxMatches * terms > LIMITS.maxMatches)
-    bad(`maxMatches counts for each query: ${terms} queries allow at most ${Math.floor(LIMITS.maxMatches / terms)}`)
-  return { query, path: text(o, 'path', '.'), include: globs(o), ignoreCase: ignoreCase === true, maxMatches }
+  const share = Math.floor(LIMITS.maxMatches / terms)
+  // `matches`: a larger maxMatches is lowered to its share of the 2,000, not refused. `files` and `count` cap rows.
+  const maxMatches =
+    mode === 'matches'
+      ? Math.min(whole(o, 'maxMatches', Math.min(LIMITS.defaultMatches, share), 1, LIMITS.maxMatches), share)
+      : whole(o, 'maxMatches', LIMITS.listEntries, 1, LIMITS.listEntries)
+  return {
+    query,
+    path: text(o, 'path', '.'),
+    include: globs(o),
+    ignoreCase: ignoreCase === true,
+    maxMatches,
+    ...(mode !== 'matches' && { mode }),
+  }
 }
 
 export const parsePathInput = (args: unknown): PathInput => {

@@ -412,6 +412,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     return { entries: entries.sort((a, b) => byText(a.path, b.path)), truncated }
   }
 
+  /** The empty key of the mode of a `search`. */
+  const emptyOf = (input: SearchInput) =>
+    input.mode === 'files' ? { files: [] } : input.mode === 'count' ? { counts: [] } : { matches: [] }
+
   const search = async (input: SearchInput, signal: AbortSignal) => {
     const start = target(input.path, true)
     const inList = includeTest(input.include)
@@ -438,6 +442,35 @@ export const createProvider = (options: ProviderOptions): Provider => {
         await opened.handle.close().catch(() => {})
       }
     }
+    // `files` and `count`: one row for each file, or for each file and query. A needle holds no line end, so a search of the
+    // whole text finds what a search of each line finds, and each match is a place of `matches`.
+    const files: string[] = []
+    const counts: { path: string; count: number; query?: string }[] = []
+    const rowsOf = (path: string, text: string): boolean => {
+      const hay = input.ignoreCase ? text.split('\n').map(lowered).join('\n') : text
+      const found: { count: number; term: number }[] = []
+      for (let t = 0; t < needles.length; t++) {
+        const needle = needles[t]!
+        let at = hay.indexOf(needle)
+        if (at < 0) continue
+        let count = 0
+        if (input.mode === 'files') count = 1
+        else for (; at >= 0; at = hay.indexOf(needle, at + needle.length)) count++
+        found.push({ count, term: t })
+        if (input.mode === 'files') break
+      }
+      if (input.mode === 'files') {
+        if (found.length === 0) return true
+        if (files.length >= input.maxMatches) return ((truncated = true), false)
+        files.push(path)
+        return true
+      }
+      for (const { count, term } of found) {
+        if (counts.length >= input.maxMatches) return ((truncated = true), false)
+        counts.push(typeof input.query === 'string' ? { path, count } : { path, count, query: written[term]! })
+      }
+      return true
+    }
     const consume = (seen: Seen): boolean => {
       if (seen === 'none') return true
       if (seen === 'skip') {
@@ -446,6 +479,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
       }
       scanned++
       const path = showPath(seen.parts)
+      if (input.mode !== undefined) return rowsOf(path, seen.text)
       const lines = seen.text.split('\n')
       for (let i = 0; i < lines.length; i++) {
         const raw = lines[i]!.endsWith('\r') ? lines[i]!.slice(0, -1) : lines[i]!
@@ -473,6 +507,12 @@ export const createProvider = (options: ProviderOptions): Provider => {
       return true
     }
     const result = () => {
+      if (input.mode === 'files') return { files: files.sort(byText), truncated, filesScanned: scanned, skipped }
+      if (input.mode === 'count') {
+        // Stable: the rows of one file keep the order of `query`.
+        counts.sort((a, b) => byText(a.path, b.path))
+        return { counts, truncated, filesScanned: scanned, skipped }
+      }
       matches.sort((a, b) => byText(a.path, b.path) || a.line - b.line || a.column - b.column || a.term - b.term)
       return { matches: matches.map(({ term: _, ...match }) => match), truncated, filesScanned: scanned, skipped }
     }
@@ -499,7 +539,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     try {
       cancelled(signal)
       if (includeUnreachable(input.include, dir.parts))
-        return { matches: [], truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
+        return { ...emptyOf(input), truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
       const hides = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
       // answers are taken in the order of the walk, so the matches, the counts and the cut do not depend on the timing.
@@ -835,7 +875,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
       return slotted(
         signal,
         () => search(input, signal),
-        () => ({ matches: [], truncated: true, filesScanned: 0, skipped: 0, notStarted: true }),
+        () => ({ ...emptyOf(input), truncated: true, filesScanned: 0, skipped: 0, notStarted: true }),
       )
     },
     read: args => read(parsePathInput(args)),

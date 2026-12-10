@@ -476,6 +476,23 @@ describe('a call that waits too long for its walk slot answers as not started', 
     await until(() => rig.bound.provider.inFlight() === 0)
   })
 
+  test('a call that did not start answers with the key of its mode', async t => {
+    const root = tree(t)
+    write(root, { 'a.txt': 'hit\n' })
+    const h = holding()
+    const rig = await rigOf(t, root, { limits, hook: h.hook })
+    if (rig === undefined) return
+    const first = rig.call('search', { query: 'hit' })
+    await until(() => h.held() === 1)
+    const files = await rig.call('search', { query: 'hit', mode: 'files' })
+    const counts = await rig.call('search', { query: 'hit', mode: 'count' })
+    assert.deepEqual(files, { files: [], truncated: true, filesScanned: 0, skipped: 0, notStarted: true })
+    assert.deepEqual(counts, { counts: [], truncated: true, filesScanned: 0, skipped: 0, notStarted: true })
+    h.release()
+    await first
+    await until(() => rig.bound.provider.inFlight() === 0)
+  })
+
   test('a call that waited and got its slot before the cap runs its whole walk and is not marked as not started', async t => {
     const root = tree(t)
     write(root, { 'a.txt': 'hit\n' })
