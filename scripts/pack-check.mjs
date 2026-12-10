@@ -25,6 +25,7 @@ const REQUIRED = [
   'runtime/task-job.ps1',
   'runtime/child-guard.cs',
   'runtime/task-reap.pl',
+  'runtime/regex-worker.mjs',
   'demo/server.mjs',
   'demo/data.mjs',
 ]

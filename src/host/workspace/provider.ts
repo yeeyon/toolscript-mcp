@@ -46,6 +46,7 @@ import {
   type WriteInput,
 } from '../../core/workspace.ts'
 import { ignored, parseIgnore, startsClear } from '../../core/ignore.ts'
+import { createRegexScanner, type RegexResult } from '../regexscan.ts'
 import { readCapped, type Confined, type Dir, type Kind, type Opened } from './confined.ts'
 import type { TaskRunner } from './task.ts'
 import { createLocker, lockKey, type Hold, type LockerOptions } from './write.ts'
@@ -79,6 +80,9 @@ export type ProviderOptions = {
     readonly searchMs?: number
     readonly walkSlots?: number
     readonly searchInFlight?: number
+    /** Regex search: ms for the scan of one file, and ms with no regex search before the worker ends. */
+    readonly regexFileMs?: number
+    readonly regexIdleMs?: number
     /** The call limit in ms (`sandbox.callTimeoutSeconds`): a call waits for a walk slot for less than this. Default 60 s. */
     readonly callMs?: number
   }
@@ -151,10 +155,14 @@ export const createProvider = (options: ProviderOptions): Provider => {
     searchMs: LIMITS.searchMs,
     walkSlots: LIMITS.walkSlots,
     searchInFlight: LIMITS.searchInFlight,
+    regexFileMs: LIMITS.regexFileMs,
+    regexIdleMs: LIMITS.regexIdleMs,
     callMs: 60_000,
     ...options.limits,
   }
   const skip = new Set(options.skip.map(fold))
+  // The one worker thread of the regex searches of this provider: it starts at the first one.
+  const scanner = createRegexScanner({ fileMs: limits.regexFileMs, idleMs: limits.regexIdleMs, log })
   const servers = new Set<Server>()
   let running = 0
 
@@ -443,14 +451,34 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const written = typeof input.query === 'string' ? [input.query] : input.query
     const needles = written.map(q => (input.ignoreCase ? lowered(q) : q))
     // Per term: the matches taken, and whether a match past `maxMatches` was seen. The walk ends when every term has.
-    const taken = needles.map(() => 0)
-    const over = needles.map(() => false)
+    const taken = written.map(() => 0)
+    const over = written.map(() => false)
+    const began = performance.now()
+    const session =
+      input.regex === true ? scanner.session(() => limits.searchMs - (performance.now() - began)) : undefined
     const matches: { path: string; line: number; column: number; text: string; query?: string; term: number }[] = []
     const within = budget()
     let truncated = false
     let scanned = 0
     let skipped = 0
-    type Seen = 'skip' | 'none' | { readonly parts: readonly string[]; readonly text: string }
+    type Seen =
+      | 'skip'
+      | 'none'
+      | { readonly parts: readonly string[]; readonly text: string; readonly scan?: RegexResult }
+    /** With `regex`, the scan of the text of a file by the worker, in the order of the files in flight. */
+    const scannedBy = async (seen: Seen): Promise<Seen> =>
+      session === undefined || typeof seen === 'string'
+        ? seen
+        : {
+            ...seen,
+            scan: await session.scan({
+              patterns: written,
+              ignoreCase: input.ignoreCase,
+              text: seen.text,
+              kind: input.mode ?? 'matches',
+              cap: input.maxMatches + 1,
+            }),
+          }
     /** The text of an opened file for the search, or why it is skipped. The handle is closed here. */
     const seenOf = async (opened: Opened): Promise<Seen> => {
       try {
@@ -469,10 +497,15 @@ export const createProvider = (options: ProviderOptions): Provider => {
     // whole text finds what a search of each line finds, and each match is a place of `matches`.
     const files: string[] = []
     const counts: { path: string; count: number; query?: string }[] = []
-    const rowsOf = (path: string, text: string): boolean => {
-      const hay = input.ignoreCase ? text.split('\n').map(lowered).join('\n') : text
+    const rowsOf = (path: string, text: string, scan?: RegexResult): boolean => {
       const found: { count: number; term: number }[] = []
-      for (let t = 0; t < needles.length; t++) {
+      if (scan !== undefined) {
+        if (input.mode === 'files') {
+          if (scan.found) found.push({ count: 1, term: 0 })
+        } else scan.counts.forEach((count, term) => count > 0 && found.push({ count, term }))
+      }
+      const hay = scan !== undefined ? '' : input.ignoreCase ? text.split('\n').map(lowered).join('\n') : text
+      for (let t = 0; scan === undefined && t < needles.length; t++) {
         const needle = needles[t]!
         let at = hay.indexOf(needle)
         if (at < 0) continue
@@ -502,7 +535,30 @@ export const createProvider = (options: ProviderOptions): Provider => {
       }
       scanned++
       const path = showPath(seen.parts)
-      if (input.mode !== undefined) return rowsOf(path, seen.text)
+      if (input.mode !== undefined) return rowsOf(path, seen.text, seen.scan)
+      if (seen.scan !== undefined) {
+        const { hits } = seen.scan
+        const lines = hits.length > 0 ? seen.text.split('\n') : []
+        for (let k = 0; k < hits.length; k += 3) {
+          const t = hits[k]!
+          if (over[t]) continue
+          if (taken[t]! >= input.maxMatches) {
+            over[t] = true
+            truncated = true
+            continue
+          }
+          taken[t]!++
+          const raw = lines[hits[k + 1]! - 1]!
+          const shown = (raw.endsWith('\r') ? raw.slice(0, -1) : raw).slice(0, LIMITS.lineChars)
+          const at = hits[k + 2]!
+          matches.push(
+            typeof input.query === 'string'
+              ? { path, line: hits[k + 1]!, column: at, text: shown, term: t }
+              : { path, line: hits[k + 1]!, column: at, text: shown, query: written[t]!, term: t },
+          )
+        }
+        return !over.every(Boolean)
+      }
       const lines = seen.text.split('\n')
       for (let i = 0; i < lines.length; i++) {
         const raw = lines[i]!.endsWith('\r') ? lines[i]!.slice(0, -1) : lines[i]!
@@ -556,7 +612,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
         if (refused) throw excludedError()
         return result()
       }
-      consume(await seenOf(opened))
+      consume(await scannedBy(await seenOf(opened)))
       return result()
     }
     try {
@@ -571,7 +627,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
           if (err instanceof WorkspaceError && err.code !== 'cancelled' && err.code !== 'root-changed') return undefined
           throw err
         })
-        return opened === undefined ? 'skip' : seenOf(opened)
+        return opened === undefined ? 'skip' : seenOf(opened).then(scannedBy)
       }
       const pending: Promise<{ seen: Seen } | { error: unknown }>[] = []
       let stopped = false
@@ -985,6 +1041,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     stopTasks: async () => void (await options.tasks?.stop()),
     close: async () => {
       await options.tasks?.stop()
+      scanner.close()
       await Promise.allSettled([...servers].map(s => s.close()))
       await confined.close()
     },
