@@ -1,5 +1,7 @@
 # toolscript-mcp
 
+[![Toolscript MCP server](https://mcprush.com/badge/toolscript-mcp/card.svg)](https://mcprush.com/to/toolscript-mcp?ref=badge)
+
 A standalone MCP server for code mode. The model writes one JavaScript program that calls the tools of your other MCP
 servers in a sandbox. The program filters and joins the data there. Only the result goes back into the context.
 
