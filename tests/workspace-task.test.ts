@@ -487,12 +487,14 @@ describe('run_task: what runs', () => {
 describe('run_task: the end of a task and its tree', () => {
   test('a timeout gives timedOut, and the child and the grandchild it started are gone', async t => {
     const dir = folders(t)()
-    const r = await rigOf(t, [task('hang', ['tree', dir], { timeoutSeconds: 1 })])
+    // 5 s, not 1: the tree child must start and write `ready` before the timeout ends it. A slow Windows runner
+    // took over 1 s, so the timeout ended the child before it wrote `ready`.
+    const r = await rigOf(t, [task('hang', ['tree', dir], { timeoutSeconds: 5 })])
     if (r === undefined) return
     const out = await r.call('run_task', { task: 'hang' })
     assert.equal(out.timedOut, true)
     assert.equal(out.exitCode, null)
-    assert.ok(out.ms >= 900 && out.ms < 15_000, `${out.ms} ms`)
+    assert.ok(out.ms >= 4_900 && out.ms < 20_000, `${out.ms} ms`)
     const pids = await treePids(dir)
     assert.ok(await gone(pids.child, pids.grand), `child ${alive(pids.child)}, grandchild ${alive(pids.grand)}`)
   })
