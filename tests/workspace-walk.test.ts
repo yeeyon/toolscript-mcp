@@ -316,7 +316,11 @@ describe('search with several files in flight', () => {
     const listA = await counted(true, 'list', { depth: 3 })
     const listB = await counted(false, 'list', { depth: 3 })
     if (listA === undefined || listB === undefined) return
-    assert.equal(listA.lstats, listB.lstats, 'a list does not use the kinds of the listing')
+    assert.equal(
+      listA.lstats,
+      listB.lstats,
+      'a list with no include shows each entry, so it keeps its lstat with the proofs of the folder',
+    )
     assert.ok(listA.lstats >= 46)
   })
 

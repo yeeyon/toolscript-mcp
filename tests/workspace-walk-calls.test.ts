@@ -97,6 +97,8 @@ describe('the number of lookups of a walk', () => {
     assert.equal(r.skipped, 1)
     // 4 files, one read each (the NUL file ends at its first buffer). Base: a second read for each of the 3 text files.
     assert.equal(reads, 4, 'reads')
-    console.log(`search handle stat calls: ${stats} for 4 files and the folders opened`)
+    // Windows: 4 files, one handle stat each, and 2 for the root folder (measured). Elsewhere: no more than that.
+    if (process.platform === 'win32') assert.equal(stats, 6, 'handle stats')
+    else assert.ok(stats <= 6, `${stats} handle stats, at most 6`)
   })
 })

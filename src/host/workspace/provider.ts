@@ -278,7 +278,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     within.left -= read.names.length
     if (read.more) within.cut = true
     const names = read.names.sort(byText)
-    // `search` only (`pool.kinds`), and only the kind of an entry: the listing of the folder names it, with no `lstat` and no
+    // `search` and `list` (`pool.kinds`, `look.kinds`), and only the kind of an entry: the listing of the folder names it, with no `lstat` and no
     // proof of the folder around one. The kind decides what the walk does next and nothing else: a file is opened and a
     // folder is entered (`openDir`), and each open proves its own name, so a kind that is wrong (the entry changed, or the
     // listing was made in a folder that a swap had changed) ends in a refusal of that open (`not-file`, `not-folder`, a

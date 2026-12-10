@@ -266,8 +266,8 @@ export const readCapped = async (
   handle: Pick<FileHandle, 'read'>,
   max: number,
   /**
-   * `size`: the size that the proof of a regular file gave. A file that fits one buffer is read with one call: a read that
-   * fills less than its buffer is the end. `nul`: a first buffer with a NUL byte ends the read, with no bytes (a binary file).
+   * `size`: the size that the proof of a regular file gave. A file that fits one buffer is read with one call: a read of
+   * exactly `size` bytes is the end. A shorter read (a network file system, a file that shrank) goes on to the next read. `nul`: a first buffer with a NUL byte ends the read, with no bytes (a binary file).
    */
   hint?: { readonly size: number; readonly nul?: boolean },
 ): Promise<Buffer | undefined> => {
@@ -282,7 +282,7 @@ export const readCapped = async (
     if (hint?.nul === true && total === 0 && buffer.subarray(0, bytesRead).includes(0)) return undefined
     chunks.push(buffer.subarray(0, bytesRead))
     total += bytesRead
-    if (exact && bytesRead < buffer.length) break
+    if (exact && bytesRead === hint.size) break
   }
   return total > max ? undefined : Buffer.concat(chunks, total)
 }

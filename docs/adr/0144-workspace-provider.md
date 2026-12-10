@@ -257,8 +257,9 @@ and get the `lstat` with both proofs as on main: on Windows the listing calls ev
 folder is entered, and each open proves its own name, so a kind that is wrong ends in the refusal of that open and the name is
 skipped. `search` shows no size and no metadata of an entry: a match shows the path and the text of a file that was opened and
 proven. `list` and `stat` show the kind and the size, so they keep the proof of the folder right before and right after each
-`lstat`. A name whose kind the listing does not give has its `lstat` with both proofs, for up to the same number of entries of
-one folder at the same time, each with its own bracket, and the entries are taken in the order of the listing. Numbers in
+`lstat`. A name whose kind the listing does not give has its `lstat` with both proofs. `search` runs up to the same number of those at the same time, each with its own bracket, and takes the
+entries in the order of the listing. `list` takes the kind from the listing too, but only to steer: a name that the include or an
+exclude drops is not looked up, and an entry that it returns keeps its `lstat` with both proofs. Its `lstat` calls run one at a time. Numbers in
 `bench/RESULTS-workspace-search.md`.
 
 ## Confinement
