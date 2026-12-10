@@ -5,6 +5,7 @@
 
 import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
 import { classify } from './share.ts'
+import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
 
@@ -194,6 +195,8 @@ export type Config = {
    * environment only, never a config key (1.0.5 refuses an unknown key). Absent means on (a config built by hand, as in tests).
    */
   readonly skills?: boolean
+  /** The resolved listing caps, present only when at least one cap is set in the environment. */
+  readonly skillCaps?: SkillCaps
   /**
    * The protocol switch (#154, PR 9): the environment only, never a config key, because 1.0.5 refuses a config with an
    * unknown key. Absent means `legacy` (a config built by hand, as in tests). It changes no wire yet: it only keys sharing.
@@ -683,6 +686,20 @@ const parseSkills = (env: Env, errors: string[]): boolean => {
   return true
 }
 
+const parseSkillCaps = (env: Env, errors: string[]): SkillCaps | undefined => {
+  const read = (name: keyof typeof SKILL_LIMITS): number => {
+    const { min, max, fallback } = SKILL_LIMITS[name]
+    const raw = env[name]
+    if (raw === undefined) return fallback
+    const value = Number(raw)
+    if (raw !== '' && !/[^0-9]/.test(raw) && value >= min && value <= max) return value
+    errors.push(`${name}: must be an integer from ${min} to ${max}`)
+    return fallback
+  }
+  if (env.TOOLSCRIPT_SKILLS_MAX === undefined && env.TOOLSCRIPT_SKILLS_CHARS === undefined) return undefined
+  return { max: read('TOOLSCRIPT_SKILLS_MAX'), chars: read('TOOLSCRIPT_SKILLS_CHARS') }
+}
+
 /** The most unknown items that the stderr line names. */
 const UNKNOWN_SHOWN = 10
 /** The longest unknown item that the line names: a longer one is counted, so the line stays short. */
@@ -984,6 +1001,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
     }
   const lazy = parseLazy(env, errors)
   const skills = parseSkills(env, errors)
+  const skillCaps = parseSkillCaps(env, errors)
   const protocol = parseProtocol(env, new Set<string>(servers.keys()), errors)
 
   return errors.length > 0
@@ -1001,6 +1019,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
           share,
           lazy,
           skills,
+          ...(skillCaps === undefined ? {} : { skillCaps }),
           protocol,
         },
       }

@@ -277,7 +277,7 @@ export const skillsMayServe = (config: Pick<Config, 'protocol' | 'skills'>): boo
  * read only when `skillsMayServe`.
  */
 export const skillsFindings = (
-  config: Pick<Config, 'protocol' | 'skills'>,
+  config: Pick<Config, 'protocol' | 'skills' | 'skillCaps'>,
   names: readonly string[],
   functions: readonly {
     readonly name: string
@@ -285,10 +285,17 @@ export const skillsFindings = (
     readonly reason?: string
     readonly cut?: true
   }[] = [],
+  mergedHints: readonly string[] = [],
 ): Finding[] => {
+  const { skillCaps } = config
+  const caps =
+    skillCaps === undefined
+      ? []
+      : [info(`list caps: TOOLSCRIPT_SKILLS_MAX=${skillCaps.max}, TOOLSCRIPT_SKILLS_CHARS=${skillCaps.chars}`)]
   const reasons = skillsOffReasons(config)
-  if (reasons.length > 0) return [info(`off: ${reasons.join('; ')}`)]
-  if (names.length === 0) return [info('off: no hint file and no saved function applies to a server of this config')]
+  if (reasons.length > 0) return [info(`off: ${reasons.join('; ')}`), ...caps]
+  if (names.length === 0)
+    return [info('off: no hint file and no saved function applies to a server of this config'), ...caps]
   const own = functions.filter(f => f.skill !== undefined).length
   const rest = functions.filter(f => f.skill === undefined && f.cut !== true)
   const cut = functions.filter(f => f.cut === true)
@@ -296,6 +303,8 @@ export const skillsFindings = (
     info(
       `on: ${names.length} ${names.length === 1 ? 'skill' : 'skills'} on a 2026-07-28 connection: ${names.join(', ')}`,
     ),
+    ...caps,
+    ...(mergedHints.length === 0 ? [] : [info(`hint skills in more-hints: ${mergedHints.join(', ')}`)]),
     // Function names are the person's own JavaScript names, and a reason is one of our fixed texts: no text of a file is in the line.
     ...(functions.length === 0
       ? []

@@ -167,6 +167,20 @@ try {
     )
     assert.equal((await cli(['approve', file, '--apply'])).code, 2, 'a second approve of a gone file')
 
+    step = 'approve to a search-only hint file'
+    const searchOnly = path.join(hintsDir, 'search-only.md')
+    fs.writeFileSync(searchOnly, '---\nservers: [atlassian]\nskill: off\n---\n- An earlier note.\n')
+    const searchNote = 'Search-only results use a plain identifier.'
+    ok(await propose(modern, searchNote))
+    const [searchFile] = fs.readdirSync(pendingDir)
+    const searchApplied = await cli(['approve', searchFile, '--as', 'search-only', '--apply'])
+    assert.equal(searchApplied.code, 0, searchApplied.stderr)
+    assert.match(searchApplied.stderr, /skill: off/)
+    assert.doesNotMatch(searchApplied.stderr, /toolscript:search-only-hints|loads as a skill/)
+    assert.match(fs.readFileSync(searchOnly, 'utf8'), /skill: off/)
+    assert.ok(fs.readFileSync(searchOnly, 'utf8').includes(searchNote))
+    fs.rmSync(searchOnly)
+
     step = 'a proposal and discard'
     ok(await propose(modern, 'Another fact about the format.'))
     const [other] = fs.readdirSync(pendingDir)

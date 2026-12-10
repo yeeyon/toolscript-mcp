@@ -10,7 +10,7 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { launchWords, hintsCommand } from '../core/commands.ts'
-import { hintFileName } from '../core/hints.ts'
+import { hintFileName, parseHint } from '../core/hints.ts'
 import { hintsFolder, hintsLockFile, pendingHintsFolder } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { hintSkillName } from '../core/skills.ts'
@@ -225,18 +225,20 @@ const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): 
     if (misses && apply) return { code: 2, lines: [`hints approve did not run: ${missLine} Nothing was changed.`] }
     const skillName = hintSkillName(target.replace(/\.md$/, ''))
     const skill = `${SERVER_NAME}:${skillName}`
+    const searchOnly = parseHint(plan.text, target, 'user').skill === 'off'
+    const loads = searchOnly ? 'search_tools shows it at the next search that finds a tool it applies to.' : LOADS
     if (!apply) {
       return {
         code: 0,
         lines: [
           'hints approve, a dry run: nothing is written',
           ...proposalLines(proposal),
-          `goes to ${target} (skill ${skillName}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'})`,
+          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'})`,
           ...(others.length > 0
             ? [`These files reach ${proposal.server} too: ${others.join(', ')}. The first one is used.`]
             : []),
           'use --as <name> for another file',
-          ...(misses ? [missLine] : [LOADS, 'To do this, run:', ...commandLines(io, ['approve'], file, true, as)]),
+          ...(misses ? [missLine] : [loads, 'To do this, run:', ...commandLines(io, ['approve'], file, true, as)]),
         ],
       }
     }
@@ -269,7 +271,15 @@ const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): 
         ],
       }
     }
-    return { code: 0, lines: [`approved: ${what}`, `skill: ${skill}`, LOADS, `removed the proposal ${file}`] }
+    return {
+      code: 0,
+      lines: [
+        `approved: ${what}`,
+        searchOnly ? 'skill: off' : `skill: ${skill}`,
+        loads,
+        `removed the proposal ${file}`,
+      ],
+    }
   }
   const done = apply ? await withLock(io.home, run) : await run()
   io.print(done.lines.join('\n'))
