@@ -207,7 +207,8 @@ describe('search regex: a slow pattern', { timeout: 60_000 }, () => {
   const bad = { 'a.txt': `${'a'.repeat(40)}b\n` }
 
   const run = async (t: TestContext, query: string | string[]) => {
-    const rig = await rigOf(t, bad)
+    // A 5 s scan deadline, not 1 s: the stat below must reach the server while the scan still runs, also on a slow runner.
+    const rig = await rigOf(t, bad, { limits: { regexFileMs: 5_000 } })
     if (rig === undefined) return
     let settled = false
     const call = rig.fail('search', { query, regex: true }).finally(() => void (settled = true))
