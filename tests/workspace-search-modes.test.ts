@@ -81,7 +81,8 @@ describe('search mode', () => {
   test('maxMatches caps the rows at 1 and at 5,000, and a row past the cap sets truncated', async t => {
     const many: Record<string, string> = {}
     for (let i = 0; i < 5002; i++) many[`f/n${String(i).padStart(4, '0')}.txt`] = 'hit\n'
-    const rig = await rigOf(t, many, { limits: { searchFiles: 20_000 } })
+    // 5,002 files can pass the 10 s search budget on a loaded machine; this test is about the row cap, not time.
+    const rig = await rigOf(t, many, { limits: { searchFiles: 20_000, searchMs: 120_000 } })
     if (rig === undefined) return
     const one = await rig.call('search', { query: 'hit', mode: 'files', maxMatches: 1 })
     assert.equal(one.files.length, 1)
