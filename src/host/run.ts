@@ -1054,6 +1054,8 @@ const execute = async (
     const { path: outputPath, at } = receipt
     const reader = `mcp__${adapter.server}__read_command_output`
     let refusal: CallLog | undefined
+    // One timer for the whole wait: it aborts every read that is out at the cap. It is cleared when the wait ends.
+    const cap = new AbortController()
     const read = async (): Promise<Status> => {
       if (!(await adapter.currentPolicy())) return { ok: false, reason: 'policy' }
       // The policy read is a wait: a cancel or the cap can come during it, and no call goes out after either.
@@ -1062,7 +1064,7 @@ const execute = async (
       if (left <= 0) return { ok: false, end: 'limit' }
       if (untrusted) return { ok: false, reason: 'content' }
       // One read cannot outlast the wait: the call limit can be longer than what is left of the cap.
-      const readSignal = AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.ceil(left))])
+      const readSignal = AbortSignal.any([ctx.signal, cap.signal])
       const began = performance.now()
       const r = await callTool(FOLLOW_READ, reader, { backgroundOutputPath: outputPath }, readSignal)
       if (!r.ok) {
@@ -1080,6 +1082,8 @@ const execute = async (
       return r.untrusted === true ? { ok: false, reason: 'untrusted' } : { ok: true, value: r.value }
     }
     const run = async (): Promise<Followed> => {
+      const timer = setTimeout(() => cap.abort(), Math.max(0, Math.ceil(adapter.capMs - (performance.now() - at))))
+      timer.unref()
       try {
         const waited = await waitForExit({
           read,
@@ -1095,6 +1099,7 @@ const execute = async (
         })
         return { waited, reader, path: outputPath, ...(refusal !== undefined && { refusal }) }
       } finally {
+        clearTimeout(timer)
         slot.release?.()
       }
     }

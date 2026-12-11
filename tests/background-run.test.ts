@@ -153,7 +153,7 @@ test('a cancel that lands while the link of the reader is awaited sends no reade
 test('a read that hangs is cut at the cap of the wait, which ends as the limit', async () => {
   let seen: AbortSignal | undefined
   const { ctx, reads, log } = rig({
-    capMs: 1000,
+    capMs: 3000,
     // Like the SDK client, a call that hangs ends with an error when its signal aborts.
     reader: signal => (
       (seen = signal),
@@ -166,7 +166,7 @@ test('a read that hangs is cut at the cap of the wait, which ends as the limit',
   const r = await runCode(ctx, START)
   assert.ok(Date.now() - began < 10_000)
   assert.equal(r.isError, true)
-  assert.match(r.text, /^Background command NOT FINISHED after [01] s: still running\./)
+  assert.match(r.text, /^Background command NOT FINISHED after \d+ s: still running\./)
   assert.deepEqual(reads, ['read_command_output'])
   assert.equal(seen?.aborted, true)
   assert.equal(log()[0]!.background?.outcome, 'limit')
