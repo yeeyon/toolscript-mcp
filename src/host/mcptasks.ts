@@ -7,6 +7,8 @@ export const TASKS_EXTENSION = 'io.modelcontextprotocol/tasks'
 const TTL_MS = 10 * 60_000
 const FIRST_POLL_MS = 20
 const REPEAT_POLL_MS = 250
+// A task that follows a background command is not woken for input: its client may poll slowly.
+const FOLLOW_POLL_MS = 1000
 const MAX_TASKS = 32
 
 export type FormRequest = {
@@ -70,6 +72,7 @@ type Task = {
   readonly created: number
   updated: number
   reads: number
+  following: boolean
   readonly expiry: ReturnType<typeof setTimeout>
   status: 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled'
   readonly stop: AbortController
@@ -108,7 +111,8 @@ const basic = (task: Task) => ({
   createdAt: new Date(task.created).toISOString(),
   lastUpdatedAt: new Date(task.updated).toISOString(),
   ttlMs: TTL_MS,
-  pollIntervalMs: task.reads > 1 ? REPEAT_POLL_MS : FIRST_POLL_MS,
+  pollIntervalMs:
+    task.following && task.status === 'working' ? FOLLOW_POLL_MS : task.reads > 1 ? REPEAT_POLL_MS : FIRST_POLL_MS,
 })
 
 const state = (task: Task, status: Task['status']): void => {
@@ -142,7 +146,7 @@ export const createTasks = () => {
   return {
     // Keep the ordinary result until the run needs input or receives a background receipt.
     run: async (
-      run: (ask: AskForm, signal: AbortSignal, background: () => void) => Promise<CallToolResult>,
+      run: (ask: AskForm, signal: AbortSignal, background: () => boolean) => Promise<CallToolResult>,
     ): Promise<CallToolResult | CreateTaskResult> => {
       const stop = new AbortController()
       let task: Task | undefined
@@ -159,7 +163,7 @@ export const createTasks = () => {
           if (expired !== undefined) cancel(expired)
           tasks.delete(id)
         }, TTL_MS).unref()
-        task = { id, expiry, created: now, updated: now, reads: 0, status, stop, pending: new Map() }
+        task = { id, expiry, created: now, updated: now, reads: 0, following: false, status, stop, pending: new Map() }
         tasks.set(id, task)
         promote({ resultType: 'task', ...basic(task) })
         return task
@@ -183,7 +187,10 @@ export const createTasks = () => {
         })
       }
       const done = run(ask, stop.signal, () => {
-        ensureTask('working')
+        const current = ensureTask('working')
+        if (current === undefined) return false
+        current.following = true
+        return true
       }).then(
         result => {
           if (task !== undefined && task.status !== 'cancelled') {

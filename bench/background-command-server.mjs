@@ -7,6 +7,13 @@ import readline from 'node:readline'
 import { createConn, createState, handleModern, ok, fail } from '../tests/modern-core.mjs'
 
 const dir = process.argv[2]
+// Optional, for the timed tests: {"jobMs": n} makes each job exit by itself after n ms (no gate file), and {"record": true}
+// appends one line for each start, read and exit to calls.jsonl. With no option the server is as it was.
+const options = process.argv[3] === undefined ? {} : JSON.parse(process.argv[3])
+const record = event => {
+  if (options.record === true)
+    fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ event, at: Date.now() }) + '\n')
+}
 const eventName = 'command.failed'
 const extension = 'io.modelcontextprotocol/events'
 const state = createState()
@@ -34,6 +41,7 @@ const value = (id, data) =>
 
 function start(exitCode) {
   const jobId = randomUUID()
+  record('start')
   const backgroundOutputPath = jobId + '.log'
   const out = fs.openSync(path.join(dir, backgroundOutputPath), 'wx')
   // The test controls completion by releasing a gate. Misleading output must never decide the exit status.
@@ -41,16 +49,28 @@ function start(exitCode) {
     const timer = setInterval(() => { if (fs.existsSync(process.argv[1])) {
       clearInterval(timer); process.stdin.unref(); process.exitCode = Number(process.argv[2])
     } }, 20); process.stdin.resume(); process.stdin.once('end', () => process.exit(1));
-    timer.unref();`
-  const child = spawn(process.execPath, ['-e', program, path.join(dir, jobId + '.release'), String(exitCode)], {
-    stdio: ['pipe', out, out],
-    windowsHide: true,
-  })
+    timer.unref();
+    if (process.argv[3] !== '') setTimeout(() => process.exit(Number(process.argv[2])), Number(process.argv[3]));`
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      program,
+      path.join(dir, jobId + '.release'),
+      String(exitCode),
+      options.jobMs === undefined ? '' : String(options.jobMs),
+    ],
+    {
+      stdio: ['pipe', out, out],
+      windowsHide: true,
+    },
+  )
   fs.closeSync(out)
   children.add(child)
   child.once('close', (code, signal) => {
     children.delete(child)
     if (closing) return
+    record('exit')
     const status = { status: 'exited', exitCode: code, signal }
     const target = path.join(dir, jobId + '.json')
     fs.writeFileSync(target + '.tmp', JSON.stringify(status))
@@ -101,6 +121,7 @@ input.on('line', line => {
   const args = params.arguments
   if (params.name === 'start_command' && [0, 23].includes(args.exitCode)) return value(id, start(args.exitCode))
   if (params.name === 'read_command_output' && /^[a-f0-9-]{36}\.log$/.test(args.backgroundOutputPath)) {
+    record('read')
     const out = path.join(dir, args.backgroundOutputPath)
     if (!fs.existsSync(out)) return send(fail(id, -32602, 'Unknown command'))
     const status = out.slice(0, -4) + '.json'

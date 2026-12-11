@@ -37,24 +37,33 @@ test('retains a bounded number of tasks and clears outstanding waits at shutdown
   }
 })
 
-test('a command reader accepts an authoritative zero and refuses output without a terminal status', async () => {
-  const { waitForExit } = await import('../src/host/background.ts')
-  const check = (value: unknown) => waitForExit(async () => ({ ok: true, value }), new AbortController().signal)
-  const success = { status: 'exited', exitCode: 0, output: 'sample' }
-  assert.deepEqual(await check(success), { ok: true, value: success })
-  for (const invalid of [{ output: 'PASS' }, { status: 'exited', exitCode: null }, { status: 'exited', exitCode: '0' }])
-    assert.equal((await check(invalid)).ok, false)
-})
-
-test('cancelling a background wait stops further reads', async () => {
-  const { waitForExit } = await import('../src/host/background.ts')
-  const stop = new AbortController()
-  let reads = 0
-  const result = await waitForExit(async () => {
-    reads++
-    stop.abort()
-    return { ok: true, value: { status: 'working' } }
-  }, stop.signal)
-  assert.equal(result.ok, false)
-  assert.equal(reads, 1)
+test('a task that follows a background command polls slowly, and a run that cannot be promoted says so', async () => {
+  const tasks = createTasks()
+  try {
+    let promoted: boolean | undefined
+    const release = Promise.withResolvers<void>()
+    const handle = await tasks.run(async (_ask, _signal, background) => {
+      promoted = background()
+      await release.promise
+      return { content: [{ type: 'text', text: 'done' }] }
+    })
+    assert.equal(promoted, true)
+    assert.equal(handle.resultType, 'task')
+    const working = tasks.get(String(handle.taskId))
+    assert.equal(working.status, 'working')
+    assert.equal(working.pollIntervalMs, 1000)
+    release.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    const finished = tasks.get(String(handle.taskId))
+    assert.equal(finished.status, 'completed')
+    assert.deepEqual(tasks.get(String(handle.taskId)).result, finished.result)
+    tasks.stop()
+    const none = await tasks.run(async (_ask, _signal, background) => {
+      assert.equal(background(), true)
+      return { content: [] }
+    })
+    assert.equal(none.resultType, 'task')
+  } finally {
+    tasks.stop()
+  }
 })

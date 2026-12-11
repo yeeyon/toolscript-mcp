@@ -20,6 +20,7 @@ import {
   type InputRequiredResult,
 } from './sdk/server.ts'
 import { onTasks } from './sdk/tasks.ts'
+import { FOLLOW_CAP_MS, MAX_FOLLOWS } from '../core/background.ts'
 import { createTasks, supportsTasks, TASKS_EXTENSION, type AskForm } from './mcptasks.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -213,6 +214,8 @@ export type HostHooks = {
   readonly proposals?: boolean
   /** The opt-in command owner with start_command and read_command_output. */
   readonly backgroundServer?: string
+  /** The longest wait for a background command, in ms, from `TOOLSCRIPT_BACKGROUND_WAIT_MS`. Default: the cap. */
+  readonly backgroundWaitMs?: number
   /** The configured trusted downstream server whose forms can suspend a modern run. */
   readonly taskInputServer?: string
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
@@ -274,6 +277,18 @@ export const createHost = (
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
   const tasks = hooks.taskInputServer === undefined && hooks.backgroundServer === undefined ? undefined : createTasks()
+  // The runs that wait for a background command, in this process. Over MAX_FOLLOWS a run is not promoted.
+  let follows = 0
+  const takeFollow = (): (() => void) | undefined => {
+    if (follows >= MAX_FOLLOWS) return undefined
+    follows++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      follows--
+    }
+  }
 
   // The policy is read again at each run, so an edit needs no restart. A
   // program can write the config through a tool that the policy allows, so a
@@ -423,7 +438,7 @@ export const createHost = (
       extra: Extra,
       taskInput?: { readonly server: string; readonly ask: AskForm },
       taskSignal?: AbortSignal,
-      background?: () => void,
+      background?: () => boolean,
     ): Promise<CallToolResult> => {
       const fresh = await freshPolicy(extra, prompt)
       // No run starts on a root wider than the effective one: the prompt and the guard use the settled root. A modern
@@ -480,7 +495,14 @@ export const createHost = (
         ]),
         ...(background !== undefined &&
           hooks.backgroundServer !== undefined && {
-            background: { server: hooks.backgroundServer, promote: background, currentPolicy },
+            background: {
+              server: hooks.backgroundServer,
+              promote: background,
+              currentPolicy,
+              take: takeFollow,
+              cancelled: () => taskSignal?.aborted === true && !stopping.signal.aborted,
+              capMs: hooks.backgroundWaitMs ?? FOLLOW_CAP_MS,
+            },
           }),
         ...(taskInput !== undefined && { taskInput: { ...taskInput, currentPolicy } }),
         log,

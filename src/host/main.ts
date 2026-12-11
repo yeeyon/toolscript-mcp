@@ -38,6 +38,7 @@ import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
+import { waitCap } from '../core/background.ts'
 import { detectLaunch, loadConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
@@ -233,7 +234,11 @@ const { make, stopRuns } = createHost(
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
     attempt: pendingAttempt(os.homedir()),
-    ...(process.env.TOOLSCRIPT_TASKS === '1' && backgroundServer !== undefined && { backgroundServer }),
+    ...(process.env.TOOLSCRIPT_TASKS === '1' &&
+      backgroundServer !== undefined && {
+        backgroundServer,
+        backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
+      }),
     ...(process.env.TOOLSCRIPT_TASKS === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
   },
 )
