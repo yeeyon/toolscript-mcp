@@ -145,7 +145,7 @@ export const createTasks = () => {
     return task
   }
   return {
-    // Keep the ordinary result until the run needs input or receives a background receipt.
+    // Keep the ordinary result until the run needs input or promotes a slow command.
     run: async (
       run: (ask: AskForm, signal: AbortSignal, background: () => boolean) => Promise<CallToolResult>,
     ): Promise<CallToolResult | CreateTaskResult> => {

@@ -20,7 +20,7 @@ import {
   type InputRequiredResult,
 } from './sdk/server.ts'
 import { onTasks } from './sdk/tasks.ts'
-import { FOLLOW_CAP_MS, MAX_FOLLOWS } from '../core/background.ts'
+import { FOLLOW_CAP_MS, MAX_FOLLOWS, PROMOTE_AFTER_MS } from '../core/background.ts'
 import { createTasks, supportsTasks, TASKS_EXTENSION, type AskForm } from './mcptasks.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -216,6 +216,8 @@ export type HostHooks = {
   readonly backgroundServer?: string
   /** The longest wait for a background command, in ms, from `TOOLSCRIPT_BACKGROUND_WAIT_MS`. Default: the cap. */
   readonly backgroundWaitMs?: number
+  /** The threshold from the receipt, in ms, before the host can promote a working command to a task. */
+  readonly backgroundPromoteMs?: number
   /** The configured trusted downstream server whose forms can suspend a modern run. */
   readonly taskInputServer?: string
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
@@ -507,6 +509,7 @@ export const createHost = (
                     ? 'expired'
                     : 'cancelled',
               capMs: hooks.backgroundWaitMs ?? FOLLOW_CAP_MS,
+              promoteAfterMs: hooks.backgroundPromoteMs ?? PROMOTE_AFTER_MS,
             },
           }),
         ...(taskInput !== undefined && { taskInput: { ...taskInput, currentPolicy } }),

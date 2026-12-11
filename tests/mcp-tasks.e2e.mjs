@@ -25,7 +25,16 @@ const noTasks = { meta: { [CAP]: { elicitation: { form: {} } } } }
 
 const start = (
   t,
-  { flag = true, ask = false, background = false, denyReader = false, limit, waitMs, fixture = {} } = {},
+  {
+    flag = true,
+    ask = false,
+    background = false,
+    denyReader = false,
+    limit,
+    waitMs,
+    promoteMs = 100,
+    fixture = {},
+  } = {},
 ) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
   const config = path.join(home, 'config.json')
@@ -63,6 +72,7 @@ const start = (
       TOOLSCRIPT_SHARE: '0',
       TOOLSCRIPT_TASKS: flag ? '1' : '0',
       ...(waitMs !== undefined && { TOOLSCRIPT_BACKGROUND_WAIT_MS: String(waitMs) }),
+      ...(promoteMs !== null && { TOOLSCRIPT_BACKGROUND_PROMOTE_MS: String(promoteMs) }),
       ...(background ? { TOOLSCRIPT_BACKGROUND_SERVER: 'bench' } : { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -90,18 +100,20 @@ const start = (
     assert.equal(answer.error, undefined, JSON.stringify(answer.error) + '\n' + stderr)
     return answer.result
   }
+  const records = () =>
+    fs
+      .readFileSync(calls, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line))
   return {
     client,
     home,
     setPolicy,
     request,
-    events: () =>
-      fs
-        .readFileSync(calls, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map(line => JSON.parse(line).event),
+    records,
+    events: () => records().map(r => r.event),
     run: (opts, params) => request('tools/call', { name: 'run_code', arguments: { code: CODE }, ...params }, opts),
     poll: async taskId => {
       for (let n = 0; n < 30; n++) {
@@ -223,7 +235,8 @@ test('does not advertise or expose Tasks on the legacy connection', async t => {
 })
 
 const commandClient = { meta: { [CAP]: { extensions: { [ID]: {} } } } }
-const run = (host, code) => host.request('tools/call', { name: 'run_code', arguments: { code } }, commandClient)
+const run = (host, code, ms) =>
+  host.request('tools/call', { name: 'run_code', arguments: { code } }, { ...commandClient, ms })
 
 async function until(check, label) {
   const deadline = Date.now() + 5000
@@ -258,6 +271,38 @@ const finalOf = async (host, handle) => {
 }
 const textOf = result => result.content.map(block => block.text).join('\n')
 const count = (events, name) => events.filter(event => event === name).length
+
+test(
+  'the real 90 s cutoff returns an 88 s exit inline and promotes a 94 s command once',
+  { skip: process.env.TOOLSCRIPT_TEST_BACKGROUND_REAL_TIME !== '1', timeout: 120_000 },
+  async t => {
+    const one = async (jobMs, expected) => {
+      const host = start(t, { background: true, promoteMs: null, fixture: { jobMs, record: true } })
+      await host.request('server/discover')
+      const first = await host.request(
+        'tools/call',
+        { name: 'run_code', arguments: { code: `return ${START}` } },
+        { ...commandClient, ms: 110_000 },
+      )
+      const received = Date.now() - host.records().find(r => r.event === 'start').at
+      assert.equal(first.resultType, expected, JSON.stringify(first))
+      let result = first
+      if (expected === 'task') {
+        assert.ok(received >= 90_000, String(received))
+        const terminal = await finalOf(host, first)
+        result = terminal.result
+        const again = await host.request('tasks/get', { taskId: first.taskId })
+        assert.deepEqual(again.result, result)
+      }
+      assert.equal(result.isError, false)
+      assert.match(textOf(result), /^Background command finished: FAILED, exit code 23/)
+      assert.equal(count(host.events(), 'start'), 1)
+      assert.equal(count(host.events(), 'exit'), 1)
+      t.diagnostic(`${jobMs / 1000} s job: first response ${first.resultType} at ${received} ms, one start, exit 23`)
+    }
+    await Promise.all([one(88_000, 'complete'), one(94_000, 'task')])
+  },
+)
 
 test('a real background exit outlives the run limit and reaches the caller once as a finished command', async t => {
   // The shortest limit that the config allows is 5 s: the job runs 7 s, past it.
@@ -327,12 +372,11 @@ test('a passing command, lines after the start, a failing program and a program 
   assert.match(textOf(threw.result), /^Background command finished: FAILED, exit code 23/)
   assert.match(textOf(threw.result), /The program stopped with an exception after the command had begun/)
   assert.match(textOf(threw.result), /boom-after-start/)
-  const slow = await finalOf(
-    host,
-    await run(host, `${START}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)`),
-  )
-  assert.equal(slow.result.isError, false)
-  const slowText = textOf(slow.result)
+  // The call cannot return until the 5 s program limit. The command is already done by the first host read.
+  const slow = await run(host, `${START}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)`, 10_000)
+  assert.equal(slow.resultType, 'complete')
+  assert.equal(slow.isError, false)
+  const slowText = textOf(slow)
   assert.match(slowText, /^Background command finished: FAILED, exit code 23/)
   assert.match(slowText, /ran past the time limit of 5 s/)
   assert.match(slowText, /The program stopped at its time limit while it waited\./)
@@ -354,7 +398,8 @@ test('a program that polls the reader past its own limit still gets the verified
   await host.request('server/discover')
   const poll =
     'const r = await call("mcp__bench__start_command", {exitCode: 0}); for (;;) { await call("mcp__bench__read_command_output", {backgroundOutputPath: r.backgroundOutputPath}); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250) }'
-  const done = await finalOf(host, await run(host, poll))
+  // Promotion follows the sandbox limit in this test, so the request budget must extend past that limit.
+  const done = await finalOf(host, await run(host, poll, 10_000))
   assert.equal(done.status, 'completed')
   assert.equal(done.result.isError, false)
   const text = textOf(done.result)
@@ -502,10 +547,10 @@ test('Events observes an external failure, verifies it through ToolScript and de
 test('the background reader needs its own policy permission', async t => {
   const host = start(t, { background: true, denyReader: true, fixture: { jobMs: 1500, record: true } })
   await host.request('server/discover')
-  const handle = await run(host, `return ${START}`)
-  const result = await finalOf(host, handle)
-  assert.equal(result.result.isError, true)
-  const text = textOf(result.result)
+  const result = await run(host, `return ${START}`)
+  assert.equal(result.resultType, 'complete')
+  assert.equal(result.isError, true)
+  const text = textOf(result)
   assert.match(text, /^Background command: exit NOT VERIFIED \(the status reader was refused/)
   assert.match(text, /Do not start it again\./)
   assert.match(text, /read_command_output/)

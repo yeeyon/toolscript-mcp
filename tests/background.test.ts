@@ -10,6 +10,7 @@ import {
   notFollowedLine,
   pollDelay,
   programNote,
+  promoteAfter,
   tailOf,
   waitCap,
   waitForExit,
@@ -183,6 +184,64 @@ const reads = (...replies: (Status | (() => Status))[]) => {
   }
 }
 const working: Status = { ok: true, value: { status: 'working' } }
+
+test('the 90 s cutoff never promotes a finished job and promotes a still-working job just once', async () => {
+  assert.equal(promoteAfter(undefined), 90_000)
+  assert.equal(promoteAfter('90001'), 90_000)
+  assert.equal(promoteAfter('0'), 90_000)
+  assert.equal(promoteAfter('1500'), 1500)
+  for (const exitAt of [30_000, 89_999, 90_000, 90_001, 180_000]) {
+    const c = clock()
+    const promoted: number[] = []
+    const waited = await waitForExit({
+      read: async () => (c.now() >= exitAt ? { ok: true, value: { status: 'exited', exitCode: 23 } } : working),
+      sleep: c.sleep,
+      now: c.now,
+      signal: new AbortController().signal,
+      capMs: 540_000,
+      since: 0,
+      promotion: { afterMs: promoteAfter(undefined), promote: () => (promoted.push(c.now()), true) },
+    })
+    assert.deepEqual(promoted, exitAt <= 90_000 ? [] : [90_000], String(exitAt))
+    assert.equal(waited.kind, 'exit')
+    assert.equal(waited.kind === 'exit' && waited.code, 23)
+  }
+})
+
+test('a read from before the cutoff cannot promote even if its reply comes after it', async () => {
+  const c = clock()
+  c.advance(89_999)
+  const r = reads(() => (c.advance(2), working), { ok: true, value: { status: 'exited', exitCode: 23 } })
+  const waited = await waitForExit({
+    read: r.read,
+    sleep: c.sleep,
+    now: c.now,
+    signal: new AbortController().signal,
+    capMs: 540_000,
+    since: 0,
+    promotion: { afterMs: 90_000, promote: () => assert.fail('promoted on a stale working status') },
+  })
+  assert.equal(waited.kind, 'exit')
+  assert.equal(r.count(), 2)
+})
+
+test('a cancel during the cutoff read cannot promote or start another read', async () => {
+  const c = clock()
+  c.advance(90_000)
+  const stop = new AbortController()
+  const r = reads(() => (stop.abort(), working))
+  const waited = await waitForExit({
+    read: r.read,
+    sleep: c.sleep,
+    now: c.now,
+    signal: stop.signal,
+    capMs: 540_000,
+    since: 0,
+    promotion: { afterMs: 90_000, promote: () => assert.fail('promoted after cancellation') },
+  })
+  assert.equal(waited.kind, 'aborted')
+  assert.equal(r.count(), 1)
+})
 
 test('waitForExit: working, then an exit that the owner reports', async () => {
   const c = clock()

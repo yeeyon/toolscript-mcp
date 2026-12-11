@@ -38,7 +38,7 @@ import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
-import { waitCap } from '../core/background.ts'
+import { promoteAfter, waitCap } from '../core/background.ts'
 import { detectLaunch, loadConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
@@ -238,6 +238,7 @@ const { make, stopRuns } = createHost(
       backgroundServer !== undefined && {
         backgroundServer,
         backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
+        backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
       }),
     ...(process.env.TOOLSCRIPT_TASKS === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
   },

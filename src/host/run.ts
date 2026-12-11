@@ -187,6 +187,8 @@ export type RunContext = {
     readonly why: () => 'cancelled' | 'expired' | undefined
     /** The longest wait from the receipt, in ms. */
     readonly capMs: number
+    /** The age of the receipt, in ms, before a working command can become a task. */
+    readonly promoteAfterMs: number
   }
   /** Opt-in form relay for one trusted downstream server. */
   readonly taskInput?: {
@@ -1015,9 +1017,8 @@ const execute = async (
     else if (shown.truncated === true) count.cut++
   }
 
-  // A receipt of the configured process owner's own start_command is noted here, and the run is promoted to a task (issue #91).
-  // The program gets the receipt as an ordinary reply and ends at its own limit; the host waits after the sandbox is gone
-  // (`makeFollow`). One follow for each run: the first valid receipt. The slot is released when the follow ends.
+  // Note the configured process owner's first valid start_command receipt (issue #91).
+  // The program gets an ordinary reply. The host follows after the sandbox ends and promotes only if a slow command is still working.
   const noteReceipt = (tool: string, r: Reply): void => {
     const adapter = ctx.background
     if (adapter === undefined || tool !== `mcp__${adapter.server}__start_command` || !r.ok) return
@@ -1037,11 +1038,6 @@ const execute = async (
     }
     const release = adapter.take()
     if (release === undefined) {
-      notFollowed = 'busy'
-      return
-    }
-    if (!adapter.promote()) {
-      release()
       notFollowed = 'busy'
       return
     }
@@ -1101,6 +1097,7 @@ const execute = async (
           signal: ctx.signal,
           capMs: adapter.capMs,
           since: at,
+          promotion: { afterMs: adapter.promoteAfterMs, promote: adapter.promote },
         })
         return { waited, reader, path: outputPath, ...(refusal !== undefined && { refusal }) }
       } finally {

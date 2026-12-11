@@ -5,6 +5,8 @@ import { untrustedBlock } from './protocol.ts'
 
 /** How long the host waits for the exit, from the receipt. Under the 10-minute task TTL, so the result stays readable. */
 export const FOLLOW_CAP_MS = 9 * 60_000
+/** How long a command can run before its verified working status can turn the call into a task. */
+export const PROMOTE_AFTER_MS = 90_000
 /** The most commands that one process follows at once. */
 export const MAX_FOLLOWS = 8
 /** The report, in characters, for any input. */
@@ -35,10 +37,17 @@ export const waitCap = (env: string | undefined): number => {
   return ms >= 1000 ? Math.min(ms, FOLLOW_CAP_MS) : FOLLOW_CAP_MS
 }
 
+/** A shorter promotion threshold, in ms. The default is 90 s. */
+export const promoteAfter = (env: string | undefined): number => {
+  if (env === undefined || !/^\d{1,5}$/.test(env)) return PROMOTE_AFTER_MS
+  const ms = Number(env)
+  return ms > 0 && ms <= PROMOTE_AFTER_MS ? ms : PROMOTE_AFTER_MS
+}
+
 /** The pause before the next read: 250 ms for the first 10 s of the wait, then 1,000 ms. */
 export const pollDelay = (elapsedMs: number): number => (elapsedMs < 10_000 ? 250 : 1000)
 
-export type StopReason = 'refused' | 'untrusted' | 'shape' | 'policy' | 'content' | 'signal'
+export type StopReason = 'refused' | 'untrusted' | 'shape' | 'policy' | 'content' | 'signal' | 'busy'
 
 /** What one read of the status gives. A refusal carries a reason code, never the words of a server. */
 export type Status =
@@ -71,6 +80,8 @@ export type WaitIo<S extends Stop = Stop> = {
   readonly capMs: number
   /** The clock of `now` at the receipt. The cap and the reported time run from here. */
   readonly since: number
+  /** Promote only on a working status from a read that began at or after the cutoff. */
+  readonly promotion?: { readonly afterMs: number; readonly promote: () => boolean }
 }
 
 /**
@@ -79,10 +90,12 @@ export type WaitIo<S extends Stop = Stop> = {
  */
 export const waitForExit = async <S extends Stop>(io: WaitIo<S>): Promise<Waited> => {
   let reads = 0
+  let promotion = io.promotion
   const ms = () => Math.max(0, Math.round(io.now() - io.since))
   for (;;) {
     if (io.signal.aborted) return { kind: 'aborted', ms: ms(), reads }
-    if (io.now() - io.since >= io.capMs) return { kind: 'limit', ms: ms(), reads }
+    const readAt = io.now() - io.since
+    if (readAt >= io.capMs) return { kind: 'limit', ms: ms(), reads }
     reads++
     const status = await io.read()
     if (!status.ok)
@@ -102,8 +115,14 @@ export const waitForExit = async <S extends Stop>(io: WaitIo<S>): Promise<Waited
       return { kind: 'stopped', reason: 'signal', ms: ms(), reads }
     if (!record(v) || v.status !== 'working') return { kind: 'stopped', reason: 'shape', ms: ms(), reads }
     const elapsed = io.now() - io.since
+    if (io.signal.aborted) return { kind: 'aborted', ms: ms(), reads }
     if (elapsed >= io.capMs) return { kind: 'limit', ms: ms(), reads }
-    await io.sleep(Math.min(pollDelay(elapsed), io.capMs - elapsed), io.signal)
+    if (promotion !== undefined && readAt >= promotion.afterMs) {
+      if (!promotion.promote()) return { kind: 'stopped', reason: 'busy', ms: ms(), reads }
+      promotion = undefined
+    }
+    const next = promotion === undefined ? pollDelay(elapsed) : Math.max(0, promotion.afterMs - elapsed)
+    await io.sleep(Math.min(pollDelay(elapsed), next, io.capMs - elapsed), io.signal)
   }
 }
 
@@ -147,6 +166,7 @@ export const NOT_VERIFIED: Readonly<Record<StopReason | 'stopping', string>> = {
   shape: 'the status reader returned no valid status',
   policy: 'the policy changed or could not be read',
   signal: 'the command was ended by a signal and reported no exit code',
+  busy: 'no task slot was available',
   content: 'the run had read untrusted content',
   stopping: 'the host was stopping',
 }

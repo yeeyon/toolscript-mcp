@@ -109,6 +109,7 @@ const rig = (o: Rig = {}) => {
       take: () => (taken++, () => void released++),
       why: o.why ?? (() => undefined),
       capMs: o.capMs ?? 60_000,
+      promoteAfterMs: 1,
     },
   }
   const log = (): RunRecord[] =>
@@ -236,13 +237,13 @@ test('a command that a signal ended is no verified exit', async () => {
   assert.match(r.text, /Do not start it again\./)
 })
 
-test('a run that cannot become a task is not followed and says so', async () => {
-  const { ctx, reads, slots } = rig({ promote: false })
+test('a working run that cannot become a task stops following and says not to restart it', async () => {
+  const { ctx, reads, slots } = rig({ promote: false, reader: async () => ({ status: 'working' }) })
   const r = await runCode(ctx, START)
-  assert.equal(r.isError, false)
+  assert.equal(r.isError, true)
   assert.match(r.text, /backgroundOutputPath/)
-  assert.match(r.text, /Background command not followed \(too many commands are followed\)/)
-  assert.doesNotMatch(r.text, /^Background command finished/)
-  assert.deepEqual(reads, [])
+  assert.match(r.text, /^Background command: exit NOT VERIFIED \(no task slot was available\)/)
+  assert.match(r.text, /Do not start it again\./)
+  assert.deepEqual(reads, ['read_command_output'])
   assert.deepEqual(slots(), { taken: 1, released: 1 })
 })
