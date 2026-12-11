@@ -123,16 +123,17 @@ const state = (task: Task, status: Task['status']): void => {
 
 export const createTasks = () => {
   const tasks = new Map<string, Task>()
-  const cancel = (task: Task): void => {
+  // The reason is the abort reason of the task's signal: a run that follows a command logs a cancel and an expiry apart.
+  const cancel = (task: Task, reason: 'cancelled' | 'expired' = 'cancelled'): void => {
     if (task.status !== 'working' && task.status !== 'input_required') return
     state(task, 'cancelled')
-    task.stop.abort()
+    task.stop.abort(reason)
     for (const input of task.pending.values()) input.answer()
   }
   const prune = (): void => {
     for (const [id, task] of tasks)
       if (task.created + TTL_MS <= Date.now()) {
-        cancel(task)
+        cancel(task, 'expired')
         clearTimeout(task.expiry)
         tasks.delete(id)
       }
@@ -160,7 +161,7 @@ export const createTasks = () => {
         const id = randomUUID()
         const expiry = setTimeout(() => {
           const expired = tasks.get(id)
-          if (expired !== undefined) cancel(expired)
+          if (expired !== undefined) cancel(expired, 'expired')
           tasks.delete(id)
         }, TTL_MS).unref()
         task = { id, expiry, created: now, updated: now, reads: 0, following: false, status, stop, pending: new Map() }

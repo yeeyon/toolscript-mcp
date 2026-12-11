@@ -129,14 +129,14 @@ export type CallLog = {
   readonly class?: CallClass
 }
 
-/** How the wait for a background command ended (issue #91): `exit`, `limit`, `cancelled` or `stopped`, the wait in ms and the number of reads. */
+/** How the wait for a background command ended (issue #91): `exit`, `limit`, `cancelled`, `expired` or `stopped`, the wait in ms and the number of reads. */
 export type BackgroundRecord = {
-  readonly outcome: 'exit' | 'limit' | 'cancelled' | 'stopped'
+  readonly outcome: 'exit' | 'limit' | 'cancelled' | 'expired' | 'stopped'
   readonly waitMs: number
   readonly reads: number
 }
 
-const BACKGROUND_OUTCOMES = ['exit', 'limit', 'cancelled', 'stopped'] as const
+const BACKGROUND_OUTCOMES = ['exit', 'limit', 'cancelled', 'expired', 'stopped'] as const
 
 export type RunRecord = {
   readonly time: string

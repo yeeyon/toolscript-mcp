@@ -182,8 +182,8 @@ export type RunContext = {
     readonly currentPolicy: () => Promise<boolean>
     /** A slot of the process-wide cap of follows, or undefined at the cap. The caller of `take` releases it. */
     readonly take: () => (() => void) | undefined
-    /** True when the client cancelled the task, as against a shutdown or a policy change. */
-    readonly cancelled: () => boolean
+    /** Why the task's signal aborted, when the client cancelled it or its time to live ran out (not a shutdown or a policy change). */
+    readonly why: () => 'cancelled' | 'expired' | undefined
     /** The longest wait from the receipt, in ms. */
     readonly capMs: number
   }
@@ -246,7 +246,7 @@ type Slot = { release?: () => void }
 /** A result with what the run log needs to know about it. */
 type Ran = {
   /** Present when the program started a background command that the host follows: the wait, run after the sandbox is gone. */
-  readonly follow?: () => Promise<Followed>
+  readonly follow?: { readonly reader: string; readonly path: string; readonly run: () => Promise<Followed> }
   readonly result: RunResult
   readonly ending: RunEnding
   readonly calls: readonly CallLog[]
@@ -287,17 +287,13 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
   let calls = ran
   let background: BackgroundRecord | undefined
   if (follow !== undefined) {
-    const followed = await follow().catch((): undefined => undefined)
-    const waited: Waited = followed?.waited ?? { kind: 'stopped', reason: 'refused', ms: 0, reads: 0 }
-    // A reader that failed because the host was stopping is a stop, not a refusal.
-    const shown: Waited =
-      waited.kind === 'stopped' && waited.reason === 'refused' && ctx.signal.aborted
-        ? { kind: 'aborted', ms: waited.ms, reads: waited.reads }
-        : waited
+    // A wait that threw is no verified exit. The reader and the path are those of the receipt, known before the wait.
+    const followed = await follow.run().catch((): undefined => undefined)
+    const shown: Waited = followed?.waited ?? { kind: 'stopped', reason: 'refused', ms: 0, reads: 0 }
     const report = backgroundReport({
       waited: shown,
-      reader: followed?.reader ?? '',
-      path: followed?.path ?? '',
+      reader: follow.reader,
+      path: follow.path,
       nonce: randomBytes(16).toString('hex'),
     })
     // A verified exit is the answer, 0 or not, so it is no error: Claude Code shows an error result as "start_command failed",
@@ -310,8 +306,8 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
           ? 'exit'
           : shown.kind === 'limit'
             ? 'limit'
-            : shown.kind === 'aborted' && ctx.background?.cancelled() === true
-              ? 'cancelled'
+            : shown.kind === 'aborted' && ctx.background?.why() !== undefined
+              ? ctx.background.why()!
               : 'stopped',
       waitMs: shown.ms,
       reads: shown.reads,
@@ -862,6 +858,9 @@ const execute = async (
     // A reconnect can outlast the sandbox: then the call has no reader and does not start.
     if (ended && after === undefined)
       return { ok: false, error: 'the program ended before the call started', code: 'cancelled' }
+    // A signal that aborted during the waits above never fires its listener below: no call goes out after it.
+    if (after?.aborted === true)
+      return { ok: false, error: 'the wait ended before the call started', code: 'cancelled' }
     // The SDK keeps its abort listener after the answer and then sends a
     // cancel for a finished call: one signal per call, unlinked at the end.
     const own = new AbortController()
@@ -1049,7 +1048,7 @@ const execute = async (
   // guard like a sandbox call, with the one path of the receipt. One reused id keeps the host's reads out of the audit
   // (the run log counts them), and its negative number keeps them apart from the runner's ids.
   const FOLLOW_READ = -1
-  const makeFollow = (): (() => Promise<Followed>) | undefined => {
+  const makeFollow = (): Ran['follow'] => {
     const adapter = ctx.background
     if (adapter === undefined || receipt === undefined) return undefined
     const { path: outputPath, at } = receipt
@@ -1057,10 +1056,18 @@ const execute = async (
     let refusal: CallLog | undefined
     const read = async (): Promise<Status> => {
       if (!(await adapter.currentPolicy())) return { ok: false, reason: 'policy' }
+      // The policy read is a wait: a cancel or the cap can come during it, and no call goes out after either.
+      if (ctx.signal.aborted) return { ok: false, end: 'aborted' }
+      const left = adapter.capMs - (performance.now() - at)
+      if (left <= 0) return { ok: false, end: 'limit' }
       if (untrusted) return { ok: false, reason: 'content' }
+      // One read cannot outlast the wait: the call limit can be longer than what is left of the cap.
+      const readSignal = AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.ceil(left))])
       const began = performance.now()
-      const r = await callTool(FOLLOW_READ, reader, { backgroundOutputPath: outputPath }, ctx.signal)
+      const r = await callTool(FOLLOW_READ, reader, { backgroundOutputPath: outputPath }, readSignal)
       if (!r.ok) {
+        if (ctx.signal.aborted) return { ok: false, end: 'aborted' }
+        if (readSignal.aborted) return { ok: false, end: 'limit' }
         refusal ??= {
           tool: reader,
           decision: decided.get(FOLLOW_READ) ?? 'invalid',
@@ -1072,7 +1079,7 @@ const execute = async (
       }
       return r.untrusted === true ? { ok: false, reason: 'untrusted' } : { ok: true, value: r.value }
     }
-    return async () => {
+    const run = async (): Promise<Followed> => {
       try {
         const waited = await waitForExit({
           read,
@@ -1091,6 +1098,7 @@ const execute = async (
         slot.release?.()
       }
     }
+    return { reader, path: outputPath, run }
   }
 
   const answerCall = async (

@@ -500,7 +500,12 @@ export const createHost = (
               promote: background,
               currentPolicy,
               take: takeFollow,
-              cancelled: () => taskSignal?.aborted === true && !stopping.signal.aborted,
+              why: () =>
+                taskSignal?.aborted !== true || stopping.signal.aborted
+                  ? undefined
+                  : taskSignal.reason === 'expired'
+                    ? 'expired'
+                    : 'cancelled',
               capMs: hooks.backgroundWaitMs ?? FOLLOW_CAP_MS,
             },
           }),

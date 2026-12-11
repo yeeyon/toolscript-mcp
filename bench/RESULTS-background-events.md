@@ -1,14 +1,15 @@
-# Background command failure and MCP Events (#91)
+# Background command exit and MCP Events (#91)
 
-The reference client received one failure with exit status 23. It made no model call while waiting. The Events observer reported an externally started failure once after replay. Both tests run the built ToolScript host over stdio and start real Node child processes. The process owner and the reference client are local fixtures. No model provider participates.
+The follow test runs the built ToolScript host over stdio against a local process owner that starts real Node child processes. A 7 s job exits with status 23 under a 5 s `sandbox.timeoutSeconds`. The Events observer test reports an externally started failure once after replay. The process owner and the reference client are local fixtures. No model provider participates.
 
 | Observation | Result |
 | --- | --- |
-| Task before the gate opened | Three explicit `tasks/get` reads returned `working`, including after the child wrote `PASS (preliminary)`. |
-| Task after the gate opened | The process owner recorded exit 23. The task completed once, with a non-error result that starts with `Background command finished: FAILED, exit code 23, after <n> s.` |
-| Run limit | A 7 s job under a 5 s `sandbox.timeoutSeconds`: the program ended at once, the host kept reading, and the exit still arrived. The wait is not part of the run limit. |
-| Repeated terminal reads | Two more reads returned the same terminal state. The reference client delivered one terminal report in total. |
+| Run limit | The program returned the receipt and ended at once. The host kept reading after the 5 s limit, so the 7 s job's exit still arrived. The wait is not part of the run limit. |
+| Task while the job ran | The reference client read `working` twice with no result and no model callback. |
+| Task after the exit | The process owner recorded one start and one exit. The task completed once, with a non-error result that starts with `Background command finished: FAILED, exit code 23, after <n> s.`, then the last output lines inside the untrusted wrapper and the reader to call for the rest. |
+| Repeated terminal reads | Two more reads returned byte-identical results. The reference client delivered one terminal report in total. |
 | Model boundary | Zero report callbacks during the wait and zero MCP sampling requests. The callback is instrumented. Provider billing and other hosts' scheduling behavior were outside this test. |
+| Wait cap, cancel, ninth command | At the cap (shortened to 2 s for the test) the task completes as not finished, with no read after it. A cancel stops the reads and leaves no result. A ninth concurrent command is not promoted and says so. |
 | Independent command owner | A separate MCP client started one successful child and one failing child. No ToolScript task handle was available to the observer. |
 | Failure subscription | The observer discovered `command.failed` and polled the source. Idle checks and the successful child produced no ToolScript calls. |
 | Replay | Polling the old cursor delivered the same event ID again. The observer verified the exit through one ToolScript call and reported exit 23 once. |

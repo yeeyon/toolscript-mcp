@@ -38,12 +38,14 @@ export const waitCap = (env: string | undefined): number => {
 /** The pause before the next read: 250 ms for the first 10 s of the wait, then 1,000 ms. */
 export const pollDelay = (elapsedMs: number): number => (elapsedMs < 10_000 ? 250 : 1000)
 
-export type StopReason = 'refused' | 'untrusted' | 'shape' | 'policy' | 'content'
+export type StopReason = 'refused' | 'untrusted' | 'shape' | 'policy' | 'content' | 'signal'
 
 /** What one read of the status gives. A refusal carries a reason code, never the words of a server. */
 export type Status =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly reason: StopReason }
+  // The read was cut off by the host: the signal aborted, or the cap of the wait passed while the read was out.
+  | { readonly ok: false; readonly end: 'aborted' | 'limit' }
 
 export type Waited =
   | {
@@ -83,10 +85,21 @@ export const waitForExit = async <S extends Stop>(io: WaitIo<S>): Promise<Waited
     if (io.now() - io.since >= io.capMs) return { kind: 'limit', ms: ms(), reads }
     reads++
     const status = await io.read()
-    if (!status.ok) return { kind: 'stopped', reason: status.reason, ms: ms(), reads }
+    if (!status.ok)
+      return 'end' in status
+        ? { kind: status.end, ms: ms(), reads }
+        : { kind: 'stopped', reason: status.reason, ms: ms(), reads }
     const v = status.value
     if (record(v) && v.status === 'exited' && typeof v.exitCode === 'number' && Number.isSafeInteger(v.exitCode))
       return { kind: 'exit', code: v.exitCode, output: v.output, ms: ms(), reads }
+    // An owner that reports a signal and no exit code did not verify an exit.
+    if (
+      record(v) &&
+      v.status === 'exited' &&
+      (v.exitCode === null || v.exitCode === undefined) &&
+      typeof v.signal === 'string'
+    )
+      return { kind: 'stopped', reason: 'signal', ms: ms(), reads }
     if (!record(v) || v.status !== 'working') return { kind: 'stopped', reason: 'shape', ms: ms(), reads }
     const elapsed = io.now() - io.since
     if (elapsed >= io.capMs) return { kind: 'limit', ms: ms(), reads }
@@ -133,6 +146,7 @@ export const NOT_VERIFIED: Readonly<Record<StopReason | 'stopping', string>> = {
   untrusted: 'the status reader returned untrusted content',
   shape: 'the status reader returned no valid status',
   policy: 'the policy changed or could not be read',
+  signal: 'the command was ended by a signal and reported no exit code',
   content: 'the run had read untrusted content',
   stopping: 'the host was stopping',
 }

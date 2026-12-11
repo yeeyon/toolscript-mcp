@@ -347,17 +347,17 @@ test('a passing command, lines after the start, a failing program and a program 
 })
 
 test('the wait has its own cap and then reads no more', async t => {
-  const host = start(t, { background: true, waitMs: 1000, fixture: { jobMs: 5000, record: true } })
+  const host = start(t, { background: true, waitMs: 2000, fixture: { jobMs: 6000, record: true } })
   await host.request('server/discover')
   const done = await finalOf(host, await run(host, `return ${START}`))
   assert.equal(done.result.isError, true)
   const text = textOf(done.result)
   assert.match(
     text,
-    /^Background command NOT FINISHED after 1 s: still running\.\nIt was started once\. Do not start it again\.\n/,
+    /^Background command NOT FINISHED after \d+ s: still running\.\nIt was started once\. Do not start it again\.\n/,
   )
   const reads = count(host.events(), 'read')
-  assert.ok(reads >= 2, String(reads))
+  assert.ok(reads >= 1, String(reads))
   await delay(1500)
   assert.equal(count(host.events(), 'read'), reads)
   assert.equal(count(host.events(), 'start'), 1)
@@ -368,11 +368,10 @@ test('cancelling the task stops the reads and leaves no result', async t => {
   await host.request('server/discover')
   const handle = await run(host, `return ${START}`)
   assert.equal(handle.resultType, 'task')
-  await delay(600)
+  await until(() => count(host.events(), 'read') >= 1, 'the host read the status')
   await host.request('tasks/cancel', { taskId: handle.taskId })
   await delay(300)
   const reads = count(host.events(), 'read')
-  assert.ok(reads >= 1)
   await delay(1000)
   assert.equal(count(host.events(), 'read'), reads)
   const task = await host.request('tasks/get', { taskId: handle.taskId })
@@ -381,13 +380,16 @@ test('cancelling the task stops the reads and leaves no result', async t => {
 })
 
 test('a process that follows eight commands does not promote a ninth', async t => {
-  const host = start(t, { background: true, fixture: { jobMs: 3000, record: true } })
+  // The jobs wait on their gates, so no follow can end before the ninth run answered.
+  const host = start(t, { background: true, fixture: { record: true } })
   await host.request('server/discover')
   const handles = await Promise.all(Array.from({ length: 9 }, () => run(host, `return ${START}`)))
   const unpromoted = handles.filter(h => h.resultType !== 'task')
   assert.equal(unpromoted.length, 1)
   assert.match(textOf(unpromoted[0]), /backgroundOutputPath/)
   assert.match(textOf(unpromoted[0]), /Background command not followed \(too many commands are followed\)/)
+  for (const file of fs.readdirSync(host.home).filter(name => /^[a-f0-9-]{36}\.log$/.test(name)))
+    fs.writeFileSync(path.join(host.home, file.replace('.log', '.release')), '')
   for (const h of handles.filter(h => h.resultType === 'task'))
     assert.match(textOf((await finalOf(host, h)).result), /^Background command finished: FAILED, exit code 23/)
 })

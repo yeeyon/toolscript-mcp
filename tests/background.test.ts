@@ -291,3 +291,22 @@ test('waitForExit: the cap counts from the receipt and no read follows it', asyn
   assert.deepEqual(capped, { kind: 'limit', ms: 1000, reads: 4 })
   assert.equal(r2.count(), 4)
 })
+
+test('waitForExit: a read cut off by the host ends as an abort or as the limit, and a signal is no exit', async () => {
+  const io = (r: ReturnType<typeof reads>) => ({
+    read: r.read,
+    sleep: clock().sleep,
+    now: () => 0,
+    signal: new AbortController().signal,
+    capMs: 1000,
+    since: 0,
+  })
+  assert.equal((await waitForExit(io(reads({ ok: false, end: 'aborted' })))).kind, 'aborted')
+  assert.equal((await waitForExit(io(reads({ ok: false, end: 'limit' })))).kind, 'limit')
+  const signalled = await waitForExit(
+    io(reads({ ok: true, value: { status: 'exited', exitCode: null, signal: 'SIGKILL' } })),
+  )
+  assert.equal(signalled.kind === 'stopped' && signalled.reason, 'signal')
+  const bare = await waitForExit(io(reads({ ok: true, value: { status: 'exited', exitCode: null } })))
+  assert.equal(bare.kind === 'stopped' && bare.reason, 'shape')
+})
