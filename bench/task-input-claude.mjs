@@ -511,21 +511,35 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
             f.askAt = ask?.at
             frame('form-shown', true)
             await sleep(HUMAN_MS)
-            let enters = 0
-            for (let i = 0; i < 14; i++) {
+            let lastEnterAt
+            const key = (k, name) => {
+              session.child.write(k)
+              f.answerKeys = (f.answerKeys ?? []).concat(name)
+            }
+            for (let i = 0; i < 20; i++) {
               const step = formStep(session.screen())
               frame(`form-${step.step}`, true)
-              if (step.step === 'enter') {
-                session.child.write('\r')
+              if (step.step === 'wait') {
+                // the form is gone: an Enter that came before it went was the answer
+                if (f.answerAt === undefined && lastEnterAt !== undefined) f.answerAt = lastEnterAt
+                break
+              } else if (step.step === 'expand') key('\x1b[C', 'right')
+              else if (step.step === 'down' || step.step === 'down-accept') key('\x1b[B', 'down')
+              else if (step.step === 'up') key('\x1b[A', 'up')
+              else if (step.step === 'left') key('\x1b[D', 'left')
+              else if (step.step === 'space') {
+                // a second space would unselect: the list must show the selection after the first
+                if ((f.answerKeys ?? []).filter(k => k === 'space').length >= 2) {
+                  f.formStuck = true
+                  break
+                }
+                key(' ', 'space')
+              } else if (step.step === 'enter-accept') {
                 f.answerAt = Date.now()
-                f.answerKeys = (f.answerKeys ?? []).concat('enter')
-                if (++enters >= 2) break
-                await sleep(3000)
-                if (formStep(session.screen()).step === 'wait') break
-              } else if (step.step === 'down' || step.step === 'up') {
-                session.child.write(step.step === 'down' ? '\x1b[B' : '\x1b[A')
-                f.answerKeys = (f.answerKeys ?? []).concat(step.step)
-                await sleep(800)
+                key('\r', 'enter-accept')
+                await sleep(2500)
+                frame('after-accept', true)
+                break
               } else if (step.step === 'type') {
                 await session.type(ANSWER)
                 f.answerAt = Date.now()
@@ -535,10 +549,16 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
                 f.formStuck = true
                 break
               }
+              await sleep(900)
             }
             formAnswered = true
             if (f.answerAt !== undefined) f.answers++
             trace(`form answered ${JSON.stringify(f.answerKeys)} stuck ${f.formStuck === true}`)
+            if (f.answerAt === undefined) {
+              f.timeout = true
+              f.note = 'the answer did not reach the host: the form took no key sequence of the driver'
+              break
+            }
           }
         }
         if (arm === 'B' && tee.taskCreated && !formAnswered) {
@@ -615,12 +635,15 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
     } catch {
       // it ended on its own
     }
-  fs.writeFileSync(path.join(d.run, 'transcript.jsonl'), redact(transcriptText(d.cwd)))
+  fs.writeFileSync(
+    path.join(d.run, 'transcript.jsonl'),
+    redact(transcriptText(d.cwd)).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<email>'),
+  )
   forget(d.cwd)
   const row = {
     ...rowOf(f),
     run: d.run,
-    ...(bg && { bg: f.bg, gateAt: f.gateAt, logAppearedAt: f.logAppearedAt }),
+    ...(bg && { success: null, bg: f.bg, gateAt: f.gateAt, logAppearedAt: f.logAppearedAt }),
     note: f.note,
     answerKeys: f.answerKeys,
     formStuck: f.formStuck,

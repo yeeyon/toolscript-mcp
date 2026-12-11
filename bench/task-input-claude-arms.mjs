@@ -32,7 +32,7 @@ export const BG_SCENARIOS = { bgfail: 23, bgpass: 0 }
 export const prompts = {
   ordinary:
     'Use the run_code tool of the toolscript MCP server to call the prepare tool of the bench server (mcp__bench__prepare). Tell me the receipt it returns.',
-  form: 'Use one run_code program of the toolscript MCP server that calls the prepare tool of the bench server (mcp__bench__prepare) and then the finish tool (mcp__bench__finish) with the receipt from prepare. Do not pick the color yourself; if a choice is needed, ask me. Tell me the receipt and the color that was committed.',
+  form: 'Use one run_code program of the toolscript MCP server that calls the prepare tool of the bench server (mcp__bench__prepare) and then the finish tool (mcp__bench__finish) with only the receipt from prepare, in the same program, before you ask me anything. Do not pick a color yourself: if finish needs a choice, I will give it when it is asked. Tell me the receipt and the color that was committed.',
   bg: exitCode =>
     `Use one run_code program of the toolscript MCP server that calls the start_command tool of the bg server (mcp__bg__start_command) with exitCode ${exitCode} and returns its result. Then tell me whether the command passed, and its exit code.`,
 }
@@ -335,24 +335,37 @@ export const formSuccess = ({ finalText, fixture, answerAt }) => {
 export const versionOn = screen => screen.match(/Claude Code v?(\d+\.\d+\.\d+)/)?.[1] ?? null
 
 /**
- * What to press on the screen of a form (the elicitation of Claude Code), one key at a time: 'wait' (no form text), 'enter' (the
- * cursor is on the line with the answer), 'down' or 'up' (the answer is on another line), 'type' (a free text box and no option
- * lines), 'unknown' (the form is up and nothing matches: the driver saves the frame).
+ * What to press on the screen of a form (the elicitation of Claude Code), one key at a time. Claude Code 2.1.345 shows the field as
+ * "color*: ▸ not set" with Accept and Decline below; → expands the field to a list of "◯ blue" lines (space selects); ↓ past the
+ * list leaves it for Accept; ↓ and ← move between Accept and Decline. Esc means "answer later" and → on a button cycles, so neither
+ * is ever sent. Steps: 'wait' (no form text), 'expand', 'space', 'down', 'up', 'left', 'down-accept', 'enter-accept', 'type' (a free
+ * text box), 'unknown' (the form is up and nothing matches: the driver saves the frame).
  */
 export const formStep = (screen, message = 'Choose a color', answer = ANSWER) => {
   if (!screen.includes(message)) return { step: 'wait' }
   const lines = screen.split('\n')
   const first = lines.findIndex(l => l.includes(message))
   const below = lines.slice(first + 1)
-  const cursorAt = below.findIndex(l => /^\s*[❯>›]/.test(l))
-  const answerAt = below.findIndex(l => new RegExp(answer, 'i').test(l) && !l.includes(message))
-  if (cursorAt >= 0 && answerAt >= 0) {
-    if (cursorAt === answerAt) return { step: 'enter' }
-    return { step: answerAt > cursorAt ? 'down' : 'up' }
+  const answerRe = new RegExp(answer, 'i')
+  const options = below.map((l, i) => ({ l, i })).filter(({ l }) => /[◯◉○●]/.test(l))
+  const accept = below.findIndex(l => /\bAccept\b/.test(l))
+  if (options.length > 0) {
+    const wanted = options.find(o => answerRe.test(o.l))
+    const cursor = options.find(o => /[❯>›]\s*[◯◉○●]/.test(o.l))
+    if (wanted === undefined || cursor === undefined) return { step: 'unknown' }
+    if (/[◉●]/.test(wanted.l)) return { step: 'down' }
+    if (cursor.i === wanted.i) return { step: 'space' }
+    return { step: wanted.i > cursor.i ? 'down' : 'up' }
   }
-  if (answerAt >= 0) return { step: 'unknown' }
-  if (cursorAt >= 0) return { step: 'unknown' }
-  return /\b(type|enter|input)\b/i.test(below.join('\n')) ? { step: 'type' } : { step: 'unknown' }
+  if (accept >= 0) {
+    const set = below.some(l => /\w\*?:/.test(l) && answerRe.test(l) && !/not set/i.test(l))
+    const onAccept = /^\s*[❯>›]\s*Accept/.test(below[accept])
+    const onDecline = /Accept\s+[❯>›]\s*Decline/.test(below[accept])
+    if (set) return { step: onAccept ? 'enter-accept' : onDecline ? 'left' : 'down-accept' }
+    return { step: onAccept || onDecline ? 'up' : 'expand' }
+  }
+  if (/\b(type|enter|input)\b/i.test(below.join('\n'))) return { step: 'type' }
+  return { step: 'unknown' }
 }
 
 // ---- the row ----

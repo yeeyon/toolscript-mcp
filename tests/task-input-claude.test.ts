@@ -142,7 +142,8 @@ describe('the config of each arm', () => {
   })
   test('the prompts never name a color; the form prompt says to ask', () => {
     assert.doesNotMatch(prompts.form, /blue|green/i)
-    assert.match(prompts.form, /ask me/)
+    assert.match(prompts.form, /only the receipt/)
+    assert.match(prompts.form, /I will give it/)
     assert.match(prompts.bg(23), /exitCode 23/)
     assert.deepEqual(BG_SCENARIOS, { bgfail: 23, bgpass: 0 })
   })
@@ -321,19 +322,31 @@ describe('the tee log', () => {
 })
 
 describe('the form screen', () => {
-  const sc = (cursor: number) =>
-    [
-      'Server bench asks',
-      'Choose a color.',
-      ...['blue', 'green'].map((o, i) => (i === cursor ? ` ❯ ${o}` : `   ${o}`)),
-    ].join('\n')
-  test('wait, enter, down, up, type, unknown', () => {
+  test('wait, type and unknown', () => {
     assert.equal(formStep('no form here').step, 'wait')
-    assert.equal(formStep(sc(0)).step, 'enter')
-    assert.equal(formStep(sc(1)).step, 'up')
-    assert.equal(formStep('Choose a color.\n ❯ green\n   blue').step, 'down')
     assert.equal(formStep('Choose a color.\n Type your answer and press enter').step, 'type')
     assert.equal(formStep('Choose a color.\n nothing useful').step, 'unknown')
+  })
+  test('the form of Claude Code 2.1.345: expand, select with space, leave the list, move to Accept', () => {
+    const head =
+      'MCP server “toolscript” requests your input\n  Request from bench (do not enter secrets): Choose a color.\n'
+    assert.equal(formStep(head + '  ❯ color*:  ▸ not set\n\n    Accept    Decline').step, 'expand')
+    assert.equal(
+      formStep(head + '  ❯ color*:  ▾\n             ❯ ◯ blue\n               ◯ green\n\n    Accept    Decline').step,
+      'space',
+    )
+    assert.equal(
+      formStep(head + '  ❯ color*:  ▾\n               ◯ blue\n             ❯ ◯ green\n\n    Accept    Decline').step,
+      'up',
+    )
+    assert.equal(
+      formStep(head + '  ❯ color*:  ▾\n             ❯ ◉ blue\n               ◯ green\n\n    Accept    Decline').step,
+      'down',
+    )
+    assert.equal(formStep(head + '    color*:  not set\n\n  ❯ Accept    Decline').step, 'up')
+    assert.equal(formStep(head + '  ❯ color*:  blue\n\n    Accept    Decline').step, 'down-accept')
+    assert.equal(formStep(head + '    color*:  blue\n\n    Accept  ❯ Decline').step, 'left')
+    assert.equal(formStep(head + '    color*:  blue\n\n  ❯ Accept    Decline').step, 'enter-accept')
   })
 })
 
