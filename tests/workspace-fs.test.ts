@@ -337,6 +337,20 @@ describe('list, stat, read and search', () => {
     assert.deepEqual(await rig.call('stat', { path: 'src/retry.ts/x' }), { path: 'src/retry.ts/x', type: 'missing' })
   })
 
+  test('list and search name a missing start path and explain how to find the root folders', async t => {
+    const root = folders(t)()
+    tree(root)
+    const rig = await rigOf(t, root)
+    if (rig === undefined) return
+    for (const requested of ['tests', 'src/missing/']) {
+      const expected = `not-found: nothing is at path "${requested}". Call list with no path to see the folders at the workspace root.`
+      assert.equal(await rig.fail('list', { path: requested }), expected)
+      assert.equal(await rig.fail('search', { path: requested, query: 'text' }), expected)
+    }
+    assert.equal(await rig.fail('read', { path: 'missing' }), 'not-found: there is nothing at this path')
+    assert.equal(codeOf(await rig.fail('list', { path: 'README.md' })), 'not-folder')
+  })
+
   test('read returns the text, the hash of the bytes and the size', async t => {
     const root = folders(t)()
     tree(root)
