@@ -17,7 +17,8 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-bgrun-'))
 after(() => fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 5 }))
 
 const PATH = '0a1b2c3d-0000-4000-8000-000000000000.log'
-const START = 'return await call("mcp__bench__start_command", {exitCode: 23})'
+const BEGIN = 'await call("mcp__bench__start_command", {exitCode: 23})'
+const START = `return ${BEGIN}`
 const reply = (value: unknown) => ({
   content: [{ type: 'text', text: JSON.stringify(value) }],
   structuredContent: value,
@@ -33,6 +34,7 @@ type Rig = {
   capMs?: number
   why?: () => 'cancelled' | 'expired' | undefined
   signal?: AbortSignal
+  timeoutSeconds?: number
 }
 
 const rig = (o: Rig = {}) => {
@@ -78,7 +80,11 @@ const rig = (o: Rig = {}) => {
     servers: new Map(),
     bridges: new Set(),
     guards: { bridges: new Set(), workspace: false },
-    sandbox: { node: process.execPath, timeoutSeconds: 20, callTimeoutSeconds: 20 },
+    sandbox: {
+      node: process.execPath,
+      timeoutSeconds: o.timeoutSeconds ?? 20,
+      callTimeoutSeconds: o.timeoutSeconds ?? 20,
+    },
     policy: [{ match: 'mcp__*', action: 'allow', index: 0 }],
     log: true,
   }
@@ -124,6 +130,31 @@ test('a verified exit is a finished command, not an error, and the slot is relea
   assert.equal(log()[0]!.background?.outcome, 'exit')
   assert.equal(log()[0]!.background?.reads, 1)
   assert.equal(log()[0]!.calls.length, 1)
+})
+
+test('a verified exit is no error when the program threw or ran past its limit after the receipt', async () => {
+  for (const [exitCode, word] of [
+    [0, 'PASSED'],
+    [23, 'FAILED'],
+  ] as const) {
+    const threw = rig({ reader: async () => ({ status: 'exited', exitCode, output: 'tail\n' }) })
+    const r = await runCode(threw.ctx, `${BEGIN}; throw new Error('boom-after-start')`)
+    assert.equal(r.isError, false, r.text)
+    assert.match(r.text, new RegExp(`^Background command finished: ${word}, exit code ${exitCode}`))
+    assert.match(r.text, /The program stopped with an exception after the command had begun/)
+    assert.ok(r.text.indexOf('finished') < r.text.indexOf('boom-after-start'))
+    assert.equal(threw.log()[0]!.background?.outcome, 'exit')
+  }
+  const slow = rig({ timeoutSeconds: 1, reader: async () => ({ status: 'exited', exitCode: 0, output: 'ok\n' }) })
+  const limited = await runCode(
+    slow.ctx,
+    `${BEGIN}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)`,
+  )
+  assert.equal(limited.isError, false, limited.text)
+  assert.match(limited.text, /^Background command finished: PASSED, exit code 0/)
+  assert.match(limited.text, /The program stopped at its time limit while it waited\./)
+  assert.match(limited.text, /ran past the time limit of 1 s/)
+  assert.doesNotMatch(limited.text.split('\n\n')[0]!, /fail/i)
 })
 
 test('a cancel that lands while the policy is read sends no reader call', async () => {

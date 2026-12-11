@@ -179,6 +179,16 @@ export const backgroundReport = ({ waited, reader, path, nonce }: ReportInput): 
   return `Background command: exit NOT VERIFIED (${NOT_VERIFIED[reason]}).\n${STARTED_ONCE}\n${line}`
 }
 
+/**
+ * The line between a verified exit and the text of a program that ended badly after the command began. The exit is the
+ * command's result and the result is no error: this line says that what follows is about the program only, so the model
+ * does not read the task as a failed one. A fixed text, with no word of the output.
+ */
+export const programNote = (timedOut: boolean): string =>
+  timedOut
+    ? "The program stopped at its time limit while it waited. ToolScript kept waiting and verified the exit above: the line at the top is the command's result. The program's own text follows."
+    : "The program stopped with an exception after the command had begun. The line at the top is the command's result. The program's own text follows."
+
 export type NotFollowed = 'second' | 'busy' | 'untrusted' | 'receipt'
 
 const NOT_FOLLOWED_WHY: Readonly<Record<NotFollowed, string>> = {

@@ -8,6 +8,7 @@ import {
   backgroundReport,
   hasReceiptKey,
   notFollowedLine,
+  programNote,
   waitForExit,
   type NotFollowed,
   type Status,
@@ -297,8 +298,12 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       nonce: randomBytes(16).toString('hex'),
     })
     // A verified exit is the answer, 0 or not, so it is no error: Claude Code shows an error result as "start_command failed",
-    // and the model then starts the command again. The result is an error only when the program failed or no exit was verified.
-    result = { ...result, text: `${report}\n\n${result.text}`, isError: result.isError || shown.kind !== 'exit' }
+    // and the model then starts the command again or re-reads the log. The result is an error only when no exit was verified.
+    // The exit is the command's result whatever the program did after the receipt: a program that ended badly while it waited
+    // gets a note and its own text, and the task is no error. Only an exit that was not verified is.
+    const verified = shown.kind === 'exit'
+    const note = verified && result.isError ? programNote(ending === 'timeout') : ''
+    result = { ...result, text: [report, note, result.text].filter(t => t !== '').join('\n\n'), isError: !verified }
     if (followed?.refusal !== undefined) calls = [...calls, followed.refusal]
     background = {
       outcome:

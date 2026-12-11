@@ -7,6 +7,7 @@ The follow test runs the built ToolScript host over stdio against a local proces
 | Run limit | The program returned the receipt and ended at once. The host kept reading after the 5 s limit, so the 7 s job's exit still arrived. The wait is not part of the run limit. |
 | Task while the job ran | The reference client read `working` twice with no result and no model callback. |
 | Task after the exit | The process owner recorded one start and one exit. The task completed once, with a non-error result that starts with `Background command finished: FAILED, exit code 23, after <n> s.`, then the last output lines inside the untrusted wrapper and the reader to call for the rest. |
+| Program past its own limit | A program that polled the reader itself until its 5 s limit, while the 7 s job ran on, got a completed, non-error task. The finished line came first, then a note that the program stopped at its time limit while ToolScript kept waiting, then the program's own text. |
 | Repeated terminal reads | Two more reads returned byte-identical results. The reference client delivered one terminal report in total. |
 | Model boundary | Zero report callbacks during the wait and zero MCP sampling requests. The callback is instrumented. Provider billing and other hosts' scheduling behavior were outside this test. |
 | Wait cap, cancel, ninth command | At the cap (shortened to 2 s for the test) the task completes as not finished, with no read after it. A cancel stops the reads and leaves no result. A ninth concurrent command is not promoted and says so. |

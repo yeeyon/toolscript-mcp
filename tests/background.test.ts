@@ -9,6 +9,7 @@ import {
   backgroundReport,
   notFollowedLine,
   pollDelay,
+  programNote,
   tailOf,
   waitCap,
   waitForExit,
@@ -58,6 +59,17 @@ test('the tail is the last whole lines, cut at the end of one long line', () => 
   assert.ok(cut.length <= TAIL_MAX)
   assert.doesNotMatch(cut, /^[\uDC00-\uDFFF]/)
   assert.equal(tailOf('a😀b', 2), 'b')
+})
+
+test('the note for a program that ended badly after a verified exit names the exit as the result of the command', () => {
+  const limit = programNote(true)
+  assert.match(limit, /stopped at its time limit while it waited\. ToolScript kept waiting and verified the exit above/)
+  assert.match(limit, /line at the top is the command's result/)
+  const threw = programNote(false)
+  assert.match(threw, /^The program stopped with an exception after the command had begun\./)
+  for (const note of [limit, threw]) assert.doesNotMatch(note, /fail|error|start/i)
+  // The note and the report together stay small for any exit.
+  for (const code of [0, 23]) assert.ok(report(exit(code, 'x'.repeat(5000))).length + limit.length < REPORT_MAX + 300)
 })
 
 test('the path is shown up to its cap and left out beyond it', () => {

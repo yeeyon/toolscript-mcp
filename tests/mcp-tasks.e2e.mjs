@@ -322,17 +322,20 @@ test('a passing command, lines after the start, a failing program and a program 
   assert.match(passedText, /^Background command finished: PASSED, exit code 0, after \d+ s\./)
   assert.match(passedText, /after-start/)
   const threw = await finalOf(host, await run(host, `${START}; throw new Error('boom-after-start')`))
-  assert.equal(threw.result.isError, true)
+  // The exit is verified, so the task is no error, whatever the program did after the receipt.
+  assert.equal(threw.result.isError, false)
   assert.match(textOf(threw.result), /^Background command finished: FAILED, exit code 23/)
+  assert.match(textOf(threw.result), /The program stopped with an exception after the command had begun/)
   assert.match(textOf(threw.result), /boom-after-start/)
   const slow = await finalOf(
     host,
     await run(host, `${START}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)`),
   )
-  assert.equal(slow.result.isError, true)
+  assert.equal(slow.result.isError, false)
   const slowText = textOf(slow.result)
   assert.match(slowText, /^Background command finished: FAILED, exit code 23/)
   assert.match(slowText, /ran past the time limit of 5 s/)
+  assert.match(slowText, /The program stopped at its time limit while it waited\./)
   const second = await finalOf(
     host,
     await run(
@@ -344,6 +347,26 @@ test('a passing command, lines after the start, a failing program and a program 
   assert.equal(secondText.match(/Background command not followed/g)?.length, 1, secondText)
   assert.match(secondText, /^Background command finished: PASSED, exit code 0/)
   assert.equal(second.result.isError, false)
+})
+
+test('a program that polls the reader past its own limit still gets the verified exit as a finished command', async t => {
+  const host = start(t, { background: true, limit: 5, fixture: { jobMs: 7000, record: true } })
+  await host.request('server/discover')
+  const poll =
+    'const r = await call("mcp__bench__start_command", {exitCode: 0}); for (;;) { await call("mcp__bench__read_command_output", {backgroundOutputPath: r.backgroundOutputPath}); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250) }'
+  const done = await finalOf(host, await run(host, poll))
+  assert.equal(done.status, 'completed')
+  assert.equal(done.result.isError, false)
+  const text = textOf(done.result)
+  assert.match(text, /^Background command finished: PASSED, exit code 0, after \d+ s\./)
+  assert.match(
+    text,
+    /The program stopped at its time limit while it waited\. ToolScript kept waiting and verified the exit above/,
+  )
+  assert.match(text, /timeout after 5000 ms/)
+  assert.ok(text.indexOf('finished: PASSED') < text.indexOf('timeout after 5000 ms'))
+  assert.doesNotMatch(text.split('\n\n')[0], /fail/i)
+  assert.equal(count(host.events(), 'start'), 1)
 })
 
 test('the wait has its own cap and then reads no more', async t => {
