@@ -30,7 +30,6 @@ import {
   FORM_WAIT_MS,
   GATE_MS,
   HUMAN_MS,
-  MAX_RERUNS,
   RUN_TIMEOUT_MS,
   STEP0_CAP_USD,
   TOTAL_CAP_USD,
@@ -38,6 +37,12 @@ import {
   armEnv,
   bgFindings,
   capCheck,
+  costStateOf,
+  keepTranscriptLines,
+  modelOf,
+  repPlan,
+  runKey,
+  userItemsOf,
   claudeArgs,
   commentText,
   eventsInTee,
@@ -79,6 +84,7 @@ try {
       reps: { type: 'string' },
       report: { type: 'boolean' },
       rederive: { type: 'boolean' },
+      built: { type: 'string' },
       only: { type: 'string' },
       base: { type: 'string' },
       head: { type: 'string' },
@@ -100,7 +106,7 @@ const say = text => console.log(redact(text))
 const out = path.resolve(opts.out ?? 'C:/ts-bench/task-input-claude-2026-12-11')
 const rowsFile = path.resolve(opts.rows ?? path.join(out, 'rows.jsonl'))
 const readRows = () => (fs.existsSync(rowsFile) ? parseJsonl(fs.readFileSync(rowsFile, 'utf8')) : [])
-const latest = rows => [...new Map(rows.map(r => [r.key, r])).values()]
+const latest = rows => [...new Map(rows.filter(r => r.started !== true).map(r => [r.key, r])).values()]
 
 if (opts['dry-run']) {
   say(planText({ maxSpend: Number(opts['max-spend'] ?? TOTAL_CAP_USD) }))
@@ -108,22 +114,28 @@ if (opts['dry-run']) {
   process.exit(0)
 }
 if (opts.report) {
-  const rows = latest(readRows())
-  const builds = rows.find(r => r.builds)?.builds
-  say(commentText({ rows, builds, claudeVersion: rows.find(r => r.claudeVersion)?.claudeVersion }))
+  say(commentText({ rows: latest(readRows()) }))
   process.exit(0)
 }
 
 if (opts.rederive) {
   // Free: the C findings again from the saved tee log and transcript of each C run, written as a new line of the same key (usd 0: the money is
   // already counted on its first line).
-  for (const r of latest(readRows()).filter(x => x.arm === 'C' && x.bg !== undefined && x.rederived !== true)) {
+  for (const r of latest(readRows()).filter(x => x.arm === 'C' && x.bg !== undefined)) {
     const log = path.join(r.run, 'server.log')
     const tee = teeStats(parseLog(fs.readFileSync(log, 'utf8')))
     const events = parseTranscript(fs.readFileSync(path.join(r.run, 'transcript.jsonl'), 'utf8'))
-    const bg = bgFindings({ tee, events, gateAt: r.gateAt, exitCode: BG_SCENARIOS[r.scenario], finalText: r.finalText })
+    const items = userItemsOf(fs.readFileSync(path.join(r.run, 'transcript.jsonl'), 'utf8'))
+    const bg = bgFindings({
+      tee,
+      events,
+      items,
+      gateAt: r.gateAt,
+      exitCode: BG_SCENARIOS[r.scenario],
+      finalText: r.finalText,
+    })
     bg.apiCallsInWait = r.bg.apiCallsInWait
-    fs.appendFileSync(rowsFile, JSON.stringify({ ...r, bg, usd: 0, rederived: true }) + '\n')
+    fs.appendFileSync(rowsFile, JSON.stringify({ ...r, bg, usd: 0, runId: undefined, rederived: true }) + '\n')
     say(JSON.stringify({ key: r.key, bg }))
   }
   process.exit(0)
@@ -137,17 +149,34 @@ const dirs = {
   C: path.resolve(opts['background-head'] ?? path.join(root, '..', 'pr-342')),
 }
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim()
+// The commit that each build was made from. The tree must hold no change in src/ or runtime/ since it (the driver's own commits are fine).
+const BUILT = { A: '1381adb', B: 'ced6806', C: 'a08ce52' }
+const builtFrom = arm =>
+  new Map(
+    (opts.built ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map(x => x.split('=')),
+  ).get(arm) ?? BUILT[arm]
 const buildOf = arm => {
   const main = path.join(dirs[arm], 'dist', 'host', 'main.js')
-  if (!fs.existsSync(main)) throw new Error(`missing ${main}: build ${arm} first`)
+  if (!fs.existsSync(main)) throw new Error('missing ' + main + ': build ' + arm + ' first')
+  const built = git(dirs[arm], 'rev-parse', '--short=7', builtFrom(arm))
+  const changed = git(dirs[arm], 'diff', '--name-only', built + '..HEAD', '--', 'src', 'runtime')
+  if (changed !== '')
+    throw new Error(
+      'arm ' + arm + ': src or runtime changed since the build commit ' + built + ': ' + changed.split('\n').join(', '),
+    )
   return {
     dir: dirs[arm],
-    sha: git(dirs[arm], 'rev-parse', '--short=7', 'HEAD'),
+    sha: built,
+    builtFrom: built,
+    head: git(dirs[arm], 'rev-parse', '--short=7', 'HEAD'),
     mainSha: crypto.createHash('sha256').update(fs.readFileSync(main)).digest('hex'),
     main,
   }
 }
-const publicBuild = b => ({ sha: b.sha, mainSha: b.mainSha })
+const publicBuild = b => ({ sha: b.sha, builtFrom: b.builtFrom, head: b.head, mainSha: b.mainSha })
 const fixtureOf = arm =>
   arm === 'C'
     ? path.join(dirs.C, 'bench', 'background-command-server.mjs')
@@ -186,6 +215,31 @@ if (opts['claude-config'] === undefined) {
 }
 const claudeConfig = path.resolve(opts['claude-config'])
 fs.mkdirSync(out, { recursive: true })
+// One driver per folder: an exclusive lock file with the pid; a lock of a process that is gone is taken over.
+const lockFile = path.join(out, '.driver.lock')
+for (;;) {
+  try {
+    fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' })
+    break
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+    const pid = Number(fs.readFileSync(lockFile, 'utf8'))
+    let alive = false
+    try {
+      process.kill(pid, 0)
+      alive = true
+    } catch {
+      // gone
+    }
+    if (alive) {
+      say('another driver (pid ' + pid + ') holds ' + lockFile)
+      process.exit(2)
+    }
+    fs.rmSync(lockFile, { force: true })
+  }
+}
+process.on('exit', () => fs.rmSync(lockFile, { force: true }))
+process.on('SIGINT', () => process.exit(130))
 
 const ps = script =>
   execFileSync('powershell', ['-NoProfile', '-Command', script], {
@@ -201,9 +255,8 @@ const processes = () =>
     .map(l => l.replace(/\r$/, '').split('\t'))
     .filter(p => p.length >= 3)
     .map(([pid, ppid, name, ...cmd]) => ({ pid: Number(pid), ppid: Number(ppid), name, cmd: cmd.join('\t') }))
-/** Processes whose command line holds the run folder (the tee, toolscript, the fixture, its children), never claude.exe or a console host. */
-const leftOf = run =>
-  processes().filter(p => p.cmd.includes(run) && !/^(conhost|OpenConsole|claude)\.exe$/i.test(p.name))
+/** Processes whose command line holds the run folder (claude.exe, the tee, toolscript, the fixture, its children), never a console host. */
+const leftOf = run => processes().filter(p => p.cmd.includes(run) && !/^(conhost|OpenConsole)\.exe$/i.test(p.name))
 
 const startSession = ({ args, env, cwd }) => {
   const screenTerm = new term.Terminal({ cols: 160, rows: 50, allowProposedApi: true })
@@ -326,7 +379,12 @@ const mcpFor = ({ arm, d, build, direct }) => {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC_|TOOLSCRIPT_|MCP_)/.test(k)),
   )
-  Object.assign(env, { CLAUDE_CONFIG_DIR: claudeConfig, MCP_PROTOCOL_NEGOTIATION: 'auto' })
+  Object.assign(env, {
+    CLAUDE_CONFIG_DIR: claudeConfig,
+    MCP_PROTOCOL_NEGOTIATION: 'auto',
+    TEMP: d.temp,
+    TMP: d.temp,
+  })
   return {
     teeLog,
     eventLog,
@@ -435,13 +493,25 @@ if (opts.start !== undefined) {
 }
 
 // ---- one paid run ----
-const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false, cold = false }) => {
-  const key = `${arm}-${scenario}-r${rep}${warmup ? '-warm' : ''}`
+const keyOf = ({ arm, scenario, rep = 1, warmup = false }) => runKey({ arm, scenario, rep }) + (warmup ? '-warm' : '')
+const runOne = async ({
+  arm,
+  scenario,
+  rep = 1,
+  order = 1,
+  stage,
+  warmup = false,
+  cold = false,
+  runId,
+  rerun = false,
+}) => {
+  const key = keyOf({ arm, scenario, rep, warmup })
   const d = makeRun(arm, scenario)
   const build = buildOf(arm)
   const m = mcpFor({ arm, d, build })
   const bg = scenario in BG_SCENARIOS
   const f = { key, stage, arm, scenario, rep, order, warmup, cold, builds: { [arm]: publicBuild(build) } }
+  const prompt = bg ? prompts.bg(BG_SCENARIOS[scenario]) : prompts[scenario]
   let session
   let frameN = 0
   const frames = new Set()
@@ -450,33 +520,75 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
     const sc = redact(session.screen())
     if (!force && frames.has(sc)) return
     frames.add(sc)
-    fs.writeFileSync(path.join(d.run, `frame-${String(++frameN).padStart(2, '0')}-${label}.txt`), sc)
+    fs.writeFileSync(path.join(d.run, 'frame-' + String(++frameN).padStart(2, '0') + '-' + label + '.txt'), sc)
   }
   const events = () => parseTranscript(transcriptText(d.cwd))
-  const trace = text => fs.appendFileSync(path.join(d.run, 'trace.txt'), `${new Date().toISOString()} ${text}\n`)
+  const trace = text => fs.appendFileSync(path.join(d.run, 'trace.txt'), new Date().toISOString() + ' ' + text + '\n')
+  /** The keys that answer the form of Claude Code, one at a time with the screen read between: the time of the Enter, or undefined. */
+  const answerForm = async () => {
+    const key = (k, name) => {
+      session.child.write(k)
+      f.answerKeys = (f.answerKeys ?? []).concat(name)
+    }
+    let spaces = 0
+    for (let i = 0; i < 20; i++) {
+      const step = formStep(session.screen())
+      frame('form-' + step.step, true)
+      if (step.step === 'wait') return undefined
+      if (step.step === 'expand') key('\x1b[C', 'right')
+      else if (step.step === 'down' || step.step === 'down-accept') key('\x1b[B', 'down')
+      else if (step.step === 'up') key('\x1b[A', 'up')
+      else if (step.step === 'left') key('\x1b[D', 'left')
+      else if (step.step === 'space') {
+        // a second space would unselect: the list must show the selection after the first
+        if (++spaces > 1) break
+        key(' ', 'space')
+      } else if (step.step === 'enter-accept') {
+        const at = Date.now()
+        key('\r', 'enter-accept')
+        await sleep(2500)
+        frame('after-accept', true)
+        return at
+      } else if (step.step === 'type') {
+        await session.type(ANSWER)
+        f.answerKeys = (f.answerKeys ?? []).concat('type')
+        return Date.now()
+      } else break
+      await sleep(900)
+    }
+    f.formStuck = true
+    return undefined
+  }
   try {
     session = startSession({ args: m.args, env: m.env, cwd: d.cwd })
     await session.ready(75_000)
     await sleep(6000)
     f.claudeVersion = versionOn(session.screen())
-    const prompt = bg ? prompts.bg(BG_SCENARIOS[scenario]) : prompts[scenario]
-    f.promptAt = Date.now()
     await session.type(prompt)
+    // the clock starts at the Enter of the first prompt (type sleeps 1.2 s before it)
+    f.promptAt = Date.now()
     trace('prompt sent')
     const deadline = f.promptAt + RUN_TIMEOUT_MS
     let lastSent = f.promptAt
     f.answers = 0
-    let formAnswered = false
+    f.humanSpans = []
     let gateAt
     let jobId
     let tasksScreenSaved = false
     let finalSeenAt
+    /** One answer of the person, a form or a typed text, with one counter for both arms: the third question fails the run. */
+    const answered = (startedAt, at) => {
+      f.answers++
+      f.humanSpans.push(at - startedAt)
+      f.answerAt ??= at
+      f.lastAnswerAt = at
+      lastSent = at
+    }
     for (;;) {
       if (session.exited) throw new Error('claude exited during the run')
       const evs = events()
       const fx = readFixture(m.eventLog)
-      const tl = readTee(m.teeLog)
-      const tee = teeStats(tl)
+      const tee = teeStats(readTee(m.teeLog))
       const commits = fx.filter(e => e.event === 'commit')
       if (tee.taskCreated) frame('task')
       if (bg) {
@@ -484,7 +596,7 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
         if (log !== undefined && jobId === undefined) {
           jobId = log.slice(0, -4)
           f.logAppearedAt = Date.now()
-          trace(`job ${jobId}`)
+          trace('job ' + jobId)
         }
         if (jobId !== undefined && !tasksScreenSaved && Date.now() > f.logAppearedAt + GATE_MS / 2) {
           tasksScreenSaved = true
@@ -502,7 +614,7 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
           frame('tasks-closed', true)
         }
         if (jobId !== undefined && gateAt === undefined && Date.now() >= f.logAppearedAt + GATE_MS) {
-          fs.writeFileSync(path.join(d.bg, `${jobId}.release`), '')
+          fs.writeFileSync(path.join(d.bg, jobId + '.release'), '')
           gateAt = Date.now()
           f.gateAt = gateAt
           trace('gate opened')
@@ -523,67 +635,31 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
           break
         }
       } else {
-        // form
+        // form: the person answers a form (a task at input_required) or a text question (a turn that ended with no commit and no open task)
         const ask = fx.find(e => e.event === 'ask')
-        if (arm === 'B' && tee.inputRequiredAt !== undefined && !formAnswered) {
-          const sc = session.screen()
-          if (formStep(sc).step !== 'wait') {
-            f.questionAt = Date.now()
-            f.formShownAt = f.questionAt
-            f.askAt = ask?.at
-            frame('form-shown', true)
-            await sleep(HUMAN_MS)
-            let lastEnterAt
-            const key = (k, name) => {
-              session.child.write(k)
-              f.answerKeys = (f.answerKeys ?? []).concat(name)
-            }
-            for (let i = 0; i < 20; i++) {
-              const step = formStep(session.screen())
-              frame(`form-${step.step}`, true)
-              if (step.step === 'wait') {
-                // the form is gone: an Enter that came before it went was the answer
-                if (f.answerAt === undefined && lastEnterAt !== undefined) f.answerAt = lastEnterAt
-                break
-              } else if (step.step === 'expand') key('\x1b[C', 'right')
-              else if (step.step === 'down' || step.step === 'down-accept') key('\x1b[B', 'down')
-              else if (step.step === 'up') key('\x1b[A', 'up')
-              else if (step.step === 'left') key('\x1b[D', 'left')
-              else if (step.step === 'space') {
-                // a second space would unselect: the list must show the selection after the first
-                if ((f.answerKeys ?? []).filter(k => k === 'space').length >= 2) {
-                  f.formStuck = true
-                  break
-                }
-                key(' ', 'space')
-              } else if (step.step === 'enter-accept') {
-                f.answerAt = Date.now()
-                key('\r', 'enter-accept')
-                await sleep(2500)
-                frame('after-accept', true)
-                break
-              } else if (step.step === 'type') {
-                await session.type(ANSWER)
-                f.answerAt = Date.now()
-                f.answerKeys = (f.answerKeys ?? []).concat('type')
-                break
-              } else {
-                f.formStuck = true
-                break
-              }
-              await sleep(900)
-            }
-            formAnswered = true
-            if (f.answerAt !== undefined) f.answers++
-            trace(`form answered ${JSON.stringify(f.answerKeys)} stuck ${f.formStuck === true}`)
-            if (f.answerAt === undefined) {
-              f.timeout = true
-              f.note = 'the answer did not reach the host: the form took no key sequence of the driver'
-              break
-            }
+        const pendingForm =
+          tee.taskStatus === 'input_required' &&
+          tee.lastInputRequiredAt !== undefined &&
+          tee.lastInputRequiredAt > (f.lastAnswerAt ?? 0)
+        if (pendingForm && formStep(session.screen()).step !== 'wait') {
+          if (f.answers >= 2) {
+            f.note = 'a third question: the run ends as failed'
+            break
           }
+          const shownAt = Date.now()
+          f.questionAt ??= shownAt
+          if (f.formShownAt === undefined) {
+            f.formShownAt = shownAt
+            f.askAt = ask?.at
+          }
+          frame('form-shown', true)
+          await sleep(HUMAN_MS)
+          const at = await answerForm()
+          trace('form answered ' + JSON.stringify(f.answerKeys) + ' stuck ' + (f.formStuck === true))
+          if (at === undefined) break
+          answered(shownAt, at)
         }
-        if (arm === 'B' && tee.taskCreated && !formAnswered) {
+        if (tee.taskCreated && f.formShownAt === undefined && f.answers === 0) {
           const created = tee.runCode.find(r => r.task)
           if (created !== undefined && Date.now() > created.at + FORM_WAIT_MS) {
             f.timeout = true
@@ -592,18 +668,16 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
           }
         }
         const te = turnEndAfter(evs, lastSent)
-        const asking = te !== undefined && commits.length === 0 && !(arm === 'B' && tee.taskCreated)
-        if (asking && f.answers < 2) {
-          if (f.questionAt === undefined) f.questionAt = te
+        if (te !== undefined && commits.length === 0 && !tee.taskOpen && !pendingForm) {
+          if (f.answers >= 2) {
+            f.note = 'a third question: the run ends as failed'
+            break
+          }
+          f.questionAt ??= te
           await sleep(HUMAN_MS)
           await session.type(ANSWER)
-          f.answerAt = Date.now()
-          f.answers++
-          lastSent = f.answerAt
+          answered(te, Date.now())
           trace('typed the answer')
-        } else if (asking && f.answers >= 2) {
-          f.note = 'a third question: the run ends as failed'
-          break
         }
         if (commits.length > 0) {
           const fin = finalOf(evs, commits[0].at)
@@ -632,16 +706,32 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
     if (session !== undefined) await session.stop()
   }
   await sleep(2000)
-  const evs = events()
-  const tl = readTee(m.teeLog)
-  f.tee = teeStats(tl)
+  const raw = transcriptText(d.cwd)
+  const evs = parseTranscript(raw)
+  f.tee = teeStats(readTee(m.teeLog))
   f.fixture = readFixture(m.eventLog)
   f.calls = apiCallsOf(evs)
   f.turns = turnsIn(evs)
+  f.costState = costStateOf(raw)
+  f.model = modelOf(raw)
+  f.humanMsTotal =
+    f.humanSpans === undefined || f.humanSpans.length === 0 ? undefined : f.humanSpans.reduce((s, v) => s + v, 0)
+  // A failure of the driver is an incomplete run (it reruns once); an arm that fails is a complete run that failed.
+  if (f.error === undefined) {
+    if (f.formStuck) f.error = 'driver: the form took no key sequence of the driver'
+    else if (f.formShownAt !== undefined && f.answerAt === undefined)
+      f.error = 'driver: a form was shown and no answer was sent'
+    else if (
+      f.promptAt === undefined ||
+      !evs.some(e => e.prompt !== undefined && e.at >= f.promptAt - 2000 && e.prompt.includes(prompt.slice(0, 30)))
+    )
+      f.error = 'driver: the first prompt is not in the transcript after it was sent'
+  }
   if (bg) {
     f.bg = bgFindings({
       tee: f.tee,
       events: evs,
+      items: userItemsOf(raw),
       gateAt: f.gateAt ?? Infinity,
       exitCode: BG_SCENARIOS[scenario],
       finalText: f.finalText,
@@ -657,13 +747,17 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
     } catch {
       // it ended on its own
     }
+  await sleep(500)
+  f.procsLeftAfterKill = leftOf(d.run).length
   fs.writeFileSync(
     path.join(d.run, 'transcript.jsonl'),
-    redact(transcriptText(d.cwd)).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<email>'),
+    redact(keepTranscriptLines(raw)).replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '<email>'),
   )
   forget(d.cwd)
   const row = {
     ...rowOf(f),
+    runId,
+    rerun,
     run: d.run,
     ...(bg && { success: null, bg: f.bg, gateAt: f.gateAt, logAppearedAt: f.logAppearedAt }),
     note: f.note,
@@ -680,23 +774,38 @@ const spentNow = stage => {
   const text = fs.existsSync(rowsFile) ? fs.readFileSync(rowsFile, 'utf8') : ''
   return { stage: spentOf(text, stage), total: spentOf(text) }
 }
+/** Runs the specs one after another. Each run first appends a "started" line with its estimate (a crash still counts it), then its row. */
 const runStaged = async (specs, stage, stageCap) => {
   const rows = []
   for (const spec of specs) {
     const s = spentNow(stage)
-    const check = capCheck({
-      spentStage: s.stage,
-      spentTotal: s.total,
-      estimate: runEstimateUsd(spec.scenario),
-      stageCap,
-    })
+    const estimate = runEstimateUsd(spec.scenario)
+    const check = capCheck({ spentStage: s.stage, spentTotal: s.total, estimate, stageCap })
     if (!check.ok) {
-      say(`stop before ${spec.arm}-${spec.scenario}: ${check.reason}`)
+      say('stop before ' + spec.arm + '-' + spec.scenario + ': ' + check.reason)
       break
     }
-    say(`\n== ${spec.arm}-${spec.scenario} (${new Date().toISOString()})`)
-    const row = await runOne({ ...spec, stage })
-    fs.appendFileSync(rowsFile, `${JSON.stringify(row)}\n`)
+    say('\n== ' + spec.arm + '-' + spec.scenario + ' (' + new Date().toISOString() + ')')
+    const key = keyOf(spec)
+    const runId = key + '-' + Date.now()
+    const rerun = spec.rerun === true
+    fs.appendFileSync(
+      rowsFile,
+      JSON.stringify({
+        key,
+        stage,
+        arm: spec.arm,
+        scenario: spec.scenario,
+        rep: spec.rep ?? 1,
+        started: true,
+        runId,
+        rerun,
+        usd: estimate,
+        startedAt: new Date().toISOString(),
+      }) + '\n',
+    )
+    const row = await runOne({ ...spec, stage, runId, rerun })
+    fs.appendFileSync(rowsFile, JSON.stringify(row) + '\n')
     say(JSON.stringify({ ...row, callTokens: undefined, fixture: undefined }))
     rows.push(row)
   }
@@ -718,7 +827,7 @@ if (opts.step0) {
   ]
   const only = opts.only === undefined ? undefined : new Set(opts.only.split(','))
   await runStaged(
-    all.filter(c => only === undefined || only.has(`${c.arm}-${c.scenario}`)),
+    all.filter(c => only === undefined || only.has(c.arm + '-' + c.scenario)),
     'step0',
     Math.min(cap, STEP0_CAP_USD),
   )
@@ -735,36 +844,31 @@ if (opts.reps !== undefined) {
     process.exit(2)
   }
   const n = Number(opts.reps || 20)
-  const done = new Set(
-    latest(readRows())
-      .filter(r => r.stage === 'reps' && r.complete)
-      .map(r => r.key),
-  )
   let lastEndAt
-  let reruns = readRows().filter(r => r.stage === 'reps' && r.rerun).length
+  let reruns = readRows().filter(r => r.stage === 'reps' && r.started === true && r.rerun === true).length
   for (const spec of schedule(n)) {
-    const key = `${spec.arm}-${spec.scenario}-r${spec.rep}`
-    if (done.has(key)) continue
+    const key = runKey(spec)
+    let plan = repPlan(readRows(), key, reruns)
+    if (plan === 'skip') continue
     let cold = false
     if (lastEndAt === undefined || isCold({ lastEndAt, startAt: Date.now() })) {
-      if (opts['no-warmup']) cold = lastEndAt !== undefined
+      // after a restart or a gap of over 5 minutes: one unscored warm-up of each arm, else the run is marked cold
+      if (opts['no-warmup']) cold = true
       else
         for (const arm of ['A', 'B']) {
           const w = await runStaged([{ arm, scenario: 'ordinary', rep: 0, warmup: true }], 'warmup', cap)
           if (w.length === 0) process.exit(0)
         }
     }
-    let rows = await runStaged([{ ...spec, cold }], 'reps', cap)
-    if (rows.length === 0) break
-    if (!rows[0].complete && reruns < MAX_RERUNS) {
-      reruns++
-      rows = await runStaged([{ ...spec, cold }], 'reps', cap)
-      if (rows.length > 0) {
-        rows[0].rerun = true
-        fs.appendFileSync(rowsFile, `${JSON.stringify(rows[0])}\n`)
-      }
+    for (;;) {
+      if (plan === 'rerun') reruns++
+      const rows = await runStaged([{ ...spec, cold, rerun: plan === 'rerun' }], 'reps', cap)
+      lastEndAt = Date.now()
+      if (rows.length === 0) process.exit(0)
+      if (rows[0].complete) break
+      plan = repPlan(readRows(), key, reruns)
+      if (plan !== 'rerun') break
     }
-    lastEndAt = Date.now()
   }
 }
 if (!opts.step0 && opts.bg === undefined && opts.reps === undefined) {

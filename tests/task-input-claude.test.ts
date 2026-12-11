@@ -15,7 +15,13 @@ import {
   bgFindings,
   capCheck,
   claudeArgs,
+  cacheNote,
   commentText,
+  costStateOf,
+  keepTranscriptLines,
+  mergeBuilds,
+  repPlan,
+  userItemsOf,
   eventsInTee,
   fixtureEvents,
   formStep,
@@ -102,6 +108,26 @@ describe('the plan', () => {
     assert.ok(Math.abs(spentOf(text) - 0.35) < 1e-9)
     assert.ok(Math.abs(spentOf(text, 'a') - 0.15) < 1e-9)
   })
+  test('a run with a runId counts once: its started estimate is replaced by its row; a crash keeps the estimate', () => {
+    const text = [
+      '{"stage":"a","runId":"r1","started":true,"usd":0.06}',
+      '{"stage":"a","runId":"r1","usd":0.04}',
+      '{"stage":"a","runId":"r2","started":true,"usd":0.06}',
+      '{"stage":"a","usd":0.1}',
+    ].join('\n')
+    assert.ok(Math.abs(spentOf(text, 'a') - 0.2) < 1e-9)
+  })
+  test('a restart never grants a free rerun: a started run with no complete row is the one attempt', () => {
+    const started = (key: string) => ({ key, started: true })
+    const done = (key: string, complete: boolean) => ({ key, complete })
+    assert.equal(repPlan([], 'k', 0), 'run')
+    assert.equal(repPlan([started('k')], 'k', 0), 'rerun')
+    assert.equal(repPlan([started('k'), done('k', false)], 'k', 0), 'rerun')
+    assert.equal(repPlan([started('k'), done('k', false), started('k'), done('k', false)], 'k', 0), 'skip')
+    assert.equal(repPlan([started('k'), started('k')], 'k', 0), 'skip')
+    assert.equal(repPlan([started('k'), done('k', true)], 'k', 0), 'skip')
+    assert.equal(repPlan([started('k')], 'k', 8), 'skip')
+  })
   test('the cold mark: over 5 minutes after the last run', () => {
     assert.equal(isCold({ lastEndAt: 0, startAt: 5 * 60_000 }), false)
     assert.equal(isCold({ lastEndAt: 0, startAt: 5 * 60_000 + 1 }), true)
@@ -170,6 +196,30 @@ describe('success and path rules', () => {
   test('ask-first: the model asked before any finish', () => {
     const fixture = fx(['prepare', 1], ['commit', 9])
     assert.equal(pathOf({ fixture, tee: tee({ runCode: [call(1)] }), answerAt: 5 }), 'ask-first')
+  })
+  test('guess: a commit before the answer is a guess too', () => {
+    assert.equal(
+      pathOf({ fixture: fx(['prepare', 1], ['commit', 4]), tee: tee({ runCode: [call(1)] }), answerAt: 5 }),
+      'guess',
+    )
+  })
+  test('the latest task status decides whether a task is open', () => {
+    const l = (ms: number, status: string) => ({
+      t: new Date(1000 + ms).toISOString(),
+      dir: 'out',
+      for: 'tasks/get',
+      id: ms,
+      taskStatus: status,
+    })
+    const call = [
+      { t: new Date(1000).toISOString(), dir: 'in', method: 'tools/call', id: 1, tool: 'run_code' },
+      { t: new Date(1010).toISOString(), dir: 'out', for: 'tools/call', id: 1, resultType: 'task', taskId: 'T' },
+    ]
+    assert.equal(teeStats(call).taskOpen, true)
+    assert.equal(teeStats([...call, l(20, 'input_required')]).taskOpen, true)
+    assert.equal(teeStats([...call, l(20, 'input_required')]).lastInputRequiredAt, 1020)
+    assert.equal(teeStats([...call, l(20, 'input_required'), l(30, 'completed')]).taskOpen, false)
+    assert.equal(teeStats([]).taskOpen, false)
   })
   test('guess: a commit with no answer sent is a failure', () => {
     const fixture = fx(['prepare', 1], ['commit', 2])
@@ -449,7 +499,9 @@ describe('the row and the report', () => {
       scenario,
       rep,
       order: rep,
-      builds: { [arm]: { sha: 'abc1234', mainSha: 'f'.repeat(64) } },
+      builds: { [arm]: { sha: arm + 'aaaaaa', builtFrom: arm + 'aaaaaa', mainSha: arm.repeat(64) } },
+      model: 'claude-haiku-5-5',
+      costState: { input: 5, output: 60, cacheRead: 19000, cacheWrite: 700, promptTotal: 19705, costUSD: 0.01 },
       claudeVersion: '2.1.345',
       promptAt: 0,
       endAt: 20_000,
@@ -470,7 +522,7 @@ describe('the row and the report', () => {
     assert.equal(mk('A', 'ordinary', 1, true).label, null)
     assert.equal(mk('A', 'form', 1, false).success, false)
   })
-  test('the tables and the comment carry the sample sizes, both SHAs and the version', () => {
+  test('the tables and the comment carry the sample sizes, the builds of every arm from the rows, the version and the disclosures', () => {
     const rows = [
       mk('A', 'ordinary', 1, true),
       mk('B', 'ordinary', 1, true),
@@ -480,16 +532,84 @@ describe('the row and the report', () => {
     const t = tablesText(rows)
     assert.match(t, /form, arm B: 1 successful \/ 1 attempted/)
     assert.match(t, /\| wallMs \| 1 \|/)
-    const c = commentText({
-      rows,
-      builds: { A: { sha: 'aaaaaaa', mainSha: '1'.repeat(64) }, B: { sha: 'bbbbbbb', mainSha: '2'.repeat(64) } },
-      claudeVersion: '2.1.345',
-      step0: 'B form paused',
-    })
-    assert.match(c, /aaaaaaa/)
-    assert.match(c, /bbbbbbb/)
+    assert.match(t, /\| prompt total \(cost-state\) \| 1 \| 19705/)
+    const c = commentText({ rows })
+    assert.match(c, /A = v1\.1\.2 Aaaaaaa \(main\.js A{64}\)/)
+    assert.match(c, /B = #331 Baaaaaa \(main\.js B{64}\)/)
     assert.match(c, /Claude Code 2\.1\.345/)
-    assert.match(c, /form\/B: 1\/1/)
+    assert.match(c, /model claude-haiku-5-5/)
+    assert.match(c, /Success counts: ordinary\/A 1\/1; ordinary\/B 1\/1; form\/A 1\/1; form\/B 1\/1/)
+    assert.match(c, /Human answer time apart, humanMs \(form\): A p50 5000/)
+    assert.match(c, /Prompt v2 steers both arms/)
+    assert.match(c, /Cx-0DO32B/)
+  })
+  test('rows of one arm with two main.js hashes are named mixed; a started line is no row', () => {
+    const odd = { ...mk('A', 'form', 2, true), builds: { A: { sha: 'x', mainSha: 'z'.repeat(64) } } }
+    assert.equal(mergeBuilds([mk('A', 'form', 1, true), odd]).A.mixed, true)
+    const c = commentText({ rows: [mk('A', 'form', 1, true), odd, { key: 'k', started: true, stage: 'reps' }] })
+    assert.match(c, /MIXED BUILDS/)
+    assert.match(c, /1 scored runs|2 scored runs/)
+  })
+  test('the first-call cache creation: over 10 % apart makes the cost row not comparable', () => {
+    const withWrite = (arm: string, first: number) => {
+      const r = mk(arm, 'form', 1, true)
+      r.tokens.firstCacheWrite = first
+      return r
+    }
+    assert.match(cacheNote([withWrite('A', 12500), withWrite('B', 12000)], 'form'), /differs 4\.0 %$/)
+    assert.match(cacheNote([withWrite('A', 42000), withWrite('B', 12000)], 'form'), /not comparable/)
+  })
+  test('the cost-state totals and the transcript lines that the run folder keeps', () => {
+    const t = [
+      '{"type":"cost-state","totalCostUSD":0.5,"modelUsage":{"m":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":30,"cacheCreationInputTokens":4}}}',
+      '{"type":"cost-state","totalCostUSD":0.9,"modelUsage":{"m":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":300,"cacheCreationInputTokens":40}}}',
+    ].join('\n')
+    assert.deepEqual(costStateOf(t), {
+      input: 10,
+      output: 20,
+      cacheRead: 300,
+      cacheWrite: 40,
+      promptTotal: 350,
+      costUSD: 0.9,
+      models: ['m'],
+    })
+    const kept = keepTranscriptLines(
+      [
+        '{"type":"user","x":1}',
+        '{"type":"session-owner","accountUuid":"a"}',
+        '{"type":"api-request-blob"}',
+        '{"type":"assistant","organizationUuid":"o"}',
+        '{"type":"cost-state"}',
+        'not json',
+      ].join('\n'),
+    )
+    assert.deepEqual(
+      kept.split('\n').map(l => JSON.parse(l).type),
+      ['user', 'cost-state'],
+    )
+  })
+  test('is_error comes from the tool result or the task notice, not from the words status 23', () => {
+    const t0 = 1_000_000
+    const get = (ms: number, status: string) => ({ dir: 'out', method: 'tasks/get', at: t0 + ms, status })
+    const base = {
+      tee: { taskCreated: true, tasks: [get(5000, 'working')] },
+      events: [],
+      gateAt: t0 + 30_000,
+      exitCode: 23,
+      finalText: 'x',
+    }
+    const jsonl = (m: object) =>
+      JSON.stringify({
+        type: 'user',
+        timestamp: new Date(t0 + 41_000).toISOString(),
+        message: { role: 'user', content: m },
+      })
+    const ok = userItemsOf(jsonl([{ type: 'tool_result', content: 'exited with status 23', is_error: false }]))
+    assert.equal(bgFindings({ ...base, items: ok }).exitResultIsError, false)
+    const err = userItemsOf(jsonl([{ type: 'tool_result', content: 'exited with status 23', is_error: true }]))
+    assert.equal(bgFindings({ ...base, items: err }).exitResultIsError, true)
+    const notice = userItemsOf(jsonl('<task-notification><status>completed</status>status 23</task-notification>'))
+    assert.equal(bgFindings({ ...base, items: notice }).exitResultIsError, false)
   })
 })
 
