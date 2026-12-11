@@ -78,6 +78,7 @@ try {
       bg: { type: 'string' },
       reps: { type: 'string' },
       report: { type: 'boolean' },
+      rederive: { type: 'boolean' },
       only: { type: 'string' },
       base: { type: 'string' },
       head: { type: 'string' },
@@ -110,6 +111,21 @@ if (opts.report) {
   const rows = latest(readRows())
   const builds = rows.find(r => r.builds)?.builds
   say(commentText({ rows, builds, claudeVersion: rows.find(r => r.claudeVersion)?.claudeVersion }))
+  process.exit(0)
+}
+
+if (opts.rederive) {
+  // Free: the C findings again from the saved tee log and transcript of each C run, written as a new line of the same key (usd 0: the money is
+  // already counted on its first line).
+  for (const r of latest(readRows()).filter(x => x.arm === 'C' && x.bg !== undefined && x.rederived !== true)) {
+    const log = path.join(r.run, 'server.log')
+    const tee = teeStats(parseLog(fs.readFileSync(log, 'utf8')))
+    const events = parseTranscript(fs.readFileSync(path.join(r.run, 'transcript.jsonl'), 'utf8'))
+    const bg = bgFindings({ tee, events, gateAt: r.gateAt, exitCode: BG_SCENARIOS[r.scenario], finalText: r.finalText })
+    bg.apiCallsInWait = r.bg.apiCallsInWait
+    fs.appendFileSync(rowsFile, JSON.stringify({ ...r, bg, usd: 0, rederived: true }) + '\n')
+    say(JSON.stringify({ key: r.key, bg }))
+  }
   process.exit(0)
 }
 
@@ -477,7 +493,13 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
           session.child.write('\r')
           await sleep(2500)
           frame('tasks-screen', true)
-          session.child.write('\x1b')
+          // The panel holds back the notice of a finished task while it is open: Esc until the input box is back (a detail view needs two).
+          for (let k = 0; k < 6 && /esc to (close|go back)|enter\/space to close/.test(session.screen()); k++) {
+            session.child.write('\x1b')
+            await sleep(900)
+          }
+          f.panelClosed = !/esc to (close|go back)|enter\/space to close/.test(session.screen())
+          frame('tasks-closed', true)
         }
         if (jobId !== undefined && gateAt === undefined && Date.now() >= f.logAppearedAt + GATE_MS) {
           fs.writeFileSync(path.join(d.bg, `${jobId}.release`), '')
@@ -647,6 +669,7 @@ const runOne = async ({ arm, scenario, rep = 1, order = 1, stage, warmup = false
     note: f.note,
     answerKeys: f.answerKeys,
     formStuck: f.formStuck,
+    panelClosed: f.panelClosed,
   }
   fs.writeFileSync(path.join(d.run, 'row.json'), redact(JSON.stringify(row, null, 2)))
   return row
@@ -702,7 +725,7 @@ if (opts.step0) {
 }
 if (opts.bg !== undefined)
   await runStaged(
-    opts.bg.split(',').map(scenario => ({ arm: 'C', scenario })),
+    opts.bg.split(',').map((scenario, i) => ({ arm: 'C', scenario, rep: i + 1 })),
     'step0-c',
     Math.min(cap, BG_CAP_USD),
   )

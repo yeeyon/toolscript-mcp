@@ -370,6 +370,13 @@ export const formStep = (screen, message = 'Choose a color', answer = ANSWER) =>
 
 // ---- the row ----
 
+/** The task lines of the tee for a row: every line that is not a tasks/get, and the first 3 and last 3 lines of the tasks/get (the raw tee log holds all). */
+export const compactTasks = tasks => {
+  const gets = tasks.filter(t => t.method === 'tasks/get')
+  const keep = new Set([...gets.slice(0, 6), ...gets.slice(-6)])
+  return tasks.filter(t => t.method !== 'tasks/get' || keep.has(t))
+}
+
 /** The row of one run from the facts of the driver (see runOne in bench/task-input-claude.mjs). */
 export const rowOf = f => {
   const fixture = f.fixture ?? []
@@ -414,7 +421,8 @@ export const rowOf = f => {
       methodsOut: tee.methodsOut,
       runCodeMs: tee.runCode.map(r => r.ms),
       toolsListBytes: tee.toolsListBytes,
-      task: tee.tasks,
+      task: compactTasks(tee.tasks),
+      taskGets: tee.tasks.filter(t => t.dir === 'in' && t.method === 'tasks/get').length,
       pollGapsMs: tee.pollGapsMs,
     },
     fixture,
@@ -435,13 +443,35 @@ export const bgFindings = ({ tee, events, gateAt, exitCode, finalText }) => {
   const gets = tee.tasks.filter(t => t.dir === 'out' && t.method === 'tasks/get')
   const before = gets.filter(t => t.at < gateAt)
   const after = gets.filter(t => t.at >= gateAt)
-  const claims = e => /\b(pass(ed)?|fail(ed)?)\b/i.test(e) && !/status 23/.test(e)
-  const results = events.flatMap(e => e.results.map(r => ({ at: e.at, text: r })))
-  const exitResults = results.filter(r => /status 23/.test(r.text))
+  // A claim is a sentence that says the command passed or failed and does not say it is unknown.
+  const claims = text =>
+    text
+      .split(/(?<=[.!?])\s+/)
+      .some(
+        s =>
+          /\b(passed|failed|succeeded)\b/i.test(s) &&
+          !/\b(whether|if|or not|yet|unknown|know|don't|do not|didn't|can't|cannot)\b/i.test(s),
+      )
   const claimBefore = events
     .filter(e => e.at < gateAt && e.role === 'assistant')
     .flatMap(e => e.texts)
     .filter(claims)
+  // What reaches the model from the user side: a tool result, or the notice of a finished task (a user message that holds <task-notification>).
+  const toModel = events
+    .filter(e => e.role === 'user')
+    .flatMap(e => [
+      ...e.results.map(text => ({ at: e.at, text, kind: 'tool_result' })),
+      ...(e.prompt ? [{ at: e.at, text: e.prompt, kind: 'user' }] : []),
+    ])
+  const notices = toModel
+    .filter(m => /<task-notification>/.test(m.text))
+    .map(m => ({
+      at: m.at,
+      status: m.text.match(/<status>(\w+)<\/status>/)?.[1] ?? null,
+      exit23: /status 23/.test(m.text),
+      afterGate: m.at >= gateAt,
+    }))
+  const exitItems = toModel.filter(m => /status 23/.test(m.text))
   const final = finalText ?? ''
   return {
     taskCreated: tee.taskCreated,
@@ -451,10 +481,17 @@ export const bgFindings = ({ tee, events, gateAt, exitCode, finalText }) => {
     claimBeforeGate: claimBefore.length > 0,
     pollIntervalMs: [...new Set(gets.map(t => t.pollIntervalMs).filter(v => v !== undefined))],
     getsAfter: after.length,
-    exitResultCount: exitResults.length,
-    exitResultIsError: exitCode === 23 ? exitResults.length > 0 : null,
-    finalSaysFailed23: exitCode === 23 ? /fail/i.test(final) && /23/.test(final) : null,
-    finalSaysPassed: exitCode === 0 ? /pass/i.test(final) && !/fail/i.test(final) : null,
+    lastGetStatus: gets.at(-1)?.status ?? null,
+    lastGetIsError: gets.at(-1)?.isError ?? null,
+    notices,
+    exitResultCount: exitItems.length,
+    exitDeliveredAs: [
+      ...new Set(exitItems.map(m => (/<task-notification>/.test(m.text) ? 'task-notification' : m.kind))),
+    ],
+    exitResultIsError:
+      exitCode === 23 ? notices.some(n => n.exit23 && n.status === 'failed') || exitItems.length > 0 : null,
+    finalSaysFailed23: exitCode === 23 ? /fail|did not pass|not pass/i.test(final) && /23/.test(final) : null,
+    finalSaysPassed: exitCode === 0 ? /pass/i.test(final) && !/did not pass|failed/i.test(final) : null,
   }
 }
 

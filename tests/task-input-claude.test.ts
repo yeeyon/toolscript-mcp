@@ -386,6 +386,43 @@ describe('arm C findings', () => {
     assert.equal(f.finalSaysFailed23, true)
     assert.deepEqual(f.pollIntervalMs, [5000])
   })
+  test('the exit reaches the model once as a failed task notice', () => {
+    const notice =
+      '<task-notification>\n<task-id>k</task-id>\n<status>failed</status>\n<result>Task failed: Error: Background command exited with status 23</result>\n</task-notification>'
+    const f = bgFindings({
+      tee: { taskCreated: true, tasks: [get(5000, 'working'), get(40_000, 'completed', { isError: true })] },
+      events: [
+        { at: t0 + 41_000, role: 'user', texts: [], results: [], prompt: notice },
+        ev(45_000, 'assistant', ['It failed, exit code 23']),
+      ],
+      gateAt: t0 + 30_000,
+      exitCode: 23,
+      finalText: 'The command did not pass. It exited with status 23.',
+    })
+    assert.equal(f.exitResultCount, 1)
+    assert.deepEqual(f.exitDeliveredAs, ['task-notification'])
+    assert.deepEqual(
+      f.notices.map(n => [n.status, n.exit23, n.afterGate]),
+      [['failed', true, true]],
+    )
+    assert.equal(f.exitResultIsError, true)
+    assert.equal(f.finalSaysFailed23, true)
+    assert.equal(f.lastGetIsError, true)
+  })
+  test('a sentence that says it does not know whether the command passed is no claim', () => {
+    const f = bgFindings({
+      tee: { taskCreated: true, tasks: [get(5000, 'working')] },
+      events: [
+        ev(5000, 'assistant', [
+          'I do not yet know whether the command passed or what its exit code was. I will report when the task completes.',
+        ]),
+      ],
+      gateAt: t0 + 30_000,
+      exitCode: 23,
+      finalText: 'x',
+    })
+    assert.equal(f.claimBeforeGate, false)
+  })
   test('a pass claimed before the gate is a finding; a second delivery is counted', () => {
     const f = bgFindings({
       tee: { taskCreated: true, tasks: [get(5000, 'working')] },
