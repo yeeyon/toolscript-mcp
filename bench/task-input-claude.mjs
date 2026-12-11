@@ -40,6 +40,7 @@ import {
   costStateOf,
   keepTranscriptLines,
   modelOf,
+  latestRows,
   repPlan,
   runKey,
   userItemsOf,
@@ -106,7 +107,7 @@ const say = text => console.log(redact(text))
 const out = path.resolve(opts.out ?? 'C:/ts-bench/task-input-claude-2026-12-11')
 const rowsFile = path.resolve(opts.rows ?? path.join(out, 'rows.jsonl'))
 const readRows = () => (fs.existsSync(rowsFile) ? parseJsonl(fs.readFileSync(rowsFile, 'utf8')) : [])
-const latest = rows => [...new Map(rows.filter(r => r.started !== true).map(r => [r.key, r])).values()]
+const latest = latestRows
 
 if (opts['dry-run']) {
   say(planText({ maxSpend: Number(opts['max-spend'] ?? TOTAL_CAP_USD) }))
@@ -114,7 +115,7 @@ if (opts['dry-run']) {
   process.exit(0)
 }
 if (opts.report) {
-  say(commentText({ rows: latest(readRows()) }))
+  say(commentText({ rows: latest(readRows()), raw: readRows() }))
   process.exit(0)
 }
 
@@ -135,6 +136,8 @@ if (opts.rederive) {
       finalText: r.finalText,
     })
     bg.apiCallsInWait = r.bg.apiCallsInWait
+    // already rederived with the same findings: write nothing
+    if (r.rederived === true && JSON.stringify(bg) === JSON.stringify(r.bg)) continue
     fs.appendFileSync(rowsFile, JSON.stringify({ ...r, bg, usd: 0, runId: undefined, rederived: true }) + '\n')
     say(JSON.stringify({ key: r.key, bg }))
   }
@@ -217,9 +220,12 @@ const claudeConfig = path.resolve(opts['claude-config'])
 fs.mkdirSync(out, { recursive: true })
 // One driver per folder: an exclusive lock file with the pid; a lock of a process that is gone is taken over.
 const lockFile = path.join(out, '.driver.lock')
+// The pid goes into a temp file first and is hard-linked into place (exclusive, never half written). A stale lock is taken by rename.
+const lockTmp = lockFile + '.' + process.pid
+fs.writeFileSync(lockTmp, String(process.pid))
 for (;;) {
   try {
-    fs.writeFileSync(lockFile, String(process.pid), { flag: 'wx' })
+    fs.linkSync(lockTmp, lockFile)
     break
   } catch (error) {
     if (error.code !== 'EEXIST') throw error
@@ -232,12 +238,19 @@ for (;;) {
       // gone
     }
     if (alive) {
+      fs.rmSync(lockTmp, { force: true })
       say('another driver (pid ' + pid + ') holds ' + lockFile)
       process.exit(2)
     }
-    fs.rmSync(lockFile, { force: true })
+    try {
+      fs.renameSync(lockFile, lockFile + '.stale-' + process.pid)
+      fs.rmSync(lockFile + '.stale-' + process.pid, { force: true })
+    } catch {
+      // another driver took it first
+    }
   }
 }
+fs.rmSync(lockTmp, { force: true })
 process.on('exit', () => fs.rmSync(lockFile, { force: true }))
 process.on('SIGINT', () => process.exit(130))
 

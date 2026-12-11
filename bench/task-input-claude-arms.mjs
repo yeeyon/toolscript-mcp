@@ -148,11 +148,35 @@ export const spentOf = (text, stage) => {
  * (started once with no complete row: a failed or crashed attempt, so a restart never grants a free rerun) .
  */
 export const repPlan = (rows, key, rerunsUsed, maxReruns = MAX_RERUNS) => {
-  const mine = rows.filter(r => r.key === key)
+  const mine = rows.filter(r => r.stage === 'reps' && r.key === key)
   if (mine.some(r => r.started !== true && r.complete === true)) return 'skip'
   const attempts = mine.filter(r => r.started === true).length
   if (attempts === 0) return 'run'
   return attempts === 1 && rerunsUsed < maxReruns ? 'rerun' : 'skip'
+}
+/** The final rows, the latest line of each stage and key (a started line is no row): step 0 and the reps share keys and stay apart. */
+export const latestRows = rows => [
+  ...new Map(rows.filter(r => r.started !== true).map(r => [r.stage + '|' + r.key, r])).values(),
+]
+/**
+ * The reruns of the scored runs, per arm, each with the reason: the error of the attempt before it (a driver failure), or a crash when that
+ * attempt left no row. From the raw lines of the rows file, in order.
+ */
+export const rerunLines = all => {
+  const lines = []
+  all.forEach((r, i) => {
+    if (r.started !== true || r.rerun !== true || r.stage !== 'reps') return
+    const before = all.slice(0, i).filter(x => x.stage === 'reps' && x.key === r.key)
+    const prev = before.at(-1)
+    const reason =
+      prev === undefined
+        ? 'unknown'
+        : prev.started === true
+          ? 'crash: no row for the attempt'
+          : (prev.error ?? 'incomplete')
+    lines.push({ arm: r.arm, key: r.key, reason })
+  })
+  return lines
 }
 /** The builds of all rows: arm -> { sha, builtFrom, mainSha }, with mixed true when rows of one arm name different main.js hashes. */
 export const mergeBuilds = rows => {
@@ -728,8 +752,24 @@ export const DISCLOSURES = [
   'Arm C: Claude Code polls a #342 task about every 250 ms (about 120 tasks/get in 30 s); the exit reaches the model as a task notification. Run history: Cx-0DO32B (superseded: the driver left the /tasks panel open), Cx-ytyzkO (killed, no row), Cx-n67ZWM, Cx-31G7qG, Cp-CVVQYI (the rows).',
   'B form pollIntervalMs is 20 ms; Claude Code made no periodic tasks/get while the form was open, so the honoured interval was not observed.',
 ]
+/** The reruns line list of the report: per arm, each with its reason. */
+export const rerunsText = all => {
+  const lines = rerunLines(all)
+  if (lines.length === 0) return 'Reruns: none.'
+  return ['A', 'B']
+    .map(
+      arm =>
+        `Reruns of arm ${arm}: ${
+          lines
+            .filter(l => l.arm === arm)
+            .map(l => `${l.key} (${l.reason})`)
+            .join('; ') || 'none'
+        }.`,
+    )
+    .join('\n')
+}
 /** The text of the #329 comment, from all the rows. The builder posts nothing. */
-export const commentText = ({ rows, claudeVersion }) => {
+export const commentText = ({ rows, claudeVersion, raw = [] }) => {
   const all = plainRows(rows)
   const builds = mergeBuilds(all)
   const build = (name, arm) => {
@@ -743,7 +783,8 @@ export const commentText = ({ rows, claudeVersion }) => {
   const scored = all.filter(r => r.stage === 'reps' && !r.warmup)
   return [
     '## Real interactive Claude Code, v1.1.2 against #331 (a measurement, not a verdict)',
-    `Builds: ${build('A = v1.1.2', 'A')}; ${build('B = #331', 'B')}; ${build('C = #342 (probe)', 'C')}. Claude Code ${versions.join(', ') || claudeVersion || '?'}, model ${models.join(', ') || '?'}, this machine and login kind, a 5 s human answer, N = ${SCORED_PER_CELL} for each cell, ${scored.length} scored runs attempted.`,
+    `Builds: ${build('A = v1.1.2', 'A')}; ${build('B = #331', 'B')}; ${build('C = #342 (probe)', 'C')}. Claude Code ${versions.join(', ') || claudeVersion || '?'}, model ${models.join(', ') || '?'}, this machine and login kind, a 5 s human answer, ${scored.length} scored runs attempted (${SCENARIOS.flatMap(s => ['A', 'B'].map(a => `${s}/${a} ${cell(rows, a, s).length}`)).join(', ')}; target ${SCORED_PER_CELL} per cell).`,
+    rerunsText(raw),
     step0Line(all),
     ...boxLines(all),
     '',

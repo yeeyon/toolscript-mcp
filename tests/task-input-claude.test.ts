@@ -20,7 +20,10 @@ import {
   costStateOf,
   keepTranscriptLines,
   mergeBuilds,
+  latestRows,
   repPlan,
+  rerunLines,
+  rerunsText,
   userItemsOf,
   eventsInTee,
   fixtureEvents,
@@ -118,8 +121,8 @@ describe('the plan', () => {
     assert.ok(Math.abs(spentOf(text, 'a') - 0.2) < 1e-9)
   })
   test('a restart never grants a free rerun: a started run with no complete row is the one attempt', () => {
-    const started = (key: string) => ({ key, started: true })
-    const done = (key: string, complete: boolean) => ({ key, complete })
+    const started = (key: string) => ({ key, stage: 'reps', started: true })
+    const done = (key: string, complete: boolean) => ({ key, stage: 'reps', complete })
     assert.equal(repPlan([], 'k', 0), 'run')
     assert.equal(repPlan([started('k')], 'k', 0), 'rerun')
     assert.equal(repPlan([started('k'), done('k', false)], 'k', 0), 'rerun')
@@ -127,6 +130,34 @@ describe('the plan', () => {
     assert.equal(repPlan([started('k'), started('k')], 'k', 0), 'skip')
     assert.equal(repPlan([started('k'), done('k', true)], 'k', 0), 'skip')
     assert.equal(repPlan([started('k')], 'k', 8), 'skip')
+  })
+  test('step 0 rows of the same key never make a scored run skip; the final rows keep both stages', () => {
+    const step0 = [
+      { key: 'A-form-r1', stage: 'step0', complete: true, started: undefined },
+      { key: 'A-form-r1', stage: 'step0', started: true },
+    ]
+    assert.equal(repPlan(step0, 'A-form-r1', 0), 'run')
+    const rows = [...step0, { key: 'A-form-r1', stage: 'reps', complete: true }]
+    assert.equal(repPlan(rows, 'A-form-r1', 0), 'skip')
+    assert.deepEqual(
+      latestRows(rows).map(r => r.stage),
+      ['step0', 'reps'],
+    )
+  })
+  test('the reruns are listed per arm with the reason of the attempt before', () => {
+    const all = [
+      { key: 'A-form-r2', arm: 'A', stage: 'reps', started: true },
+      { key: 'A-form-r2', arm: 'A', stage: 'reps', complete: false, error: 'driver: the form took no key sequence' },
+      { key: 'A-form-r2', arm: 'A', stage: 'reps', started: true, rerun: true },
+      { key: 'B-form-r3', arm: 'B', stage: 'reps', started: true },
+      { key: 'B-form-r3', arm: 'B', stage: 'reps', started: true, rerun: true },
+    ]
+    assert.deepEqual(rerunLines(all), [
+      { arm: 'A', key: 'A-form-r2', reason: 'driver: the form took no key sequence' },
+      { arm: 'B', key: 'B-form-r3', reason: 'crash: no row for the attempt' },
+    ])
+    assert.match(rerunsText(all), /Reruns of arm A: A-form-r2 \(driver: the form took no key sequence\)/)
+    assert.equal(rerunsText([]), 'Reruns: none.')
   })
   test('the cold mark: over 5 minutes after the last run', () => {
     assert.equal(isCold({ lastEndAt: 0, startAt: 5 * 60_000 }), false)
