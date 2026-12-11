@@ -621,7 +621,14 @@ export const bgFindings = ({ tee, events, gateAt, exitCode, finalText, items }) 
 
 // ---- the report and the comment ----
 
-const fmt = v => (v === null || v === undefined ? 'n/a' : Number.isInteger(v) ? String(v) : v.toFixed(1))
+const fmt = v =>
+  v === null || v === undefined
+    ? 'n/a'
+    : Number.isInteger(v)
+      ? String(v)
+      : Math.abs(v) < 1
+        ? v.toFixed(4)
+        : v.toFixed(1)
 const cell = (rows, arm, scenario) =>
   rows.filter(r => r.arm === arm && r.scenario === scenario && r.stage === 'reps' && !r.warmup && r.started !== true)
 const warmOk = rows => rows.filter(r => r.success && !r.cold)
