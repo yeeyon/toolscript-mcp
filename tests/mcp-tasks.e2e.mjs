@@ -8,11 +8,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { watchTask, waitForTask, watchFailures, commandStatusReader } from '../demo/command-watch.mjs'
 import { createClient, streamTransport, within } from './modern-client.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const MAIN = path.join(ROOT, 'dist', 'host', 'main.js')
 const FIXTURE = path.join(ROOT, 'bench', 'task-input-server.mjs')
+const COMMANDS = path.join(ROOT, 'bench', 'background-command-server.mjs')
 const ID = 'io.modelcontextprotocol/tasks'
 const CAP = 'io.modelcontextprotocol/clientCapabilities'
 const capabilities = { extensions: { [ID]: {} }, elicitation: { form: {} } }
@@ -21,7 +23,7 @@ const CODE =
 const input = key => ({ [key]: { action: 'accept', content: { color: 'blue' } } })
 const noTasks = { meta: { [CAP]: { elicitation: { form: {} } } } }
 
-const start = (t, { flag = true, ask = false } = {}) => {
+const start = (t, { flag = true, ask = false, background = false, denyReader = false } = {}) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
   const config = path.join(home, 'config.json')
   const calls = path.join(home, 'calls.jsonl')
@@ -30,8 +32,11 @@ const start = (t, { flag = true, ask = false } = {}) => {
     fs.writeFileSync(
       config,
       JSON.stringify({
-        mcpServers: { bench: { command: process.execPath, args: [FIXTURE, calls] } },
-        policy: [{ match: 'mcp__bench__*', action }],
+        mcpServers: { bench: { command: process.execPath, args: background ? [COMMANDS, home] : [FIXTURE, calls] } },
+        policy: [
+          ...(denyReader ? [{ match: 'mcp__bench__read_command_output', action: 'deny' }] : []),
+          { match: 'mcp__bench__*', action },
+        ],
       }),
     )
   setPolicy(ask ? 'ask' : 'allow')
@@ -48,7 +53,7 @@ const start = (t, { flag = true, ask = false } = {}) => {
       TOOLSCRIPT_PROTOCOL: 'auto',
       TOOLSCRIPT_SHARE: '0',
       TOOLSCRIPT_TASKS: flag ? '1' : '0',
-      TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench',
+      ...(background ? { TOOLSCRIPT_BACKGROUND_SERVER: 'bench' } : { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -77,6 +82,7 @@ const start = (t, { flag = true, ask = false } = {}) => {
   }
   return {
     client,
+    home,
     setPolicy,
     request,
     events: () =>
@@ -204,4 +210,121 @@ test('does not advertise or expose Tasks on the legacy connection', async t => {
   assert.equal(opening.result.capabilities.extensions?.[ID], undefined)
   const unavailable = await host.client.legacyRequest('tasks/get', { taskId: 'unknown' })
   assert.equal(unavailable.error.code, -32601)
+})
+
+const commandClient = { meta: { [CAP]: { extensions: { [ID]: {} } } } }
+const run = (host, code) => host.request('tools/call', { name: 'run_code', arguments: { code } }, commandClient)
+
+async function until(check, label) {
+  const deadline = Date.now() + 5000
+  while (!(await check())) {
+    assert.ok(Date.now() < deadline, label)
+    await delay(20)
+  }
+}
+function processOwner(t, dir) {
+  const child = spawn(process.execPath, [COMMANDS, dir], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  const transport = streamTransport(child.stdout, child.stdin)
+  const client = createClient(transport, { capabilities: { extensions: { 'io.modelcontextprotocol/events': {} } } })
+  t.after(async () => {
+    client.close()
+    await within(exited, 4000, 'event source exit')
+  })
+  return async (method, params) => {
+    const reply = await client.request(method, params)
+    assert.equal(reply.error, undefined, JSON.stringify(reply))
+    return reply.result
+  }
+}
+
+test('a real background exit reaches the caller once and working polls never wake its model', async t => {
+  const host = start(t, { background: true })
+  await host.request('server/discover')
+  const handle = await run(host, 'return await call("mcp__bench__start_command", {exitCode: 23})')
+  assert.equal(handle.resultType, 'task')
+  assert.equal(handle.status, 'working')
+  const [out] = fs.readdirSync(host.home).filter(f => f.endsWith('.log') && /^[a-f0-9-]{36}\.log$/.test(f))
+  await until(
+    () => fs.readFileSync(path.join(host.home, out), 'utf8').includes('PASS'),
+    'child wrote preliminary output',
+  )
+  const modelDeliveries = []
+  const check = watchTask(host.request, handle.taskId, result => modelDeliveries.push(result))
+  for (let i = 0; i < 3; i++) assert.equal((await check()).status, 'working')
+  assert.deepEqual(modelDeliveries, [])
+  fs.writeFileSync(path.join(host.home, out.replace('.log', '.release')), '')
+  const terminal = await waitForTask(check, AbortSignal.timeout(10000))
+  await Promise.all([check(), check()])
+  assert.deepEqual(modelDeliveries, [terminal])
+  assert.equal(terminal.status, 'completed') // tools/call completed with a tool error.
+  assert.equal(terminal.result.isError, true)
+  const text = terminal.result.content.map(block => block.text).join('\n')
+  assert.equal(text.match(/Background command exited with status 23/g)?.length, 1, text)
+  assert.equal(host.client.messages.filter(m => m.method === 'sampling/createMessage').length, 0)
+  t.diagnostic(
+    '3 confirmed working polls, 0 model callbacks while waiting, 1 terminal callback, exit 23, 2 repeated terminal reads',
+  )
+})
+
+test('Events observes an external failure, verifies it through ToolScript and deduplicates a wire replay', async t => {
+  const host = start(t, { background: true })
+  await host.request('server/discover')
+  const external = processOwner(t, host.home)
+  const reports = []
+  let lookups = 0
+  let replayCursor
+  const watch = await watchFailures(
+    (method, params) =>
+      external(
+        method,
+        method === 'events/poll' && replayCursor !== undefined ? { ...params, cursor: replayCursor } : params,
+      ),
+    commandStatusReader(async (method, params) => {
+      lookups++
+      return host.request(method, params, commandClient)
+    }, 'bench'),
+    report => reports.push(report),
+  )
+  const { cursor } = await watch()
+  async function externalCommand(exitCode) {
+    const receipt = await external('tools/call', { name: 'start_command', arguments: { exitCode } })
+    return receipt.structuredContent.backgroundOutputPath.slice(0, -4)
+  }
+  const passed = await externalCommand(0)
+  fs.writeFileSync(path.join(host.home, passed + '.release'), '')
+  await until(() => fs.existsSync(path.join(host.home, passed + '.json')), 'external command succeeded')
+  const failed = await externalCommand(23)
+  await watch()
+  assert.deepEqual(reports, [])
+  assert.equal(lookups, 0)
+  fs.writeFileSync(path.join(host.home, failed + '.release'), '')
+  await until(async () => {
+    await watch()
+    return reports.length > 0
+  }, 'failure event reached the observer')
+  replayCursor = cursor
+  const replay = await external('events/poll', { name: 'command.failed', arguments: {}, cursor })
+  assert.deepEqual(
+    replay.events.map(event => event.eventId),
+    [failed],
+  )
+  await Promise.all([watch(), watch()])
+  assert.deepEqual(reports, [{ jobId: failed, exitCode: 23 }])
+  assert.equal(lookups, 1)
+  assert.equal(host.client.messages.filter(m => m.method === 'sampling/createMessage').length, 0)
+  t.diagnostic(
+    'external success and idle polls: 0 reports; failure plus replay: 1 ToolScript lookup, 1 report, exit 23',
+  )
+})
+
+test('the background reader needs its own policy permission', async t => {
+  const host = start(t, { background: true, denyReader: true })
+  await host.request('server/discover')
+  const handle = await run(host, 'return await call("mcp__bench__start_command", {exitCode: 23})')
+  assert.equal(handle.resultType, 'task')
+  const result = await host.poll(handle.taskId)
+  assert.equal(result.result.isError, true)
+  assert.match(result.result.content[0].text, /read_command_output/)
+  assert.doesNotMatch(result.result.content[0].text, /exited with status/)
 })

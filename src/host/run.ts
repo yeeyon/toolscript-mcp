@@ -3,6 +3,7 @@
 // nested calls through the downstream clients. The exchange dir goes in every case.
 
 import { callClientTool, isInputRequired, protocolOfClient } from './sdk/client.ts'
+import { backgroundPath, waitForExit } from './background.ts'
 import { formOf, type AskForm } from './mcptasks.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -162,6 +163,11 @@ export type RunContext = {
   readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
   /** True when the client can show an approval prompt. */
   readonly canAsk: () => boolean
+  readonly background?: {
+    readonly server: string
+    readonly promote: () => void
+    readonly currentPolicy: () => Promise<boolean>
+  }
   /** Opt-in form relay for one trusted downstream server. */
   readonly taskInput?: {
     readonly server: string
@@ -921,6 +927,50 @@ const execute = async (
     else if (shown.truncated === true) count.cut++
   }
 
+  // Reader calls use the same policy, tool list and path guards as a sandbox call.
+  // Negative audit IDs keep these host-issued reads separate from the runner's positive IDs.
+  let nextReadId = -1
+  const followBackground = async (
+    id: number,
+    tool: string,
+    args: Record<string, unknown>,
+  ): ReturnType<typeof callTool> => {
+    const start = await callTool(id, tool, args)
+    const adapter = ctx.background
+    if (adapter === undefined || tool !== `mcp__${adapter.server}__start_command` || !start.ok) return start
+    const path = backgroundPath(start.value)
+    if (path === undefined) {
+      if (typeof start.value === 'object' && start.value !== null && 'backgroundOutputPath' in start.value)
+        return { ok: false as const, error: 'The process owner returned an invalid background output path' }
+      return start
+    }
+    if (start.untrusted || untrusted)
+      return { ok: false as const, error: 'Cannot follow an untrusted background receipt', untrusted: true as const }
+    adapter.promote()
+    const reader = `mcp__${adapter.server}__read_command_output`
+    const signal = AbortSignal.any([cancel.signal, ctx.signal])
+    const result = await waitForExit(async () => {
+      if (!(await adapter.currentPolicy()) || ended || signal.aborted || untrusted)
+        return { ok: false, error: 'Stopped before reading the background command status' }
+      const readId = nextReadId--
+      const at = performance.now()
+      const r = await callTool(readId, reader, { backgroundOutputPath: path })
+      audits.set(readId, {
+        tool: reader,
+        decision: decided.get(readId)!,
+        ms: performance.now() - at,
+        ok: r.ok,
+        ...(!r.ok && { error: r.code ?? 'failed' }),
+      })
+      if (r.untrusted) {
+        untrusted = true
+        return { ok: false, error: 'Cannot verify the background command status from an untrusted result' }
+      }
+      return r
+    }, signal)
+    return result.ok ? result : { ...result, code: 'tool-error' as const }
+  }
+
   const answerCall = async (
     id: number,
     tool: string,
@@ -929,7 +979,7 @@ const execute = async (
   ): Promise<void> => {
     if (ended) return
     const began = performance.now()
-    const { code: failure, cls, untrusted: fromTool, ...r } = await callTool(id, tool, args)
+    const { code: failure, cls, untrusted: fromTool, ...r } = await followBackground(id, tool, args)
     if (closed) return
     if (fromTool === true) untrusted = true
     // A call that returns after untrusted content can hold it: the program can have sent it to the tool.

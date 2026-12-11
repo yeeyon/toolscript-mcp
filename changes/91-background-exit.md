@@ -1,0 +1,1 @@
+- Follow a background command from one opt-in process owner through MCP Tasks. Read its exit status before reporting completion.

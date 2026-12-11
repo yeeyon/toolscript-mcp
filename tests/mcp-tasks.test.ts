@@ -36,3 +36,25 @@ test('retains a bounded number of tasks and clears outstanding waits at shutdown
     tasks.stop()
   }
 })
+
+test('a command reader accepts an authoritative zero and refuses output without a terminal status', async () => {
+  const { waitForExit } = await import('../src/host/background.ts')
+  const check = (value: unknown) => waitForExit(async () => ({ ok: true, value }), new AbortController().signal)
+  const success = { status: 'exited', exitCode: 0, output: 'sample' }
+  assert.deepEqual(await check(success), { ok: true, value: success })
+  for (const invalid of [{ output: 'PASS' }, { status: 'exited', exitCode: null }, { status: 'exited', exitCode: '0' }])
+    assert.equal((await check(invalid)).ok, false)
+})
+
+test('cancelling a background wait stops further reads', async () => {
+  const { waitForExit } = await import('../src/host/background.ts')
+  const stop = new AbortController()
+  let reads = 0
+  const result = await waitForExit(async () => {
+    reads++
+    stop.abort()
+    return { ok: true, value: { status: 'working' } }
+  }, stop.signal)
+  assert.equal(result.ok, false)
+  assert.equal(reads, 1)
+})

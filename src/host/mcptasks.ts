@@ -140,40 +140,34 @@ export const createTasks = () => {
     return task
   }
   return {
-    // Keep the ordinary result unless execution actually suspends for a downstream form.
+    // Keep the ordinary result until the run needs input or receives a background receipt.
     run: async (
-      run: (ask: AskForm, signal: AbortSignal) => Promise<CallToolResult>,
+      run: (ask: AskForm, signal: AbortSignal, background: () => void) => Promise<CallToolResult>,
     ): Promise<CallToolResult | CreateTaskResult> => {
       const stop = new AbortController()
       let task: Task | undefined
       let promote!: (handle: CreateTaskResult) => void
       const handle = new Promise<CreateTaskResult>(resolve => (promote = resolve))
+      const ensureTask = (status: 'working' | 'input_required') => {
+        if (task !== undefined) return task
+        prune()
+        if (stop.signal.aborted || tasks.size >= MAX_TASKS) return undefined
+        const now = Date.now()
+        const id = randomUUID()
+        const expiry = setTimeout(() => {
+          const expired = tasks.get(id)
+          if (expired !== undefined) cancel(expired)
+          tasks.delete(id)
+        }, TTL_MS).unref()
+        task = { id, expiry, created: now, updated: now, reads: 0, status, stop, pending: new Map() }
+        tasks.set(id, task)
+        promote({ resultType: 'task', ...basic(task) })
+        return task
+      }
       const ask: AskForm = (request, signal) => {
         if (signal.aborted || stop.signal.aborted) return Promise.resolve(undefined)
-        if (task === undefined) {
-          prune()
-          if (tasks.size >= MAX_TASKS) return Promise.resolve(undefined)
-          const now = Date.now()
-          const id = randomUUID()
-          const expiry = setTimeout(() => {
-            const expired = tasks.get(id)
-            if (expired !== undefined) cancel(expired)
-            tasks.delete(id)
-          }, TTL_MS).unref()
-          task = {
-            id,
-            expiry,
-            created: now,
-            updated: now,
-            reads: 0,
-            status: 'input_required',
-            stop,
-            pending: new Map(),
-          }
-          tasks.set(task.id, task)
-          promote({ resultType: 'task', ...basic(task) })
-        }
-        const current = task
+        const current = ensureTask('input_required')
+        if (current === undefined) return Promise.resolve(undefined)
         const key = randomUUID()
         state(current, 'input_required')
         return new Promise(resolve => {
@@ -188,7 +182,9 @@ export const createTasks = () => {
           signal.addEventListener('abort', abort, { once: true })
         })
       }
-      const done = run(ask, stop.signal).then(
+      const done = run(ask, stop.signal, () => {
+        ensureTask('working')
+      }).then(
         result => {
           if (task !== undefined && task.status !== 'cancelled') {
             task.result = { resultType: 'complete', ...result }
