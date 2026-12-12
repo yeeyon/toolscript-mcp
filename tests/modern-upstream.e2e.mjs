@@ -71,7 +71,7 @@ const CONFIGS = {
 }
 
 /** A host of the built server with a raw client. `protocol`: the value of TOOLSCRIPT_PROTOCOL, or undefined for none. */
-const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, workspace } = {}) => {
+const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, workspace, aliases } = {}) => {
   const home = tempDir('home')
   const tmp = tempDir('tmp')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
@@ -90,6 +90,7 @@ const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, work
       TEMP: tmp,
       TMP: tmp,
       TOOLSCRIPT_SHARE: '0',
+      ...(aliases && { TOOLSCRIPT_SEARCH_ALIASES: JSON.stringify(aliases) }),
       ...(protocol !== undefined && { TOOLSCRIPT_PROTOCOL: protocol }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -157,6 +158,39 @@ const PROGRAMS = [
 ]
 
 for (const legacy of [true, false]) {
+  test(`a ${legacy ? 'legacy' : 'modern'} search alias resolves only an exact target without changing permissions`, async () => {
+    const aliases = {
+      查看工单: 'mcp__bench__list_issues',
+      'Cari Tiket': 'mcp__bench__list_issues',
+      部署: 'mcp__bench__get_deploys',
+      旧工具: 'mcp__bench__list_issue',
+      未连接: 'mcp__gone__list_issues',
+      bench: 'mcp__bench__get_deploys',
+    }
+    const host = start(CONFIGS.denying, { protocol: 'auto', aliases })
+    try {
+      const opening = await (legacy ? host.client.legacyOpen() : host.client.discover())
+      assert.ok(!opening.error)
+      const call = legacy ? host.legacyCall : host.modernCall
+      const search = async query => textOf(await call('search_tools', { query }))
+      assert.equal(await search('查看工单'), await search('mcp__bench__list_issues'))
+      assert.equal(await search('  CARI tiket '), await search('查看工单'))
+      assert.match(await search('bench'), /bench: 5 tools/)
+      assert.match(await search('旧工具'), /not listed/)
+      assert.match(await search('未连接'), /unavailable/)
+      assert.match(await search('部署'), /mcp__bench__get_deploys/)
+      const blocked = await call('run_code', {
+        code: 'return await call("mcp__bench__get_deploys", { date: "2026-10-09" })',
+      })
+      assert.match(textOf(blocked), /denied|deny/i)
+      const shortcut = await call('run_code', { code: 'return await call("查看工单", {})' })
+      assert.ok(shortcut.isError, textOf(shortcut))
+      onlyJsonRpc(host)
+    } finally {
+      await host.close()
+    }
+  })
+
   test(`a ${legacy ? 'legacy' : 'modern'} key search finishes before an unrelated server can initialize`, async () => {
     const file = path.join(tempDir('slow-search'), 'probe')
     const gate = file + '.gate'

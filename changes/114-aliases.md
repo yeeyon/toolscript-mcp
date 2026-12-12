@@ -1,0 +1,1 @@
+- Set `TOOLSCRIPT_SEARCH_ALIASES` to find a listed tool by a local phrase. Calls and approvals still use its real name.

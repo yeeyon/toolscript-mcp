@@ -313,6 +313,27 @@ For a query with non-ASCII text, search checks the first 8,192 characters of eac
 The description of `search_tools` tells the model to read "Not connected" after a reconnect. On a catalog of 640 tools on 10
 servers, the empty query returned 1,409 characters. The key of the server with 210 tools returned 4,106.
 
+### Local search aliases
+
+For a server with English descriptions, add your own search phrases in the client entry that starts ToolScript.
+Set `TOOLSCRIPT_SEARCH_ALIASES` to a JSON object. The following example shows the value of that variable.
+
+```json
+{
+  "查看合并请求": "mcp__demo__list_pull_requests",
+  "Senarai PR": "mcp__demo__list_pull_requests"
+}
+```
+
+Replace each target with a full name from `search_tools`. Restart ToolScript.
+A query such as `senarai pr` now shows the matching tool. Use the full tool name in `call()`.
+Aliases change search only. The policy and approvals still apply to the real tool.
+
+- Use at most 128 phrases and 16,384 characters in total.
+- Use 1 to 100 characters per phrase. Leave out `__` and control characters.
+- Search ignores case and spaces at the ends of a phrase. A server key takes priority.
+- A missing target gives a message. ToolScript never substitutes a similar tool.
+
 ## The folder of a server
 
 - toolscript-mcp never changes its folder. Its folder is the folder where your client started it.

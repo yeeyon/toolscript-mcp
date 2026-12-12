@@ -40,6 +40,38 @@ const errors = (text: string, env: Record<string, string> = {}, platform = 'linu
 const key = (k: string) => serverKey(k)!
 
 describe('the config', () => {
+  test('search aliases are opt-in, normalized, bounded and never echoed in a config error', () => {
+    const config = { mcpServers: {} }
+    const tool = 'mcp__demo__list_issues'
+    assert.equal(ok(config).searchAliases, undefined)
+    const valid = ok(config, {
+      TOOLSCRIPT_SEARCH_ALIASES: JSON.stringify({ ' Re\u0301sume\u0301 ': tool, 工单: tool }),
+    })
+    assert.equal(valid.searchAliases?.get('résumé')?.tool, tool)
+    assert.equal(valid.searchAliases?.get('工单')?.server, 'demo')
+    for (const raw of [
+      '{',
+      '[]',
+      'null',
+      ' '.repeat(16385),
+      ...[
+        { 'secret-value': 'invalid' },
+        { empty: false },
+        { mcp__foo__bar: tool },
+        { '   ': tool },
+        { ' A ': tool, a: tool },
+        { ['x'.repeat(101)]: tool },
+        { 'two\nlines': tool },
+        { old: 'mcp__bad key__tool' },
+        Object.fromEntries(Array.from({ length: 129 }, (_, i) => ['key' + i, tool])),
+      ].map(m => JSON.stringify(m)),
+    ]) {
+      const msg = errors(JSON.stringify(config), { TOOLSCRIPT_SEARCH_ALIASES: raw }).join(' ')
+      assert.match(msg, /TOOLSCRIPT_SEARCH_ALIASES/)
+      assert.doesNotMatch(msg, /secret-value|mcp__demo__list_issues/)
+    }
+  })
+
   test('reads stdio and http servers in the mcpServers shape', () => {
     const config = ok({
       mcpServers: {

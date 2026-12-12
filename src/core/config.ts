@@ -4,6 +4,7 @@
 // file is and the self-loop guard.
 
 import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { splitToolName } from './protocol.ts'
 import { classify } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
@@ -170,7 +171,11 @@ export type Sandbox = {
   readonly callTimeoutSeconds: number
 }
 
+export type SearchAliases = ReadonlyMap<string, { readonly server: ServerKey; readonly tool: string }>
+
 export type Config = {
+  /** Exact search phrases only. The runner never resolves an alias. */
+  readonly searchAliases?: SearchAliases
   readonly servers: ReadonlyMap<ServerKey, ServerEntry>
   /** The servers that are Claude Code itself (isBridge). Only an allow rule that names one allows its tools. */
   readonly bridges: Bridges
@@ -916,6 +921,44 @@ export const parseJson = (text: string): { ok: true; value: unknown } | { ok: fa
   }
 }
 
+/** One bounded lookup key for a local phrase and the same query from a client. */
+export const aliasKey = (phrase: string): string => phrase.trim().normalize('NFC').toLowerCase()
+
+const parseSearchAliases = (env: Env, errors: string[]): SearchAliases | undefined => {
+  const raw = env.TOOLSCRIPT_SEARCH_ALIASES
+  if (raw === undefined || raw === '') return undefined
+  const parsed = raw.length <= 16_384 ? parseJson(raw) : undefined
+  if (!parsed?.ok || !isObject(parsed.value) || Object.keys(parsed.value).length > 128) {
+    errors.push('TOOLSCRIPT_SEARCH_ALIASES must be a JSON object of up to 128 phrases and 16384 characters')
+    return undefined
+  }
+  const aliases = new Map<string, { server: ServerKey; tool: string }>()
+  for (const [phrase, tool] of Object.entries(parsed.value)) {
+    const key = aliasKey(phrase)
+    const target = typeof tool === 'string' ? splitToolName(tool) : undefined
+    const server = target && serverKey(target.server)
+    if (
+      !key ||
+      phrase.length > 100 ||
+      key.includes('__') ||
+      /[\p{Cc}\p{Cf}]/u.test(phrase) ||
+      aliases.has(key) ||
+      !server ||
+      !target ||
+      !/^[a-zA-Z0-9_.-]{1,128}$/.test(target.name) ||
+      typeof tool !== 'string' ||
+      tool.length > 200
+    ) {
+      errors.push(
+        'TOOLSCRIPT_SEARCH_ALIASES needs distinct phrases of 1 to 100 characters without "__", each mapped to a full mcp__server__tool name',
+      )
+      return undefined
+    }
+    aliases.set(key, { server, tool })
+  }
+  return aliases
+}
+
 /**
  * The config in `text`. `execPath` is the default Node of the sandbox and
  * `platform` the host's process.platform. Every error names the key it is
@@ -999,6 +1042,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
           ],
         })
     }
+  const searchAliases = parseSearchAliases(env, errors)
   const lazy = parseLazy(env, errors)
   const skills = parseSkills(env, errors)
   const skillCaps = parseSkillCaps(env, errors)
@@ -1009,6 +1053,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
     : {
         ok: true,
         config: {
+          ...(searchAliases && { searchAliases }),
           servers,
           bridges,
           guards: { bridges, workspace: workspace !== undefined },

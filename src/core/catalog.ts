@@ -855,10 +855,11 @@ const ranked = (all: readonly CatalogEntry[], query: string, limit: number): Cat
  * The names of the tools that `searchResult` shows for a query: the best matches, or all the tools of the server that the query
  * names. An empty query lists no tool. `search_tools` takes the saved functions that name one of them.
  */
-export const foundNames = (states: readonly ServerState[], query: string, limit: number): string[] => {
+export const foundNames = (states: readonly ServerState[], query: string, limit: number, alias?: string): string[] => {
   const all = catalogOf(states)
   const key = namedServer(states, query)
   if (key !== undefined) return all.filter(t => t.server === key.key).map(t => t.name)
+  if (alias !== undefined) return all.some(t => t.name === alias) ? [alias] : []
   return all.length > 0 && listsAll(query) ? [] : ranked(all, query, limit).map(t => t.name)
 }
 
@@ -949,6 +950,7 @@ export const searchResult = (
   shapes: ReadonlyMap<string, string> = new Map(),
   canAsk = true,
   hints: () => readonly SkillHintFile[] = () => [],
+  alias?: string,
 ): string => {
   const all = catalogOf(states)
   const tail = notConnectedText(states)
@@ -958,8 +960,11 @@ export const searchResult = (
     const listed = all.filter(t => t.server === key.key)
     return `${keyText(key, all, limit, shapes, canAsk)}${withHints(tail, hints, serversOf(listed, all), false)}`
   }
-  if (all.length > 0 && listsAll(query)) return `${overviewText(all)}${tail}`
-  const found = ranked(all, query, limit)
+  if (alias === undefined && all.length > 0 && listsAll(query)) return `${overviewText(all)}${tail}`
+  // An absent target must never fall back to a similarly named tool.
+  const found = alias === undefined ? ranked(all, query, limit) : all.filter(t => t.name === alias)
+  if (alias !== undefined && !found.length)
+    return `The tool for this search alias is not listed. Search with an empty query to check the servers.${tail}`
   if (found.length === 0) {
     const shown = query.length > ECHO_MAX ? `${query.slice(0, ECHO_MAX)}... (${query.length} characters)` : query
     const head = `No MCP tool matches "${shown}". ${all.length} MCP tools are connected.`

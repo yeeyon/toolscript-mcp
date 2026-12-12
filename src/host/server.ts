@@ -30,7 +30,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { foundNames, namedServer, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
-import { policyOf, type Config, type ServerKey } from '../core/config.ts'
+import { aliasKey, policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
 import {
   askText,
@@ -137,6 +137,7 @@ type Subject =
     }
 
 type Context = {
+  readonly aliases: Config['searchAliases']
   readonly downstream: Downstream
   /** The shapes that `search_tools` shows now: the session's, and the stored ones that match their tool's schema. */
   readonly shapes: (states: readonly ServerState[]) => Promise<ReadonlyMap<string, string>>
@@ -184,11 +185,15 @@ const waitForSearch = async (wait: Promise<unknown>, signal: AbortSignal): Promi
 }
 
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints, extra }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints, extra, aliases }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
     // Match the same key as the catalog, including case ambiguity. The roots round has already run.
-    const named = namedServer(downstream.states(), query)
+    const initial = downstream.states()
+    const key = namedServer(initial, query)
+    const alias = !key && query.length <= 100 ? aliases?.get(aliasKey(query)) : undefined
+    const named = alias ? initial.find(s => s.key === alias.server) : key
+    if (alias && !named) return text('The server for this search alias is unavailable. Check the server configuration.')
     const signal = extra.signal
     if (named === undefined) {
       await waitForSearch(Promise.all([downstream.settled, workspaceWait?.()]), signal)
@@ -200,8 +205,8 @@ const HANDLERS: Record<ServedName, Handler> = {
     signal.throwIfAborted()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
-    const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints)
-    const section = functions(foundNames(states, query, limit), query)
+    const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints, alias?.tool)
+    const section = functions(foundNames(states, query, limit, alias?.tool), alias?.tool ?? query)
     return text(section === '' ? found : `${found}\n\n${section}`)
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
@@ -629,6 +634,7 @@ export const createHost = (
         if (isServed(name))
           return await HANDLERS[name](args, {
             downstream: view,
+            aliases: config.searchAliases,
             shapes: shownNow,
             functions: functionsText,
             hints: hintFiles,
