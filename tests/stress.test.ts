@@ -298,11 +298,7 @@ describe('the profiles', () => {
   test('tests/stress.json: each profile has entries that name a target and a count, and the files exist', () => {
     // `baseline` is not a list of targets: its `differs` names the rows of the baseline that may differ on purpose.
     assert.deepEqual(Object.keys(config).sort(), ['baseline', 'bench', 'cpu1', 'flakes', 'load'])
-    assert.deepEqual(
-      parseDiffers(config).map((d: { row: string; pr: number }) => [d.row, d.pr]),
-      [['dist/host/broker.js sha256', 336]],
-      'only the broker bundle with the new Workspace search definitions differs from v1.1.2',
-    )
+    assert.deepEqual(parseDiffers(config), [], 'all baseline hashes must match v1.1.3')
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
         assert.ok(typeof e.target === 'string' && e.count >= 1, name + ' ' + e.target)
