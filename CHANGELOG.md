@@ -20,6 +20,8 @@ Follow a call while it runs, then use the run log to find slow tools and failure
 - **Setup verification.** A different config cannot stamp an onboarding attempt.
   Verification checks the config and registration again, even after success.
   For older configured or ready checkpoints, run `onboard reset` and then `onboard` again.
+- **Idle memory.** Set [`TOOLSCRIPT_STATELESS_SERVERS`](docs/sharing.md#idle-shutdown-for-stateless-servers) to the exact keys of safe, stateless stdio servers.
+  After ten idle minutes, only eligible children stop. Search keeps their tool lists visible. The next call restarts just the server it needs.
 
 ## 1.1.3
 
