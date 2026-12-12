@@ -45,7 +45,8 @@ import {
   type WorkspaceToolName,
   type WriteInput,
 } from '../../core/workspace.ts'
-import { ignored, parseIgnore, startsClear } from '../../core/ignore.ts'
+import { decide, parseIgnore, type IgnoreRules } from '../../core/ignore.ts'
+import { createRegexScanner, type RegexResult } from '../regexscan.ts'
 import { readCapped, type Confined, type Dir, type Kind, type Opened } from './confined.ts'
 import type { TaskRunner } from './task.ts'
 import { createLocker, lockKey, type Hold, type LockerOptions } from './write.ts'
@@ -79,6 +80,9 @@ export type ProviderOptions = {
     readonly searchMs?: number
     readonly walkSlots?: number
     readonly searchInFlight?: number
+    /** Regex search: ms for the scan of one file, and ms with no regex search before the worker ends. */
+    readonly regexFileMs?: number
+    readonly regexIdleMs?: number
     /** The call limit in ms (`sandbox.callTimeoutSeconds`): a call waits for a walk slot for less than this. Default 60 s. */
     readonly callMs?: number
   }
@@ -98,8 +102,11 @@ export type Provider = {
 
 type Entry = { readonly parts: readonly string[]; readonly kind: Kind; readonly size: number }
 
-/** True for a path that the `.gitignore` of the root hides from the walk. */
+/** True for a path that the `.gitignore` files hide from the walk. */
 type Hides = (parts: readonly string[], isFolder: boolean) => boolean
+
+/** The `.gitignore` files of one call: how many may still be read, and how many levels of folders `hidesFor` read already. */
+type Nest = { left: number; readonly covered: number }
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
@@ -112,6 +119,15 @@ const BOM = Buffer.from([0xef, 0xbb, 0xbf])
 const sha = (bytes: Uint8Array): string => `sha256:${createHash('sha256').update(bytes).digest('hex')}`
 
 const excludedError = (): WorkspaceError => new WorkspaceError('excluded', 'the path is excluded from Workspace')
+
+// Only the caller's validated spelling goes in the error, including a trailing slash if supplied.
+const walkStartError = (err: unknown, start: readonly string[], requested: string): unknown =>
+  start.length > 0 && err instanceof WorkspaceError && err.code === 'not-found'
+    ? new WorkspaceError(
+        'not-found',
+        `nothing is at path ${JSON.stringify(requested)}. Call list with no path to see the folders at the workspace root.`,
+      )
+    : err
 
 /** A file whose bytes were read: the bytes, their text without the byte order mark, and the hash of the bytes. */
 type Loaded = { readonly bytes: Buffer; readonly text: string; readonly bom: boolean; readonly hash: string }
@@ -151,10 +167,14 @@ export const createProvider = (options: ProviderOptions): Provider => {
     searchMs: LIMITS.searchMs,
     walkSlots: LIMITS.walkSlots,
     searchInFlight: LIMITS.searchInFlight,
+    regexFileMs: LIMITS.regexFileMs,
+    regexIdleMs: LIMITS.regexIdleMs,
     callMs: 60_000,
     ...options.limits,
   }
   const skip = new Set(options.skip.map(fold))
+  // The one worker thread of the regex searches of this provider: it starts at the first one.
+  const scanner = createRegexScanner({ fileMs: limits.regexFileMs, idleMs: limits.regexIdleMs, log })
   const servers = new Set<Server>()
   let running = 0
 
@@ -242,6 +262,16 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /**
+   * What `list` adds to `walk`: the kind of a name comes from the listing, and only a name that `shown` accepts (it is
+   * returned, so its kind and size need an `lstat` between two proofs of its folder) gets one. `kinds`: take the kind from
+   * the listing.
+   */
+  type Look = {
+    readonly kinds: boolean
+    readonly shown: (parts: readonly string[], folder: boolean, here: Hides | undefined) => boolean
+  }
+
+  /**
    * Visits each entry below `dir` in sorted order, down to `levels` levels. The names of a folder are read to its end
    * or to the budget before any folder below it is entered. A name from the listing is a candidate: `lstat` and each
    * open prove it. An excluded name is never read into the walk, a link is visited and never entered, and a folder
@@ -257,26 +287,35 @@ export const createProvider = (options: ProviderOptions): Provider => {
     hides?: Hides,
     reach?: (folder: readonly string[]) => boolean,
     pool?: Pool,
+    look?: Look,
+    nest?: Nest,
   ): Promise<boolean> => {
     const read = await dir.names({
       keep: name => !excluded([...dir.parts, name]),
       room: within.left,
       alive: () => (cancelled(signal), within.timely()),
-      ...(pool?.kinds === true && { kinds: true }),
+      ...((pool?.kinds === true || look?.kinds === true) && { kinds: true }),
     })
     within.left -= read.names.length
     if (read.more) within.cut = true
     const names = read.names.sort(byText)
-    // `search` only (`pool.kinds`), and only the kind of an entry: the listing of the folder names it, with no `lstat` and no
+    // `search` and `list` (`pool.kinds`, `look.kinds`), and only the kind of an entry: the listing of the folder names it, with no `lstat` and no
     // proof of the folder around one. The kind decides what the walk does next and nothing else: a file is opened and a
     // folder is entered (`openDir`), and each open proves its own name, so a kind that is wrong (the entry changed, or the
     // listing was made in a folder that a swap had changed) ends in a refusal of that open (`not-file`, `not-folder`, a
     // link) and the name is skipped. No size, no metadata and no name that did not come through a proven handle can come
     // back: a match shows the path and the text of an opened and proven file. `list` and `stat` show the kind and the size
-    // of an entry, so they keep the proof of the folder right before and right after each `lstat`. A name whose kind the
-    // listing does not give has its `lstat` with both proofs, for up to `ahead` entries of the folder at the same time,
-    // each with its own bracket, and the answers are taken in the order of the listing.
+    // of an entry, so each entry that they return keeps the proof of the folder right before and right after its `lstat`
+    // (`look.shown`: `list` steers by the listed kind for a name that it drops, and returns none of those). A name whose
+    // kind the listing does not give has its `lstat` with both proofs, shown or not. `search` runs up to `ahead` of them
+    // at the same time, each with its own bracket, and the answers are taken in the order of the listing. `list` runs one at a
+    // time: the sweep of the swap tests of `list` (tests/workspace-fs.test.ts) numbers the lookups of a call in order.
     const listed = read.kinds
+    // A `.gitignore` in this folder, seen in its listing, hides names below it. The rules of a folder that has none cost no call.
+    const here = await nested(dir, read.names, listed, hides, nest)
+    const wants = (name: string, kind: Kind | undefined) =>
+      kind === undefined || look?.shown([...dir.parts, name], kind === 'folder', here) === true
+    const ahead = pool?.ahead ?? 1
     const looked = new Map<string, Promise<{ entry: Awaited<ReturnType<Dir['lstat']>> } | { error: unknown }>>()
     let started = 0
     try {
@@ -285,11 +324,11 @@ export const createProvider = (options: ProviderOptions): Provider => {
         if (!within.timely()) return false
         let entry: { kind: Kind; size: number } | undefined
         const kind = listed?.get(name)
-        if (kind !== undefined) entry = { kind, size: 0 }
+        if (kind !== undefined && !wants(name, kind)) entry = { kind, size: 0 }
         else {
-          for (; started < names.length && looked.size < (pool?.ahead ?? 1); started++) {
+          for (; started < names.length && looked.size < ahead; started++) {
             const next = names[started]!
-            if (listed?.has(next) !== true && !looked.has(next))
+            if (wants(next, listed?.get(next)) && !looked.has(next))
               looked.set(
                 next,
                 dir.lstat(next).then(
@@ -306,7 +345,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
         const parts = [...dir.parts, name]
         if (entry === undefined) continue
         // An ignored name still counted as a visited one above. An ignored folder is never entered.
-        if (hides?.(parts, entry.kind === 'folder') === true) continue
+        if (here?.(parts, entry.kind === 'folder') === true) continue
         if (!(await visit({ parts, kind: entry.kind, size: entry.size }, dir, name))) return false
         if (entry.kind !== 'folder' || levels <= 1 || read.more || skip.has(fold(name))) continue
         // The visits of the files before this folder are taken first: if they stopped the search, the folder is not opened.
@@ -323,7 +362,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
         })
         if (child === undefined) continue
         try {
-          const complete = await walk(child, levels - 1, visit, signal, within, hides, reach, pool)
+          const complete = await walk(child, levels - 1, visit, signal, within, here, reach, pool, look, nest)
           // The visits that ran in this folder count, also when the walk ended here.
           if (!complete || (pool !== undefined && !(await pool.take()))) return false
         } finally {
@@ -345,14 +384,17 @@ export const createProvider = (options: ProviderOptions): Provider => {
   // Names compare with no regard to case on Windows and macOS, as the exclusions do.
   const folds = windows || confined.method === 'nofollow-any'
 
-  /** The rules of the `.gitignore` of the root, read again at each call. A file that cannot be used gives no rules. */
-  const ignoreRules = async () => {
-    if (options.gitignore === false || excluded(['.gitignore'])) return []
-    const opened = await confined.file(['.gitignore']).catch((err: unknown) => {
+  /**
+   * The rules of one `.gitignore`, read through a proven open. A file that cannot be used gives no rules. Undefined: no
+   * file was opened (it is not there, or it is no file), so it does not count against `LIMITS.ignoreFiles`.
+   */
+  const ignoreRules = async (open: () => Promise<Opened>, nest: Nest): Promise<IgnoreRules | undefined> => {
+    const opened = await open().catch((err: unknown) => {
       if (err instanceof WorkspaceError && err.code !== 'cancelled' && err.code !== 'root-changed') return undefined
       throw err
     })
-    if (opened === undefined) return []
+    if (opened === undefined) return undefined
+    nest.left--
     try {
       if (excluded(opened.parts) || opened.size > LIMITS.ignoreBytes) return []
       const bytes = await readCapped(opened.handle, LIMITS.ignoreBytes)
@@ -364,13 +406,52 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /**
-   * What the `.gitignore` hides from one `list` or `search` that starts at `start`: discovery only. A start that is
-   * ignored, or inside an ignored folder, hides nothing, as `path` can name a folder of `skip`.
+   * The names that the file at `base` levels deep hides, over those of the files above it: git's precedence, a deeper file
+   * over a higher one, and inside a file a later line over an earlier one. Its patterns compare with the path below its folder.
    */
-  const hidesFor = async (start: readonly string[]): Promise<Hides | undefined> => {
-    const rules = await ignoreRules()
-    if (rules.length === 0 || !startsClear(rules, start, folds)) return undefined
-    return (parts, isFolder) => ignored(rules, parts, isFolder, folds)
+  const layered =
+    (above: Hides | undefined, base: number, rules: IgnoreRules): Hides =>
+    (parts, isFolder) =>
+      decide(rules, parts.slice(base), isFolder, folds) ?? above?.(parts, isFolder) ?? false
+
+  /**
+   * The hides of `dir` over those of its parent. Only a `.gitignore` that the listing of `dir` names is opened, so a folder
+   * with none makes no call. An excluded name is not in the listing, so an excluded file is never read. A file counts
+   * against `LIMITS.ignoreFiles` for the call; the rest give no rules.
+   */
+  const nested = async (
+    dir: Dir,
+    names: readonly string[],
+    kinds: ReadonlyMap<string, Kind> | undefined,
+    above: Hides | undefined,
+    nest: Nest | undefined,
+  ): Promise<Hides | undefined> => {
+    if (nest === undefined || nest.left <= 0 || dir.parts.length <= nest.covered) return above
+    const name = names.find(n => (folds ? fold(n) : n) === '.gitignore')
+    if (name === undefined || (kinds?.get(name) ?? 'file') !== 'file') return above
+    const rules = await ignoreRules(() => dir.openFile(name), nest)
+    return rules === undefined || rules.length === 0 ? above : layered(above, dir.parts.length, rules)
+  }
+
+  /**
+   * What the `.gitignore` files hide from one `list` or `search` that starts at `start`: discovery only. The files of the
+   * folders from the root down to `start` are read here (the root's file as one open, as ever); those below `start` are
+   * read by the walk. A start that is ignored, or inside an ignored folder, hides nothing and no file below it is read, as
+   * `path` can name a folder of `skip`. Undefined: the rules are off.
+   */
+  const hidesFor = async (start: readonly string[]): Promise<{ hides: Hides | undefined; nest: Nest } | undefined> => {
+    if (options.gitignore === false) return undefined
+    const nest: Nest = { left: LIMITS.ignoreFiles, covered: Math.max(start.length - 1, 0) }
+    let hides: Hides | undefined
+    for (let k = 0; k <= nest.covered; k++) {
+      const at = start.slice(0, k)
+      if (!excluded([...at, '.gitignore']) && nest.left > 0) {
+        const rules = await ignoreRules(() => confined.file([...at, '.gitignore']), nest)
+        if (rules !== undefined && rules.length > 0) hides = layered(hides, k, rules)
+      }
+      if (k < start.length && hides?.(start.slice(0, k + 1), true) === true) return undefined
+    }
+    return { hides, nest }
   }
 
   const reachOf = (globs: readonly string[]) => (options.prune === false ? undefined : includeReach(globs))
@@ -381,13 +462,15 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const entries: { path: string; type: Kind; size?: number }[] = []
     const within = budget()
     let truncated = false
-    const dir = await folder(start)
+    const dir = await folder(start).catch((err: unknown) => {
+      throw walkStartError(err, start, input.path)
+    })
     try {
       // No glob can match below the folder: the call answers with no walk, also with the prune off.
       cancelled(signal)
       if (includeUnreachable(input.include, dir.parts))
         return { entries: [], truncated: false, includeUnreachable: true }
-      const hides = await hidesFor(dir.parts)
+      const scope = await hidesFor(dir.parts)
       const complete = await walk(
         dir,
         input.depth,
@@ -402,8 +485,14 @@ export const createProvider = (options: ProviderOptions): Provider => {
         },
         signal,
         within,
-        hides,
+        scope?.hides,
         reachOf(input.include),
+        undefined,
+        {
+          kinds: options.listedKinds !== false,
+          shown: (parts, folder, here) => inList(parts) && here?.(parts, folder) !== true,
+        },
+        scope?.nest,
       )
       if (!complete || within.cut) truncated = true
     } finally {
@@ -412,31 +501,91 @@ export const createProvider = (options: ProviderOptions): Provider => {
     return { entries: entries.sort((a, b) => byText(a.path, b.path)), truncated }
   }
 
+  /** The empty key of the mode of a `search`. */
+  const emptyOf = (input: SearchInput) =>
+    input.mode === 'files' ? { files: [] } : input.mode === 'count' ? { counts: [] } : { matches: [] }
+
   const search = async (input: SearchInput, signal: AbortSignal) => {
     const start = target(input.path, true)
     const inList = includeTest(input.include)
     const written = typeof input.query === 'string' ? [input.query] : input.query
     const needles = written.map(q => (input.ignoreCase ? lowered(q) : q))
     // Per term: the matches taken, and whether a match past `maxMatches` was seen. The walk ends when every term has.
-    const taken = needles.map(() => 0)
-    const over = needles.map(() => false)
+    const taken = written.map(() => 0)
+    const over = written.map(() => false)
+    const began = performance.now()
+    const session =
+      input.regex === true ? scanner.session(() => limits.searchMs - (performance.now() - began), signal) : undefined
     const matches: { path: string; line: number; column: number; text: string; query?: string; term: number }[] = []
     const within = budget()
     let truncated = false
     let scanned = 0
     let skipped = 0
-    type Seen = 'skip' | 'none' | { readonly parts: readonly string[]; readonly text: string }
+    type Seen =
+      | 'skip'
+      | 'none'
+      | { readonly parts: readonly string[]; readonly text: string; readonly scan?: RegexResult }
+    /** With `regex`, the scan of the text of a file by the worker, in the order of the files in flight. */
+    const scannedBy = async (seen: Seen): Promise<Seen> =>
+      session === undefined || typeof seen === 'string'
+        ? seen
+        : {
+            ...seen,
+            scan: await session.scan({
+              patterns: written,
+              ignoreCase: input.ignoreCase,
+              text: seen.text,
+              kind: input.mode ?? 'matches',
+              cap: input.maxMatches + 1,
+            }),
+          }
     /** The text of an opened file for the search, or why it is skipped. The handle is closed here. */
     const seenOf = async (opened: Opened): Promise<Seen> => {
       try {
         if (excluded(opened.parts)) return 'none'
         const bytes =
-          opened.size > LIMITS.searchFileBytes ? undefined : await readCapped(opened.handle, LIMITS.searchFileBytes)
+          opened.size > LIMITS.searchFileBytes
+            ? undefined
+            : await readCapped(opened.handle, LIMITS.searchFileBytes, { size: opened.size, nul: true })
         const text = bytes === undefined ? 'binary' : decoded(bytes)
         return typeof text === 'string' ? 'skip' : { parts: opened.parts, text: text.text }
       } finally {
         await opened.handle.close().catch(() => {})
       }
+    }
+    // `files` and `count`: one row for each file, or for each file and query. A needle holds no line end, so a search of the
+    // whole text finds what a search of each line finds, and each match is a place of `matches`.
+    const files: string[] = []
+    const counts: { path: string; count: number; query?: string }[] = []
+    const rowsOf = (path: string, text: string, scan?: RegexResult): boolean => {
+      const found: { count: number; term: number }[] = []
+      if (scan !== undefined) {
+        if (input.mode === 'files') {
+          if (scan.found) found.push({ count: 1, term: 0 })
+        } else scan.counts.forEach((count, term) => count > 0 && found.push({ count, term }))
+      }
+      const hay = scan !== undefined ? '' : input.ignoreCase ? text.split('\n').map(lowered).join('\n') : text
+      for (let t = 0; scan === undefined && t < needles.length; t++) {
+        const needle = needles[t]!
+        let at = hay.indexOf(needle)
+        if (at < 0) continue
+        let count = 0
+        if (input.mode === 'files') count = 1
+        else for (; at >= 0; at = hay.indexOf(needle, at + needle.length)) count++
+        found.push({ count, term: t })
+        if (input.mode === 'files') break
+      }
+      if (input.mode === 'files') {
+        if (found.length === 0) return true
+        if (files.length >= input.maxMatches) return ((truncated = true), false)
+        files.push(path)
+        return true
+      }
+      for (const { count, term } of found) {
+        if (counts.length >= input.maxMatches) return ((truncated = true), false)
+        counts.push(typeof input.query === 'string' ? { path, count } : { path, count, query: written[term]! })
+      }
+      return true
     }
     const consume = (seen: Seen): boolean => {
       if (seen === 'none') return true
@@ -446,6 +595,30 @@ export const createProvider = (options: ProviderOptions): Provider => {
       }
       scanned++
       const path = showPath(seen.parts)
+      if (input.mode !== undefined) return rowsOf(path, seen.text, seen.scan)
+      if (seen.scan !== undefined) {
+        const { hits } = seen.scan
+        const lines = hits.length > 0 ? seen.text.split('\n') : []
+        for (let k = 0; k < hits.length; k += 3) {
+          const t = hits[k]!
+          if (over[t]) continue
+          if (taken[t]! >= input.maxMatches) {
+            over[t] = true
+            truncated = true
+            continue
+          }
+          taken[t]!++
+          const raw = lines[hits[k + 1]! - 1]!
+          const shown = (raw.endsWith('\r') ? raw.slice(0, -1) : raw).slice(0, LIMITS.lineChars)
+          const at = hits[k + 2]!
+          matches.push(
+            typeof input.query === 'string'
+              ? { path, line: hits[k + 1]!, column: at, text: shown, term: t }
+              : { path, line: hits[k + 1]!, column: at, text: shown, query: written[t]!, term: t },
+          )
+        }
+        return !over.every(Boolean)
+      }
       const lines = seen.text.split('\n')
       for (let i = 0; i < lines.length; i++) {
         const raw = lines[i]!.endsWith('\r') ? lines[i]!.slice(0, -1) : lines[i]!
@@ -473,6 +646,12 @@ export const createProvider = (options: ProviderOptions): Provider => {
       return true
     }
     const result = () => {
+      if (input.mode === 'files') return { files: files.sort(byText), truncated, filesScanned: scanned, skipped }
+      if (input.mode === 'count') {
+        // Stable: the rows of one file keep the order of `query`.
+        counts.sort((a, b) => byText(a.path, b.path))
+        return { counts, truncated, filesScanned: scanned, skipped }
+      }
       matches.sort((a, b) => byText(a.path, b.path) || a.line - b.line || a.column - b.column || a.term - b.term)
       return { matches: matches.map(({ term: _, ...match }) => match), truncated, filesScanned: scanned, skipped }
     }
@@ -480,12 +659,12 @@ export const createProvider = (options: ProviderOptions): Provider => {
     try {
       dir = await folder(start)
     } catch (err) {
-      if (start.length === 0 || !(err instanceof WorkspaceError) || err.code !== 'not-folder') throw err
-      // A path that names a file: the one file is searched, opened as `read` opens it. A path below a file, or that is gone,
-      // answers as the folder open did.
+      if (start.length === 0 || !(err instanceof WorkspaceError) || err.code !== 'not-folder')
+        throw walkStartError(err, start, input.path)
+      // A path that names a file: the one file is searched, opened as `read` opens it.
       const opened = await confined.file(start).catch((second: unknown) => {
-        if (second instanceof WorkspaceError && (second.code === 'not-folder' || second.code === 'not-found')) throw err
-        throw second
+        if (second instanceof WorkspaceError && second.code === 'not-folder') throw err
+        throw walkStartError(second, start, input.path)
       })
       const refused = excluded(opened.parts)
       if (refused || !inList(opened.parts)) {
@@ -493,14 +672,14 @@ export const createProvider = (options: ProviderOptions): Provider => {
         if (refused) throw excludedError()
         return result()
       }
-      consume(await seenOf(opened))
+      consume(await scannedBy(await seenOf(opened)))
       return result()
     }
     try {
       cancelled(signal)
       if (includeUnreachable(input.include, dir.parts))
-        return { matches: [], truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
-      const hides = await hidesFor(dir.parts)
+        return { ...emptyOf(input), truncated: false, filesScanned: 0, skipped: 0, includeUnreachable: true }
+      const scope = await hidesFor(dir.parts)
       // The open, the proof and the read of a file run with up to `searchInFlight` others (no match is taken there). The
       // answers are taken in the order of the walk, so the matches, the counts and the cut do not depend on the timing.
       const load = async (parent: Dir, name: string): Promise<Seen> => {
@@ -508,7 +687,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
           if (err instanceof WorkspaceError && err.code !== 'cancelled' && err.code !== 'root-changed') return undefined
           throw err
         })
-        return opened === undefined ? 'skip' : seenOf(opened)
+        return opened === undefined ? 'skip' : seenOf(opened).then(scannedBy)
       }
       const pending: Promise<{ seen: Seen } | { error: unknown }>[] = []
       let stopped = false
@@ -544,7 +723,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
           },
           signal,
           within,
-          hides,
+          scope?.hides,
           reachOf(input.include),
           {
             take: async () => (await drain(0), !stopped),
@@ -552,6 +731,8 @@ export const createProvider = (options: ProviderOptions): Provider => {
             ahead: limits.searchInFlight,
             kinds: options.listedKinds !== false,
           },
+          undefined,
+          scope?.nest,
         )
         await drain(0)
         if (!complete || within.cut) truncated = true
@@ -835,7 +1016,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
       return slotted(
         signal,
         () => search(input, signal),
-        () => ({ matches: [], truncated: true, filesScanned: 0, skipped: 0, notStarted: true }),
+        () => ({ ...emptyOf(input), truncated: true, filesScanned: 0, skipped: 0, notStarted: true }),
       )
     },
     read: args => read(parsePathInput(args)),
@@ -922,6 +1103,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     stopTasks: async () => void (await options.tasks?.stop()),
     close: async () => {
       await options.tasks?.stop()
+      scanner.close()
       await Promise.allSettled([...servers].map(s => s.close()))
       await confined.close()
     },

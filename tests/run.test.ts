@@ -2508,6 +2508,25 @@ describe('a server whose tools change', () => {
 describe('the run log', () => {
   const SECRET = 'sk-fake-secret-1234567890'
 
+  test('gain counts UTF-8 and the full returned text, and skips mixed media and recall', async () => {
+    const { run, lines } = setup({ policyNote: 'policy note' })
+    const r = await run('return await call("mcp__f__echo", {x:"火🚆"})')
+    assert.equal(r.isError, false, r.text)
+    assert.ok(r.text.includes('policy note'))
+    assert.deepEqual(lines()[0]!.gain, {
+      downstreamBytes: Buffer.byteLength(JSON.stringify({ echoed: { x: '火🚆' } })),
+      returnedBytes: Buffer.byteLength(r.text),
+    })
+    await run('return await call("mcp__f__itemshot", {})')
+    await run('await recall(1); return await call("mcp__f__echo", {})')
+    assert.deepEqual(
+      lines()
+        .slice(1)
+        .map(l => l.gain),
+      [undefined, undefined],
+    )
+  })
+
   test('a run writes one line with its calls, and no value from the arguments, results or messages', async () => {
     const { run, lines } = setup({
       policy: rules(['mcp__f__fail', 'deny'], ['mcp__f__echo', 'allow'], ['mcp__*', 'ask']),
@@ -2534,6 +2553,7 @@ describe('the run log', () => {
         { tool: 'mcp__f__big', decision: 'unapproved', ok: false, error: 'unapproved' },
       ],
     )
+    assert.equal(record!.gain, undefined, 'a partially failed run has no direct comparison')
     assert.equal(JSON.stringify(record).includes(SECRET), false)
   })
 
@@ -4217,25 +4237,14 @@ describe('workspace', () => {
     })
 
     test('a task that runs too long is ended at its time limit and the program gets timedOut', async t => {
-      const dir = fs.mkdtempSync(path.join(ROOT, 'ws-tree-'))
-      const slow = { ...taskOf('hang', 'tree', dir), timeoutSeconds: 1 }
+      // `sleep` has nothing to do before the limit, so no start of a child can race it. The end of a tree is
+      // tests/workspace-task.test.ts.
+      const slow = { ...taskOf('hang', 'sleep'), timeoutSeconds: 1 }
       const r = await rig(t, { policy: rules([TASK, 'allow']), callSeconds: 10 }, [slow])
       if (r === undefined) return
       const out = await r.run(`const r = await call("${TASK}", { task: "hang" })\nreturn [r.timedOut, r.exitCode]`)
       assert.equal(out.isError, false, out.text)
       assert.ok(hostMark(out.text)?.inside.replace(/\s/g, '') === '[true,null]', out.text)
-      const pid = Number(fs.readFileSync(path.join(dir, 'grand.pid'), 'utf8'))
-      const end = Date.now() + 6000
-      const alive = () => {
-        try {
-          process.kill(pid, 0)
-          return true
-        } catch {
-          return false
-        }
-      }
-      while (alive() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 50))
-      assert.equal(alive(), false, 'the grandchild is gone')
     })
   })
 

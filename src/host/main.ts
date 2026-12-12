@@ -21,6 +21,7 @@ import { parseArgs } from 'node:util'
 import { configPath, nestedStart, protocolOf, unknownLegacyLine } from '../core/config.ts'
 import { errorText } from '../core/protocol.ts'
 import { ALLOW_USAGE, runAllow } from './allow.ts'
+import { GAIN_USAGE, runGain } from './gain.ts'
 import { RUNS_USAGE, runRuns, runTools, TOOLS_USAGE } from './diagnose.ts'
 import { DOCTOR_USAGE, runDoctor } from './doctor.ts'
 import { brokerFileBeside } from './brokerlink.ts'
@@ -63,6 +64,7 @@ const USAGE = [
   TOOLS_USAGE,
   ALLOW_USAGE,
   RUNS_USAGE,
+  GAIN_USAGE,
   DOCTOR_USAGE,
   ONBOARD_USAGE,
   SKILLS_USAGE,
@@ -88,6 +90,7 @@ const COMMANDS = {
   tools: runTools,
   allow: runAllow,
   runs: runRuns,
+  gain: runGain,
   doctor: runDoctor,
   onboard: runOnboard,
   skills: runSkills,

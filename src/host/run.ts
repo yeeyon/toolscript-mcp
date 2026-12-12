@@ -209,6 +209,7 @@ export type RunResult = { readonly text: string; readonly isError: boolean; read
 
 /** A result with what the run log needs to know about it. */
 type Ran = {
+  readonly downstreamBytes?: number
   readonly result: RunResult
   readonly ending: RunEnding
   readonly calls: readonly CallLog[]
@@ -244,7 +245,7 @@ const serversOf = (calls: readonly { readonly tool: string }[]): ServerKey[] =>
 /** One run_code call, and one line in the run log unless the config turns it off. */
 export const runCode = async (ctx: RunContext, code: string): Promise<RunResult> => {
   const startedAt = performance.now()
-  const { result, ending, calls, changes, functions, known: before } = await attempt(ctx, code)
+  const { result, ending, calls, changes, functions, downstreamBytes, known: before } = await attempt(ctx, code)
   ctx.onRan?.({ calls, ending })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
@@ -254,6 +255,11 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       ms: performance.now() - startedAt,
       ending,
       chars: result.text.length,
+      ...(downstreamBytes !== undefined &&
+        ending === 'done' &&
+        result.images.length === 0 && {
+          gain: { downstreamBytes, returnedBytes: Buffer.byteLength(result.text) },
+        }),
       calls,
       known,
       ...(changes !== undefined && { changes }),
@@ -615,6 +621,8 @@ const execute = async (
 
   const records = new Map<number, CallRecord>()
   const audits = new Map<number, CallLog>()
+  let downstreamBytes = 0
+  let measuredCalls = 0
   // Every call the program made, by id: one with no record at the end did not finish.
   const started = new Map<number, string>()
   const unapproved = new Set<string>()
@@ -834,6 +842,22 @@ const execute = async (
           options,
           live.tools.find(t => t.name === target.name),
         )
+      }
+      // Count the text a direct client could display, before JSON parsing or removal of an untrusted wrapper.
+      // A structured mirror adds no text. A non-text block leaves the whole run out of the comparison.
+      if (config.log && Array.isArray(r.content) && r.content.length > 0) {
+        let bytes = 0
+        for (const block of r.content) {
+          if (block?.type !== 'text' || typeof block.text !== 'string') {
+            bytes = -1
+            break
+          }
+          bytes += Buffer.byteLength(block.text)
+        }
+        if (bytes >= 0) {
+          downstreamBytes += bytes
+          measuredCalls++
+        }
       }
       const { reply, files, ...mark } = mcpReply(
         {
@@ -1183,6 +1207,10 @@ const execute = async (
   return {
     result,
     ending: endingOf(outcome, ctx.signal.aborted),
+    ...(measuredCalls > 0 &&
+      measuredCalls === calls.length &&
+      recalls === 0 &&
+      calls.every(c => c.status === 'ok') && { downstreamBytes }),
     calls: [...audits].sort((a, b) => a[0] - b[0]).map(([, c]) => c),
     changes,
     ...(lib.length > 0 && { functions: lib.map(f => f.name) }),

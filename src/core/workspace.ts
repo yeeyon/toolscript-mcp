@@ -38,6 +38,12 @@ export const LIMITS = {
   searchInFlight: 4,
   /** `search` cuts the text of a line at this length. */
   lineChars: 400,
+  /** `search` with `regex`: one file is scanned in this many ms, then the worker ends and the call fails. */
+  regexFileMs: 1_000,
+  /** The regex worker ends after this long with no regex search. */
+  regexIdleMs: 60_000,
+  /** Heap limit of the regex worker, in MB. */
+  regexWorkerMb: 256,
   parts: 64,
   pathChars: 1024,
   maxDepth: 8,
@@ -63,8 +69,10 @@ export const LIMITS = {
   lockWaitMs: 2_000,
   /** A lock file older than this, or of a dead process, is taken over. */
   lockStaleMs: 30_000,
-  /** The `.gitignore` of the root: a larger file gives no rules. */
+  /** A `.gitignore`: a larger file gives no rules. */
   ignoreBytes: 64 * 1024,
+  /** `.gitignore` files that one `list` or `search` reads, the one of the root and those below it. */
+  ignoreFiles: 200,
   /** Rules that count. The rest of the file is skipped. */
   ignoreRules: 500,
   /** A line of the `.gitignore` with more characters, or more wildcards, is skipped. */
@@ -461,7 +469,7 @@ export type WorkspaceConfig = {
   readonly exclude: readonly string[]
   /** The folder names that `list` and `search` do not enter. */
   readonly skip: readonly string[]
-  /** `false`: `list` and `search` never read the `.gitignore` of the root. Absent: they do. */
+  /** `false`: `list` and `search` never read a `.gitignore`. Absent: they do. */
   readonly gitignore?: boolean
 }
 
@@ -529,12 +537,17 @@ const changeSchema = {
   ],
 } as const
 
+export const SEARCH_MODES = ['matches', 'files', 'count'] as const
+export type SearchMode = (typeof SEARCH_MODES)[number]
+
+const isSearchMode = (v: unknown): v is SearchMode => (SEARCH_MODES as readonly unknown[]).includes(v)
+
 /** One tool of the provider as tools/list shows it. */
 export const WORKSPACE_TOOLS = {
   list: {
     class: 'read',
     description:
-      'List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. The .gitignore of the root hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).',
+      'List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. A .gitignore hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -577,7 +590,7 @@ export const WORKSPACE_TOOLS = {
   search: {
     class: 'read',
     description:
-      'Find literal text, not a regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. Filter the lines in your program. The .gitignore of the root hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
+      'Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. A .gitignore hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -598,12 +611,19 @@ export const WORKSPACE_TOOLS = {
             'Globs over paths from the workspace root, also when path is set, such as "src/**/*.ts". * and ? stay inside a part, ** spans parts.',
         },
         ignoreCase: { type: 'boolean', description: 'Default false.' },
+        regex: {
+          type: 'boolean',
+          description:
+            'Each query is a regular expression, matched on one line (flags g, and i with ignoreCase). A slow one fails the call. Default false.',
+        },
         maxMatches: {
           type: 'integer',
           minimum: 1,
-          maximum: LIMITS.maxMatches,
-          description: 'For each query. Default 200, or 2,000 divided by the number of queries if less.',
+          maximum: LIMITS.listEntries,
+          description:
+            'matches: for each query, default 200, at most 2,000 divided by the queries. files and count: rows, default and most 5,000.',
         },
+        mode: { type: 'string', enum: SEARCH_MODES, description: 'Default "matches".' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -625,13 +645,22 @@ export const WORKSPACE_TOOLS = {
             required: ['path', 'line', 'column', 'text'],
           },
         },
+        files: { type: 'array', items: { type: 'string' } },
+        counts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { path: { type: 'string' }, count: { type: 'integer' }, query: { type: 'string' } },
+            required: ['path', 'count'],
+          },
+        },
         truncated: { type: 'boolean' },
         filesScanned: { type: 'integer' },
         skipped: { type: 'integer' },
         notStarted: { type: 'boolean' },
         includeUnreachable: { type: 'boolean' },
       },
-      required: ['matches', 'truncated', 'filesScanned', 'skipped'],
+      required: ['truncated', 'filesScanned', 'skipped'],
     },
   },
   read: {
@@ -795,6 +824,10 @@ export type SearchInput = {
   include: string[]
   ignoreCase: boolean
   maxMatches: number
+  /** Each text of `query` is a regular expression. Absent is literal text. */
+  regex?: true
+  /** Absent is `matches`. */
+  mode?: Exclude<SearchMode, 'matches'>
 }
 export type PathInput = { path: string }
 
@@ -848,36 +881,65 @@ export const lowered = (text: string): string => {
     : text.replace(/[^]/g, c => (c.toLowerCase().length === 1 ? c.toLowerCase() : c))
 }
 
+/** The text that a worker that ended by itself, or a scan that ran too long, answers with. Fixed: no path or file text. */
+export const REGEX_SLOW = 'the regular expression took too long: simplify it or search literal text'
+export const REGEX_FAILED = 'the regular expression scan failed: simplify it or search literal text'
+
+export const regexFlags = (ignoreCase: boolean): string => (ignoreCase ? 'gi' : 'g')
+
 export const parseSearchInput = (args: unknown): SearchInput => {
-  const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches'])
+  const o = asObject(args, ['query', 'path', 'include', 'ignoreCase', 'maxMatches', 'mode', 'regex'])
+  const regex = o.regex
+  if (regex !== undefined && typeof regex !== 'boolean') bad('regex must be true or false')
+  const mode = o.mode === undefined ? 'matches' : o.mode
+  if (!isSearchMode(mode)) return bad(`mode must be one of ${SEARCH_MODES.join(', ')}`)
   const one = (v: unknown, name: string): string =>
     typeof v !== 'string' || v === '' || v.length > LIMITS.queryChars || /[\r\n]/.test(v)
       ? bad(`${name} must be text of 1 to ${LIMITS.queryChars} characters on one line`)
       : v
+  const compiled = (v: string, name: string): string => {
+    if (regex === true)
+      try {
+        new RegExp(v, regexFlags(o.ignoreCase === true))
+      } catch (err) {
+        bad(`${name} is not a valid regular expression: ${String((err as Error).message).slice(0, 200)}`)
+      }
+    return v
+  }
   const ignoreCase = o.ignoreCase
   if (ignoreCase !== undefined && typeof ignoreCase !== 'boolean') bad('ignoreCase must be true or false')
   let query: string | string[]
   if (Array.isArray(o.query)) {
     if (o.query.length < 1 || o.query.length > LIMITS.queryTerms)
       bad(`query must be a text or an array of 1 to ${LIMITS.queryTerms} texts`)
-    const list = o.query.map((v, i) => one(v, `query[${i}]`))
+    const list = o.query.map((v, i) => compiled(one(v, `query[${i}]`), `query[${i}]`))
     const seen = new Set<string>()
     list.forEach((term, i) => {
-      const key = ignoreCase === true ? lowered(term) : term
+      const key = ignoreCase === true && regex !== true ? lowered(term) : term
       if (seen.has(key)) bad(`query[${i}] repeats an earlier text`)
       seen.add(key)
     })
     query = list
   } else {
     if (typeof o.query !== 'string') bad(`query must be a text or an array of 1 to ${LIMITS.queryTerms} texts`)
-    query = one(o.query, 'query')
+    query = compiled(one(o.query, 'query'), 'query')
   }
   const terms = typeof query === 'string' ? 1 : query.length
-  const share = Math.min(LIMITS.defaultMatches, Math.floor(LIMITS.maxMatches / terms))
-  const maxMatches = whole(o, 'maxMatches', share, 1, LIMITS.maxMatches)
-  if (maxMatches * terms > LIMITS.maxMatches)
-    bad(`maxMatches counts for each query: ${terms} queries allow at most ${Math.floor(LIMITS.maxMatches / terms)}`)
-  return { query, path: text(o, 'path', '.'), include: globs(o), ignoreCase: ignoreCase === true, maxMatches }
+  const share = Math.floor(LIMITS.maxMatches / terms)
+  // `matches`: a larger maxMatches is lowered to its share of the 2,000, not refused. `files` and `count` cap rows.
+  const maxMatches =
+    mode === 'matches'
+      ? Math.min(whole(o, 'maxMatches', Math.min(LIMITS.defaultMatches, share), 1, LIMITS.maxMatches), share)
+      : whole(o, 'maxMatches', LIMITS.listEntries, 1, LIMITS.listEntries)
+  return {
+    query,
+    path: text(o, 'path', '.'),
+    include: globs(o),
+    ignoreCase: ignoreCase === true,
+    maxMatches,
+    ...(regex === true && { regex }),
+    ...(mode !== 'matches' && { mode }),
+  }
 }
 
 export const parsePathInput = (args: unknown): PathInput => {

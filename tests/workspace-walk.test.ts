@@ -316,7 +316,11 @@ describe('search with several files in flight', () => {
     const listA = await counted(true, 'list', { depth: 3 })
     const listB = await counted(false, 'list', { depth: 3 })
     if (listA === undefined || listB === undefined) return
-    assert.equal(listA.lstats, listB.lstats, 'a list does not use the kinds of the listing')
+    assert.equal(
+      listA.lstats,
+      listB.lstats,
+      'a list with no include shows each entry, so it keeps its lstat with the proofs of the folder',
+    )
     assert.ok(listA.lstats >= 46)
   })
 
@@ -473,6 +477,23 @@ describe('a call that waits too long for its walk slot answers as not started', 
     const later = await rig.call('search', { query: 'hit' })
     assert.equal(later.matches.length, 1)
     assert.ok(!('notStarted' in later))
+    await until(() => rig.bound.provider.inFlight() === 0)
+  })
+
+  test('a call that did not start answers with the key of its mode', async t => {
+    const root = tree(t)
+    write(root, { 'a.txt': 'hit\n' })
+    const h = holding()
+    const rig = await rigOf(t, root, { limits, hook: h.hook })
+    if (rig === undefined) return
+    const first = rig.call('search', { query: 'hit' })
+    await until(() => h.held() === 1)
+    const files = await rig.call('search', { query: 'hit', mode: 'files' })
+    const counts = await rig.call('search', { query: 'hit', mode: 'count' })
+    assert.deepEqual(files, { files: [], truncated: true, filesScanned: 0, skipped: 0, notStarted: true })
+    assert.deepEqual(counts, { counts: [], truncated: true, filesScanned: 0, skipped: 0, notStarted: true })
+    h.release()
+    await first
     await until(() => rig.bound.provider.inFlight() === 0)
   })
 

@@ -320,13 +320,22 @@ servers, the empty query returned 1,409 characters. The key of the server with 2
 
 ## The protocol of the client
 
-Two environment variables choose the protocol: `TOOLSCRIPT_PROTOCOL` (`legacy` or `auto`, default `auto`) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys). A third, `TOOLSCRIPT_SKILLS` (`0` turns off [Skills](skills.md)), acts only with `auto`. None of the three is a config key, so a config that you write for them stays valid for 1.0.5.
+Two environment variables choose the protocol: `TOOLSCRIPT_PROTOCOL` (`legacy` or `auto`, default `auto`) and `TOOLSCRIPT_LEGACY_SERVERS` (a comma list of server keys). `TOOLSCRIPT_SKILLS` (`0` turns off [Skills](skills.md)) acts only with `auto`. These environment variables are not config keys, so the config file stays valid for 1.0.5.
 
 - With `legacy`, toolscript-mcp serves the protocol of 1.0.5.
 - With `auto`, the default, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol.
 - With `auto`, a client that sends `initialize` first gets the session of 1.0.5.
 
 To go back to the old protocol, set `TOOLSCRIPT_PROTOCOL=legacy` in the entry of your client and restart the client. [Protocol](protocol.md) has the rollback steps, the fallback of a link, approval and roots on a 2026-07-28 connection, and what `auto` does not do yet.
+
+The [MCP skill list](skills.md#which-skills-a-session-gets) has two caps. Set them in the environment of the server, not in its config file.
+
+| Variable | Default | Range |
+| --- | --- | --- |
+| `TOOLSCRIPT_SKILLS_MAX` | 8 skills | 1 to 100 |
+| `TOOLSCRIPT_SKILLS_CHARS` | 1,000 characters of names and descriptions | 200 to 8,000 |
+
+Use whole numbers in decimal digits. If a value is empty or invalid, the config error names the variable and its range. It does not repeat the value. For example, `TOOLSCRIPT_SKILLS_MAX: must be an integer from 1 to 100`.
 
 ## Run log
 

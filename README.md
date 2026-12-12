@@ -1,5 +1,7 @@
 # toolscript-mcp
 
+[![Toolscript MCP server](https://mcprush.com/badge/toolscript-mcp/card.svg)](https://mcprush.com/to/toolscript-mcp?ref=badge)
+
 A standalone MCP server for code mode. The model writes one JavaScript program that calls the tools of your other MCP
 servers in a sandbox. The program filters and joins the data there. Only the result goes back into the context.
 
@@ -187,6 +189,9 @@ projection and the hint format are his work.
 
 Do you use only Claude Code? Then use his plugin. It reuses the MCP connections and the permission checks of Claude
 Code.
+
+The result modes and the regular expression search of the Workspace `search` tool follow ideas of fastsh (https://github.com/QwinkleTee/fastsh), under the
+MIT License. No fastsh code is in this project.
 
 toolscript-mcp is an independent project. Gabriele Pavanello does not endorse it. It is not affiliated with or
 endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.

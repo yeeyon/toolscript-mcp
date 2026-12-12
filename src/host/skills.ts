@@ -10,7 +10,8 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Config } from '../core/config.ts'
-import { BUNDLED_LIST, parseBundledList } from '../core/hints.ts'
+import { BUNDLED_LIST, parseBundledList, parseHint } from '../core/hints.ts'
+import { SKILL_REASON, type SkillCaps } from '../core/skilloptions.ts'
 import { createSkillsServing, type SkillsServing } from './sdk/skills.ts'
 import { functionsOf, type SavedFunction } from '../core/functions.ts'
 import { functionsFolder, hintsFolder } from '../core/paths.ts'
@@ -147,6 +148,18 @@ const readFolder = (dir: string, log: (line: string) => void): { file: string; t
     return text === undefined ? [] : [{ file, text }]
   })
 
+const usableHint = ({ scope, file, text }: SkillHintFile, log: (line: string) => void): boolean => {
+  if (parseHint(text, file, scope).skill !== 'invalid') return true
+  log(`toolscript-mcp: skills: skipped ${JSON.stringify(file)}: ${SKILL_REASON}`)
+  return false
+}
+
+const userHints = (dir: string, log: (line: string) => void): SkillHintFile[] =>
+  readFolder(dir, log).flatMap(({ file, text }) => {
+    const hint = { scope: 'user' as const, file, text }
+    return usableHint(hint, log) ? [hint] : []
+  })
+
 /** The `*.md` files directly in the function folder as (name, text), through the reader and limits of the skills. For `skills export`. */
 export const readFunctionFiles = (home: string, log: (line: string) => void): { file: string; text: string }[] =>
   readFolder(functionsFolder(home), log)
@@ -182,7 +195,8 @@ export const readBundledHints = (sources: SkillSources): SkillHintFile[] => {
       log(`toolscript-mcp: skills: skipped ${JSON.stringify(file)}: its hash is not the one in the list`)
       return []
     }
-    return [{ scope: 'bundled', file, text }]
+    const hint = { scope: 'bundled' as const, file, text }
+    return usableHint(hint, log) ? [hint] : []
   })
 }
 
@@ -250,13 +264,8 @@ export const readSkillFiles = (
   bundled: SkillHintFile[] = readBundledHints(sources),
 ): { hints: SkillHintFile[]; functions: SkillFunctionFile[] } => {
   const log = sources.log ?? ((line: string) => console.error(line))
-  const user = readFolder(hintsFolder(sources.home), log).map(
-    ({ file, text }): SkillHintFile => ({
-      scope: 'user',
-      file,
-      text,
-    }),
-  )
+  const dir = hintsFolder(sources.home)
+  const user = userHints(dir, onceFor(dir, log))
   return { hints: [...bundled, ...user], functions: readFolder(functionsFolder(sources.home), log) }
 }
 
@@ -310,9 +319,7 @@ export const readHintFiles = (sources: SkillSources): SkillHintFile[] => {
     }
   }
   const dir = hintsFolder(sources.home)
-  const user = readFolder(dir, onceFor(dir, log)).map(
-    ({ file, text }): SkillHintFile => ({ scope: 'user', file, text }),
-  )
+  const user = userHints(dir, onceFor(dir, log))
   return [...bundled, ...user]
 }
 
@@ -321,7 +328,8 @@ export const loadSkills = (
   sources: SkillSources,
   targets: readonly SkillTarget[],
   bundled?: SkillHintFile[],
-): Skill[] => skillsOf({ ...readSkillFiles(sources, bundled), targets })
+  caps?: SkillCaps,
+): Skill[] => skillsOf({ ...readSkillFiles(sources, bundled), targets, caps })
 
 // Does one skill apply to the servers by key? The head of each bundled hint (HEAD_BYTES, no hash) says whether it could apply;
 // only when one could, the bundled hints are read whole and checked by hash, and that list is returned so the requests do not
@@ -333,9 +341,10 @@ export const loadSkills = (
 export const someSkillApplies = async (
   sources: SkillSources,
   targets: readonly SkillTarget[],
+  caps?: SkillCaps,
 ): Promise<false | { bundled: SkillHintFile[] | undefined }> => {
   const any = (hints: SkillHintFile[], functions: SkillFunctionFile[]): boolean =>
-    skillsOf({ hints, functions, targets }).length > 0
+    skillsOf({ hints, functions, targets, caps }).length > 0
   type Head = SkillHintFile & { readonly whole: boolean }
   const headsOf = async (dir: string, scope: SkillHintFile['scope']): Promise<Head[]> => {
     const names = (await entriesOf(dir)).filter(e => e.regular).map(e => e.name)
@@ -361,10 +370,14 @@ export const someSkillApplies = async (
   }
   const quiet = (): void => {}
   const hintDir = hintsFolder(sources.home)
+  const logHint = onceFor(hintDir, sources.log ?? ((line: string) => console.error(line)))
   for (const head of userHeads) {
+    if (!usableHint(head, logHint)) continue
     if (!unsure(head)) continue
     const text = readText(hintDir, head.file, quiet)
-    if (text !== undefined && any([{ scope: 'user', file: head.file, text }], [])) return { bundled }
+    if (text === undefined) continue
+    const hint = { scope: 'user' as const, file: head.file, text }
+    if (usableHint(hint, logHint) && any([hint], [])) return { bundled }
   }
   const functionDir = functionsFolder(sources.home)
   for (const { name: file, regular } of await entriesOf(functionDir)) {
@@ -387,7 +400,7 @@ export const skillsServing = ({
   sources,
   tools,
 }: {
-  readonly config: Pick<Config, 'servers' | 'protocol' | 'skills'>
+  readonly config: Pick<Config, 'servers' | 'protocol' | 'skills' | 'skillCaps'>
   readonly sources: SkillSources
   /** The names of the tools of each connected server now, by server key. */
   readonly tools: () => ReadonlyMap<string, readonly string[]>
@@ -410,6 +423,7 @@ export const skillsServing = ({
       const start = await someSkillApplies(
         reading,
         keys.map(serverKey => ({ serverKey })),
+        config.skillCaps,
       )
       if (start === false) return undefined
       const { bundled } = start
@@ -424,6 +438,7 @@ export const skillsServing = ({
               return serverTools === undefined ? { serverKey } : { serverKey, serverTools }
             }),
             bundled,
+            config.skillCaps,
           )
         },
       })

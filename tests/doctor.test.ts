@@ -575,6 +575,22 @@ describe('the skills check', () => {
     await off.doctor()
     assert.deepEqual(off.of('skills'), ['info  skills   off: TOOLSCRIPT_SKILLS=0'])
   })
+
+  test('a whole run shows effective caps and names the hints that are merged', async () => {
+    const s = setup({ mcpServers: { atlassian: demoEntry } })
+    s.io.env.TOOLSCRIPT_PROTOCOL = 'auto'
+    s.io.env.TOOLSCRIPT_SKILLS_MAX = '1'
+    const dir = path.join(s.home, '.toolscript-mcp', 'hints')
+    fs.mkdirSync(dir, { recursive: true })
+    fs.writeFileSync(path.join(dir, 'extra.md'), '---\nservers: [atlassian]\n---\n- Extra format note.\n')
+    fs.writeFileSync(path.join(dir, 'hidden.md'), '---\nservers: [atlassian]\nskill: off\n---\n- Search only.\n')
+    assert.equal(await s.doctor(), 0, s.printed.join('\n'))
+    assert.deepEqual(s.of('skills'), [
+      'info  skills   on: 1 skill on a 2026-07-28 connection: more-hints',
+      'info  skills   list caps: TOOLSCRIPT_SKILLS_MAX=1, TOOLSCRIPT_SKILLS_CHARS=1000',
+      'info  skills   hint skills in more-hints: extra-hints, jira-hints',
+    ])
+  })
 })
 
 describe('the skills check decides as the server does', () => {

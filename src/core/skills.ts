@@ -17,6 +17,7 @@ import {
   type SavedFunction,
 } from './functions.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
+import { SKILLS_LIST_CHARS, SKILLS_MAX, type SkillCaps } from './skilloptions.ts'
 
 /** A skill entry as plain data: the same for the same input on every OS, with no path, date or home folder in it. */
 export type Skill = { readonly name: string; readonly description: string; readonly text: string }
@@ -38,6 +39,7 @@ export type SkillInput = {
   readonly hints: readonly SkillHintFile[]
   readonly functions: readonly SkillFunctionFile[]
   readonly targets: readonly SkillTarget[]
+  readonly caps?: SkillCaps | undefined
 }
 
 /** The reader limits of the host: files in a folder (in name order), and bytes in a file. */
@@ -47,9 +49,7 @@ export const SKILL_MAX_FILE_BYTES = 65_536
 export const SKILL_NAME_CHARS = 64
 export const SKILL_DESCRIPTION_CHARS = 120
 export const SKILL_BODY_CHARS = 8000
-/** The caps on the whole list: skills, and characters of all names and descriptions together. */
-export const SKILLS_MAX = 8
-export const SKILLS_LIST_CHARS = 1000
+export { SKILLS_LIST_CHARS, SKILLS_MAX } from './skilloptions.ts'
 
 export const MORE_HINTS = 'more-hints'
 export const HINTS_LINE =
@@ -109,7 +109,7 @@ type Part = {
   readonly line: string
   readonly body: string
   readonly entry?: string
-  /** Only `more-hints`: the names of the function entries that it holds. */
+  /** Only `more-hints`: the names whose headings fit in the body. */
   readonly shown?: readonly string[]
 }
 
@@ -139,7 +139,7 @@ const hintSkills = (files: readonly SkillHintFile[], targets: readonly SkillTarg
   for (const scope of ['bundled', 'user'] as const) {
     for (const f of files.filter(f => f.scope === scope && f.file.endsWith('.md'))) {
       const hint = parseHint(f.text, f.file, scope)
-      if (hint.edit !== undefined || !applies(hint, targets)) continue
+      if (hint.edit !== undefined || hint.skill === 'off' || !applies(hint, targets)) continue
       const stem = f.file.slice(0, -3)
       groups.set(stem, [...(groups.get(stem) ?? []), clean(hint.body)])
     }
@@ -450,6 +450,7 @@ const merged = (rest: readonly Part[]): Part => {
       shown.push(part.name)
     } else {
       out.push(text.length <= room ? text : capped(text, room))
+      if (head.length <= room) shown.push(part.name)
       cut = text.length > room
       if (cut) break
     }
@@ -469,6 +470,7 @@ type Plan = { readonly list: readonly Part[]; readonly functions: readonly Funct
 // The list: one skill for each function with its own description, by name, then the hint skills by name. Over a cap, the last ones
 // become one `more-hints`. A function with no description of its own is always in it.
 const planOf = (input: SkillInput): Plan => {
+  const { max, chars } = input.caps ?? { max: SKILLS_MAX, chars: SKILLS_LIST_CHARS }
   const hints = hintSkills(input.hints, input.targets)
   const functions = functionParts(input.functions, new Set([MORE_HINTS, ...hints.map(h => h.name)]))
   const own = functions.filter(p => p.own).sort((a, b) => compare(a.name, b.name))
@@ -480,39 +482,50 @@ const planOf = (input: SkillInput): Plan => {
       ...[...rest.filter(p => p.entry !== undefined), ...plain].sort((a, b) => compare(a.name, b.name)),
       ...rest.filter(p => p.entry === undefined),
     ])
-  if (plain.length === 0 && all.length <= SKILLS_MAX && listChars(all) <= SKILLS_LIST_CHARS)
-    return { list: all, functions }
+  if (plain.length === 0 && all.length <= max && listChars(all) <= chars) return { list: all, functions }
   // With no function in it, `more-hints` holds at least one of the `all` skills (the list is over a cap).
   const most = plain.length === 0 ? all.length - 1 : all.length
-  for (let keep = Math.min(most, SKILLS_MAX - 1); keep >= 0; keep--) {
+  for (let keep = Math.min(most, max - 1); keep >= 0; keep--) {
     const list = [...all.slice(0, keep), mergeOf(all.slice(keep))]
-    if (listChars(list) <= SKILLS_LIST_CHARS) return { list, functions }
+    if (listChars(list) <= chars) return { list, functions }
   }
   return { list: [mergeOf(all)], functions }
 }
 
 /**
  * The skills that a config serves: one skill for each saved function that has a description of its own (`ownDescription`), by name,
- * then the applying hint skills by name. At most SKILLS_MAX skills and SKILLS_LIST_CHARS characters of names and descriptions;
+ * then the applying hint skills by name. The count and the sum of the name and description lengths are capped;
  * over a cap, the last ones become one `more-hints` skill, which counts as one of the skills and always holds the functions with no
  * description of their own. No applying file and no function that parses: an empty list.
  */
 export const skillsOf = (input: SkillInput): Skill[] => planOf(input).list.map(toSkill)
 
-/**
- * Where each saved function that parses went: its own skill (`skill`), an entry of `more-hints` with the reason, or, when
- * `more-hints` is full, nowhere (`cut`). For `doctor`.
- */
-export const functionSkills = (
-  input: SkillInput,
-): { readonly name: string; readonly skill?: string; readonly reason?: string; readonly cut?: true }[] => {
-  const { list, functions } = planOf(input)
-  const shown = list.find(p => p.name === MORE_HINTS)?.shown ?? []
-  return functions.map(p =>
-    list.includes(p)
-      ? { name: p.function.name, skill: p.name }
-      : shown.includes(p.name)
-        ? { name: p.function.name, reason: p.reason ?? 'the list is over a cap' }
-        : { name: p.function.name, reason: 'more-hints is full', cut: true },
-  )
+/** Where a saved function went: its own skill, an entry in `more-hints`, or nowhere if the body was full. */
+export type FunctionPlacement = {
+  readonly name: string
+  readonly skill?: string
+  readonly reason?: string
+  readonly cut?: true
 }
+
+/** The served names and the entries actually visible in `more-hints`, for `doctor`. */
+export const describeSkills = (input: SkillInput) => {
+  const { list, functions } = planOf(input)
+  const shown = new Set(list.find(p => p.name === MORE_HINTS)?.shown)
+  const functionsBySkill = new Set(functions.map(p => p.name))
+  const placements = functions.map(
+    (p): FunctionPlacement =>
+      list.includes(p)
+        ? { name: p.function.name, skill: p.name }
+        : shown.has(p.name)
+          ? { name: p.function.name, reason: p.reason ?? 'the list is over a cap' }
+          : { name: p.function.name, reason: 'more-hints is full', cut: true },
+  )
+  return {
+    names: list.map(p => p.name),
+    functions: placements,
+    mergedHints: [...shown].filter(name => !functionsBySkill.has(name)),
+  }
+}
+
+export const functionSkills = (input: SkillInput): FunctionPlacement[] => describeSkills(input).functions

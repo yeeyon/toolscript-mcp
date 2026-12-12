@@ -242,9 +242,11 @@ const checkedFile = async (
   handle: FileHandle,
   parts: readonly string[],
   others: readonly (readonly string[])[] = [],
+  known?: fs.BigIntStats,
 ): Promise<Opened> => {
   try {
-    const st = await handle.stat({ bigint: true })
+    // `known`: the stat of this same handle that the proof of Windows took already.
+    const st = known ?? (await handle.stat({ bigint: true }))
     if (!st.isFile()) throw spelling(new WorkspaceError('not-file', 'the path is not a file'), parts, others)
     if (st.ino === 0n) throw unavailable('the volume gives no file identity')
     if (st.nlink > 1n)
@@ -260,15 +262,27 @@ const checkedFile = async (
  * The bytes of an open file, or undefined when it holds more than `max`. It reads at most `max + 1` bytes through the
  * handle, so a file that grew after its size was read, or one that never ends, costs a bounded read.
  */
-export const readCapped = async (handle: Pick<FileHandle, 'read'>, max: number): Promise<Buffer | undefined> => {
+export const readCapped = async (
+  handle: Pick<FileHandle, 'read'>,
+  max: number,
+  /**
+   * `size`: the size that the proof of a regular file gave. A file that fits one buffer is read with one call: a read of
+   * exactly `size` bytes is the end. A shorter read (a network file system, a file that shrank) goes on to the next read. `nul`: a first buffer with a NUL byte ends the read, with no bytes (a binary file).
+   */
+  hint?: { readonly size: number; readonly nul?: boolean },
+): Promise<Buffer | undefined> => {
   const chunks: Buffer[] = []
   let total = 0
   while (total <= max) {
-    const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, max + 1 - total))
+    const room = Math.min(256 * 1024, max + 1 - total)
+    const exact = hint !== undefined && total === 0 && hint.size < room
+    const buffer = Buffer.allocUnsafe(exact ? hint.size + 1 : room)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
     if (bytesRead === 0) break
+    if (hint?.nul === true && total === 0 && buffer.subarray(0, bytesRead).includes(0)) return undefined
     chunks.push(buffer.subarray(0, bytesRead))
     total += bytesRead
+    if (exact && bytesRead === hint.size) break
   }
   return total > max ? undefined : Buffer.concat(chunks, total)
 }
@@ -671,7 +685,10 @@ const pathConfined = (root: string, rootId: FileId, platform: string, hook: Hook
 
   // Windows: `realpath.native` and `lstat` must agree, two times, with the identity of the handle. The names can
   // differ in case or by a short name. A link in a part is then found by `lstat` on each part.
-  const proveWindows = async (parts: readonly string[], handle: FileHandle): Promise<string[]> => {
+  const proveWindows = async (
+    parts: readonly string[],
+    handle: FileHandle,
+  ): Promise<{ real: string[]; st: fs.BigIntStats }> => {
     const st = await handle.stat({ bigint: true })
     if (st.ino === 0n) throw unavailable('the volume gives no file identity')
     const id = idOf(st)
@@ -699,7 +716,7 @@ const pathConfined = (root: string, rootId: FileId, platform: string, hook: Hook
         if ((await lstatOrNothing(full(parts.slice(0, i))))?.isSymbolicLink()) throw linkError()
       }
     }
-    return seen
+    return { real: seen, st }
   }
 
   // macOS: the open refused a link already. `realpath` gives the spelling that the volume uses.
@@ -765,7 +782,7 @@ const pathConfined = (root: string, rootId: FileId, platform: string, hook: Hook
     parts: readonly string[],
     folder: boolean,
     how: keyof typeof OPEN = 'read',
-  ): Promise<{ handle: FileHandle; real: string[] }> => {
+  ): Promise<{ handle: FileHandle; real: string[]; st?: fs.BigIntStats }> => {
     await hook('open')
     const handle = await (
       windows
@@ -787,7 +804,7 @@ const pathConfined = (root: string, rootId: FileId, platform: string, hook: Hook
       throw mapError(err)
     })
     try {
-      return { handle, real: windows ? await proveWindows(parts, handle) : await spellMac(parts) }
+      return windows ? { handle, ...(await proveWindows(parts, handle)) } : { handle, real: await spellMac(parts) }
     } catch (err) {
       await handle.close().catch(() => {})
       const refusal = mapError(err)
@@ -901,14 +918,14 @@ const pathConfined = (root: string, rootId: FileId, platform: string, hook: Hook
   }
 
   const file = async (parts: readonly string[]): Promise<Opened> => {
-    const { handle, real } = await opened(parts, false)
-    return checkedFile(handle, real)
+    const { handle, real, st } = await opened(parts, false)
+    return checkedFile(handle, real, [], st)
   }
 
   // In place, through the proven handle: the new bytes, then the cut to their length, so the file is never empty.
   const update = async (parts: readonly string[]): Promise<Updatable> => {
-    const { handle, real } = await opened(parts, false, 'update')
-    const proven = await checkedFile(handle, real)
+    const { handle, real, st } = await opened(parts, false, 'update')
+    const proven = await checkedFile(handle, real, [], st)
     return {
       parts: proven.parts,
       size: proven.size,

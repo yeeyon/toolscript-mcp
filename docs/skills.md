@@ -35,7 +35,11 @@ toolscript-mcp makes one skill for each file name. A file called `jira.md` becom
 - The description is one fixed sentence with that name, for example "How to call the jira tools through run_code: arguments, result formats and limits."
 - The text is a fixed line that says the notes are reference text, then the body of the file. The body has at most 8,000 characters.
 
-A list has at most 8 skills and 1,000 characters of names and descriptions. If a list is longer, the last skills become one skill, `more-hints`.
+By default, a list has at most 8 skills and 1,000 characters of names and descriptions. If the list exceeds either cap, the last skills become one skill, `more-hints`. The merged skill counts toward both caps.
+
+Set `TOOLSCRIPT_SKILLS_MAX` (1 to 100) or `TOOLSCRIPT_SKILLS_CHARS` (200 to 8,000) in the environment of the server. For example, set `TOOLSCRIPT_SKILLS_MAX=20` and `TOOLSCRIPT_SKILLS_CHARS=3000` to keep more skills separate. The character cap can still limit the list before the count cap. The variables do not change the caps for [local skill export](#local-skill-folders).
+
+To keep a hint in `search_tools` only, add `skill: off` to its front matter. That file gets no skill, no entry in `more-hints` and no share of the caps. A bundled file of the same name can still have a skill. If the value is not exactly `off`, the file is skipped with the line `skill must be off, or leave the line out`. A duplicate line or a key such as `Skill` or `skills` also fails.
 
 A session gets Skills only on a 2026-07-28 connection, and only if one skill applies when toolscript-mcp starts. At the start it matches the `servers` lists against the keys of your config. A hint that matches only by `identify` joins the list after the tools of its server are known. It cannot turn Skills on alone.
 
@@ -77,9 +81,9 @@ A [saved function](configuration.md#saved-functions) is a program that you wrote
 - Nothing is cut. A cut sentence can lose the fact that makes the job hard.
 - The text of the skill has a fixed line, `Use it when:` and your description, the signature, and one call block such as `return await lib.releaseTriage({ release: … })`.
 - The text then says that the policy checks the calls of the function like any call. The code follows for reading. A function that does not fit in 8,000 characters has no code in the skill, and the text says that `return lib.<name>.toString()` shows it.
-- The list holds function skills by name, then hint skills by name. The caps stay at 8 skills and 1,000 characters. The last skills merge into `more-hints`.
+- The list holds function skills by name, then hint skills by name. The [list caps](#which-skills-a-session-gets) apply to both. The last skills merge into `more-hints`.
 - A function with the line `skill: off` has no skill, no entry in `more-hints` and no share of the two caps. Use it when a local skill of your own already calls the function as `lib.<name>`, so that skill stays the one entry point. A folder with only such functions does not turn Skills on. The function still runs, and `search_tools` lists it. [`skills export`](cli.md#skills-export-and-skills-remove) names it in the `not exported` line with the reason `skill off`, and a folder that was exported before gets `remove` at the next export. The file format and the rollback are in [Saved functions](configuration.md#saved-functions). A file whose `skill` line is not `off` is skipped with the line `skill must be off, or leave the line out`.
-- A list with no function file is the list of 1.1.0, byte for byte.
+- With the default caps and no `skill` lines, a list with no function file is the list of 1.1.0, byte for byte.
 
 ## Local skill folders
 
@@ -132,7 +136,7 @@ off: TOOLSCRIPT_PROTOCOL is not auto, so every connection uses the old protocol
 off: no hint file and no saved function applies to a server of this config
 ```
 
-The line has the names of the skills and never a path or the text of a file. In Claude Code, a skill shows as `/toolscript:<name>` when MCP skills are on.
+The line has the names of the skills and never a path or the text of a file. If either cap variable is set, `doctor` shows both effective caps. It also names the hints and functions that fit in `more-hints`. In Claude Code, a skill shows as `/toolscript:<name>` when MCP skills are on.
 
 ## Turn Skills off
 

@@ -6,6 +6,9 @@
 // then one js code block with an async function expression.
 
 import { oneLine, transferBlock } from './hints.ts'
+import { SKILL_REASON, skillDirective } from './skilloptions.ts'
+
+export { SKILL_REASON } from './skilloptions.ts'
 
 /** A saved function, or a proposal of one (`why`, only while it is pending). */
 export type SavedFunction = {
@@ -62,9 +65,6 @@ export const functionTransfer = (f: Omit<SavedFunction, 'path'>): string =>
     '```',
   ])
 
-/** The reason a file whose `skill` line is not `skill: off` is skipped. It never repeats the value. */
-export const SKILL_REASON = 'skill must be off, or leave the line out'
-
 /** The reason that `skills export` and `doctor` give for a function with `skill: off`. */
 export const SKILL_OFF = 'skill off'
 
@@ -89,22 +89,21 @@ export const parseFunctionWhy = (
   const front = /^---\n([\s\S]*?)\n---\n/.exec(whole)
   if (front === null)
     return { ok: false, reason: 'the file has no front matter: it starts with --- and holds name and description' }
-  const lines = front[1]!.split('\n').flatMap(line => {
-    const at = line.indexOf(':')
-    return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
-  })
-  const fields = new Map(lines)
+  const lines = front[1]!.split('\n')
+  const fields = new Map(
+    lines.flatMap(line => {
+      const at = line.indexOf(':')
+      return at < 0 ? [] : [[line.slice(0, at).trim(), line.slice(at + 1).trim()] as const]
+    }),
+  )
   const code = /```js\n([\s\S]*?)\n```/.exec(whole.slice(front[0].length))?.[1]?.trim()
   const name = fields.get('name') ?? ''
   const description = fields.get('description') ?? ''
   if (code === undefined) return { ok: false, reason: 'the file has no js code block' }
   const problem = functionError(name, description, code)
   if (problem !== undefined) return { ok: false, reason: problem }
-  const skills = lines.filter(([key]) => key === 'skill')
-  // `Skill: off` and `skills: off` are meant as the field and would leave the function with a skill: they are refused, never ignored.
-  const lookalike = lines.some(([key]) => key !== 'skill' && ['skill', 'skills'].includes(key.toLowerCase()))
-  if (lookalike || skills.length > 1 || (skills.length === 1 && skills[0]![1] !== 'off'))
-    return { ok: false, reason: SKILL_REASON }
+  const skill = skillDirective(lines)
+  if (skill === 'invalid') return { ok: false, reason: SKILL_REASON }
   const why = fields.get('why')
   return {
     ok: true,
@@ -113,7 +112,7 @@ export const parseFunctionWhy = (
       description,
       code,
       path,
-      ...(skills.length === 1 ? { skill: 'off' as const } : {}),
+      ...(skill === undefined ? {} : { skill }),
       ...(why === undefined ? {} : { why }),
     },
   }

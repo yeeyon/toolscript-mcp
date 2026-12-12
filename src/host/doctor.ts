@@ -50,7 +50,7 @@ import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
 import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
-import { functionSkills } from '../core/skills.ts'
+import { describeSkills } from '../core/skills.ts'
 import { functionsOf } from '../core/functions.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
@@ -58,7 +58,7 @@ import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
 import { listMarkdown } from './hintpending.ts'
 import { pendingHintsFolder } from '../core/paths.ts'
 import { pendingLine } from '../core/proposal.ts'
-import { loadSkills, readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
+import { readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -311,6 +311,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const start = await someSkillApplies(
       sources,
       [...config.servers.keys()].map(serverKey => ({ serverKey })),
+      config.skillCaps,
     )
     if (start === false) return skillsFindings(config, [])
     // The names are those of a request: with the tools of the servers that connected, so an `identify` hint joins the list.
@@ -319,11 +320,12 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       const state = settled.find(s => s.key === serverKey)
       return state?.status === 'connected' ? { serverKey, serverTools: state.tools.map(t => t.name) } : { serverKey }
     })
-    return skillsFindings(
-      config,
-      loadSkills(sources, targets, start.bundled).map(s => s.name),
-      functionSkills({ ...readSkillFiles(sources, start.bundled), targets }),
-    )
+    const { names, functions, mergedHints } = describeSkills({
+      ...readSkillFiles(sources, start.bundled),
+      targets,
+      caps: config.skillCaps,
+    })
+    return skillsFindings(config, names, functions, mergedHints)
   },
 
   // Only when `skills export` wrote a manifest: whether its skill files still match the functions. Names of folders, never a text.

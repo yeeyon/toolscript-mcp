@@ -6,6 +6,7 @@
 //
 //   node tests/server.e2e.mjs
 
+import './gain.e2e.mjs'
 import { Client, StdioClientTransport } from './sdk.mjs'
 import { CLAUDE_CODE_CAPABILITIES, createClient, streamTransport, within } from './modern-client.mjs'
 // The one peer that stays on SDK v1 here (tests/sdk-v1.mjs): a client that opens with `initialize`, as the clients of 1.0.x do.
