@@ -30,6 +30,24 @@ The stdio tests cover live pause, stable prompt identity on repeated reads, exac
 
 The prototype retains each task in its host process. The existing sandbox timeout includes the wait for the user. A process restart loses the task. The experiment covers one explicitly selected trusted stdio server and form input. Before release, test with a real client UI and provider usage, repeat the ordinary-call tail check on an isolated runner, and verify restart expectations. The [earlier long-job experiment](RESULTS-tasks.md) covers a different workload.
 
+## Native Codex interaction
+
+Codex app-server can complete the two-call workaround on tagged v1.1.2 (`1381adb`) and the prototype (`ced6806`). The driver starts an ephemeral MCP-only thread with `environments: []`. This avoids initializing the local filesystem helper, which failed to start in the nested Linux runner. Codex calls the real ToolScript host over stdio. The driver displays the returned question in the terminal and passes the answer with the original receipt in the second call.
+
+| Codex CLI | MCP version sent | Tasks advertised by Codex | v1.1.2 | Prototype |
+|---|---|---|---|---|
+| 0.172.0-alpha.2 | 2025-06-18 | No | One commit | One commit |
+| 0.176.0 | 2026-07-28 | No | One commit | One commit |
+
+Each run verified that the fixture made zero writes before the answer. On 0.176.0, canceling the terminal prompt also left zero writes. Both builds ran with the modern MCP option enabled. These runs cover the two-call workflow. The single-call Tasks UI and provider usage remain open for the signed-in Claude Code comparison.
+
+With the prototype built and Codex on your path, run the first command for a terminal prompt or the second for automation. Add `--main ../toolscript-baseline-112/dist/host/main.js` to run against the baseline. The driver uses a temporary Codex home and starts no model turn.
+
+```sh
+python3 bench/task-input-codex.py
+python3 bench/task-input-codex.py --color blue
+```
+
 ## Reproduce
 
 From the prototype checkout with Node 22.13 or newer and Python available:
