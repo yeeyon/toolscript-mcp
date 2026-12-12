@@ -15,6 +15,7 @@
 
 import { normalizePath } from './paths.ts'
 import { splitToolName } from './protocol.ts'
+import { skillDirective } from './skilloptions.ts'
 
 export type HintScope = 'bundled' | 'user' | 'project'
 
@@ -25,6 +26,7 @@ export type Hint = {
   identify: string[]
   tools: string[]
   body: string
+  skill?: 'off' | 'invalid'
   review?: Review
   /** In a removal or change proposal: what it does to the hint in its body. */
   edit?: HintEdit
@@ -86,7 +88,10 @@ export const parseHint = (raw: string, path: string, scope: HintScope): Hint => 
   let key: ListKey | undefined
   let remove: string | undefined
   let replace: string | undefined
-  for (const line of m[1]!.split(/\r?\n/)) {
+  const lines = m[1]!.split(/\r?\n/)
+  const skill = skillDirective(lines)
+  if (skill !== undefined) hint.skill = skill
+  for (const line of lines) {
     const removes = line.match(REMOVE_FIELD)
     if (removes) {
       key = undefined
@@ -340,6 +345,7 @@ export const serverMatches = (pattern: string, target: HintTarget): boolean => {
  * app names claude.ai connectors by UUID), tool names do not.
  */
 export const hintApplies = (hint: Hint, target: HintTarget): boolean => {
+  if (hint.skill === 'invalid') return false
   const bySelf = hint.servers.length > 0 || hint.identify.length > 0
   if (!bySelf && hint.tools.length === 0) return false
   if (bySelf) {

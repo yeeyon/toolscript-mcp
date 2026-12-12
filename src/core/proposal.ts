@@ -5,6 +5,7 @@
 
 import { serverKey } from './config.ts'
 import { appendHint, hintApplies, hintFileName, hintItems, hintKey, parseHint, sameReach, textFlags } from './hints.ts'
+import { SKILL_REASON } from './skilloptions.ts'
 import { SKILL_BODY_CHARS, SKILL_MAX_FILES, SKILL_MAX_FILE_BYTES, type SkillHintFile } from './skills.ts'
 
 export const PROPOSE_TEXT_MAX = 400
@@ -242,10 +243,11 @@ export const planApprove = (proposal: Proposal, target: string, existing: Existi
     [],
     bulletText(proposal),
   )
+  const hint = parseHint(text, target, 'user')
+  if (hint.skill === 'invalid') return no(`${target}: ${SKILL_REASON}`)
   if (existing.kind === 'file' && text === existing.text) return { ok: true, text, created: false, changed: false }
   if (utf8Length(text) > HINT_FILE_BYTES) return no(`${target} would be over ${HINT_FILE_BYTES} bytes`)
-  if (parseHint(text, target, 'user').body.length > HINT_BODY_MAX)
-    return no(`the body of ${target} would be over ${HINT_BODY_MAX} characters`)
+  if (hint.body.length > HINT_BODY_MAX) return no(`the body of ${target} would be over ${HINT_BODY_MAX} characters`)
   return { ok: true, text, created: existing.kind === 'missing', changed: true }
 }
 

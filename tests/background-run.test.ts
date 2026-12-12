@@ -130,6 +130,7 @@ test('a verified exit is a finished command, not an error, and the slot is relea
   assert.deepEqual(slots(), { taken: 1, released: 1 })
   assert.equal(log()[0]!.background?.outcome, 'exit')
   assert.equal(log()[0]!.background?.reads, 1)
+  assert.equal(log()[0]!.gain, undefined, 'the status report has no comparable direct result')
   assert.equal(log()[0]!.calls.length, 1)
 })
 
@@ -184,7 +185,7 @@ test('a cancel that lands while the link of the reader is awaited sends no reade
 
 test('a read that hangs is cut at the cap of the wait, which ends as the limit', async () => {
   let seen: AbortSignal | undefined
-  const { ctx, reads, log } = rig({
+  const { ctx, reads, log, slots } = rig({
     capMs: 3000,
     // Like the SDK client, a call that hangs ends with an error when its signal aborts.
     reader: signal => (
@@ -201,6 +202,7 @@ test('a read that hangs is cut at the cap of the wait, which ends as the limit',
   assert.match(r.text, /^Background command NOT FINISHED after \d+ s: still running\./)
   assert.deepEqual(reads, ['read_command_output'])
   assert.equal(seen?.aborted, true)
+  assert.deepEqual(slots(), { taken: 1, released: 1 })
   assert.equal(log()[0]!.background?.outcome, 'limit')
   assert.equal(log()[0]!.calls.length, 1)
 })

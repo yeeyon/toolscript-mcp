@@ -383,7 +383,15 @@ describe('the child guard', { skip: GUARD_SKIP }, () => {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [MAIN, '--config', config],
-      env: { ...envOf(true), HOME: home, USERPROFILE: home, TOOLSCRIPT_CHILD_GUARD: '1', ...extra },
+      // The guard tests shut down an awake tree. Do not race a short test-only idle stop while Windows lists the PIDs.
+      env: {
+        ...envOf(true),
+        HOME: home,
+        USERPROFILE: home,
+        TOOLSCRIPT_LAZY_IDLE_MS: '',
+        TOOLSCRIPT_CHILD_GUARD: '1',
+        ...extra,
+      },
       stderr: 'pipe',
     })
     transport.stderr.on('data', chunk => log.push(chunk.toString('utf8')))

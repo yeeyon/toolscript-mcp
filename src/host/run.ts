@@ -250,6 +250,7 @@ type Slot = { release?: () => void }
 type Ran = {
   /** Present when the program started a background command that the host follows: the wait, run after the sandbox is gone. */
   readonly follow?: { readonly reader: string; readonly path: string; readonly run: () => Promise<Followed> }
+  readonly downstreamBytes?: number
   readonly result: RunResult
   readonly ending: RunEnding
   readonly calls: readonly CallLog[]
@@ -285,7 +286,16 @@ const serversOf = (calls: readonly { readonly tool: string }[]): ServerKey[] =>
 /** One run_code call, and one line in the run log unless the config turns it off. */
 export const runCode = async (ctx: RunContext, code: string): Promise<RunResult> => {
   const startedAt = performance.now()
-  const { result: ordinary, ending, calls: ran, changes, functions, known: before, follow } = await attempt(ctx, code)
+  const {
+    result: ordinary,
+    ending,
+    calls: ran,
+    changes,
+    functions,
+    downstreamBytes,
+    known: before,
+    follow,
+  } = await attempt(ctx, code)
   let result = ordinary
   let calls = ran
   let background: BackgroundRecord | undefined
@@ -329,6 +339,13 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       ms: performance.now() - startedAt,
       ending,
       chars: result.text.length,
+      // A follow adds a host report and private status reads. It has no comparable direct tool result.
+      ...(follow === undefined &&
+        downstreamBytes !== undefined &&
+        ending === 'done' &&
+        result.images.length === 0 && {
+          gain: { downstreamBytes, returnedBytes: Buffer.byteLength(result.text) },
+        }),
       calls,
       known,
       ...(changes !== undefined && { changes }),
@@ -699,6 +716,8 @@ const execute = async (
 
   const records = new Map<number, CallRecord>()
   const audits = new Map<number, CallLog>()
+  let downstreamBytes = 0
+  let measuredCalls = 0
   // Every call the program made, by id: one with no record at the end did not finish.
   const started = new Map<number, string>()
   const unapproved = new Set<string>()
@@ -931,6 +950,22 @@ const execute = async (
           live.tools.find(t => t.name === target.name),
         )
       }
+      // Count the text a direct client could display, before JSON parsing or removal of an untrusted wrapper.
+      // A structured mirror adds no text. A non-text block leaves the whole run out of the comparison.
+      if (config.log && after === undefined && Array.isArray(r.content) && r.content.length > 0) {
+        let bytes = 0
+        for (const block of r.content) {
+          if (block?.type !== 'text' || typeof block.text !== 'string') {
+            bytes = -1
+            break
+          }
+          bytes += Buffer.byteLength(block.text)
+        }
+        if (bytes >= 0) {
+          downstreamBytes += bytes
+          measuredCalls++
+        }
+      }
       const { reply, files, ...mark } = mcpReply(
         {
           content: Array.isArray(r.content) ? r.content : [],
@@ -1083,13 +1118,13 @@ const execute = async (
       return r.untrusted === true ? { ok: false, reason: 'untrusted' } : { ok: true, value: r.value }
     }
     const run = async (): Promise<Followed> => {
+      // The sandbox has exited. Keep the wait alive even when a pending reader has no event-loop handle.
       const timer = setTimeout(() => cap.abort(), Math.max(0, Math.ceil(adapter.capMs - (performance.now() - at))))
-      timer.unref()
       try {
         const waited = await waitForExit({
           read,
           sleep: (ms, signal) =>
-            delay(ms, undefined, { signal, ref: false }).then(
+            delay(ms, undefined, { signal }).then(
               () => {},
               () => {},
             ),
@@ -1374,6 +1409,10 @@ const execute = async (
     result,
     ...(follow !== undefined && { follow }),
     ending: endingOf(outcome, ctx.signal.aborted),
+    ...(measuredCalls > 0 &&
+      measuredCalls === calls.length &&
+      recalls === 0 &&
+      calls.every(c => c.status === 'ok') && { downstreamBytes }),
     calls: [...audits].sort((a, b) => a[0] - b[0]).map(([, c]) => c),
     changes,
     ...(lib.length > 0 && { functions: lib.map(f => f.name) }),

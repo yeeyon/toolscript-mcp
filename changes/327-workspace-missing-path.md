@@ -1,0 +1,1 @@
+- When Workspace `list` or `search` cannot find the requested path, the error names it and tells you how to list the root folders.

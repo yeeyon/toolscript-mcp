@@ -34,12 +34,13 @@ const start = (
     waitMs,
     promoteMs = 100,
     fixture = {},
+    restart,
   } = {},
 ) => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
+  const home = restart ?? fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
   const config = path.join(home, 'config.json')
   const calls = path.join(home, 'calls.jsonl')
-  fs.writeFileSync(calls, '')
+  if (!restart) fs.writeFileSync(calls, '')
   const setPolicy = action =>
     fs.writeFileSync(
       config,
@@ -84,7 +85,9 @@ const start = (
   child.stderr.on('data', data => (stderr += String(data)))
   const exit = once(child, 'exit')
   const client = createClient(transport, { capabilities })
+  let restarted = false
   t.after(async () => {
+    if (restarted) return
     client.close()
     try {
       await within(exit, 4000, 'host exit')
@@ -110,6 +113,13 @@ const start = (
   return {
     client,
     home,
+    restart: async () => {
+      client.close()
+      assert.equal((await within(exit, 4000, 'host exit while paused'))[0], 0)
+      const next = start(t, { restart: home })
+      restarted = true
+      return next
+    },
     setPolicy,
     request,
     records,
@@ -163,6 +173,34 @@ test('promotes a live run, polls one stable question, and consumes duplicate ans
   assert.equal(complete.result.isError, false)
   assert.deepEqual(host.events(), ['prepare', 'ask', 'commit'])
   assert.match(complete.result.content[0].text, /blue/)
+  // Count both completed tool results once. The form and the duplicate answer add no result text.
+  const record = JSON.parse(fs.readFileSync(path.join(host.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8'))
+  const receipt = 'sample-1'
+  assert.deepEqual(record.gain, {
+    downstreamBytes:
+      Buffer.byteLength(JSON.stringify({ receipt, question: 'Choose a color.' })) +
+      Buffer.byteLength(JSON.stringify({ receipt, color: 'blue' })),
+    returnedBytes: Buffer.byteLength(complete.result.content[0].text),
+  })
+})
+
+test('a restart rejects the old task and its answer cannot resume a new run', async t => {
+  const first = start(t)
+  await first.request('server/discover')
+  const old = await pending(first)
+  const next = await first.restart()
+  assert.deepEqual(next.events(), ['prepare', 'ask'])
+  await next.request('server/discover')
+  const { taskId, key } = await pending(next)
+  assert.equal((await next.client.request('tasks/get', { taskId: old.taskId })).error.code, -32602)
+  const stale = { taskId: old.taskId, inputResponses: input(old.key) }
+  assert.equal((await next.client.request('tasks/update', stale)).error.code, -32602)
+  await next.request('tasks/update', { ...stale, taskId })
+  assert.equal((await next.poll(taskId)).status, 'input_required')
+  assert.deepEqual(next.events(), ['prepare', 'ask', 'prepare', 'ask'])
+  await next.request('tasks/update', { taskId, inputResponses: input(key) })
+  assert.equal((await next.poll(taskId)).status, 'completed')
+  assert.deepEqual(next.events(), ['prepare', 'ask', 'prepare', 'ask', 'commit'])
 })
 
 test('relays a declined form once', async t => {

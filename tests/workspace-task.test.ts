@@ -102,6 +102,11 @@ const treePids = async (dir: string): Promise<{ child: number; grand: number }> 
   }
 }
 
+/** A time limit that fires once the child wrote `ready` in `dir`; after the bound of `until` it fires anyway, so a broken start fails. */
+const limitAfterReady = async (dir: string): Promise<void> => {
+  await until(() => fs.existsSync(path.join(dir, 'ready')))
+}
+
 const gone = (...pids: number[]) => until(() => pids.every(p => !alive(p)))
 
 describe('the pure rules of a task', () => {
@@ -487,14 +492,29 @@ describe('run_task: what runs', () => {
 describe('run_task: the end of a task and its tree', () => {
   test('a timeout gives timedOut, and the child and the grandchild it started are gone', async t => {
     const dir = folders(t)()
-    const r = await rigOf(t, [task('hang', ['tree', dir], { timeoutSeconds: 1 })])
+    // Proof by order: the time limit fires only after the child wrote `ready`, so it can never end a child that has
+    // not started its grandchild yet, however slow the machine is. The wait for `ready` only bounds a broken start.
+    const runner = createTaskRunner(
+      { valid: [resolved(dir, 'hang', ['tree', dir])], invalid: [] },
+      { timeLimit: () => limitAfterReady(dir) },
+    )
+    t.after(() => runner.stop())
+    const out = await runner.run('hang', new AbortController().signal)
+    assert.equal(out.timedOut, true)
+    assert.equal(out.exitCode, null)
+    const pids = await treePids(dir)
+    assert.ok(await gone(pids.child, pids.grand), `child ${alive(pids.child)}, grandchild ${alive(pids.grand)}`)
+  })
+
+  test('a timeout through the provider uses the seconds of the task: timedOut, no exit code, and not before the limit', async t => {
+    // `sleep` has nothing to do before the limit, so no start of a child can race it. Only the lower bound of the time
+    // is asserted: a slow machine can end it later, never sooner.
+    const r = await rigOf(t, [task('hang', ['sleep'], { timeoutSeconds: 1 })])
     if (r === undefined) return
     const out = await r.call('run_task', { task: 'hang' })
     assert.equal(out.timedOut, true)
     assert.equal(out.exitCode, null)
-    assert.ok(out.ms >= 900 && out.ms < 15_000, `${out.ms} ms`)
-    const pids = await treePids(dir)
-    assert.ok(await gone(pids.child, pids.grand), `child ${alive(pids.child)}, grandchild ${alive(pids.grand)}`)
+    assert.ok(out.ms >= 900, `${out.ms} ms`)
   })
 
   test('a cancel of the call ends the tree, and the call fails with cancelled', async t => {
@@ -1060,9 +1080,13 @@ describe('run_task: a process whose parent exited ends with the task', () => {
 
   test('the time limit', async t => {
     const dir = folders(t)()
-    const r = await rigOf(t, [task('orphan', ['orphan', dir, 'stay'], { timeoutSeconds: 3 })])
-    if (r === undefined) return
-    const out = await r.call('run_task', { task: 'orphan' })
+    // Proof by order, as in the tree test: the limit fires after `ready`, which the top process writes last.
+    const runner = createTaskRunner(
+      { valid: [resolved(dir, 'orphan', ['orphan', dir, 'stay'])], invalid: [] },
+      { timeLimit: () => limitAfterReady(dir) },
+    )
+    t.after(() => runner.stop())
+    const out = await runner.run('orphan', new AbortController().signal)
     assert.equal(out.timedOut, true)
     const grand = await orphan(t, dir)
     assert.ok(await gone(grand), 'the grandchild is gone')

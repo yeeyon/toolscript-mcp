@@ -305,6 +305,12 @@ export type RunnerOptions = {
    */
   readonly helper?: false | { readonly script?: string; readonly idleMs?: number; readonly perl?: string }
   readonly note?: (line: string) => void
+  /**
+   * Test only (bind.ts never sets it): the time limit of a task fires when the promise this returns settles, in
+   * place of `timeoutMs` after the start. A test settles it after it saw the task reach a state, so the order of the
+   * start and the limit holds by construction and no machine speed decides it.
+   */
+  readonly timeLimit?: (task: ResolvedTask) => Promise<void>
 }
 
 const signalName = (n: number): string | null =>
@@ -452,9 +458,17 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
         })
       }
       const onAbort = (): void => stop('cancel')
+      let gated = false
       const arm = (): void => {
         clearTimeout(timer)
-        timer = setTimeout(() => stop('timeout'), task.timeoutMs)
+        if (options.timeLimit === undefined) {
+          timer = setTimeout(() => stop('timeout'), task.timeoutMs)
+          return
+        }
+        if (gated) return
+        gated = true
+        const fire = (): void => stop('timeout')
+        void options.timeLimit(task).then(fire, fire)
       }
       entry.kill = () => stop('cancel')
 

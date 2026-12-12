@@ -439,3 +439,20 @@ Without `--writes`, a function that names a tool that its server does not mark r
 `try` connects only the servers whose tools the code names as literals. A server that needs an OAuth login prints the login command and exits 1. It starts no login.
 
 The output is `ok` or `failed` with the seconds, the calls for each tool, the result and the SHA-256 of the file. The result is shown as printable text and cut at 2,000 characters. A failure in the function gives the error text of a run. The output never holds the code, an argument value, an `env` value, a header or a token. The exit code is 0 for `ok` and 2 for a usage error. It is 1 for a check that failed, a run that failed or a run that was not made.
+
+## gain
+
+Run `toolscript-mcp gain` to estimate how much tool result text your programs keep out of context.
+The command reads the current and previous run logs across projects under your account.
+It prints how many runs it measured and how many log entries it skipped.
+
+The baseline counts the UTF-8 bytes in the text blocks of every downstream reply.
+A structured copy of the same result adds no bytes.
+The returned count includes the full text of the final reply, with the footer and any notes.
+The command divides each byte total by four and rounds up before it subtracts.
+A negative value means the returned text took more space.
+
+The estimate covers successful programs with at least one nested call and only text replies.
+It skips runs with a failed call, a recall or a media block, and old log entries without byte counts.
+The estimate excludes prompts, schemas, program source, model output and provider charges.
+With `"log": false`, new runs add no measurements.

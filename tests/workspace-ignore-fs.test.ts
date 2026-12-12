@@ -175,7 +175,11 @@ describe('list and search with the .gitignore of the root', () => {
     write(root, { 'a.txt': 'needle', 'b.txt': 'needle', 'keep/.gitignore': 'b.txt' })
     const rig = await rigOf(t, root)
     if (rig === undefined) return
-    assert.deepEqual(await found(rig), ['a.txt', 'b.txt'], 'a .gitignore below the root counts for nothing')
+    assert.deepEqual(
+      await found(rig),
+      ['a.txt', 'b.txt'],
+      'a .gitignore that hides no name of the tree changes nothing',
+    )
   })
 
   test('a .gitignore that is a hard link or a link, or that an exclusion names, gives no rules', async t => {
@@ -258,7 +262,7 @@ describe('list and search with the .gitignore of the root', () => {
     const tools = (await rig.client.listTools()).tools
     for (const name of ['list', 'search']) {
       const description = tools.find(tool => tool.name === name)!.description!
-      assert.match(description, /\.gitignore of the root hides/)
+      assert.match(description, /A \.gitignore hides/)
       assert.ok(!description.includes(secret))
     }
   })

@@ -138,6 +138,9 @@ export type BackgroundRecord = {
 
 const BACKGROUND_OUTCOMES = ['exit', 'limit', 'cancelled', 'expired', 'stopped'] as const
 
+/** Byte counts for a complete run of text-only calls. Older log lines have neither count. */
+export type Gain = { readonly downstreamBytes: number; readonly returnedBytes: number }
+
 export type RunRecord = {
   readonly time: string
   readonly id: string
@@ -145,6 +148,7 @@ export type RunRecord = {
   readonly ending: RunEnding
   /** The length of the text that the model got. */
   readonly chars: number
+  readonly gain?: Gain
   readonly calls: readonly CallLog[]
   /** Calls past MAX_CALLS that the line does not list. */
   readonly omitted?: number
@@ -191,6 +195,7 @@ export type RunInput = {
   readonly ms: number
   readonly ending: RunEnding
   readonly chars: number
+  readonly gain?: Gain
   readonly calls: readonly CallLog[]
   /**
    * The tool names of the servers connected before or after the run. A program
@@ -243,6 +248,9 @@ export const runRecord = (input: RunInput): RunRecord => {
     ms: Math.round(input.ms),
     ending: input.ending,
     chars: input.chars,
+    ...(input.gain && {
+      gain: { downstreamBytes: input.gain.downstreamBytes, returnedBytes: input.gain.returnedBytes },
+    }),
     calls,
     ...(omitted > 0 ? { omitted } : {}),
     ...(changes.length > 0 ? { changes } : {}),
@@ -278,6 +286,9 @@ export type ReadRun = Omit<RunRecord, 'calls'> & { readonly calls: readonly Read
 
 /** A line of the run log: a run, or `unreadable` when it is not one. Anyone who can write the file can change it. */
 export type LogEntry = ReadRun | 'unreadable'
+
+const byteCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 const readCall = (v: unknown): ReadCall => {
   if (!isObject(v) || typeof v.tool !== 'string') return { unreadable: true, ok: false }
@@ -324,6 +335,9 @@ export const parseRunLine = (line: string): LogEntry => {
     ending,
     chars,
     calls: calls.map(readCall),
+    ...(isObject(v.gain) && byteCount(v.gain.downstreamBytes) && byteCount(v.gain.returnedBytes)
+      ? { gain: { downstreamBytes: v.gain.downstreamBytes, returnedBytes: v.gain.returnedBytes } }
+      : {}),
     ...(omitted === undefined ? {} : { omitted }),
     ...(read.length > 0 ? { changes: read } : {}),
     // An id that is not in the form of an attempt reads as no stamp.
