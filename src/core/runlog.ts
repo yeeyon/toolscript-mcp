@@ -129,6 +129,15 @@ export type CallLog = {
   readonly class?: CallClass
 }
 
+/** How the wait for a background command ended (issue #91): `exit`, `limit`, `cancelled`, `expired` or `stopped`, the wait in ms and the number of reads. */
+export type BackgroundRecord = {
+  readonly outcome: 'exit' | 'limit' | 'cancelled' | 'expired' | 'stopped'
+  readonly waitMs: number
+  readonly reads: number
+}
+
+const BACKGROUND_OUTCOMES = ['exit', 'limit', 'cancelled', 'expired', 'stopped'] as const
+
 /** Byte counts for a complete run of text-only calls. Older log lines have neither count. */
 export type Gain = { readonly downstreamBytes: number; readonly returnedBytes: number }
 
@@ -149,6 +158,8 @@ export type RunRecord = {
   readonly attempt?: string
   /** The saved functions (lib.<name>) that this run gave to the sandbox: the ones its program uses and the ones those use. */
   readonly functions?: readonly string[]
+  /** Present for a run whose background command the host followed: one line for the whole wait. */
+  readonly background?: BackgroundRecord
 }
 
 /** The most applied changes that one line lists. */
@@ -196,6 +207,7 @@ export type RunInput = {
   readonly attempt?: string
   /** The names of the saved functions that the run gave to the sandbox, from the person's function files. */
   readonly functions?: readonly string[]
+  readonly background?: BackgroundRecord
 }
 
 /** The most function names that one line lists. */
@@ -244,6 +256,15 @@ export const runRecord = (input: RunInput): RunRecord => {
     ...(changes.length > 0 ? { changes } : {}),
     ...(isAttemptId(input.attempt) ? { attempt: input.attempt } : {}),
     ...(functions.length > 0 ? { functions } : {}),
+    ...(input.background === undefined
+      ? {}
+      : {
+          background: {
+            outcome: input.background.outcome,
+            waitMs: Math.round(input.background.waitMs),
+            reads: Math.round(input.background.reads),
+          },
+        }),
   }
 }
 
@@ -301,7 +322,7 @@ export const parseRunLine = (line: string): LogEntry => {
     return 'unreadable'
   }
   if (!isObject(v)) return 'unreadable'
-  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions } = v
+  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions, background } = v
   if (typeof time !== 'string' || typeof id !== 'string' || !isCount(ms) || !oneOf(RUN_ENDINGS, ending))
     return 'unreadable'
   if (!isCount(chars) || !Array.isArray(calls) || (omitted !== undefined && !isCount(omitted))) return 'unreadable'
@@ -323,6 +344,12 @@ export const parseRunLine = (line: string): LogEntry => {
     ...(isAttemptId(attempt) ? { attempt } : {}),
     ...(Array.isArray(functions) && functions.every(isFunctionName) && functions.length > 0
       ? { functions: functions.slice(0, MAX_FUNCTIONS) as string[] }
+      : {}),
+    ...(isObject(background) &&
+    oneOf(BACKGROUND_OUTCOMES, background.outcome) &&
+    isCount(background.waitMs) &&
+    isCount(background.reads)
+      ? { background: { outcome: background.outcome, waitMs: background.waitMs, reads: background.reads } }
       : {}),
   }
 }

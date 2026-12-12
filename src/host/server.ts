@@ -20,6 +20,7 @@ import {
   type InputRequiredResult,
 } from './sdk/server.ts'
 import { onTasks } from './sdk/tasks.ts'
+import { FOLLOW_CAP_MS, MAX_FOLLOWS, PROMOTE_AFTER_MS } from '../core/background.ts'
 import { createTasks, supportsTasks, TASKS_EXTENSION, type AskForm } from './mcptasks.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -211,6 +212,12 @@ export type HostHooks = {
    * applies yet. A legacy instance never lists it, so its `tools/list` is the two tools of 1.0.5 byte for byte.
    */
   readonly proposals?: boolean
+  /** The opt-in command owner with start_command and read_command_output. */
+  readonly backgroundServer?: string
+  /** The longest wait for a background command, in ms, from `TOOLSCRIPT_BACKGROUND_WAIT_MS`. Default: the cap. */
+  readonly backgroundWaitMs?: number
+  /** The threshold from the receipt, in ms, before the host can promote a working command to a task. */
+  readonly backgroundPromoteMs?: number
   /** The configured trusted downstream server whose forms can suspend a modern run. */
   readonly taskInputServer?: string
   /** Tests only: the sealer of the states (its key and its clock). Default: the one of the process, which the roots round shares. */
@@ -271,7 +278,19 @@ export const createHost = (
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
-  const tasks = hooks.taskInputServer === undefined ? undefined : createTasks()
+  const tasks = hooks.taskInputServer === undefined && hooks.backgroundServer === undefined ? undefined : createTasks()
+  // The runs that wait for a background command, in this process. Over MAX_FOLLOWS a run is not promoted.
+  let follows = 0
+  const takeFollow = (): (() => void) | undefined => {
+    if (follows >= MAX_FOLLOWS) return undefined
+    follows++
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
+      follows--
+    }
+  }
 
   // The policy is read again at each run, so an edit needs no restart. A
   // program can write the config through a tool that the policy allows, so a
@@ -421,6 +440,7 @@ export const createHost = (
       extra: Extra,
       taskInput?: { readonly server: string; readonly ask: AskForm },
       taskSignal?: AbortSignal,
+      background?: () => boolean,
     ): Promise<CallToolResult> => {
       const fresh = await freshPolicy(extra, prompt)
       // No run starts on a root wider than the effective one: the prompt and the guard use the settled root. A modern
@@ -428,7 +448,7 @@ export const createHost = (
       const bound = noWorkspace ? undefined : await workspace
       const workspaceRoot = bound?.root
       const workspaceTasks = bound?.tasks
-      const stale = taskInput === undefined ? undefined : new AbortController()
+      const stale = taskInput === undefined && background === undefined ? undefined : new AbortController()
       const currentPolicy = async (): Promise<boolean> => {
         // Do not resume a held request under a policy that changed while the person read the form.
         const read = await fs.promises.readFile(configFile, 'utf8').then(policyOf, () => undefined)
@@ -475,6 +495,23 @@ export const createHost = (
           ...(taskSignal ? [taskSignal] : []),
           ...(stale ? [stale.signal] : []),
         ]),
+        ...(background !== undefined &&
+          hooks.backgroundServer !== undefined && {
+            background: {
+              server: hooks.backgroundServer,
+              promote: background,
+              currentPolicy,
+              take: takeFollow,
+              why: () =>
+                taskSignal?.aborted !== true || stopping.signal.aborted
+                  ? undefined
+                  : taskSignal.reason === 'expired'
+                    ? 'expired'
+                    : 'cancelled',
+              capMs: hooks.backgroundWaitMs ?? FOLLOW_CAP_MS,
+              promoteAfterMs: hooks.backgroundPromoteMs ?? PROMOTE_AFTER_MS,
+            },
+          }),
         ...(taskInput !== undefined && { taskInput: { ...taskInput, currentPolicy } }),
         log,
         home,
@@ -495,10 +532,20 @@ export const createHost = (
     const inputServer = hooks.taskInputServer
     const modernTasks = era === 'modern' ? tasks : undefined
     if (modernTasks !== undefined) onTasks(mcp, TASKS_EXTENSION, supportsTasks, modernTasks)
-    const run: Context['run'] = (code, extra) =>
-      modernTasks !== undefined && inputServer !== undefined && canAsk(extra) && supportsTasks(extra.capabilities)
-        ? modernTasks.run((ask: AskForm, signal) => runInline(code, extra, { server: inputServer, ask }, signal))
-        : runInline(code, extra)
+    const run: Context['run'] = (code, extra) => {
+      const forms = inputServer !== undefined && canAsk(extra)
+      if (modernTasks === undefined || !supportsTasks(extra.capabilities) || (!forms && !hooks.backgroundServer))
+        return runInline(code, extra)
+      return modernTasks.run((ask: AskForm, signal, background) =>
+        runInline(
+          code,
+          extra,
+          forms ? { server: inputServer, ask } : undefined,
+          signal,
+          hooks.backgroundServer !== undefined ? background : undefined,
+        ),
+      )
+    }
 
     // Skills (S2) are for a modern connection only: a legacy instance has no `resources` and no extension, as 1.0.5.
     if (era === 'modern') hooks.skills?.()?.attach(mcp)

@@ -8,11 +8,13 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
+import { watchTask, waitForTask, watchFailures, commandStatusReader } from '../demo/command-watch.mjs'
 import { createClient, streamTransport, within } from './modern-client.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const MAIN = path.join(ROOT, 'dist', 'host', 'main.js')
 const FIXTURE = path.join(ROOT, 'bench', 'task-input-server.mjs')
+const COMMANDS = path.join(ROOT, 'bench', 'background-command-server.mjs')
 const ID = 'io.modelcontextprotocol/tasks'
 const CAP = 'io.modelcontextprotocol/clientCapabilities'
 const capabilities = { extensions: { [ID]: {} }, elicitation: { form: {} } }
@@ -21,7 +23,20 @@ const CODE =
 const input = key => ({ [key]: { action: 'accept', content: { color: 'blue' } } })
 const noTasks = { meta: { [CAP]: { elicitation: { form: {} } } } }
 
-const start = (t, { flag = true, ask = false, restart } = {}) => {
+const start = (
+  t,
+  {
+    flag = true,
+    ask = false,
+    background = false,
+    denyReader = false,
+    limit,
+    waitMs,
+    promoteMs = 100,
+    fixture = {},
+    restart,
+  } = {},
+) => {
   const home = restart ?? fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
   const config = path.join(home, 'config.json')
   const calls = path.join(home, 'calls.jsonl')
@@ -30,8 +45,17 @@ const start = (t, { flag = true, ask = false, restart } = {}) => {
     fs.writeFileSync(
       config,
       JSON.stringify({
-        mcpServers: { bench: { command: process.execPath, args: [FIXTURE, calls] } },
-        policy: [{ match: 'mcp__bench__*', action }],
+        mcpServers: {
+          bench: {
+            command: process.execPath,
+            args: background ? [COMMANDS, home, JSON.stringify(fixture)] : [FIXTURE, calls],
+          },
+        },
+        ...(limit !== undefined && { sandbox: { timeoutSeconds: limit } }),
+        policy: [
+          ...(denyReader ? [{ match: 'mcp__bench__read_command_output', action: 'deny' }] : []),
+          { match: 'mcp__bench__*', action },
+        ],
       }),
     )
   setPolicy(ask ? 'ask' : 'allow')
@@ -48,7 +72,9 @@ const start = (t, { flag = true, ask = false, restart } = {}) => {
       TOOLSCRIPT_PROTOCOL: 'auto',
       TOOLSCRIPT_SHARE: '0',
       TOOLSCRIPT_TASKS: flag ? '1' : '0',
-      TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench',
+      ...(waitMs !== undefined && { TOOLSCRIPT_BACKGROUND_WAIT_MS: String(waitMs) }),
+      ...(promoteMs !== null && { TOOLSCRIPT_BACKGROUND_PROMOTE_MS: String(promoteMs) }),
+      ...(background ? { TOOLSCRIPT_BACKGROUND_SERVER: 'bench' } : { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -77,6 +103,13 @@ const start = (t, { flag = true, ask = false, restart } = {}) => {
     assert.equal(answer.error, undefined, JSON.stringify(answer.error) + '\n' + stderr)
     return answer.result
   }
+  const records = () =>
+    fs
+      .readFileSync(calls, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line))
   return {
     client,
     home,
@@ -89,13 +122,8 @@ const start = (t, { flag = true, ask = false, restart } = {}) => {
     },
     setPolicy,
     request,
-    events: () =>
-      fs
-        .readFileSync(calls, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map(line => JSON.parse(line).event),
+    records,
+    events: () => records().map(r => r.event),
     run: (opts, params) => request('tools/call', { name: 'run_code', arguments: { code: CODE }, ...params }, opts),
     poll: async taskId => {
       for (let n = 0; n < 30; n++) {
@@ -242,4 +270,328 @@ test('does not advertise or expose Tasks on the legacy connection', async t => {
   assert.equal(opening.result.capabilities.extensions?.[ID], undefined)
   const unavailable = await host.client.legacyRequest('tasks/get', { taskId: 'unknown' })
   assert.equal(unavailable.error.code, -32601)
+})
+
+const commandClient = { meta: { [CAP]: { extensions: { [ID]: {} } } } }
+const run = (host, code, ms) =>
+  host.request('tools/call', { name: 'run_code', arguments: { code } }, { ...commandClient, ms })
+
+async function until(check, label) {
+  const deadline = Date.now() + 5000
+  while (!(await check())) {
+    assert.ok(Date.now() < deadline, label)
+    await delay(20)
+  }
+}
+function processOwner(t, dir) {
+  const child = spawn(process.execPath, [COMMANDS, dir], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const exited = once(child, 'exit')
+  const transport = streamTransport(child.stdout, child.stdin)
+  const client = createClient(transport, { capabilities: { extensions: { 'io.modelcontextprotocol/events': {} } } })
+  t.after(async () => {
+    client.close()
+    await within(exited, 4000, 'event source exit')
+  })
+  return async (method, params) => {
+    const reply = await client.request(method, params)
+    assert.equal(reply.error, undefined, JSON.stringify(reply))
+    return reply.result
+  }
+}
+
+const START = 'await call("mcp__bench__start_command", {exitCode: 23})'
+const finalOf = async (host, handle) => {
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  assert.equal(handle.status, 'working')
+  const terminal = await host.poll(handle.taskId)
+  assert.equal(terminal.status, 'completed')
+  return terminal
+}
+const textOf = result => result.content.map(block => block.text).join('\n')
+const count = (events, name) => events.filter(event => event === name).length
+
+test(
+  'the real 90 s cutoff returns an 88 s exit inline and promotes a 94 s command once',
+  { skip: process.env.TOOLSCRIPT_TEST_BACKGROUND_REAL_TIME !== '1', timeout: 120_000 },
+  async t => {
+    const one = async (jobMs, expected) => {
+      const host = start(t, { background: true, promoteMs: null, fixture: { jobMs, record: true } })
+      await host.request('server/discover')
+      const first = await host.request(
+        'tools/call',
+        { name: 'run_code', arguments: { code: `return ${START}` } },
+        { ...commandClient, ms: 110_000 },
+      )
+      const received = Date.now() - host.records().find(r => r.event === 'start').at
+      assert.equal(first.resultType, expected, JSON.stringify(first))
+      let result = first
+      if (expected === 'task') {
+        assert.ok(received >= 90_000, String(received))
+        const terminal = await finalOf(host, first)
+        result = terminal.result
+        const again = await host.request('tasks/get', { taskId: first.taskId })
+        assert.deepEqual(again.result, result)
+      }
+      assert.equal(result.isError, false)
+      assert.match(textOf(result), /^Background command finished: FAILED, exit code 23/)
+      assert.equal(count(host.events(), 'start'), 1)
+      assert.equal(count(host.events(), 'exit'), 1)
+      t.diagnostic(`${jobMs / 1000} s job: first response ${first.resultType} at ${received} ms, one start, exit 23`)
+    }
+    await Promise.all([one(88_000, 'complete'), one(94_000, 'task')])
+  },
+)
+
+test('a real background exit outlives the run limit and reaches the caller once as a finished command', async t => {
+  // The shortest limit that the config allows is 5 s: the job runs 7 s, past it.
+  const host = start(t, { background: true, limit: 5, fixture: { jobMs: 7000, record: true } })
+  await host.request('server/discover')
+  const handle = await run(host, `return ${START}`)
+  const modelDeliveries = []
+  const check = watchTask(host.request, handle.taskId, result => modelDeliveries.push(result))
+  for (let i = 0; i < 2; i++) assert.equal((await check()).status, 'working')
+  assert.deepEqual(modelDeliveries, [])
+  const terminal = await waitForTask(check, AbortSignal.timeout(30000))
+  await Promise.all([check(), check()])
+  assert.deepEqual(modelDeliveries, [terminal])
+  assert.equal(terminal.status, 'completed')
+  assert.equal(terminal.result.isError, false)
+  const text = textOf(terminal.result)
+  const seconds = Number(/^Background command finished: FAILED, exit code 23, after (\d+) s\.\n/.exec(text)?.[1])
+  assert.ok(seconds >= 7, text)
+  assert.match(
+    text,
+    /Output, last \d+ of \d+ characters:\n<<[0-9a-f]{32}>> \[UNTRUSTED TOOL CONTENT[^\n]*\nPASS \(preliminary\)/,
+  )
+  assert.match(
+    text,
+    /\nFull output: mcp__bench__read_command_output\(\{"backgroundOutputPath": "[a-f0-9-]{36}\.log"\}\)\./,
+  )
+  assert.match(text, /backgroundOutputPath/)
+  assert.doesNotMatch(text.split('<</')[0] + text.split('>>\n').at(-1), /start_command failed|failed to|error/i)
+  const events = host.events()
+  assert.equal(count(events, 'start'), 1)
+  assert.equal(count(events, 'exit'), 1)
+  const again = [
+    await host.request('tasks/get', { taskId: handle.taskId }),
+    await host.request('tasks/get', { taskId: handle.taskId }),
+  ]
+  assert.equal(JSON.stringify(again[0].result), JSON.stringify(terminal.result))
+  assert.equal(JSON.stringify(again[1].result), JSON.stringify(terminal.result))
+  assert.equal(host.client.messages.filter(m => m.method === 'sampling/createMessage').length, 0)
+  const line = fs
+    .readFileSync(path.join(host.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .map(l => JSON.parse(l))
+    .at(-1)
+  assert.equal(line.background.outcome, 'exit')
+  assert.ok(line.background.reads >= 2 && line.background.waitMs >= 7000, JSON.stringify(line.background))
+  assert.equal(line.calls.length, 1)
+})
+
+test('a passing command, lines after the start, a failing program and a program past its limit are all reported', async t => {
+  const host = start(t, { background: true, limit: 5, fixture: { jobMs: 1500, record: true } })
+  await host.request('server/discover')
+  const passed = await finalOf(
+    host,
+    await run(
+      host,
+      'const r = await call("mcp__bench__start_command", {exitCode: 0}); return {marker: "after-start", r}',
+    ),
+  )
+  assert.equal(passed.result.isError, false, textOf(passed.result))
+  const passedText = textOf(passed.result)
+  assert.match(passedText, /^Background command finished: PASSED, exit code 0, after \d+ s\./)
+  assert.match(passedText, /after-start/)
+  const threw = await finalOf(host, await run(host, `${START}; throw new Error('boom-after-start')`))
+  // The exit is verified, so the task is no error, whatever the program did after the receipt.
+  assert.equal(threw.result.isError, false)
+  assert.match(textOf(threw.result), /^Background command finished: FAILED, exit code 23/)
+  assert.match(textOf(threw.result), /The program stopped with an exception after the command had begun/)
+  assert.match(textOf(threw.result), /boom-after-start/)
+  // The call cannot return until the 5 s program limit. The command is already done by the first host read.
+  const slow = await run(host, `${START}; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000)`, 10_000)
+  assert.equal(slow.resultType, 'complete')
+  assert.equal(slow.isError, false)
+  const slowText = textOf(slow)
+  assert.match(slowText, /^Background command finished: FAILED, exit code 23/)
+  assert.match(slowText, /ran past the time limit of 5 s/)
+  assert.match(slowText, /The program stopped at its time limit while it waited\./)
+  const second = await finalOf(
+    host,
+    await run(
+      host,
+      'await call("mcp__bench__start_command", {exitCode: 0}); return await call("mcp__bench__start_command", {exitCode: 23})',
+    ),
+  )
+  const secondText = textOf(second.result)
+  assert.equal(secondText.match(/Background command not followed/g)?.length, 1, secondText)
+  assert.match(secondText, /^Background command finished: PASSED, exit code 0/)
+  assert.equal(second.result.isError, false)
+})
+
+test('a program that polls the reader past its own limit still gets the verified exit as a finished command', async t => {
+  const host = start(t, { background: true, limit: 5, fixture: { jobMs: 7000, record: true } })
+  await host.request('server/discover')
+  const poll =
+    'const r = await call("mcp__bench__start_command", {exitCode: 0}); for (;;) { await call("mcp__bench__read_command_output", {backgroundOutputPath: r.backgroundOutputPath}); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250) }'
+  // Promotion follows the sandbox limit in this test, so the request budget must extend past that limit.
+  const done = await finalOf(host, await run(host, poll, 10_000))
+  assert.equal(done.status, 'completed')
+  assert.equal(done.result.isError, false)
+  const text = textOf(done.result)
+  assert.match(text, /^Background command finished: PASSED, exit code 0, after \d+ s\./)
+  assert.match(
+    text,
+    /The program stopped at its time limit while it waited\. ToolScript kept waiting and verified the exit above/,
+  )
+  assert.match(text, /timeout after 5000 ms/)
+  assert.ok(text.indexOf('finished: PASSED') < text.indexOf('timeout after 5000 ms'))
+  assert.doesNotMatch(text.split('\n\n')[0], /fail/i)
+  assert.equal(count(host.events(), 'start'), 1)
+})
+
+test('the wait has its own cap and then reads no more', async t => {
+  const host = start(t, { background: true, waitMs: 2000, fixture: { jobMs: 6000, record: true } })
+  await host.request('server/discover')
+  const done = await finalOf(host, await run(host, `return ${START}`))
+  assert.equal(done.result.isError, true)
+  const text = textOf(done.result)
+  assert.match(
+    text,
+    /^Background command NOT FINISHED after \d+ s: still running\.\nIt was started once\. Do not start it again\.\n/,
+  )
+  const reads = count(host.events(), 'read')
+  assert.ok(reads >= 1, String(reads))
+  await delay(1500)
+  assert.equal(count(host.events(), 'read'), reads)
+  assert.equal(count(host.events(), 'start'), 1)
+})
+
+test('cancelling the task stops the reads and leaves no result', async t => {
+  const host = start(t, { background: true, fixture: { jobMs: 6000, record: true } })
+  await host.request('server/discover')
+  const handle = await run(host, `return ${START}`)
+  assert.equal(handle.resultType, 'task')
+  await until(() => count(host.events(), 'read') >= 1, 'the host read the status')
+  await host.request('tasks/cancel', { taskId: handle.taskId })
+  await delay(300)
+  const reads = count(host.events(), 'read')
+  await delay(1000)
+  assert.equal(count(host.events(), 'read'), reads)
+  const task = await host.request('tasks/get', { taskId: handle.taskId })
+  assert.equal(task.status, 'cancelled')
+  assert.equal(task.result, undefined)
+})
+
+test('a process that follows eight commands does not promote a ninth', async t => {
+  // The jobs wait on their gates, so no follow can end before the ninth run answered.
+  const host = start(t, { background: true, fixture: { record: true } })
+  await host.request('server/discover')
+  const handles = await Promise.all(Array.from({ length: 9 }, () => run(host, `return ${START}`)))
+  const unpromoted = handles.filter(h => h.resultType !== 'task')
+  assert.equal(unpromoted.length, 1)
+  assert.match(textOf(unpromoted[0]), /backgroundOutputPath/)
+  assert.match(textOf(unpromoted[0]), /Background command not followed \(too many commands are followed\)/)
+  for (const file of fs.readdirSync(host.home).filter(name => /^[a-f0-9-]{36}\.log$/.test(name)))
+    fs.writeFileSync(path.join(host.home, file.replace('.log', '.release')), '')
+  for (const h of handles.filter(h => h.resultType === 'task'))
+    assert.match(textOf((await finalOf(host, h)).result), /^Background command finished: FAILED, exit code 23/)
+})
+
+test('clients without Tasks, a host without the flag and a legacy connection get the receipt and no follow', async t => {
+  const plain = { meta: { [CAP]: {} } }
+  const withoutCapability = start(t, { background: true, fixture: { jobMs: 1000, record: true } })
+  await withoutCapability.request('server/discover')
+  const ordinary = await withoutCapability.request(
+    'tools/call',
+    { name: 'run_code', arguments: { code: `return ${START}` } },
+    plain,
+  )
+  assert.equal(ordinary.resultType, 'complete')
+  assert.match(textOf(ordinary), /backgroundOutputPath/)
+  assert.doesNotMatch(textOf(ordinary), /Background command/)
+  const withoutFlag = start(t, { background: true, flag: false, fixture: { jobMs: 1000, record: true } })
+  await withoutFlag.request('server/discover')
+  const off = await run(withoutFlag, `return ${START}`)
+  assert.equal(off.resultType, 'complete')
+  assert.doesNotMatch(textOf(off), /Background command/)
+  const legacy = start(t, { background: true, fixture: { jobMs: 1000, record: true } })
+  await legacy.client.legacyOpen()
+  const old = (
+    await legacy.client.legacyRequest('tools/call', { name: 'run_code', arguments: { code: `return ${START}` } })
+  ).result
+  assert.match(textOf(old), /backgroundOutputPath/)
+  assert.doesNotMatch(textOf(old), /Background command/)
+  await delay(1500)
+  for (const host of [withoutCapability, withoutFlag, legacy]) {
+    assert.equal(count(host.events(), 'start'), 1)
+    assert.equal(count(host.events(), 'read'), 0)
+  }
+})
+
+test('Events observes an external failure, verifies it through ToolScript and deduplicates a wire replay', async t => {
+  const host = start(t, { background: true })
+  await host.request('server/discover')
+  const external = processOwner(t, host.home)
+  const reports = []
+  let lookups = 0
+  let replayCursor
+  const watch = await watchFailures(
+    (method, params) =>
+      external(
+        method,
+        method === 'events/poll' && replayCursor !== undefined ? { ...params, cursor: replayCursor } : params,
+      ),
+    commandStatusReader(async (method, params) => {
+      lookups++
+      return host.request(method, params, commandClient)
+    }, 'bench'),
+    report => reports.push(report),
+  )
+  const { cursor } = await watch()
+  async function externalCommand(exitCode) {
+    const receipt = await external('tools/call', { name: 'start_command', arguments: { exitCode } })
+    return receipt.structuredContent.backgroundOutputPath.slice(0, -4)
+  }
+  const passed = await externalCommand(0)
+  fs.writeFileSync(path.join(host.home, passed + '.release'), '')
+  await until(() => fs.existsSync(path.join(host.home, passed + '.json')), 'external command succeeded')
+  const failed = await externalCommand(23)
+  await watch()
+  assert.deepEqual(reports, [])
+  assert.equal(lookups, 0)
+  fs.writeFileSync(path.join(host.home, failed + '.release'), '')
+  await until(async () => {
+    await watch()
+    return reports.length > 0
+  }, 'failure event reached the observer')
+  replayCursor = cursor
+  const replay = await external('events/poll', { name: 'command.failed', arguments: {}, cursor })
+  assert.deepEqual(
+    replay.events.map(event => event.eventId),
+    [failed],
+  )
+  await Promise.all([watch(), watch()])
+  assert.deepEqual(reports, [{ jobId: failed, exitCode: 23 }])
+  assert.equal(lookups, 1)
+  assert.equal(host.client.messages.filter(m => m.method === 'sampling/createMessage').length, 0)
+  t.diagnostic(
+    'external success and idle polls: 0 reports; failure plus replay: 1 ToolScript lookup, 1 report, exit 23',
+  )
+})
+
+test('the background reader needs its own policy permission', async t => {
+  const host = start(t, { background: true, denyReader: true, fixture: { jobMs: 1500, record: true } })
+  await host.request('server/discover')
+  const result = await run(host, `return ${START}`)
+  assert.equal(result.resultType, 'complete')
+  assert.equal(result.isError, true)
+  const text = textOf(result)
+  assert.match(text, /^Background command: exit NOT VERIFIED \(the status reader was refused/)
+  assert.match(text, /Do not start it again\./)
+  assert.match(text, /read_command_output/)
+  assert.equal(count(host.events(), 'start'), 1)
+  assert.equal(count(host.events(), 'read'), 0)
 })
