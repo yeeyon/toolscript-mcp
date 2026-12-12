@@ -58,6 +58,18 @@ A 2026-07-28 connection has no `roots/list`. The first call of the Workspace is 
 
 A client that declared no roots has no Workspace on that connection. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
 
+## Progress during a run
+
+Set `params._meta.progressToken` on a `tools/call` request for `run_code` to receive `notifications/progress`.
+Use a different string or number for each active request. A client that omits the token gets no updates.
+
+ToolScript sends up to four updates per second when nested tools report progress.
+The `progress` field counts updates for the whole run. The message identifies the nested call and gives its progress and total when available.
+ToolScript leaves out the original message and gives each nested request its own token.
+
+Updates do not extend the call or run time limits. They stop when the request ends, even when it returns a task handle.
+Use `tasks/get` to follow that task.
+
 ## MCP Tasks
 
 MCP Tasks are experimental and off by default. Use a client that supports Tasks on the 2026-07-28 protocol.

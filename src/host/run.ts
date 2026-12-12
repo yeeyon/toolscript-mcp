@@ -16,6 +16,7 @@ import {
 } from '../core/background.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { formOf, type AskForm } from './mcptasks.ts'
+import type { RunProgress } from './progress.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
@@ -151,6 +152,8 @@ export type Approval = 'accept' | 'decline' | 'unsupported'
 export type RunContext = {
   readonly downstream: Downstream
   readonly config: Config
+  /** Only active while the original tools/call request with a progress token is open. */
+  readonly progress?: RunProgress
   /** The results kept for recall(n), for the whole session. */
   readonly kept: Kept
   /** The attachment files that the calls of this session wrote. */
@@ -896,7 +899,11 @@ const execute = async (
       // At the timeout the SDK sends notifications/cancelled, so the server can stop the work.
       const definition = link.tools.find(t => t.name === target.name)
       const params = { name: target.name, arguments: args }
-      const options = { timeout: callSeconds * 1000, signal: own.signal }
+      const options = () => {
+        // The SDK assigns a fresh token per exchange. No progress for a private status read or a resumed task.
+        const onprogress = after === undefined ? ctx.progress?.listen(id, own.signal) : undefined
+        return { timeout: callSeconds * 1000, signal: own.signal, ...(onprogress && { onprogress }) }
+      }
       const relay =
         after === undefined &&
         ctx.taskInput?.server === server &&
@@ -909,7 +916,7 @@ const execute = async (
         relay === undefined
           ? params
           : { ...params, _meta: { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } } }
-      let r = await callClientTool(link.client, scoped, options, definition)
+      let r = await callClientTool(link.client, scoped, options(), definition)
       for (let round = 0; isInputRequired(r); round++) {
         const inputs = Object.entries(r.inputRequests ?? {})
         const entry = inputs[0]
@@ -946,7 +953,7 @@ const execute = async (
         r = await callClientTool(
           link.client,
           { ...scoped, requestState, inputResponses: { [entry[0]]: response } },
-          options,
+          options(),
           live.tools.find(t => t.name === target.name),
         )
       }
