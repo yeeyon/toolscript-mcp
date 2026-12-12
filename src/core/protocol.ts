@@ -1792,11 +1792,9 @@ export const projectionFooter = (p: Projection, outcome: RunnerDone | RunnerErro
   ].join('\n')
 }
 
+// Keep complete phrases in scripts without spaces. A single Han character can be a query.
 const words = (text: string): string[] =>
-  text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(w => w.length > 1)
+  (text.toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []).filter(w => w.length > 1 || /[^a-z0-9]/.test(w))
 
 const splitName = (name: string): { server: string; short: string } => {
   const m = /^mcp__(.+?)__(.+)$/.exec(name)
@@ -1808,12 +1806,14 @@ const RANK_QUERY_MAX = 1000
 /** The first `RANK_QUERY_MAX` characters of the query, without a token that the cut splits. */
 const rankQuery = (query: string): string => {
   let q = query.slice(0, RANK_QUERY_MAX)
-  if (query.length > RANK_QUERY_MAX && !/[^a-z0-9_.-]/i.test(query[RANK_QUERY_MAX]!)) {
-    let end = q.length
-    while (end > 0 && !/[^a-z0-9_.-]/i.test(q[end - 1]!)) end--
-    q = q.slice(0, end)
+  if (query.length > RANK_QUERY_MAX) {
+    if (/[\uD800-\uDBFF]$/.test(q)) q = q.slice(0, -1)
+    if (/^[\p{L}\p{M}\p{N}_.-]/u.test(query.slice(q.length, q.length + 2))) {
+      const tokens = q.matchAll(/[\p{L}\p{M}\p{N}_.-]+/gu)
+      for (const match of tokens) if (match.index + match[0].length === q.length) q = q.slice(0, match.index)
+    }
   }
-  return q
+  return q.normalize('NFC')
 }
 
 /** True when the query has no word to rank by, so rankTools lists every tool. */
@@ -1954,6 +1954,7 @@ const wholeWordRe = (word: string): RegExp => new RegExp(`(?<![a-z0-9])${word}s?
  */
 export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: string, limit: number): T[] => {
   const q = rankQuery(query)
+  const unicode = /[^\x00-\x7f]/.test(q)
   const wanted = words(q).map(word => {
     const plural = word.endsWith('s')
     const abbr = plural ? word.slice(0, -1) : word
@@ -1970,16 +1971,16 @@ export const rankTools = <T extends ToolEntry>(tools: readonly T[], query: strin
   for (let i = qwords.length - 1; i >= 0; i--) nextReal[i] = FILLER.has(qwords[i]!) ? nextReal[i + 1]! : i
   const idents = q
     .toLowerCase()
-    .split(/[^a-z0-9_.-]+/)
+    .split(/[^\p{L}\p{M}\p{N}_.-]+/u)
     .map(trimStop)
     .filter(t => t !== '')
   // The tokens that are the name or the alias of a listed tool: a query of these only keeps those tools.
   const hitNames = new Set<string>()
   const serverWords = new Map<string, ReadonlySet<string>>()
   const scored = tools.map(tool => {
-    const name = tool.name.toLowerCase()
+    const name = (unicode ? tool.name.normalize('NFC') : tool.name).toLowerCase()
     const { server, short } = splitName(name)
-    const description = tool.description.toLowerCase()
+    const description = (unicode ? tool.description.slice(0, 8192).normalize('NFC') : tool.description).toLowerCase()
     let ofServer = serverWords.get(server)
     if (ofServer === undefined) {
       ofServer = new Set(words(server))

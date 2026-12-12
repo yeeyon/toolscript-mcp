@@ -1672,3 +1672,43 @@ describe('search_tools and a query of full tool names only', () => {
     assert.deepEqual(foundNames(states, '', 15), [])
   })
 })
+
+describe('search_tools in the language of the server', () => {
+  const local = server([
+    { name: 'open', description: '在项目中创建工单。' },
+    { name: 'finish', description: '确认并关闭工单。' },
+    { name: 'view', description: 'Afficher le re\u0301sume\u0301 du ticket.' },
+    { name: 'list', description: 'Перечислить заявки' },
+  ])
+  test('distinct phrases select the corresponding tool and saved-function candidates', () => {
+    for (const [query, name] of [
+      ['创建工单', 'open'],
+      ['关闭工单', 'finish'],
+      ['关闭', 'finish'],
+      ['建', 'open'],
+      ['RÉSUMÉ', 'view'],
+      ['résume\u0301', 'view'],
+      ['ЗАЯВКИ', 'list'],
+    ] as const) {
+      assert.deepEqual(foundNames(local, query, 15), ['mcp__x__' + name])
+      assert.match(searchResult(local, query, 15), /^1 of 4 MCP tools\./)
+    }
+    assert.match(searchResult(local, '删除工单', 15), /^No MCP tool matches/)
+    assert.match(searchResult(local, '', 15), /^4 MCP tools on 1 server/)
+  })
+  test('mixed language matches and full identifiers keep priority', () => {
+    assert.deepEqual(foundNames(local, 'ticket 创建工单', 15).sort(), ['mcp__x__open', 'mcp__x__view'])
+    assert.deepEqual(foundNames(local, 'mcp__x__open 关闭工单', 1), ['mcp__x__open'])
+    assert.deepEqual(foundNames(local, 'mcp__x__finish', 15), ['mcp__x__finish'])
+  })
+  test('the cut cannot create a partial phrase or split a supplementary letter', () => {
+    for (const suffix of ['创建工单', '创𠀀']) {
+      const q = 'ticket'.padEnd(998, ' ') + suffix
+      assert.deepEqual(foundNames(local, q, 15), ['mcp__x__view'])
+    }
+    assert.deepEqual(
+      foundNames(server([{ name: 'trailing', description: 'a'.repeat(8192) + '创建工单' }]), '创建工单', 10),
+      [],
+    )
+  })
+})

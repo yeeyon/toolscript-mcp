@@ -304,6 +304,10 @@ fewer), or all its names when it has more tools than `limit`. Add a word to the 
 each failed server again. Its "Not connected" section lists the servers that are still not connected. If all servers
 connect, the result has no such section.
 
+Search in the language of a tool description. For example, `创建工单` and `关闭工单` find different tools when their descriptions contain those phrases.
+You can mix English words with a local phrase. Search matches the text directly and does not translate it.
+For a query with non-ASCII text, search checks the first 8,192 characters of each description.
+
 The description of `search_tools` tells the model to read "Not connected" after a reconnect. On a catalog of 640 tools on 10
 servers, the empty query returned 1,409 characters. The key of the server with 210 tools returned 4,106.
 
