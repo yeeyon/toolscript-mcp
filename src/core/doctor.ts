@@ -220,19 +220,34 @@ const shareLine = (key: ServerKey, c: Class): string => {
  * `cached` gives the number of tools of the cached list of a server, or undefined when none is cached. No path, argument
  * or env text. Starts no server.
  */
-export const lazyFindings = (config: Config, cached: (key: ServerKey) => number | undefined): Finding[] => {
+export const lazyFindings = (
+  config: Config,
+  cached: (key: ServerKey) => number | undefined,
+  idleMs = LAZY_IDLE_MS,
+): Finding[] => {
   const lazy = [...config.servers].filter(([key, server]) => isLazy(key, server, config.bridges, true))
   if (!config.lazy)
-    return lazy.length === 0
+    return lazy.length === 0 && !config.idlePlan
       ? []
       : [info('lazy start is off (TOOLSCRIPT_LAZY=0): every server starts with the session')]
-  return lazy.map(([key]) => {
+  const plan = config.idlePlan
+  const duration = idleMs % 60000 === 0 ? `${idleMs / 60000} min` : `${idleMs / 1000} s`
+  const lines = lazy.map(([key]) => {
     const tools = cached(key)
     const list = tools === undefined ? 'not cached yet (starts once at the next session)' : `cached (${tools} tools)`
-    return info(
-      `${shownName(key)}: starts on first use and stops after ${LAZY_IDLE_MS / 60_000} min idle, tool list ${list}`,
-    )
+    const stop = plan && !plan.eligible.has(key) ? 'stays up' : `stops after ${duration} idle`
+    return info(`${shownName(key)}: starts on first use and ${stop}, tool list ${list}`)
   })
+  if (plan) {
+    if (!plan.eligible.size) lines.push(info('no direct server can stop on idle'))
+    for (const key of plan.eligible) {
+      if (!isLazy(key, config.servers.get(key)!, config.bridges, true))
+        lines.push(info(`${shownName(key)}: stateless, stops after ${duration} idle and restarts on a call`))
+    }
+    for (const [key, reason] of plan.blocked) lines.push(warn(`${shownName(key)}: idle stop disabled (${reason})`))
+    if (plan.unknown) lines.push(warn(`TOOLSCRIPT_STATELESS_SERVERS: ${plan.unknown} unknown keys`))
+  }
+  return lines
 }
 
 /** The share check, from the config alone: nothing without a stdio server. */

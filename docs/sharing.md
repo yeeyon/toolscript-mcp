@@ -56,6 +56,8 @@ With `TOOLSCRIPT_PROTOCOL=auto`, the default, the broker opens the shared child 
 
 ## Lazy start
 
+Without [a stateless server list](#idle-shutdown-for-stateless-servers), these rules apply.
+
 The `claude mcp serve` bridge costs about 315 MB of private memory in each session. toolscript-mcp starts it on the first call that a program makes to it, and stops it after 10 minutes with no call. A session that never calls it holds no bridge process.
 
 - `search_tools` never starts it, also after a crash or a failed start: only a call that names it does. It lists the tools from the last list that the bridge gave, which toolscript-mcp keeps in `~/.toolscript-mcp/learned/tools.json`. The first session after an install starts it one time at the session start, to get that list. A change to the command, arguments, `env` or `cwd` of its entry does the same. A different `PATH` in the shell does not.
@@ -63,6 +65,38 @@ The `claude mcp serve` bridge costs about 315 MB of private memory in each sessi
 - A stop ends the state of the bridge: the files that it read, and the shells that it started in the background. Use `"lazy": false` on its entry, or `TOOLSCRIPT_LAZY=0`, to start it with the session as before.
 - Any other stdio server is lazy only with `"lazy": true`. Do not set it on a server that keeps state between calls, such as a browser or a shell. With sharing on, a server in a broker has no `"lazy"` key.
 - `toolscript-mcp doctor` shows each lazy server in the `lazy` line.
+
+## Idle shutdown for stateless servers
+
+Use this option to release memory during a long session. A stateless server can restart between calls without loss of data or work.
+A read-only tool can still depend on a session.
+
+1. Check which servers can restart safely. Omit any server that holds a login, an open transaction, a cursor or a background job in memory.
+2. Set `TOOLSCRIPT_STATELESS_SERVERS` on the ToolScript launch for that config. Use exact server keys with commas between them.
+3. Restart ToolScript. Run `toolscript-mcp doctor` with the same environment to check the keys.
+
+For example, these settings let the local servers `catalog` and `prices` stop after ten minutes of inactivity.
+
+```json
+{
+  "env": {
+    "TOOLSCRIPT_STATELESS_SERVERS": "catalog,prices"
+  }
+}
+```
+
+A normal server starts with the session. When it stops, `search_tools` still shows its last tool list from memory.
+A search keeps the server asleep. The next program that needs the server waits for one restart, even if several calls arrive together.
+ToolScript checks the live list again before a call. The restart adds time to that first call.
+
+- With a list, only a server on the list can stop on idle, even with `"lazy": true`. Lazy startup still works.
+- With an empty list, all direct servers stay up after they start. Without the variable, the usual [lazy start](#lazy-start) rules apply.
+- ToolScript skips HTTP, Workspace, shared servers, Claude Code bridges, task servers and servers with `"lazy": false`.
+- A browser, shell or other state word in the key, command, arguments or tool names can block a stop. A server that advertises tasks also stays up.
+- These checks cannot detect all state. Check the list again if a server or its configuration changes.
+- Activity resets the timer. An open request prevents shutdown. The retry limit can extend the wait so the next call can start the server.
+- Set `TOOLSCRIPT_LAZY_IDLE_MS` to change the interval for all idle stops of direct servers. The default is `600000` milliseconds. The minimum is `1000`.
+- `TOOLSCRIPT_LAZY=0` turns off both lazy startup and idle shutdown of direct servers. The broker has its own timer.
 
 ## Child guard
 

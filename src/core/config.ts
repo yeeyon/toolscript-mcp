@@ -5,7 +5,7 @@
 
 import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
 import { splitToolName } from './protocol.ts'
-import { classify } from './share.ts'
+import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
@@ -173,7 +173,15 @@ export type Sandbox = {
 
 export type SearchAliases = ReadonlyMap<string, { readonly server: ServerKey; readonly tool: string }>
 
+/** A host with an explicit list permits idle stops only for these direct stdio children. */
+export type IdlePlan = {
+  readonly eligible: ReadonlySet<ServerKey>
+  readonly blocked: ReadonlyMap<ServerKey, string>
+  readonly unknown: number
+}
+
 export type Config = {
+  readonly idlePlan?: IdlePlan
   /** Exact search phrases only. The runner never resolves an alias. */
   readonly searchAliases?: SearchAliases
   readonly servers: ReadonlyMap<ServerKey, ServerEntry>
@@ -738,6 +746,48 @@ const parseProtocol = (env: Env, known: ReadonlySet<string>, errors: string[]): 
   return { value, source, legacy, unknown: { keys, more } }
 }
 
+const parseIdlePlan = (
+  env: Env,
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  bridges: Bridges,
+  sharing: boolean,
+  errors: string[],
+): IdlePlan | undefined => {
+  const raw = env.TOOLSCRIPT_STATELESS_SERVERS
+  if (raw === undefined) return undefined
+  const eligible = new Set<ServerKey>()
+  const blocked = new Map<ServerKey, string>()
+  const plan = (unknown: number) => ({ eligible, blocked, unknown })
+  if (!raw.trim()) return plan(0)
+  const names = raw.length <= 16384 ? raw.split(',').map(s => s.trim()) : []
+  if (!names.length || names.length > 128 || names.some(name => !serverKey(name))) {
+    errors.push(
+      'TOOLSCRIPT_STATELESS_SERVERS must be empty or a comma list of up to 128 exact server keys (16384 characters maximum)',
+    )
+    return plan(0)
+  }
+  let unknown = 0
+  for (const name of new Set(names)) {
+    const key = serverKey(name)!
+    const server = servers.get(key)
+    if (!server) unknown++
+    else if (server.kind !== 'stdio') blocked.set(key, 'only direct stdio children can stop')
+    else if (bridges.has(key)) blocked.set(key, 'Claude Code bridge')
+    else if (key === env.TOOLSCRIPT_TASK_ELICIT_SERVER || key === env.TOOLSCRIPT_BACKGROUND_SERVER)
+      blocked.set(key, 'task server')
+    else if (server.lazy === false) blocked.set(key, '"lazy": false')
+    else if (
+      server.share === true ||
+      server.share === 'folder' ||
+      (sharing && classify(key, server, bridges)?.class !== 'session')
+    )
+      blocked.set(key, 'shared server')
+    else if ([key, server.command, ...server.args].some(idleStateWord)) blocked.set(key, 'possible session state')
+    else eligible.add(key)
+  }
+  return plan(unknown)
+}
+
 const parseServer = (
   raw: unknown,
   path: string,
@@ -1044,6 +1094,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
     }
   const searchAliases = parseSearchAliases(env, errors)
   const lazy = parseLazy(env, errors)
+  const idlePlan = parseIdlePlan(env, servers, bridges, share.on, errors)
   const skills = parseSkills(env, errors)
   const skillCaps = parseSkillCaps(env, errors)
   const protocol = parseProtocol(env, new Set<string>(servers.keys()), errors)
@@ -1054,6 +1105,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
         ok: true,
         config: {
           ...(searchAliases && { searchAliases }),
+          ...(idlePlan && { idlePlan }),
           servers,
           bridges,
           guards: { bridges, workspace: workspace !== undefined },

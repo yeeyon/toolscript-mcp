@@ -42,7 +42,7 @@ import { shownName } from '../core/policy.ts'
 import { errorText, takeMessages, type RunnerDone, type RunnerError } from '../core/protocol.ts'
 import { futureLine, isFuture } from '../core/runlog.ts'
 import { classify } from '../core/share.ts'
-import { isLazy } from '../core/lazy.ts'
+import { isLazy, lazyIdleMs } from '../core/lazy.ts'
 import { brokerFileBeside, idOf, openLink } from './brokerlink.ts'
 import { connectStates, readRunLog, type CheckIo } from './diagnose.ts'
 import { LAYERS, RUNNER, launch, makeExchangeDir, removeExchangeDir } from './launch.ts'
@@ -409,12 +409,16 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     if (!loaded.ok) return []
     const { config } = loaded
     const cache = await loadToolsCache(io.home, () => {})
-    return lazyFindings(config, key => {
-      const server = config.servers.get(key)
-      return server?.kind === 'stdio' && isLazy(key, server, config.bridges, true)
-        ? cache.get(toolsKey(server))?.tools.length
-        : undefined
-    })
+    return lazyFindings(
+      config,
+      key => {
+        const server = config.servers.get(key)
+        return server?.kind === 'stdio' && isLazy(key, server, config.bridges, true)
+          ? cache.get(toolsKey(server))?.tools.length
+          : undefined
+      },
+      lazyIdleMs(io.env.TOOLSCRIPT_LAZY_IDLE_MS),
+    )
   },
 
   // Starts the guard and waits for it, then ends it: on Windows this compiles the program the first time.

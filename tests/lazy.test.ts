@@ -229,6 +229,163 @@ describe('the config', () => {
   })
 })
 
+describe('idle shutdown of declared stateless servers', () => {
+  const parse = (servers: Record<string, unknown>, env: Record<string, string>) => {
+    const p = parseConfig(JSON.stringify({ mcpServers: servers }), env, process.execPath, process.platform)
+    assert.ok(p.ok, p.ok ? '' : p.errors.join('\n'))
+    return p.config
+  }
+  const plain = { command: 'node', args: ['index.js'] }
+
+  test('only exact direct keys qualify and known state overrides an explicit declaration', () => {
+    const servers = {
+      catalog: plain,
+      Catalog: plain,
+      missingHint: plain,
+      browser: { ...plain, lazy: true },
+      terminal: plain,
+      'claude-code': plain,
+      wrapper: { command: 'claude', args: ['mcp', 'serve'] },
+      bot: { command: 'npx', args: ['@playwright/mcp'] },
+      interpreter: { command: 'pwsh.exe' },
+      kernel: plain,
+      web: { type: 'http', url: 'https://example.com/mcp' },
+      pinned: { ...plain, lazy: false },
+      shared: { ...plain, share: true },
+      jobs: plain,
+      input: plain,
+    }
+    const config = parse(servers, {
+      TOOLSCRIPT_STATELESS_SERVERS:
+        ' catalog ,catalog,browser,terminal,claude-code,wrapper,bot,interpreter,kernel,web,pinned,shared,jobs,input,other',
+      TOOLSCRIPT_BACKGROUND_SERVER: 'jobs',
+      TOOLSCRIPT_TASK_ELICIT_SERVER: 'input',
+    })
+    const plan = config.idlePlan!
+    assert.deepEqual([...plan.eligible], ['catalog'])
+    assert.deepEqual(
+      [...plan.blocked.keys()],
+      [
+        'browser',
+        'terminal',
+        'claude-code',
+        'wrapper',
+        'bot',
+        'interpreter',
+        'kernel',
+        'web',
+        'pinned',
+        'shared',
+        'jobs',
+        'input',
+      ],
+    )
+    assert.equal(plan.unknown, 1)
+    const lines = lazyFindings(config, () => undefined, 1500)
+      .map(f => f.detail)
+      .join('\n')
+    assert.match(lines, /catalog: stateless, stops after 1.5 s idle and restarts on a call/)
+    assert.match(lines, /browser: starts on first use and stays up/)
+    assert.match(lines, /jobs: idle stop disabled \(task server\)/)
+    assert.doesNotMatch(lines, /playwright|other|index.js|example.com/)
+  })
+
+  test('sharing, the global off switch, an empty list and a missing list', () => {
+    const entries = { a: plain, b: { ...plain, share: false } }
+    const config = parse(entries, { TOOLSCRIPT_SHARE: '1', TOOLSCRIPT_STATELESS_SERVERS: 'a,b' })
+    assert.deepEqual([...config.idlePlan!.eligible], ['b'])
+    assert.equal(config.idlePlan!.blocked.get(serverKey('a')!), 'shared server')
+    const off = parse(entries, { TOOLSCRIPT_LAZY: '0', TOOLSCRIPT_STATELESS_SERVERS: 'b' })
+    assert.match(lazyFindings(off, () => undefined)[0]!.detail, /lazy start is off/)
+    assert.equal(parse(entries, { TOOLSCRIPT_STATELESS_SERVERS: '' }).idlePlan!.eligible.size, 0)
+    assert.equal(parse(entries, {}).idlePlan, undefined)
+  })
+
+  test('a wildcard, an empty item or an oversized list never enables a partial match or prints a value', () => {
+    for (const raw of [
+      'catalog,*',
+      'catalog,,name',
+      'catalog,private/value',
+      'X'.repeat(16385),
+      Array(129).fill('a').join(','),
+    ]) {
+      const parsed = parseConfig(
+        '{"mcpServers":{"catalog":{"command":"node"}}}',
+        { TOOLSCRIPT_STATELESS_SERVERS: raw },
+        process.execPath,
+        process.platform,
+      )
+      assert.ok(!parsed.ok)
+      assert.match(parsed.errors[0]!, /^TOOLSCRIPT_STATELESS_SERVERS/)
+      assert.ok(!parsed.errors.join('').includes(raw))
+    }
+  })
+
+  test('a server that advertises tasks stays up without a task word in its launch', async () => {
+    const cfg = parse(
+      { catalog: { command: process.execPath, args: [PROBE, path.join(DIR, randomUUID()), '--offers-jobs'] } },
+      { TOOLSCRIPT_STATELESS_SERVERS: 'catalog' },
+    )
+    const logs: string[] = []
+    const downstream = connectAll(cfg.servers, '0', line => logs.push(line), {
+      lazy: { bridges: cfg.bridges, idleOnly: cfg.idlePlan!.eligible, idleMs: 100, cache: memoryStore().store },
+    })
+    opened.push(downstream)
+    await downstream.settled
+    assert.ok(
+      logs.some(s => s.includes('idle stop disabled')),
+      logs.join('\n'),
+    )
+    await sleep(300)
+    assert.equal(downstream.states()[0]?.status, 'connected')
+    await downstream.close()
+  })
+
+  test('without lazy startup, discovery stays live, an open call survives idle, and three callers share one fresh process', async () => {
+    const key = serverKey('catalog')!
+    const cfg = parse(
+      { catalog: { command: process.execPath, args: [PID_SERVER] } },
+      { TOOLSCRIPT_STATELESS_SERVERS: 'catalog' },
+    )
+    const { store, saved } = memoryStore()
+    const logs: string[] = []
+    const downstream = connectAll(cfg.servers, '0', line => logs.push(line), {
+      lazy: { bridges: cfg.bridges, idleOnly: cfg.idlePlan!.eligible, idleMs: 250, cache: store },
+    })
+    opened.push(downstream)
+    await downstream.settled
+    const call = async (name: string, args: Record<string, unknown> = {}) => {
+      const link = await downstream.client(key)
+      assert.ok(link.ok, link.ok ? '' : link.reason)
+      const answer = await link.client.callTool({ name, arguments: args })
+      return (answer.content as { text: string }[])[0]!.text
+    }
+    const before = shownStates(downstream.states())
+    assert.equal(before[0]!.status, 'connected')
+    const first = Number(await call('pid'))
+    assert.equal(await call('sleep', { ms: 850 }), 'slept 850')
+    assert.equal(Number(await call('pid')), first)
+    await until(() => downstream.states()[0]?.status === 'asleep', 'stateless sleep')
+    await until(() => !alive(first), 'stateless process to exit')
+    await downstream.retry()
+    await downstream.retry([key], undefined, 'search')
+    assert.equal(downstream.states()[0]?.status, 'asleep')
+    assert.deepEqual(shownStates(downstream.states()), before)
+    const pids = await Promise.all([call('pid'), call('pid'), call('pid')])
+    assert.equal(new Set(pids).size, 1)
+    assert.notEqual(Number(pids[0]), first)
+    assert.equal(logs.filter(s => s.includes('started on first use')).length, 1)
+    assert.equal(saved.size, 0, 'no tool list written to disk')
+    // A third start within the retry window must not leave the next call unable to wake.
+    await until(() => downstream.states()[0]?.status === 'asleep', 'second idle stop')
+    const third = await call('pid')
+    await sleep(550)
+    assert.equal(await call('pid'), third)
+    assert.equal(logs.filter(s => s.includes('started on first use')).length, 2)
+    await downstream.close()
+  })
+})
+
 describe('the tool cache file', () => {
   const id = 'a'.repeat(64)
   const good = {

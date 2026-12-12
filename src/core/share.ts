@@ -24,6 +24,13 @@ const STATE_WORDS = [
 /** A word counts only between characters that are not letters, with an `s` allowed at its end. */
 const STATE_WORD = new RegExp(`(?<![a-z])(${STATE_WORDS.map(([word]) => word).join('|')})s?(?![a-z])`, 'i')
 
+// Never infer statelessness from a tool list, a read-only hint or the absence of a state word.
+// These additional words only veto an explicit opt-in. They do not change the broker's sharing rules.
+const SESSION_WORD =
+  /(?<![a-z])(bash|zsh|fish|sh|cmd|powershell|pwsh|repl|notebook|jupyter|kernel|memory|session|tmux|ssh|task|background|chrome|chromium|firefox|webdriver|cdp)s?(?![a-z])/i
+
+export const idleStateWord = (text: string): boolean => STATE_WORD.test(text) || SESSION_WORD.test(text)
+
 /** The first state word in the key, the command or an argument, in that order. */
 const stateWord = (key: string, server: StdioServer): (typeof STATE_WORDS)[number] | undefined => {
   for (const text of [key, server.command, ...server.args]) {

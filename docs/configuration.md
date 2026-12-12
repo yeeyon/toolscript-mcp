@@ -284,6 +284,7 @@ hold text with instructions. Return an image only from a source that you trust.
 - `"share": true` or `false` at the top level, and `TOOLSCRIPT_SHARE=1` or `0`, set the share switch. The variable wins. The default is off.
 - `"share": true`, `false` or `"folder"` on a stdio server sets its class. See [Shared servers](sharing.md#shared-servers).
 - `"lazy": true` or `false` on a stdio server, and `TOOLSCRIPT_LAZY=0`, set when it starts. See [Lazy start](sharing.md#lazy-start).
+- `TOOLSCRIPT_STATELESS_SERVERS` limits [idle shutdown](sharing.md#idle-shutdown-for-stateless-servers) to the listed stateless servers.
 
 Only `policy` reloads at each run. After changes to server entries or sandbox options, restart toolscript-mcp.
 OAuth login needs no restart.

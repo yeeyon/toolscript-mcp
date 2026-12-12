@@ -71,7 +71,7 @@ const CONFIGS = {
 }
 
 /** A host of the built server with a raw client. `protocol`: the value of TOOLSCRIPT_PROTOCOL, or undefined for none. */
-const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, workspace, aliases } = {}) => {
+const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, workspace, aliases, stateless } = {}) => {
   const home = tempDir('home')
   const tmp = tempDir('tmp')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
@@ -90,6 +90,7 @@ const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, work
       TEMP: tmp,
       TMP: tmp,
       TOOLSCRIPT_SHARE: '0',
+      ...(stateless && { TOOLSCRIPT_STATELESS_SERVERS: stateless, TOOLSCRIPT_LAZY_IDLE_MS: '1000' }),
       ...(aliases && { TOOLSCRIPT_SEARCH_ALIASES: JSON.stringify(aliases) }),
       ...(protocol !== undefined && { TOOLSCRIPT_PROTOCOL: protocol }),
     },
@@ -185,6 +186,51 @@ for (const legacy of [true, false]) {
       assert.match(textOf(blocked), /denied|deny/i)
       const shortcut = await call('run_code', { code: 'return await call("查看工单", {})' })
       assert.ok(shortcut.isError, textOf(shortcut))
+      onlyJsonRpc(host)
+    } finally {
+      await host.close()
+    }
+  })
+
+  test(`a ${legacy ? 'legacy' : 'modern'} call wakes only the stateless child, and a browser keeps its session`, async () => {
+    const peer = { command: process.execPath, args: [path.join(ROOT, 'tests', 'pid-server.mjs')] }
+    const host = start(
+      {
+        mcpServers: { lookup: peer, browser: { ...peer, lazy: true }, unlisted: peer },
+        policy: [
+          { match: 'mcp__lookup__exit', action: 'deny' },
+          { match: 'mcp__*', action: 'allow' },
+        ],
+      },
+      { protocol: 'auto', stateless: 'lookup,browser' },
+    )
+    try {
+      const opening = await (legacy ? host.client.legacyOpen() : host.client.discover())
+      assert.ok(!opening.error)
+      const call = legacy ? host.legacyCall : host.modernCall
+      const run = code => call('run_code', { code })
+      const read = async key => {
+        const reply = await run(`return Number(await call("mcp__${key}__pid",{}))`)
+        assert.ok(!reply.isError, textOf(reply))
+        const pid = Number(textOf(reply).split('\n')[0])
+        assert.ok(pid > 0, textOf(reply))
+        return pid
+      }
+      const lookup = await read('lookup')
+      const browser = await read('browser')
+      const unlisted = await read('unlisted')
+      const search = async () => textOf(await call('search_tools', { query: 'lookup' }))
+      const before = await search()
+      await until('idle shutdown', () => host.stderr().includes('lookup: stopped after'))
+      assert.equal(await search(), before)
+      const denied = await run('return await call("mcp__lookup__exit",{})')
+      assert.ok(denied.isError, textOf(denied))
+      assert.doesNotMatch(host.stderr(), /started on first use/)
+      assert.equal(await read('browser'), browser)
+      assert.equal(await read('unlisted'), unlisted)
+      assert.notEqual(await read('lookup'), lookup)
+      await until('one restart', () => host.stderr().includes('lookup: started on first use'))
+      assert.doesNotMatch(host.stderr(), /(browser|unlisted): (stopped after|started on first use)/)
       onlyJsonRpc(host)
     } finally {
       await host.close()
