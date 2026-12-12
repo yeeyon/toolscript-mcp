@@ -228,12 +228,6 @@
     }
   ],
   "baseline": {
-    "differs": [
-      {
-        "row": "dist/host/broker.js sha256",
-        "reason": "the broker bundles the Workspace search modes, regex limits and nested ignore rules from PRs 333, 336 and 337",
-        "pr": 336
-      }
-    ]
+    "differs": []
   }
 }
