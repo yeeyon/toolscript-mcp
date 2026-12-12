@@ -34,6 +34,9 @@ export type Checkpoint = {
   readonly server?: string
   readonly scope?: OnboardScope
   readonly config: string
+  /** Optional only for old checkpoints and for discovery. No arguments or config values are stored here. */
+  readonly configHash?: string
+  readonly registrationHash?: string
   readonly started: string
   readonly updated: string
   /** For `ready`: the id and the time of the run that proved it. */
@@ -49,6 +52,8 @@ const KEYS = new Set([
   'server',
   'scope',
   'config',
+  'configHash',
+  'registrationHash',
   'started',
   'updated',
   'run',
@@ -83,6 +88,11 @@ export const parseCheckpoint = (text: string): Checkpoint | undefined => {
   if (!isTime(started) || !isTime(updated)) return undefined
   if (server !== undefined && (typeof server !== 'string' || serverKey(server) === undefined)) return undefined
   if (scope !== undefined && !SCOPES.includes(scope as OnboardScope)) return undefined
+  if (v.configHash !== undefined || v.registrationHash !== undefined) {
+    if (state === 'discovered') return undefined
+    for (const hash of [v.configHash, v.registrationHash])
+      if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/u.test(hash)) return undefined
+  }
   const ready = state === 'ready'
   if (ready !== (run !== undefined) || ready !== (readyAt !== undefined)) return undefined
   if (run !== undefined && (typeof run !== 'string' || !/^[\w-]{1,64}$/u.test(run))) return undefined
@@ -102,7 +112,7 @@ const rank = (s: OnboardState): number => STATES.indexOf(s)
 export const advance = (
   cp: Checkpoint,
   to: OnboardState,
-  fields: Partial<Pick<Checkpoint, 'server' | 'scope' | 'run' | 'readyAt'>>,
+  fields: Partial<Pick<Checkpoint, 'server' | 'scope' | 'run' | 'readyAt' | 'configHash' | 'registrationHash'>>,
   now: Date,
 ): Checkpoint => (rank(to) <= rank(cp.state) ? cp : { ...cp, ...fields, state: to, updated: now.toISOString() })
 
@@ -377,7 +387,9 @@ export const planOnboard = ({ found, cp, asked, start, configFile, platform, dem
 
 /** What `onboard verify` prints when the config turns the run log off, so no run can prove the restart. */
 export const UNVERIFIED_LINE =
-  'unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, restart Claude Code and run the task again.'
+  'unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, run onboard reset, then run onboard again.'
 
 export const readyLine = (cp: Checkpoint): string =>
-  'ready: "' + (cp.server ?? '') + '" ran through toolscript-mcp in a new session of Claude Code.'
+  'ready: "' +
+  (cp.server ?? '') +
+  '" ran through toolscript-mcp with the selected config. The client identity is unverified.'

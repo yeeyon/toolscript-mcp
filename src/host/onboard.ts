@@ -5,13 +5,13 @@
 // keys, a scope, the path of the config and counts, never an env or header value, an argument, a URL path, a token, a tool
 // result or text of a client file or of a server.
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { commandStart } from '../core/commands.ts'
 import { configPath, serverKey } from '../core/config.ts'
-import { NO_FILE, scopedFiles, scopedServers } from '../core/init.ts'
+import { NO_FILE, registeredToolscript, scopedFiles, scopedServers } from '../core/init.ts'
 import {
   advance,
   CHECKPOINT_MAX,
@@ -42,11 +42,10 @@ export { ONBOARD_USAGE }
 /** What the demo server's first task answers (demo/data.mjs: tests/onboard.test.ts keeps the two equal). */
 export const DEMO_COUNTS = 'ada 7, bruno 6, chen 5, dara 4, emil 3, farah 1'
 
-/**
- * The attempt that a server started now can stamp: the id of the checkpoint when its state is not `ready`, read one time at
- * the start. No file, a file that is not a checkpoint or a ready one gives undefined, and a run then does no extra work.
- */
-export const pendingAttempt = (home: string): string | undefined => {
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/** Bind the stamp to the file and bytes loaded at startup, never to a second read of a changing file. */
+export const pendingAttempt = (home: string, file: string, configText: string): string | undefined => {
   // One open and at most the cap and one byte read from it: no stat before the read, so the file cannot change between them.
   let fd: number | undefined
   try {
@@ -55,7 +54,9 @@ export const pendingAttempt = (home: string): string | undefined => {
     const read = fs.readSync(fd, buffer, 0, buffer.length, 0)
     if (read > CHECKPOINT_MAX) return undefined
     const cp = parseCheckpoint(buffer.subarray(0, read).toString('utf8'))
-    return cp !== undefined && cp.state !== 'ready' ? cp.attempt : undefined
+    return cp?.state === 'configured' && cp.config === path.resolve(file) && cp.configHash === digest(configText)
+      ? cp.attempt
+      : undefined
   } catch {
     return undefined
   } finally {
@@ -183,8 +184,10 @@ export const ensureCheckpoint = async (
   throw new Error('the checkpoint keeps changing under onboard')
 }
 
+type Detected = Found & Pick<Checkpoint, 'configHash' | 'registrationHash'>
+
 /** What Claude Code, the clients and the config say. It reads files and starts nothing. */
-const detect = async (io: CheckIo, file: string): Promise<Found> => {
+const detect = async (io: CheckIo, file: string): Promise<Detected> => {
   const loaded = loadConfig(file, io.env, io.platform)
   const config = loaded.ok ? 'ok' : loaded.missing ? 'missing' : 'invalid'
   const servers = loaded.ok ? [...loaded.config.servers.keys()] : []
@@ -224,10 +227,38 @@ const detect = async (io: CheckIo, file: string): Promise<Found> => {
         [...entries].join(', ') +
         '). Remove all but one, then run onboard again.',
     )
+  let registrationHash: string | undefined
+  if (entries.size === 1 && !entries.has('project')) {
+    const read = reads.find(r => r.client === 'claude-code' && r.scope === [...entries][0])
+    const launch = read && registeredToolscript(read, io.platform)
+    if (read && launch) {
+      const args = launch.args ?? []
+      const flags = args.filter(a => a === '--config' || a.startsWith('--config='))
+      const opt = flags[0]
+      const flag = opt === '--config' ? args[args.indexOf(opt) + 1] : opt?.slice('--config='.length)
+      const target = configPath(flag, { ...io.env, ...launch.env }, io.platform, io.home)
+      if (flags.length <= 1 && (opt === undefined || flag) && path.resolve(target) === file) {
+        registrationHash = digest(JSON.stringify([read.scope, read.path, read.project, launch]))
+      }
+    }
+    if (registrationHash === undefined)
+      problems.push(
+        'The Claude Code entry for toolscript must start a local server with the selected config. Check its --config argument.',
+      )
+  }
   const known = new Set<string>(servers)
   const importable = [...names].filter(n => !known.has(n)).length
   const scoped = [...scopedNames].filter(n => !known.has(n) && !names.has(n)).length
-  return { config, servers, entries: [...entries], importable, scoped, problems }
+  return {
+    config,
+    servers,
+    entries: [...entries],
+    importable,
+    scoped,
+    problems,
+    ...(loaded.ok && { configHash: digest(loaded.text) }),
+    ...(registrationHash && { registrationHash }),
+  }
 }
 
 const demoPath = (platform: string): string | undefined => {
@@ -285,13 +316,6 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
     return 0
   }
 
-  if (cp?.state === 'ready') {
-    io.print(readyLine(cp) + ' To start over, run onboard reset.')
-    return 0
-  }
-
-  if (sub === 'verify') return verify(io, cp, note)
-
   // The attempt checks one server. Another one is a new attempt, and onboard never says that it checks a server that it does not.
   if (asked !== undefined && cp?.server !== undefined && asked !== cp.server) {
     io.print(
@@ -308,7 +332,33 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
     return 1
   }
 
+  if (cp !== undefined && cp.config !== file) {
+    io.print('This attempt uses a different config. Select the original config or run onboard reset.')
+    return 1
+  }
+  if (sub === 'verify' && (!cp || cp.state === 'discovered')) return verify(io, cp, note)
   const found = await detect(io, file)
+  if (cp && cp.state !== 'discovered') {
+    if (
+      !cp.configHash ||
+      cp.configHash !== found.configHash ||
+      !cp.registrationHash ||
+      cp.registrationHash !== found.registrationHash ||
+      cp.scope !== found.entries[0] ||
+      found.problems.length ||
+      !found.servers.includes(cp.server!)
+    ) {
+      io.print(
+        'The setup has changed or lacks verification data. Check the config and registration, run onboard reset, then run onboard again.',
+      )
+      return 1
+    }
+    if (cp.state === 'ready') {
+      io.print(readyLine(cp) + ' To start over, run onboard reset.')
+      return 0
+    }
+    if (sub === 'verify') return verify(io, cp, note)
+  }
   const start = commandStart(file, io.platform, io.launch, 'onboard')
   // No checkpoint is made for a case that stops onboarding, so a half set up machine keeps no attempt.
   let current = cp
@@ -321,6 +371,10 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
       io.print('cannot write the checkpoint: ' + errorText(err))
       return 1
     }
+  }
+  if (current && current.config !== file) {
+    io.print('Another attempt uses a different config. Select the original config or run onboard reset.')
+    return 1
   }
   const plan = planOnboard({
     found,
@@ -338,6 +392,12 @@ export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<
   io.print([...note, ...plan.lines, ...extra].join('\n'))
   if (current !== undefined && plan.state !== undefined) {
     const fields = {
+      ...(plan.state === 'configured' &&
+        found.configHash &&
+        found.registrationHash && {
+          configHash: found.configHash,
+          registrationHash: found.registrationHash,
+        }),
       ...(plan.server !== undefined && { server: plan.server }),
       ...(plan.scope !== undefined && { scope: plan.scope }),
     }

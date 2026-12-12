@@ -236,7 +236,7 @@ const { make, stopRuns } = createHost(
     skills: () => skills,
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
-    attempt: pendingAttempt(os.homedir()),
+    attempt: pendingAttempt(os.homedir(), file, loaded.text),
     ...(process.env.TOOLSCRIPT_TASKS === '1' &&
       backgroundServer !== undefined && {
         backgroundServer,

@@ -286,6 +286,17 @@ const serversOf = (read: ClientRead, platform: string): { problem: string } | { 
   return isObject(list) ? { servers: Object.entries(list) } : { problem: '"mcpServers" is not an object' }
 }
 
+/** The local launch of the toolscript entry itself. Import normally skips this entry. Never print its arguments or env. */
+export const registeredToolscript = (
+  read: ClientRead,
+  platform: string,
+): Extract<Entry, { command: string }> | undefined => {
+  const found = serversOf(read, platform)
+  if ('problem' in found) return undefined
+  const parsed = toEntry(found.servers.find(([name]) => name === 'toolscript')?.[1])
+  return 'entry' in parsed && 'command' in parsed.entry ? parsed.entry : undefined
+}
+
 /** One server of a client file, as the toolscript-mcp config would hold it, or why it cannot. */
 type Parsed =
   | {
