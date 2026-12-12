@@ -1,1 +1,0 @@
-- Each session starts recall at a random number. Copy the number from the current result when you use `recall(n)`.

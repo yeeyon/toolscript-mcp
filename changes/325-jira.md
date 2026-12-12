@@ -1,1 +1,0 @@
-- The Jira hint recommends reading an issue by key after a create or edit, while JQL search catches up.
