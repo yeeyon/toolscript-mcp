@@ -94,7 +94,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `launch.ts`: starts the runner with the sandbox layers of each OS, the host kill timer and the exchange dir.
   - `diagnose.ts`: `toolscript-mcp tools <server>` (connects to one server and prints each tool with its hint and
     policy decision, then the `allow` commands) and `toolscript-mcp runs` (reads the run log and gives the next step
-    for each problem).
+    for each problem). With `runs --by server|tool|day`, `runsSummary` in `src/core/runlog.ts` summarizes both log files.
+    It shares the run selection, warnings and exit status of the detailed report.
   - `allow.ts`: `toolscript-mcp allow <tool>...`, a dry run that prints its `--apply` command, or with `--apply` the
     write of the policy. `configfile.ts` writes the config for init and allow: a 0600 temp file, then a rename.
   - `shapes.ts`: the learned result shapes in `~/.toolscript-mcp/learned/shapes.json` (`shapesFile` in `paths.ts`).

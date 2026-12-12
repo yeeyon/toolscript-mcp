@@ -1,0 +1,1 @@
+- Use `runs --by server|tool|day` to see call counts, failures, p50 and p95 times, saved function medians and the five slowest runs.

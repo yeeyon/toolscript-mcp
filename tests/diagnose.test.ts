@@ -351,6 +351,21 @@ describe('runs', () => {
     assert.deepEqual(s.printed, ['no run yet'])
   })
 
+  test('runs --by reads both files by default and preserves filters, latest-run status and disabled logging', async () => {
+    const s = setupLog([denied, noServer], [done])
+    assert.equal(await s.runs('--by', 'server'), 1)
+    assert.equal(s.printed[1]!.replace(/ +/g, ' '), 'demo 2 1 1 2.5 5 denied 1')
+    assert.equal(s.printed[2]!.replace(/ +/g, ' '), 'other 1 0 1 1 1 no-server 1')
+    const t = setupLog([noServer], [done])
+    assert.equal(await t.runs('--by', 'tool', '--last', '1', '--server', 'demo'), 0)
+    assert.equal(t.printed[1]!.replace(/ +/g, ' '), 'mcp__demo__list_pull_requests 1 1 0 5 5 -')
+    assert.equal(t.printed.join('').includes('other'), false)
+    const off = setupLog([done], [], { mcpServers: {}, log: false })
+    assert.equal(await off.runs('--by', 'day', '--config', off.config), 1)
+    assert.match(off.printed[0]!, /writes no run log/)
+    assert.equal(await t.runs('--by', 'week'), 2)
+  })
+
   test('shows the newest run of the server and the next step for each problem', async () => {
     const s = setupLog([denied, noServer, unapproved], [done])
     assert.equal(await s.runs('--server', 'demo'), 1)
