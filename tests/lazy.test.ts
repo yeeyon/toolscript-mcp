@@ -373,8 +373,9 @@ describe('a lazy server', () => {
     assert.equal(state?.status, 'asleep')
     const [shown] = shownStates(downstream.states())
     assert.deepEqual(shown, { key: KEY, status: 'connected', tools: [PROBE_TOOL] })
-    // A search does not wake it.
+    // Neither a broad search nor an exact key search wakes it.
     await downstream.retry()
+    await downstream.retry([KEY], undefined, 'search')
     assert.equal(starts(), 0)
     assert.equal(downstream.states()[0]?.status, 'asleep')
   })

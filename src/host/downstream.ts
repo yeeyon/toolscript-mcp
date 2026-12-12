@@ -310,10 +310,10 @@ export type Downstream = {
    * Connects again each failed server of `keys` (all when undefined) that the
    * cap allows, and waits up to RETRY_WAIT_MS or until `signal` aborts. With `keys` (a run), it also waits
    * for an attempt that another caller started, and for the list after the last change, so the run can use the
-   * server. Without `keys` (a search), it waits only for the attempts that it started,
+   * server. In search mode it skips lazy servers and waits only for attempts it started,
    * so a server that hangs in its connect does not slow each search. Never rejects.
    */
-  retry(keys?: readonly ServerKey[], signal?: AbortSignal): Promise<void>
+  retry(keys?: readonly ServerKey[], signal?: AbortSignal, mode?: 'search'): Promise<void>
   /**
    * The client of a server, for a nested call. A failed server connects again
    * first when the cap allows, and every caller waits for the same attempt. Then the call waits for the list after
@@ -1094,12 +1094,15 @@ export const connectAll = (
       return Promise.race([all, own]).then(() => clearTimeout(timer))
     },
     states: () => [...links].map(([key, link]) => stateOf(key, link)),
-    retry: async (keys, signal) => {
-      // A search (no keys) starts no lazy server: one that failed to wake shows its reason, and a call wakes it.
-      if (keys === undefined) {
-        const waits = [...servers].flatMap(([key, server]) =>
-          server.kind !== 'invalid' && lazyServer(key, server) ? [] : (reconnect(key) ?? []),
-        )
+    retry: async (keys, signal, mode) => {
+      if (signal?.aborted) return
+      // A search starts no lazy server, even if it names that server explicitly.
+      if (keys === undefined || mode === 'search') {
+        const waits = (keys ?? [...servers.keys()]).flatMap(key => {
+          const server = servers.get(key)
+          if (!server || server.kind === 'invalid' || lazyServer(key, server)) return []
+          return reconnect(key) ?? []
+        })
         return within(Promise.all(waits), deadline(signal))
       }
       // Each key has its own deadline: a wake waits longer than a reconnect, and must not give the others its time.

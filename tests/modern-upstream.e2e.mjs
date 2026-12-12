@@ -156,6 +156,38 @@ const PROGRAMS = [
   ],
 ]
 
+for (const legacy of [true, false]) {
+  test(`a ${legacy ? 'legacy' : 'modern'} key search finishes before an unrelated server can initialize`, async () => {
+    const file = path.join(tempDir('slow-search'), 'probe')
+    const gate = file + '.gate'
+    const slow = {
+      command: process.execPath,
+      args: [path.join(ROOT, 'tests', 'probe-server.mjs'), file, '--gate'],
+      share: false,
+    }
+    const host = start({ mcpServers: { slow, bench: BENCH } }, { protocol: 'auto' })
+    try {
+      const opening = await (legacy ? host.client.legacyOpen() : host.client.discover())
+      assert.ok(!opening.error)
+      await until('the unrelated server is held in initialize', () => fs.existsSync(file))
+      const call = legacy ? host.legacyCall : host.modernCall
+      for (const query of ['BENCH', ' mcp__bench__ ']) {
+        const answer = textOf(await call('search_tools', { query }))
+        assert.match(answer, /bench: .*tools/)
+        assert.match(answer, /slow: still connecting/)
+      }
+      fs.writeFileSync(gate, '')
+      const overview = textOf(await call('search_tools', { query: '' }))
+      assert.match(overview, /slow: 1 tool/)
+      assert.match(overview, /bench: /)
+      onlyJsonRpc(host)
+    } finally {
+      fs.writeFileSync(gate, '')
+      await host.close()
+    }
+  })
+}
+
 test('rule 5: discover, tools/list and a table of programs equal the legacy ones', async () => {
   const modern = start(CONFIGS.bench, { protocol: 'auto' })
   const legacy = start(CONFIGS.bench, { protocol: 'auto' })

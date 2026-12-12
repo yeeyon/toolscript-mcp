@@ -28,7 +28,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foundNames, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
+import { foundNames, namedServer, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
 import { policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
@@ -167,13 +167,37 @@ const formCapability = (capabilities: unknown): boolean => {
 
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult | CreateTaskResult>
 
+// A cancelled search drops its wait. Other callers still share the connection and the Workspace bind.
+const waitForSearch = async (wait: Promise<unknown>, signal: AbortSignal): Promise<void> => {
+  signal.throwIfAborted()
+  let stop!: () => void
+  const aborted = new Promise<void>(resolve => {
+    stop = resolve
+  })
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    await Promise.race([wait, aborted])
+    signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints, extra }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
-    // The two waits run together: the bound on the Workspace counts from now (the settle of the roots), not after the first wait.
-    await Promise.all([downstream.settled, workspaceWait?.()])
-    await downstream.retry()
+    // Match the same key as the catalog, including case ambiguity. The roots round has already run.
+    const named = namedServer(downstream.states(), query)
+    const signal = extra.signal
+    if (named === undefined) {
+      await waitForSearch(Promise.all([downstream.settled, workspaceWait?.()]), signal)
+    } else if (named.status === 'connecting') {
+      const wait = named.key === WORKSPACE_KEY && workspaceWait ? workspaceWait() : downstream.settledFor([named.key])
+      await waitForSearch(wait, signal)
+    }
+    await downstream.retry(named ? [named.key] : undefined, signal, 'search')
+    signal.throwIfAborted()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
     const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints)

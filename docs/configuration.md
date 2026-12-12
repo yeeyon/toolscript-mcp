@@ -294,7 +294,9 @@ A stdio server gets only its `env` from the config and a short list of system va
 If a server does not connect, the other servers still work. `search_tools` shows the failed server and the reason.
 toolscript-mcp refuses to start from its own config, so it cannot start copies of itself in a loop.
 
-If a server fails or stops, toolscript-mcp connects to it again on the next search or call. It tries at most 3 times
+A search for an exact server key waits only for that server. Other servers can still show as connecting.
+This search retries only the named server. A search never wakes a server that has a cached list and sleeps.
+A general search still waits for all servers up to the time limit. ToolScript tries a failed connection at most 3 times
 in 60 seconds for each server. Then `search_tools` shows the time until the next attempt.
 
 `search_tools` with an empty query shows one line for each server: its tool count and its first 5 tool names, and

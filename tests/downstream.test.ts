@@ -92,6 +92,18 @@ describe('reconnect', () => {
     assert.equal(starts(), 2)
   })
 
+  test('a key search retries only that server, and a cancelled search starts nothing', async () => {
+    const { downstream, starts, closed } = setup()
+    await downstream.settled
+    await closed()
+    await downstream.retry(['elsewhere' as ServerKey], undefined, 'search')
+    await downstream.retry([KEY], AbortSignal.abort(), 'search')
+    assert.equal(starts(), 1)
+    await downstream.retry([KEY], undefined, 'search')
+    assert.equal(starts(), 2)
+    assert.equal(downstream.states()[0]?.status, 'connected')
+  })
+
   test('two runs that name one failed server both wait for its one attempt', async () => {
     const { downstream, starts, closed } = setup()
     await downstream.settled

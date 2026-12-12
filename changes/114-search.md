@@ -1,0 +1,1 @@
+- Search by server key without waiting for unrelated servers. Only the named server retries its connection.

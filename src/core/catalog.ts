@@ -810,7 +810,7 @@ const overviewText = (all: readonly CatalogEntry[]): string => {
  * The server that a query names: the trimmed query is its key or `mcp__<key>__`, in any case. Of two keys that
  * differ only in case, only the exact spelling matches.
  */
-const serverKey = (states: readonly ServerState[], query: string): ServerState | undefined => {
+export const namedServer = (states: readonly ServerState[], query: string): ServerState | undefined => {
   const q = query.trim()
   const bare = /^mcp__.+__$/i.test(q) ? q.slice(5, -2) : q
   const same = states.filter(s => s.key.toLowerCase() === bare.toLowerCase())
@@ -857,7 +857,7 @@ const ranked = (all: readonly CatalogEntry[], query: string, limit: number): Cat
  */
 export const foundNames = (states: readonly ServerState[], query: string, limit: number): string[] => {
   const all = catalogOf(states)
-  const key = serverKey(states, query)
+  const key = namedServer(states, query)
   if (key !== undefined) return all.filter(t => t.server === key.key).map(t => t.name)
   return all.length > 0 && listsAll(query) ? [] : ranked(all, query, limit).map(t => t.name)
 }
@@ -953,7 +953,7 @@ export const searchResult = (
   const all = catalogOf(states)
   const tail = notConnectedText(states)
   // A server key wins, also one that is a filler word such as `x`: no key is empty, so the empty query is never a key.
-  const key = serverKey(states, query)
+  const key = namedServer(states, query)
   if (key !== undefined) {
     const listed = all.filter(t => t.server === key.key)
     return `${keyText(key, all, limit, shapes, canAsk)}${withHints(tail, hints, serversOf(listed, all), false)}`
