@@ -27,6 +27,7 @@ const start = (
   t,
   {
     flag = true,
+    progress = false,
     ask = false,
     background = false,
     denyReader = false,
@@ -40,6 +41,7 @@ const start = (
   const home = restart ?? fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
   const config = path.join(home, 'config.json')
   const calls = path.join(home, 'calls.jsonl')
+  const release = path.join(home, 'progress-seen')
   if (!restart) fs.writeFileSync(calls, '')
   const setPolicy = action =>
     fs.writeFileSync(
@@ -48,7 +50,9 @@ const start = (
         mcpServers: {
           bench: {
             command: process.execPath,
-            args: background ? [COMMANDS, home, JSON.stringify(fixture)] : [FIXTURE, calls],
+            args: background
+              ? [COMMANDS, home, JSON.stringify(fixture)]
+              : [FIXTURE, calls, ...(progress ? [release] : [])],
           },
         },
         ...(limit !== undefined && { sandbox: { timeoutSeconds: limit } }),
@@ -121,6 +125,7 @@ const start = (
       return next
     },
     setPolicy,
+    release: () => fs.writeFileSync(release, ''),
     request,
     records,
     events: () => records().map(r => r.event),
@@ -148,6 +153,68 @@ const pending = async (host, params) => {
   assert.equal(request.params.requestedSchema.properties.color.type, 'string')
   return { taskId: handle.taskId, key }
 }
+
+const progressOf = host => host.client.notifications(m => m.method === 'notifications/progress').map(m => m.params)
+const prepare = { name: 'run_code', arguments: { code: 'return await call("mcp__bench__prepare", {})' } }
+
+for (const legacy of [true, false]) {
+  test(`run_code relays only requested numeric progress on a ${legacy ? 'legacy' : 'modern'} connection`, async t => {
+    const host = start(t, { flag: false, progress: true })
+    if (legacy) assert.equal((await host.client.legacyOpen()).error, undefined)
+    else await host.request('server/discover')
+    const call = params => host.request('tools/call', params, { legacy })
+    const plain = await call(prepare)
+    assert.match(plain.content[0].text, /sample-1/)
+    assert.deepEqual(progressOf(host), [])
+    assert.deepEqual(host.events(), ['prepare'])
+    const tokens = [0, 'caller-token']
+    const running = tokens.map(progressToken => call({ ...prepare, _meta: { progressToken } }))
+    await host.client.waitUntil(() => progressOf(host).length >= 2)
+    assert.deepEqual(host.events(), ['prepare', 'own-token', 'own-token'])
+    host.release()
+    const replies = await Promise.all(running)
+    // Each call gets a different recall number in the footer.
+    for (const reply of replies) {
+      assert.equal(reply.isError, false)
+      assert.equal(reply.content[0].text.split('\n#')[0], plain.content[0].text.split('\n#')[0])
+      assert.doesNotMatch(reply.content[0].text, /private sample text/)
+    }
+    const updates = progressOf(host)
+    assert.equal(updates.length, 2)
+    for (const progressToken of tokens) {
+      assert.deepEqual(
+        updates.find(p => p.progressToken === progressToken),
+        {
+          progressToken,
+          progress: 1,
+          message: 'Nested call 1 reported 3 of 5',
+        },
+      )
+    }
+    assert.deepEqual(host.events(), ['prepare', 'own-token', 'own-token', 'prepare', 'prepare'])
+  })
+}
+
+test('a task stops requesting progress when the original call returns its handle', async t => {
+  const host = start(t, { progress: true })
+  await host.request('server/discover')
+  const running = host.run({ meta: { progressToken: 'initial' } })
+  await host.client.waitUntil(() => progressOf(host).length > 0)
+  host.release()
+  const handle = await running
+  assert.equal(handle.resultType, 'task')
+  const question = await host.poll(handle.taskId)
+  assert.equal(question.status, 'input_required')
+  assert.deepEqual(host.events(), ['own-token', 'prepare', 'own-token', 'ask'])
+  const before = progressOf(host)
+  assert.ok(before.length > 0)
+  assert.ok(before.every(p => p.progressToken === 'initial'))
+  const [key] = Object.keys(question.inputRequests)
+  await host.request('tasks/update', { taskId: handle.taskId, inputResponses: input(key) })
+  assert.equal((await host.poll(handle.taskId)).status, 'completed')
+  assert.deepEqual(host.events(), ['own-token', 'prepare', 'own-token', 'ask', 'commit'])
+  assert.deepEqual(progressOf(host), before)
+})
 
 test('promotes a live run, polls one stable question, and consumes duplicate answers once', async t => {
   const host = start(t)

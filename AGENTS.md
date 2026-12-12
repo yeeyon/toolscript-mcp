@@ -80,7 +80,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
     readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
-    The run log line has `functions`.
+    The run log line has `functions`. `progress.ts` (issue #91) counts numeric updates across the nested calls of a single
+    `run_code` request with a progress token. The host closes it on the first reply, including a task handle.
   - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode
