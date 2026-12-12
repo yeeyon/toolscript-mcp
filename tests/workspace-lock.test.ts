@@ -11,6 +11,8 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { parseLock } from '../src/core/lock.ts'
+import { locksFolder } from '../src/core/paths.ts'
 import { lockKey } from '../src/host/workspace/write.ts'
 import { codeOf, open, rm, tempDir, write, type Rig, type RigOptions } from './workspace-rig.ts'
 
@@ -367,10 +369,12 @@ describe('the lock across processes', () => {
     assert.equal(fs.readFileSync(path.join(root, 'f.txt'), 'utf8'), 'w')
   })
 
-  test('a lock of a dead process is taken over at once', async t => {
+  test('a lock of a dead process is taken over before the first lookup without waiting for its age', async t => {
     const root = tree(t)
     write(root, { 'f.txt': 'v' })
-    const rig = await rigOf(t, root)
+    // Only a dead owner can make this lock stale. The usual 2 s acquisition deadline still applies.
+    let beforeLookup: (() => void) | undefined
+    const rig = await rigOf(t, root, { locks: { staleMs: Infinity }, hook: () => beforeLookup?.() })
     if (rig === undefined) return
     const holder = startChild(t, rig.bound.root, rig.home)
     await holder.started
@@ -380,11 +384,23 @@ describe('the lock across processes', () => {
     holder.proc.kill('SIGKILL')
     await exited
     assert.equal(locksOf(rig).length, 1, 'the dead process left its lock file')
-    const began = Date.now()
+    const file = path.join(locksFolder(rig.home), `${lockKey(rig.bound.root, ['f.txt'])}.lock`)
+    const owner = () => parseLock(fs.readFileSync(file, 'utf8'))
+    const abandoned = owner()
+    assert.ok(abandoned)
+    assert.equal(abandoned.pid, holder.proc.pid)
+    // Inspect the replacement while the edit holds it. The rest of the file I/O can take longer on a busy runner.
+    let checked = false
+    beforeLookup = () => {
+      const current = owner()
+      assert.equal(current?.pid, process.pid)
+      assert.notEqual(current?.id, abandoned.id)
+      checked = true
+      beforeLookup = undefined
+    }
     assert.equal((await rig.call('edit', edit('f.txt', 'v', 'w'))).applied, true)
-    assert.ok(Date.now() - began < 1500, `${Date.now() - began} ms`)
+    assert.ok(checked, 'the edit reached its first lookup under a new lock')
     assert.equal(fs.readFileSync(path.join(root, 'f.txt'), 'utf8'), 'w')
     assert.deepEqual(locksOf(rig), [])
-    await sleep(0)
   })
 })
