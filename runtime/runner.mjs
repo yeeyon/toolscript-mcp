@@ -165,7 +165,7 @@ const BOOTSTRAP = String.raw`
   })
   // recall(n): the result of call #n from this session again, with no new call
   const recall = ref => handled(new Promise((resolve, reject) => {
-    if (!Number.isInteger(ref)) throw new TypeError('recall(n): n must be the number of a result')
+    if (!Number.isSafeInteger(ref)) throw new TypeError('recall(n): n must be the number of a result')
     const id = ++nextId
     waiting.set(id, { resolve, reject })
     post('recall', String(id), String(ref))

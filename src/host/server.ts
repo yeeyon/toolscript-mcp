@@ -43,7 +43,7 @@ import {
   stalePolicyNote,
   type Policy,
 } from '../core/policy.ts'
-import { errorText, newKept, serverInstructions, type Written } from '../core/protocol.ts'
+import { errorText, serverInstructions, type Written } from '../core/protocol.ts'
 import {
   MAX_ROUNDS,
   answerOf,
@@ -58,7 +58,7 @@ import {
 import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
-import { runCode, type Approval, type RunContext } from './run.ts'
+import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
 import { createProgress, type RunProgress } from './progress.ts'
 import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
@@ -259,7 +259,7 @@ export const createHost = (
 ): Host => {
   // One server process serves one client session: its kept results and its saveFile folder. All of it is made one time
   // here, whatever the number of instances that the factory makes.
-  const kept = newKept()
+  const kept = sessionKept()
   const written: Written = new Map()
   const untrustedFiles = new Set<string>()
   const home = os.homedir()

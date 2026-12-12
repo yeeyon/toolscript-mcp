@@ -124,10 +124,13 @@ server. The program can catch the error and continue.
 - Recall keeps at most 50 results and 8,000,000 JSON characters per session. The oldest results leave first.
 - A result larger than 8,000,000 JSON characters is not kept. A server restart loses every recall handle.
 
-Use the handle shown in the run result. For example, if the result shows `await recall(1)`:
+Each session starts at a random number. Copy the number from the current run result.
+If you resume a conversation after a restart, call the tool again to get a new handle.
+
+For example, the run result can show `await recall(412345678901234)`.
 
 ```js
-const issues = await recall(1)
+const issues = await recall(412345678901234)
 return issues.issues.map(issue => ({ key: issue.key, title: issue.fields.summary }))
 ```
 

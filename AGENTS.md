@@ -78,7 +78,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
-    readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
+    readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result.
+    `sessionKept` picks a random first number for each client session. A restart discards all results (issue #90).
+    Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
     The run log line has `functions`. `progress.ts` (issue #91) counts numeric updates across the nested calls of a single
     `run_code` request with a progress token. The host closes it on the first reply, including a task handle.

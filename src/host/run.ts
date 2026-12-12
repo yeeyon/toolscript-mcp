@@ -82,6 +82,7 @@ import {
   mcpReply,
   mentionedTools,
   missingGlobalNote,
+  newKept,
   notListedText,
   problemReport,
   recallReply,
@@ -134,6 +135,10 @@ import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 import { readFunctions } from './skills.ts'
+
+// A fresh 48-bit start puts the numbers above old one-based handles. Consecutive
+// calls still have short ranges in the footer and stay well below the safe integer limit.
+export const sessionKept = (): Kept => newKept(2 ** 48 + randomBytes(6).readUIntBE(0, 6))
 
 const MAX_RESULT_CHARS = 20_000
 // Nested calls of one run that wait for a reply at one time: a program that

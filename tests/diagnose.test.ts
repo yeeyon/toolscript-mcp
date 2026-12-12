@@ -691,7 +691,7 @@ describe('the demo server', () => {
     const ctx: RunContext = {
       downstream,
       config: parsed.config,
-      kept: newKept(),
+      kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
       shapes: new Map(),
@@ -789,7 +789,7 @@ describe('tools workspace', () => {
       const ctx: RunContext = {
         downstream,
         config: loaded.config,
-        kept: newKept(),
+        kept: newKept(1),
         written: new Map(),
         untrustedFiles: new Set(),
         shapes: new Map(),

@@ -1032,7 +1032,7 @@ describe('a call that a modern server answers with a request for input', () => {
     const ctx: RunContext = {
       downstream,
       config,
-      kept: newKept(),
+      kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
       shapes: new Map(),
@@ -1157,7 +1157,7 @@ describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x
     const ctx: RunContext = {
       downstream,
       config,
-      kept: newKept(),
+      kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
       shapes: new Map(),

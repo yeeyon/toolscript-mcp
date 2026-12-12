@@ -359,7 +359,7 @@ const setup = (o: Options = {}) => {
   const ctx: RunContext = {
     downstream: o.downstream ?? fake.downstream,
     config,
-    kept: o.kept ?? newKept(),
+    kept: o.kept ?? newKept(1),
     written: o.written ?? new Map(),
     untrustedFiles: new Set(),
     shapes: new Map(),
@@ -1534,7 +1534,7 @@ describe('output projection', () => {
   })
 
   test('recall(n) in a later run returns the kept result with no new call', async () => {
-    const kept = newKept()
+    const kept = newKept(1)
     const { run, called } = setup({ kept })
     await run('return await call("mcp__f__echo", { n: 7 })')
     const r = await run('return [await recall(1), await recall(9).catch(e => e.message)]')
@@ -1547,7 +1547,7 @@ describe('output projection', () => {
   })
 
   test('a call equal to an earlier one names it', async () => {
-    const kept = newKept()
+    const kept = newKept(1)
     const { run } = setup({ kept })
     await run('return await call("mcp__f__echo", { a: 1, b: 2 })')
     const r = await run('return await call("mcp__f__echo", { b: 2, a: 1 })')
@@ -1567,7 +1567,7 @@ describe('output projection', () => {
   })
 
   test('a cut result is kept whole and recall gives it back', async () => {
-    const kept = newKept()
+    const kept = newKept(1)
     const { run, called } = setup({ kept })
     const cut = await run('return await call("mcp__f__big", {})')
     const big = JSON.stringify(Array.from({ length: 3000 }, (_, i) => ({ id: i, name: `item ${i}` })))
@@ -1643,7 +1643,7 @@ describe('output projection', () => {
   })
 
   test('make it fail: a result cut only after pretty print is kept for recall', async () => {
-    const kept = newKept()
+    const kept = newKept(1)
     const { run } = setup({ kept })
     const rows = 'Array.from({ length: 800 }, (_, i) => ({ id: i, ok: true }))'
     const cut = await run(`return ${rows}`)

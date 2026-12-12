@@ -158,6 +158,44 @@ const progressOf = host => host.client.notifications(m => m.method === 'notifica
 const prepare = { name: 'run_code', arguments: { code: 'return await call("mcp__bench__prepare", {})' } }
 
 for (const legacy of [true, false]) {
+  test(`recall refuses a resumed transcript after a ${legacy ? 'legacy' : 'modern'} host restart`, async t => {
+    const open = async host => {
+      if (legacy) assert.equal((await host.client.legacyOpen()).error, undefined)
+      else await host.request('server/discover')
+      return async code => {
+        const reply = await host.request('tools/call', { name: 'run_code', arguments: { code } }, { legacy })
+        assert.equal(reply.isError, false, JSON.stringify(reply))
+        return reply.content[0].text
+      }
+    }
+    const handle = text => {
+      const ref = /await recall\((\d+)\)/.exec(text)?.[1]
+      assert.ok(ref && Number.isSafeInteger(Number(ref)), text)
+      return ref
+    }
+    const first = start(t)
+    const runFirst = await open(first)
+    const old = handle(await runFirst(prepare.arguments.code))
+    assert.match(await runFirst(`return await recall(${old})`), /sample-1/)
+    const next = await first.restart()
+    const runNext = await open(next)
+    // Populate the same slot in a new process, with the same config and home.
+    const current = handle(
+      await runNext('return await call("mcp__bench__finish", {receipt:"sample-1", color:"green"})'),
+    )
+    assert.notEqual(old, current)
+    for (const ref of [old, '1']) {
+      const answer = await runNext(`try { return await recall(${ref}) } catch (e) { return e.message }`)
+      assert.ok(answer.includes(`no result #${ref} in this session`), answer)
+      assert.doesNotMatch(answer, /sample-1|green/)
+    }
+    assert.match(await runNext(`return await recall(${current})`), /green/)
+    assert.deepEqual(next.events(), ['prepare', 'commit'])
+    const log = fs.readFileSync(path.join(next.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8')
+    assert.doesNotMatch(log, /sample-1|green/)
+    for (const ref of [old, current]) assert.ok(!log.includes(ref))
+  })
+
   test(`run_code relays only requested numeric progress on a ${legacy ? 'legacy' : 'modern'} connection`, async t => {
     const host = start(t, { flag: false, progress: true })
     if (legacy) assert.equal((await host.client.legacyOpen()).error, undefined)
