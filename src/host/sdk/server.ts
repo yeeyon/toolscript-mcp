@@ -20,6 +20,25 @@ export { Server, inputRequired, ProtocolError, ProtocolErrorCode }
 export { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio'
 export type { CallToolResult, InputRequiredResult, Transport } from '@modelcontextprotocol/server'
 
+export type CreateTaskResult = Result & {
+  readonly resultType: 'task'
+  readonly taskId: string
+  readonly status: 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled'
+  readonly createdAt: string
+  readonly lastUpdatedAt: string
+  readonly ttlMs: number
+  readonly pollIntervalMs: number
+}
+
+// The pinned SDK validates only the core result shapes. Its wire encoder accepts extension discriminators for tools/call.
+class TaskResult extends Error {
+  readonly result: CreateTaskResult
+  constructor(result: CreateTaskResult) {
+    super('tools/call returned a task handle')
+    this.result = result
+  }
+}
+
 const BAD_CALL = 'Invalid tools/call request: '
 
 /**
@@ -39,6 +58,7 @@ export class HostServer extends Server {
           try {
             return await wrapped(request, ctx)
           } catch (err) {
+            if (err instanceof TaskResult) return err.result
             if (
               err instanceof ProtocolError &&
               err.code === ProtocolErrorCode.InvalidParams &&
@@ -52,6 +72,10 @@ export class HostServer extends Server {
 }
 
 const CLIENT_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
+export const requestCapabilities = (ctx: ServerContext): unknown =>
+  (ctx.mcpReq.envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES]
+
+type ToolResult = CallToolResult | InputRequiredResult | CreateTaskResult
 
 /**
  * What a handler of `tools/call` reads of the request: the cancel signal and the id of the request, and on a 2026-07-28 request
@@ -111,20 +135,19 @@ export const onListTools = (target: Server, handler: () => ListedTools): void =>
 /** Answers `tools/call`. */
 export const onCallTool = (
   target: Server,
-  handler: (
-    request: CallToolRequest,
-    extra: CallExtra,
-  ) => CallToolResult | InputRequiredResult | Promise<CallToolResult | InputRequiredResult>,
+  handler: (request: CallToolRequest, extra: CallExtra) => ToolResult | Promise<ToolResult>,
 ): void =>
-  target.setRequestHandler('tools/call', (request, ctx) => {
-    const { envelope, inputResponses } = ctx.mcpReq
-    const capabilities = (envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES]
+  target.setRequestHandler('tools/call', async (request, ctx) => {
+    const { inputResponses } = ctx.mcpReq
+    const capabilities = requestCapabilities(ctx)
     const state = ctx.mcpReq.requestState<unknown>()
-    return handler(request, {
+    const reply = await handler(request, {
       signal: ctx.mcpReq.signal,
       requestId: ctx.mcpReq.id,
       ...(capabilities !== undefined && { capabilities }),
       ...(inputResponses !== undefined && { inputResponses }),
       ...(typeof state === 'string' && { requestState: state }),
     })
+    if (reply.resultType === 'task') throw new TaskResult(reply as CreateTaskResult)
+    return reply as CallToolResult | InputRequiredResult
   })

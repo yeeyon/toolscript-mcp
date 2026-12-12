@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.3
+
+A program can pause for a form answer or wait for a background command. Both features are experimental and off by default.
+The [MCP Tasks guide](docs/protocol.md#mcp-tasks) explains the client and server requirements.
+
+- **Pause and resume.** A client with Tasks and form support can answer a question from one trusted local server.
+  The same program continues after the answer. A duplicate answer has no effect. A restart ends the task.
+- **Background commands.** ToolScript checks the exit status with the process owner. A command that still runs after
+  90 seconds can become a task. A verified exit includes the exit code, even on failure. The host waits up to nine minutes.
+  Cancel stops the wait. The process owner controls the command itself.
+- **Workspace search.** Use `mode: "files"` for matching paths or `mode: "count"` for counts per file.
+  Use `regex: true` for line-by-line regular expressions in a worker. A slow expression stops after one second per file.
+  For multiple queries in the default mode, the host caps each query at its share of 2,000 matches.
+  List and search use fewer file system calls, honor nested `.gitignore` files and give the missing path in errors.
+- **Skills.** Set `TOOLSCRIPT_SKILLS_MAX` and `TOOLSCRIPT_SKILLS_CHARS` to adjust the skill list.
+  The defaults remain eight skills and 1,000 characters. Use `skill: off` in a hint to keep it in `search_tools` only.
+- **Result estimates.** Run `toolscript-mcp gain` to compare downstream text with the final reply.
+  The estimate covers eligible text results and excludes background status reports. It does not measure provider billing.
+
 ## 1.1.2
 
 1.1.2 makes the first call of a run faster on the 2026-07-28 protocol, puts the hints in front of the model on every

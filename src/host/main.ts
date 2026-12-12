@@ -39,6 +39,7 @@ import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
+import { promoteAfter, waitCap } from '../core/background.ts'
 import { detectLaunch, loadConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
@@ -213,6 +214,12 @@ const workspaceDown = step !== undefined && (await within<Step | undefined>(step
 // The state of the process is made one time here. With `auto`, `serveStdio` calls the factory for a probe and again for the
 // connection, so the factory only makes an instance (src/host/server.ts). With `legacy` the server is wired
 // as PR 7 left it: one instance of the legacy era on a stdio transport.
+const trustedTaskServer = (name: string | undefined) =>
+  [...config.servers].find(
+    ([key, entry]) => key === name && entry.kind === 'stdio' && entry.untrusted !== true && !config.bridges.has(key),
+  )?.[0]
+const inputServer = trustedTaskServer(process.env.TOOLSCRIPT_TASK_ELICIT_SERVER)
+const backgroundServer = trustedTaskServer(process.env.TOOLSCRIPT_BACKGROUND_SERVER)
 const { make, stopRuns } = createHost(
   downstream,
   config,
@@ -230,6 +237,13 @@ const { make, stopRuns } = createHost(
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
     attempt: pendingAttempt(os.homedir()),
+    ...(process.env.TOOLSCRIPT_TASKS === '1' &&
+      backgroundServer !== undefined && {
+        backgroundServer,
+        backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
+        backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
+      }),
+    ...(process.env.TOOLSCRIPT_TASKS === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
   },
 )
 let closeServer: () => Promise<void> = async () => {}

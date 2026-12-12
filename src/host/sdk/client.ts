@@ -6,6 +6,7 @@ import {
   type CallToolRequestParams,
   isInputRequiredResult,
   type Tool,
+  type InputRequiredResult,
 } from '@modelcontextprotocol/client'
 import type { DownstreamTool } from '../../core/catalog.ts'
 
@@ -31,13 +32,18 @@ export const newClient = (info: { name: string; version: string }, probe = false
 export const protocolOfClient = (target: HostClient): 'modern' | 'legacy' =>
   target.getProtocolEra() === 'modern' ? 'modern' : 'legacy'
 
-/** True when a result of `tools/call` asks the client for input, which this host never gives. */
-export const isInputRequired = (result: unknown): boolean => isInputRequiredResult(result)
+/** True when a result of `tools/call` asks the client for input. */
+export const isInputRequired = (result: unknown): result is InputRequiredResult => isInputRequiredResult(result)
 
 /** Opens the one `subscriptions/listen` stream of a modern link for `toolsListChanged`: `undefined` when it cannot. */
 export const listenToolsChanged = async (target: HostClient, signal?: AbortSignal) => {
   if (target.getServerCapabilities()?.tools?.listChanged !== true) return undefined
   return target.listen({ toolsListChanged: true }, signal === undefined ? undefined : { signal })
+}
+
+type CallToolParams = CallToolRequestParams & {
+  readonly requestState?: string
+  readonly inputResponses?: Record<string, unknown>
 }
 
 type CallToolOptions = Pick<CallToolRequestOptions, 'timeout' | 'signal' | 'resetTimeoutOnProgress' | 'maxTotalTimeout'>
@@ -74,14 +80,14 @@ type DoubleShape = {
  */
 export const callClientTool = (
   target: HostClient | DoubleShape,
-  params: CallToolRequestParams,
+  params: CallToolParams,
   options?: CallToolOptions,
   tool?: DownstreamTool,
 ) =>
   target instanceof Client
     ? target.callTool(params, {
         ...options,
-        // A result that asks for input comes back as it is, and the host refuses it (see `isInputRequired`).
+        // A result that asks for input comes back as it is, for the host to handle or refuse.
         allowInputRequired: true,
         ...(tool !== undefined && { toolDefinition: toolOf(tool) }),
       })

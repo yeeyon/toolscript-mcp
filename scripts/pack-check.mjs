@@ -19,8 +19,12 @@ const REQUIRED = [
   'README.md',
   'LICENSE',
   'NOTICE',
+  'dist/host/broker.js',
   'dist/host/main.js',
   'dist/third-party-licenses.txt',
+  'hints/datadog.md',
+  'hints/jira.md',
+  'hints/sha256.json',
   'runtime/runner.mjs',
   'runtime/task-job.ps1',
   'runtime/child-guard.cs',
@@ -28,6 +32,7 @@ const REQUIRED = [
   'runtime/regex-worker.mjs',
   'demo/server.mjs',
   'demo/data.mjs',
+  'demo/command-watch.mjs',
 ]
 const FORBIDDEN =
   /^(src|tests|bench|scripts|plugin|\.github|\.audit|\.claude|\.claude-plugin|\.githooks|node_modules)\//
@@ -54,7 +59,7 @@ try {
   for (const f of REQUIRED) assert.ok(files.includes(f), `the package has no ${f}`)
   const extra = files.filter(f => FORBIDDEN.test(f))
   assert.deepEqual(extra, [], 'the package holds files that are not for users')
-  assert.equal(files.length, 17, `the package holds ${files.length} files, not 17`)
+  assert.deepEqual(files.toSorted(), REQUIRED.toSorted(), 'the package file list changed')
   // The bundle holds one SDK generation. build.mjs asserts it on the inputs of the bundle (the metafile). The bundle has no
   // comment per input file since it is minified, so this checks the file that build.mjs writes from the same inputs and that the
   // package ships: its list of packages names no first SDK (`@modelcontextprotocol/sdk`).
