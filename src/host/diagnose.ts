@@ -31,7 +31,7 @@ import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
 export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--config <path>] [--help]'
 export const RUNS_USAGE =
-  'usage: toolscript-mcp runs [--by server|tool|day] [--server <key>] [--last <n>] [--since <time>] [--config <path>] [--help]'
+  'usage: toolscript-mcp runs [--by server|tool|day] [--json] [--server <key>] [--last <n>] [--since <time>] [--config <path>] [--help]'
 const RUNS_ARGS =
   '--last takes a whole number from 1, --server a server key, and --since a time with a zone, such as 2026-11-18T09:30:00Z, or 30m, 2h or 1d back from now'
 
@@ -190,6 +190,7 @@ export const runRuns = async (args: readonly string[], io: CheckIo): Promise<num
       options: {
         server: { type: 'string' },
         by: { type: 'string' },
+        json: { type: 'boolean' },
         last: { type: 'string' },
         since: { type: 'string' },
         config: { type: 'string' },
@@ -206,7 +207,7 @@ export const runRuns = async (args: readonly string[], io: CheckIo): Promise<num
     return 0
   }
   const last = values.last === undefined ? 1 : Number(values.last)
-  const by = values.by
+  const by = values.by ?? (values.json ? 'server' : undefined)
   const server = values.server === undefined ? undefined : serverKey(values.server)
   const now = new Date()
   const since = values.since === undefined ? undefined : parseSince(values.since, now)
@@ -239,13 +240,21 @@ export const runRuns = async (args: readonly string[], io: CheckIo): Promise<num
   const report =
     by === undefined
       ? runsReport(entries, { server, last, since, now }, toolsFor(io, file))
-      : runsSummary(entries, { by, server, since, now, ...(values.last !== undefined && { last }) })
+      : runsSummary(entries, {
+          by,
+          server,
+          since,
+          now,
+          ...(values.last !== undefined && { last }),
+          ...(values.json && { json: { loggingDisabled: off } }),
+        })
   // With the log off, the newest run in the file is not a run of this config.
-  const note = off
-    ? [
-        `the config ${file} sets "log": false, so toolscript-mcp writes no run log with it. Remove the key to check runs.`,
-      ]
-    : []
+  const note =
+    off && !values.json
+      ? [
+          `the config ${file} sets "log": false, so toolscript-mcp writes no run log with it. Remove the key to check runs.`,
+        ]
+      : []
   io.print([...note, ...report.lines].join('\n'))
   return report.ok && !off ? 0 : 1
 }

@@ -482,16 +482,16 @@ export const futureLine = (count: number): string =>
 const serverOf = (call: ReadCall) => (call.tool === undefined ? undefined : splitToolName(call.tool)?.server)
 
 /** A median in ms. A missing measurement is distinct from a zero-duration call. */
-const medianMs = (sorted: number[]): string => {
-  if (!sorted.length) return '-'
+const medianMs = (sorted: number[]): number | null => {
+  if (!sorted.length) return null
   const i = Math.floor(sorted.length / 2)
-  return String(sorted.length % 2 ? sorted[i] : sorted[i - 1]! / 2 + sorted[i]! / 2)
+  return sorted.length % 2 ? sorted[i]! : sorted[i - 1]! / 2 + sorted[i]! / 2
 }
 
 const ascending = (a: number, b: number) => a - b
 
 /** Only the calls of the selected server are shown. Run durations always include the whole program. */
-const summaryLines = (runs: readonly ReadRun[], by: RunsGroup): string[] => {
+const summaryData = (runs: readonly ReadRun[], by: RunsGroup) => {
   const groups = new Map<string, ReadCall[]>()
   const withFunctions: number[] = []
   const withoutFunctions: number[] = []
@@ -510,8 +510,7 @@ const summaryLines = (runs: readonly ReadRun[], by: RunsGroup): string[] => {
       else group.push(c)
     }
   }
-  const table = [[by === 'day' ? 'day (UTC)' : by, 'calls', 'ok', 'failed', 'p50 ms', 'p95 ms', 'failures']]
-  for (const name of [...groups.keys()].sort()) {
+  const groupsByName = [...groups.keys()].sort().map(name => {
     const calls = groups.get(name)!
     const times: number[] = []
     let ok = 0
@@ -525,29 +524,63 @@ const summaryLines = (runs: readonly ReadRun[], by: RunsGroup): string[] => {
       }
     }
     times.sort(ascending)
-    const p95 = times[Math.ceil(times.length * 0.95) - 1] ?? '-'
-    const reasons = [...failures.keys()]
-      .sort()
-      .map(k => `${k} ${failures.get(k)}`)
+    return {
+      name: shownName(name),
+      calls: calls.length,
+      ok,
+      failed: calls.length - ok,
+      p50Ms: medianMs(times),
+      p95Ms: times[Math.ceil(times.length * 0.95) - 1] ?? null,
+      failures: Object.fromEntries([...failures.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    }
+  })
+  const sample = (ms: number[]) => ({ p50Ms: medianMs(ms.sort(ascending)), runs: ms.length })
+  // Project only the metadata that the text report uses. No raw run records in JSON.
+  const slowest = [...runs]
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, 5)
+    .map(run => ({
+      ms: run.ms,
+      time: shownName(run.time),
+      ending: run.ending,
+      tools: run.calls.slice(0, 8).map(c => shownName(c.tool ?? '(unknown)')),
+      truncated: run.calls.length > 8 || !!run.omitted,
+    }))
+  return {
+    by,
+    runs: runs.length,
+    groups: groupsByName,
+    partialRuns: partial,
+    withFunctions: sample(withFunctions),
+    withoutFunctions: sample(withoutFunctions),
+    slowest,
+  }
+}
+
+const summaryLines = (summary: ReturnType<typeof summaryData>): string[] => {
+  const { by, groups, withFunctions, withoutFunctions, partialRuns: partial, slowest } = summary
+  const table = [[by === 'day' ? 'day (UTC)' : by, 'calls', 'ok', 'failed', 'p50 ms', 'p95 ms', 'failures']]
+  for (const { name, calls, ok, failed, p50Ms, p95Ms, failures } of groups) {
+    const reasons = Object.entries(failures)
+      .map(([why, count]) => `${why} ${count}`)
       .join(', ')
-    table.push([shownName(name), calls.length, ok, calls.length - ok, medianMs(times), p95, reasons || '-'].map(String))
+    table.push([name, calls, ok, failed, p50Ms ?? '-', p95Ms ?? '-', reasons || '-'].map(String))
   }
   // A long name in an untrusted log must not add unbounded padding to every other row.
   const widths = table[0]!.map((_, i) => table.reduce((width, row) => Math.min(64, Math.max(width, row[i]!.length)), 0))
   const lines = table.map(row =>
     row.map((s, i) => (i === 0 ? s.padEnd(widths[i]!) : i === row.length - 1 ? s : s.padStart(widths[i]!))).join('  '),
   )
-  const sample = (ms: number[]) => `${medianMs(ms.sort(ascending))} (${ms.length} ${ms.length === 1 ? 'run' : 'runs'})`
+  const sample = ({ p50Ms, runs }: typeof withFunctions) => `${p50Ms ?? '-'} (${runs} ${runs === 1 ? 'run' : 'runs'})`
   lines.push(`run p50 ms with saved functions ${sample(withFunctions)}, without ${sample(withoutFunctions)}`)
   if (partial)
     lines.push(
       `${partial} ${partial === 1 ? 'run has' : 'runs have'} omitted calls. Counts and chains cover logged calls only.`,
     )
   lines.push('slowest runs (ms, time, ending, tools in log order)')
-  for (const run of [...runs].sort((a, b) => b.ms - a.ms).slice(0, 5)) {
-    const names = run.calls.slice(0, 8).map(c => shownName(c.tool ?? '(unknown)'))
-    if (run.calls.length > 8 || run.omitted) names.push('...')
-    lines.push(`${run.ms}  ${shownName(run.time)}  ${run.ending}  ${names.join(' -> ') || '-'}`)
+  for (const run of slowest) {
+    const names = run.truncated ? [...run.tools, '...'] : run.tools
+    lines.push(`${run.ms}  ${run.time}  ${run.ending}  ${names.join(' -> ') || '-'}`)
   }
   return lines
 }
@@ -555,8 +588,13 @@ const summaryLines = (runs: readonly ReadRun[], by: RunsGroup): string[] => {
 /** Same selection, warnings and exit status as runsReport. The default summary spans both log files. */
 export const runsSummary = (
   entries: readonly LogEntry[],
-  { by, last = entries.length, ...query }: Omit<RunsQuery, 'last'> & { by: RunsGroup; last?: number },
-): RunsReport => reportRuns(entries, { ...query, last }, by)
+  {
+    by,
+    last = entries.length,
+    json,
+    ...query
+  }: Omit<RunsQuery, 'last'> & { by: RunsGroup; last?: number; json?: { loggingDisabled: boolean } },
+): RunsReport => reportRuns(entries, { ...query, last }, by, json)
 
 /**
  * The newest `last` runs with a call of `server` (any run without one) at or after `since`, newest first, then the
@@ -576,6 +614,7 @@ const reportRuns = (
   entries: readonly LogEntry[],
   { server, last, since, now }: RunsQuery,
   format: RunsGroup | ((server: ServerKey) => string),
+  json?: { loggingDisabled: boolean },
 ): RunsReport => {
   // An unreadable call without a server can be a call of any server.
   const counts = (call: ReadCall) =>
@@ -596,20 +635,35 @@ const reportRuns = (
   ]
   const cutoff = since?.toISOString()
   const newest = shown[0]
-  if (newest === undefined)
-    return { lines: [timely.length === 0 ? 'no run yet' : `no run since ${cutoff}`, ...skipped], ok: false }
-  const newer = entries.slice(newest.at + 1).includes('unreadable') || future.some(({ at }) => at > newest.at)
+  const newer =
+    newest !== undefined &&
+    (entries.slice(newest.at + 1).includes('unreadable') || future.some(({ at }) => at > newest.at))
   const warning = newer
     ? ['A skipped line is newer than the newest run shown, so runs does not confirm that run. Run the task again.']
     : []
-  const unlogged = newest.run.omitted ?? 0
-  const mine = newest.run.calls.filter(counts)
+  const unlogged = newest?.run.omitted ?? 0
+  const mine = newest?.run.calls.filter(counts) ?? []
   const called = mine.some(c => !('unreadable' in c) && serverOf(c) !== undefined)
-  const ok = !newer && unlogged === 0 && called && newest.run.ending === 'done' && mine.every(c => c.ok)
+  const ok = !newer && unlogged === 0 && called && newest?.run.ending === 'done' && mine.every(c => c.ok)
   const header = cutoff === undefined ? [] : [`runs since ${cutoff}`]
+  if (newest === undefined && !json)
+    return { lines: [timely.length === 0 ? 'no run yet' : `no run since ${cutoff}`, ...skipped], ok: false }
   if (typeof format === 'string') {
     const selected = shown.map(({ run }) => ({ ...run, calls: run.calls.filter(counts) }))
-    return { lines: [...header, ...summaryLines(selected, format), ...skipped, ...warning], ok }
+    const summary = summaryData(selected, format)
+    if (json) {
+      const confirmed = ok && !json.loggingDisabled
+      const object = {
+        version: 1,
+        confirmed,
+        loggingDisabled: json.loggingDisabled,
+        since: cutoff ?? null,
+        skipped: { unreadable, future: future.length, newer },
+        ...summary,
+      }
+      return { lines: [JSON.stringify(object)], ok: confirmed }
+    }
+    return { lines: [...header, ...summaryLines(summary), ...skipped, ...warning], ok }
   }
   const tools = format
   const callText = (c: ReadCall) =>

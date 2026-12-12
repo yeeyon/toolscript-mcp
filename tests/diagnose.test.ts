@@ -366,6 +366,58 @@ describe('runs', () => {
     assert.equal(await t.runs('--by', 'week'), 2)
   })
 
+  test('runs --json produces one versioned summary for both log files with numeric timing fields', async () => {
+    const s = setupLog([denied, noServer], [done])
+    assert.equal(await s.runs('--json'), 1)
+    assert.equal(s.printed.length, 1)
+    const r = JSON.parse(s.printed[0]!)
+    assert.equal(r.version, 1)
+    assert.equal(r.confirmed, false)
+    assert.equal(r.by, 'server')
+    assert.equal(r.runs, 3)
+    assert.deepEqual(r.groups[0], {
+      name: 'demo',
+      calls: 2,
+      ok: 1,
+      failed: 1,
+      p50Ms: 2.5,
+      p95Ms: 5,
+      failures: { denied: 1 },
+    })
+    assert.deepEqual(r.withFunctions, { p50Ms: null, runs: 0 })
+    assert.equal(r.slowest.length, 3)
+    const t = setupLog([noServer], [done])
+    assert.equal(await t.runs('--json', '--by', 'tool', '--server', 'demo', '--last', '1'), 0)
+    const match = JSON.parse(t.printed[0]!)
+    assert.equal(match.confirmed, true)
+    assert.equal(match.groups.length, 1)
+    assert.equal(match.groups[0].name, 'mcp__demo__list_pull_requests')
+    assert.deepEqual(match.slowest[0].tools, ['mcp__demo__list_pull_requests'])
+    assert.ok(!t.printed[0]!.includes('other'))
+  })
+
+  test('runs --json reports empty, skipped, and disabled logs without leaking paths or run payloads', async () => {
+    const empty = setupLog([])
+    assert.equal(await empty.runs('--json'), 1)
+    const e = JSON.parse(empty.printed[0]!)
+    assert.equal(e.runs, 0)
+    assert.deepEqual(e.groups, [])
+    assert.deepEqual(e.slowest, [])
+    const t = setupLog([forged({ args: 'EXAMPLE-PRIVATE', result: 'EXAMPLE-PRIVATE' }), 'bad line\n'])
+    assert.equal(await t.runs('--by', 'day', '--json'), 1)
+    const r = JSON.parse(t.printed[0]!)
+    assert.equal(r.confirmed, false)
+    assert.deepEqual(r.skipped, { unreadable: 1, future: 0, newer: true })
+    assert.equal(r.groups[0].name, '2026-01-01')
+    assert.ok(!t.printed[0]!.includes('EXAMPLE-PRIVATE'))
+    const off = setupLog([done], [], { mcpServers: {}, log: false })
+    assert.equal(await off.runs('--json', '--config', off.config), 1)
+    assert.equal(off.printed.length, 1)
+    assert.equal(JSON.parse(off.printed[0]!).loggingDisabled, true)
+    assert.equal(JSON.parse(off.printed[0]!).confirmed, false)
+    assert.ok(!off.printed[0]!.includes('config.json'))
+  })
+
   test('shows the newest run of the server and the next step for each problem', async () => {
     const s = setupLog([denied, noServer, unapproved], [done])
     assert.equal(await s.runs('--server', 'demo'), 1)

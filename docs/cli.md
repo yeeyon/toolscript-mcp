@@ -235,7 +235,7 @@ in the policy:
 in the config. If the server wrote to stderr, the reason says so. To read that text, run the command of the server in a terminal. When
 your client starts toolscript-mcp, the log of the client also holds that text.
 
-`toolscript-mcp runs [--by server|tool|day] [--server <key>] [--last <n>] [--since <time>] [--config <path>]` reads the
+`toolscript-mcp runs [--by server|tool|day] [--json] [--server <key>] [--last <n>] [--since <time>] [--config <path>]` reads the
 [run log](configuration.md#run-log). It shows the newest `n` runs that call a tool of the server, newest first. The default of `n`
 is 1. Without `--server`, it shows the newest runs of all servers.
 
@@ -285,6 +285,23 @@ Days use the run time in UTC. The exit code follows the same rule as `runs`.
 The next line compares median run times with and without saved functions. It gives the sample size for each group.
 The five slowest runs show up to eight tools each in log order. With `--server`, only matching calls appear.
 Run times always cover the whole program.
+
+### JSON run summary
+
+Use `--json` to get one JSON object on stderr. The default group is `server`.
+For example, save the report for a script or dashboard with the installed command.
+
+```sh
+toolscript-mcp runs --by tool --since 1d --json 2> report.json
+```
+
+- `version` is 1. Each item in `groups` gives the name, counts, `failures` by class or code, `p50Ms` and `p95Ms`.
+- `withFunctions` and `withoutFunctions` give run counts and medians. A missing time is `null`.
+- `slowest` lists up to five runs. Each has up to eight tool names and a `truncated` flag.
+- `skipped` counts unreadable lines and future runs. `partialRuns` counts runs with omitted calls.
+- `confirmed` follows the exit code. A false value can indicate a failed call, no data, or a log that is off.
+
+If the command cannot read the log or rejects the options, it prints a diagnostic instead of JSON.
 
 ## onboard
 
