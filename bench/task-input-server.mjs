@@ -1,6 +1,7 @@
 // Synthetic downstream service for the Tasks elicitation prototype in #329.
 import { randomUUID } from 'node:crypto'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import readline from 'node:readline'
 import { createConn, createState, fail, handleModern, ok } from '../tests/modern-core.mjs'
 
@@ -30,10 +31,22 @@ const result = (id, value, isError = false) =>
       content: [{ type: 'text', text: JSON.stringify(value) }],
     }),
   )
-readline.createInterface({ input: process.stdin }).on('line', line => {
+readline.createInterface({ input: process.stdin }).on('line', async line => {
   const msg = JSON.parse(line)
   if (msg.method !== 'tools/call') return handleModern(state, conn, msg, send)
   const { id, params } = msg
+  const progressToken = params._meta?.progressToken
+  const release = process.argv[3]
+  if (release && progressToken !== undefined) {
+    record(typeof progressToken === 'number' && progressToken === id ? 'own-token' : 'unexpected-token')
+    send({
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: { progressToken, progress: 3, total: 5, message: 'private sample text' },
+    })
+    // A long operation stays open until the test client has seen its update.
+    while (!existsSync(release) && !process.stdin.destroyed) await delay(10)
+  }
   if (params.name === 'prepare') {
     record('prepare')
     return result(id, { receipt, question })
