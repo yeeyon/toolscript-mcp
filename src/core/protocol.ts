@@ -808,13 +808,18 @@ const cutLines = (cut: Projection['cut']): string[] =>
  * 0 when that result was not kept.
  */
 export type Kept = {
+  readonly first: number
   next: number
   readonly results: Map<number, { readonly json: string; readonly at: number; readonly untrusted: boolean }>
   chars: number
   readonly seen: Map<string, number>
 }
 
-export const newKept = (): Kept => ({ next: 1, results: new Map(), chars: 0, seen: new Map() })
+/** The host picks the first handle once per client session. */
+export const newKept = (first: number): Kept => {
+  if (!Number.isSafeInteger(first) || first < 1) throw new RangeError('Invalid first recall number')
+  return { first, next: first, results: new Map(), chars: 0, seen: new Map() }
+}
 
 // The newest results, up to these limits: about 10 MB per session.
 export const MAX_KEPT = 50
@@ -823,7 +828,7 @@ export const MAX_SEEN = 2000
 
 /** Keeps a result from time `at` and returns its number. The oldest go first. A result larger than the whole limit is not kept. */
 export const keep = (kept: Kept, json: string, at: number, untrusted: boolean): number | undefined => {
-  if (json.length > MAX_KEPT_CHARS) return undefined
+  if (json.length > MAX_KEPT_CHARS || !Number.isSafeInteger(kept.next)) return undefined
   const ref = kept.next++
   kept.results.set(ref, { json, at, untrusted })
   kept.chars += json.length
@@ -841,7 +846,7 @@ export const recallReply = (kept: Kept, ref: number): string => {
   const found = kept.results.get(ref)
   if (found !== undefined) return `{"ok":true,"value":${found.json}}`
   const error =
-    ref > 0 && ref < kept.next
+    ref >= kept.first && ref < kept.next
       ? `result #${ref} is no longer kept: call the tool again`
       : `no result #${ref} in this session`
   return JSON.stringify({ ok: false, error } satisfies Reply)

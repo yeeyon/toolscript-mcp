@@ -24,14 +24,14 @@ import {
 import { oldRunLogFile, runLogFile } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
-import { parseRunLine, parseSince, runsReport, type LogEntry } from '../core/runlog.ts'
+import { parseRunLine, parseSince, runsReport, runsSummary, type LogEntry } from '../core/runlog.ts'
 import { connectAll } from './downstream.ts'
 import { loadConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
 export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--config <path>] [--help]'
 export const RUNS_USAGE =
-  'usage: toolscript-mcp runs [--server <key>] [--last <n>] [--since <time>] [--config <path>] [--help]'
+  'usage: toolscript-mcp runs [--by server|tool|day] [--server <key>] [--last <n>] [--since <time>] [--config <path>] [--help]'
 const RUNS_ARGS =
   '--last takes a whole number from 1, --server a server key, and --since a time with a zone, such as 2026-11-18T09:30:00Z, or 30m, 2h or 1d back from now'
 
@@ -189,6 +189,7 @@ export const runRuns = async (args: readonly string[], io: CheckIo): Promise<num
       args: [...args],
       options: {
         server: { type: 'string' },
+        by: { type: 'string' },
         last: { type: 'string' },
         since: { type: 'string' },
         config: { type: 'string' },
@@ -205,10 +206,12 @@ export const runRuns = async (args: readonly string[], io: CheckIo): Promise<num
     return 0
   }
   const last = values.last === undefined ? 1 : Number(values.last)
+  const by = values.by
   const server = values.server === undefined ? undefined : serverKey(values.server)
   const now = new Date()
   const since = values.since === undefined ? undefined : parseSince(values.since, now)
   if (
+    (by !== undefined && by !== 'server' && by !== 'tool' && by !== 'day') ||
     !Number.isSafeInteger(last) ||
     last < 1 ||
     (values.server !== undefined && server === undefined) ||
@@ -233,7 +236,10 @@ export const runRuns = async (args: readonly string[], io: CheckIo): Promise<num
     io.print(`cannot read the run log: ${errorText(err)}`)
     return 1
   }
-  const report = runsReport(entries, { server, last, since, now }, toolsFor(io, file))
+  const report =
+    by === undefined
+      ? runsReport(entries, { server, last, since, now }, toolsFor(io, file))
+      : runsSummary(entries, { by, server, since, now, ...(values.last !== undefined && { last }) })
   // With the log off, the newest run in the file is not a run of this config.
   const note = off
     ? [

@@ -151,9 +151,8 @@ const PROGRAMS = [
   ['saveFile', 'await saveFile("a.txt", "hello"); return await readFile("a.txt")'],
   [
     'recall',
-    'return await recall(1)',
-    'bench',
-    'const r = await call("mcp__bench__list_issues", { project: "A" }); return r.length',
+    ref => `return (await recall(${ref})).issues.length`,
+    'return (await call("mcp__bench__list_issues", { project: "OPS" })).issues.length',
   ],
 ]
 
@@ -193,19 +192,24 @@ test('rule 5: discover, tools/list and a table of programs equal the legacy ones
       ]
       assert.equal(textOf(m), textOf(l), `search_tools ${JSON.stringify(query)}`)
     }
-    for (const [label, code, config, before] of PROGRAMS) {
-      void config
-      if (before !== undefined) {
-        // `recall`: a first run keeps a result, a second recalls it, through the same connection.
-        await modern.modernCall(...Object.values(RUN(before)))
-        await legacy.legacyCall(...Object.values(RUN(before)))
+    for (const [label, code, before] of PROGRAMS) {
+      const run = async call => {
+        if (before === undefined) return call(...Object.values(RUN(code)))
+        const initial = textOf(await call(...Object.values(RUN(before))))
+        const ref = /await recall\((\d+)\)/.exec(initial)?.[1]
+        assert.ok(ref, initial)
+        const reply = await call(...Object.values(RUN(code(ref))))
+        assert.match(textOf(reply), /^180\b/)
+        return reply
       }
-      const [m, l] = [
-        await modern.modernCall(...Object.values(RUN(code))),
-        await legacy.legacyCall(...Object.values(RUN(code))),
-      ]
-      // The two connections keep their results at different moments: the time of a run and the age of a kept result are masked.
-      const mask = text => text.replace(/\d+\.\d+ s/g, '<s>').replace(/\(\d+ s old\)/g, '(<n> s old)')
+      const [m, l] = [await run(modern.modernCall), await run(legacy.legacyCall)]
+      // The two sessions have independent counters and clocks.
+      const mask = text =>
+        text
+          .replace(/\d+\.\d+ s/g, '<s>')
+          .replace(/\(\d+ s old\)/g, '(<n> s old)')
+          .replace(/#\d{15}\b/g, '#<ref>')
+          .replace(/recall\(\d{15}\)/g, 'recall(<ref>)')
       assert.equal(mask(textOf(m)), mask(textOf(l)), `run_code: ${label}`)
       assert.equal(m.isError, l.isError, `run_code isError: ${label}`)
     }

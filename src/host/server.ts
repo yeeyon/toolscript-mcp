@@ -43,7 +43,7 @@ import {
   stalePolicyNote,
   type Policy,
 } from '../core/policy.ts'
-import { errorText, newKept, serverInstructions, type Written } from '../core/protocol.ts'
+import { errorText, serverInstructions, type Written } from '../core/protocol.ts'
 import {
   MAX_ROUNDS,
   answerOf,
@@ -58,7 +58,8 @@ import {
 import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
-import { runCode, type Approval, type RunContext } from './run.ts'
+import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
+import { createProgress, type RunProgress } from './progress.ts'
 import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
 import { readFunctions, readHintFiles } from './skills.ts'
@@ -76,7 +77,7 @@ const ASK_TIMEOUT_MS = 10 * 60_000
  * What a call reads of its request. `round` is the state of an approval that this request carries (opened, and used up), and
  * the flags of the stages that read it: a policy stage and a tools stage, in that order, share one request.
  */
-type Extra = CallExtra & { readonly round: Round }
+type Extra = CallExtra & { readonly round: Round; readonly progress?: RunProgress }
 
 type Round = {
   /** The hash of this call's tool name and arguments. */
@@ -258,7 +259,7 @@ export const createHost = (
 ): Host => {
   // One server process serves one client session: its kept results and its saveFile folder. All of it is made one time
   // here, whatever the number of instances that the factory makes.
-  const kept = newKept()
+  const kept = sessionKept()
   const written: Written = new Map()
   const untrustedFiles = new Set<string>()
   const home = os.homedir()
@@ -489,6 +490,7 @@ export const createHost = (
             },
           ),
         canAsk: () => canAsk(extra),
+        ...(extra.progress !== undefined && { progress: extra.progress }),
         signal: AbortSignal.any([
           extra.signal,
           stopping.signal,
@@ -596,7 +598,9 @@ export const createHost = (
         used: false,
         policySeen: false,
       }
-      const extra: Extra = { ...call, round }
+      const progress =
+        name === 'run_code' && call.sendProgress ? createProgress(call.sendProgress, call.signal) : undefined
+      const extra: Extra = { ...call, round, ...(progress !== undefined && { progress }) }
       try {
         if (isServed(name))
           return await HANDLERS[name](args, {
@@ -621,6 +625,9 @@ export const createHost = (
         // Nothing ran: no sandbox, no nested call and no run-log line came from this round.
         const fields = { s: err.kind, r: err.round, a: hash, t: err.tools, p: err.policy }
         return approvalRequest(err.prompt, sealer.seal(APPROVAL, fields))
+      } finally {
+        // A task can outlive the tools/call request that created it.
+        progress?.close()
       }
     })
     return mcp

@@ -7,9 +7,12 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.3** — [MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
-Both features are experimental and off by default. Workspace search adds regular expressions, file lists and counts.
-Run `toolscript-mcp gain` to estimate how much result text stays out of the model context.
+**New in 1.1.4** — Clients can request [progress updates](docs/protocol.md#progress-during-a-run) while tools run.
+Use `toolscript-mcp runs --by tool` to find slow calls and failures in the [run log](docs/configuration.md#run-log).
+Copy the number for `recall(n)` from the current session. Each session now starts at a random number.
+
+[MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
+Both features are experimental and off by default.
 
 **Protocol support.** The server runs on SDK v2. By default, a client of the
 2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). Every other

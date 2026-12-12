@@ -15,6 +15,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
+import { goldenRecall } from './golden-recall.ts'
 import { parseConfig, type Config } from '../src/core/config.ts'
 import { connectAll } from '../src/host/downstream.ts'
 import { createHost } from '../src/host/server.ts'
@@ -271,7 +272,10 @@ describe('the ask', () => {
 
   test('the request, and the result for accept, decline, cancel, a bad answer and an error', async () => {
     const out: Record<string, unknown> = {}
-    out.accept = await asked(() => ({ result: { action: 'accept', content: {} } }))
+    const accepted = await asked(() => ({ result: { action: 'accept', content: {} } }))
+    const block = accepted.done.result.content[0]
+    block.text = goldenRecall(block.text)
+    out.accept = accepted
     out.decline = await asked(() => ({ result: { action: 'decline' } }))
     out.cancel = await asked(() => ({ result: { action: 'cancel' } }))
     out.badAction = await asked(() => ({ result: { action: 'maybe' } }))

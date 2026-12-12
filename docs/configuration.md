@@ -124,10 +124,13 @@ server. The program can catch the error and continue.
 - Recall keeps at most 50 results and 8,000,000 JSON characters per session. The oldest results leave first.
 - A result larger than 8,000,000 JSON characters is not kept. A server restart loses every recall handle.
 
-Use the handle shown in the run result. For example, if the result shows `await recall(1)`:
+Each session starts at a random number. Copy the number from the current run result.
+If you resume a conversation after a restart, call the tool again to get a new handle.
+
+For example, the run result can show `await recall(412345678901234)`.
 
 ```js
-const issues = await recall(1)
+const issues = await recall(412345678901234)
 return issues.issues.map(issue => ({ key: issue.key, title: issue.fields.summary }))
 ```
 
@@ -347,6 +350,8 @@ toolscript-mcp writes one line to `~/.toolscript-mcp/runs.jsonl` for each `run_c
   `validation`, `not-found`, `auth`, `rate-limit`, `timeout`, `server` or `other`. toolscript-mcp picks it from the
   error text and the JSON-RPC code, and writes only the word.
 - The log never holds arguments, results, program text or error messages.
+- `time` is the UTC time of the run. `ms` gives its duration. `functions` lists saved functions when present.
+- Each entry in `calls` has `tool`, `decision`, `ms` and `ok`. Failures can include `error` and `class`. See [Compare call times](cli.md#compare-call-times).
 - On Linux and macOS, only your user account can read the file.
 - A run that holds the marker line of a pending [onboard](cli.md#onboard) attempt also has the field `attempt`. It holds the id of that attempt.
 - When the file passes 5 MB, toolscript-mcp renames it to `runs.1.jsonl`. It keeps one old file.

@@ -235,7 +235,7 @@ in the policy:
 in the config. If the server wrote to stderr, the reason says so. To read that text, run the command of the server in a terminal. When
 your client starts toolscript-mcp, the log of the client also holds that text.
 
-`toolscript-mcp runs [--server <key>] [--last <n>] [--since <time>] [--config <path>]` reads the
+`toolscript-mcp runs [--by server|tool|day] [--server <key>] [--last <n>] [--since <time>] [--config <path>]` reads the
 [run log](configuration.md#run-log). It shows the newest `n` runs that call a tool of the server, newest first. The default of `n`
 is 1. Without `--server`, it shows the newest runs of all servers.
 
@@ -267,6 +267,24 @@ worked. Without `--server`, the run must call a tool of any server. These cases 
 - The log does not hold all calls of the newest run. The log holds at most 200 calls of a run.
 - The config sets `"log": false`. `runs` says so in its first line.
 - `runs` cannot read the config of `--config`.
+
+### Compare call times
+
+Use `--by` to summarize all matching runs in both log files. Add `--last` to limit the summary to the newest matching runs.
+
+```sh
+npx -y toolscript-mcp runs --by server --since 1d
+npx -y toolscript-mcp runs --by tool --server demo --last 50
+npx -y toolscript-mcp runs --by day
+```
+
+Each row gives counts of logged calls, successes and failures. It groups failures by class or by error code when the class is absent.
+The median (p50) and nearest-rank p95 use call times in milliseconds. Unreadable calls count as failures and add no time sample.
+Days use the run time in UTC. The exit code follows the same rule as `runs`.
+
+The next line compares median run times with and without saved functions. It gives the sample size for each group.
+The five slowest runs show up to eight tools each in log order. With `--server`, only matching calls appear.
+Run times always cover the whole program.
 
 ## onboard
 
