@@ -457,7 +457,7 @@ const healthyIdle = data => {
  * That holds within one run only, from the 8 turns of that one run: how far the host gap moves from run to run is not yet
  * measured, and a run whose turns hold it decides.
  */
-export const memoryOf = turns => {
+export const memoryOf = (turns, minimum = 1) => {
   const mem = turns.map(t => t.mem?.mb).filter(v => typeof v === 'number')
   const shared = turns.map(t => t.shared?.mb).filter(v => typeof v === 'number')
   const costs = turns
@@ -470,9 +470,9 @@ export const memoryOf = turns => {
     )
     .map(t => t.shared.mb - (t.mem.mb - t.mem.serversMb))
   return {
-    hostMb: mem.length > 0 ? median(mem) : null,
-    sharedSavingMb: mem.length > 0 && shared.length > 0 ? median(mem) - median(shared) : null,
-    shareCostMb: costs.length > 0 ? median(costs) : null,
+    hostMb: mem.length >= minimum ? median(mem) : null,
+    sharedSavingMb: mem.length >= minimum && shared.length >= minimum ? median(mem) - median(shared) : null,
+    shareCostMb: costs.length >= minimum ? median(costs) : null,
   }
 }
 
@@ -978,9 +978,17 @@ const packBytes = dir => {
   }
 }
 
+// On Linux, three turns per build for the same runtime differed by 0.68 MB a host (run 48954373842).
+// Give each build four turns first and four second. Fix the sample count before measuring and require six healthy
+// turns for the median. The 30 s idle time and the 0.5 MB sharing budget stay the same.
+export const memoryPlan = platform =>
+  platform === 'linux'
+    ? { order: Array.from({ length: 4 }, () => ['base', 'head', 'head', 'base']).flat(), minimum: 6 }
+    : { order: ['base', 'head', 'head', 'base', 'base', 'head'], minimum: 1 }
+
 /** The metrics of one build, with its memory turns already taken. */
-const gather = (turns, dir, tmp) => ({
-  ...memoryOf(turns),
+const gather = (turns, dir, tmp, minimum) => ({
+  ...memoryOf(turns, minimum),
   memoryTurns: turns,
   mainBytes: fs.statSync(path.join(dir, 'dist', 'host', 'main.js')).size,
   packBytes: packBytes(dir),
@@ -1008,14 +1016,14 @@ export const baseline = async (baseDir, headDir, out, deadline = Infinity, diffe
     for (const on of i % 2 === 0 ? [false, true] : [true, false]) got[on] = skillsMs(dirs.head, on, dirs.head)
     skillsRounds.push([got.false, got.true])
   }
-  // A, B, B, A, A, B for the memory: 3 turns a build, as the unshared samples of one build spread up to 1 MB at 30 s idle
-  // on Windows (run 47019171814). A turn keeps its pair of samples, which the sharing row compares (memoryOf).
-  for (const turn of ['base', 'head', 'head', 'base', 'base', 'head'])
+  // A turn keeps its pair of samples, which the sharing row compares (memoryOf).
+  const { order, minimum } = memoryPlan(process.platform)
+  for (const turn of order)
     turns[turn].push({ mem: hostMb(dirs[turn], false, tmp), shared: hostMb(dirs[turn], true, tmp) })
   const start = pairedStart(startPairs)
   const result = {}
   for (const key of ['base', 'head']) {
-    const g = gather(turns[key], dirs[key], tmp)
+    const g = gather(turns[key], dirs[key], tmp, minimum)
     result[key] = { ...g, ...(await textBytes(dirs[key]).catch(() => NO_TEXT)) }
     result[key].startMs = key === 'base' ? start.startMs : start.headStartMs
     result[key].hashes = await collectHashes(dirs[key], dirs.head)
