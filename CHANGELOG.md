@@ -12,6 +12,14 @@ Follow a call while it runs, then use the run log to find slow tools and failure
 - **Recall.** Each session starts at a random number. Use the `await recall(n)` shown in the current result.
   A restart discards all results. Call the tool again if a number comes from an earlier session.
 - **Jira.** The bundled hint now recommends reading an issue by key after a create or edit while JQL search catches up.
+- **Tool search.** Use a server key to get its tools while other servers still connect.
+  Search descriptions in their original language, including Chinese. Set [local search aliases](docs/configuration.md#local-search-aliases)
+  for tools with English descriptions. A missing target never falls back to a different tool.
+- **Automation.** Export a [JSON summary](docs/cli.md#json-run-summary) with `toolscript-mcp runs --by tool --json`.
+  The report includes timing, failures, skipped lines and the status of the newest run.
+- **Setup verification.** A different config cannot stamp an onboarding attempt.
+  Verification checks the config and registration again, even after success.
+  For older configured or ready checkpoints, run `onboard reset` and then `onboard` again.
 
 ## 1.1.3
 

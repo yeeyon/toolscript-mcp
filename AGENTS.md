@@ -10,7 +10,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   results, kept results for recall, search, model-facing text), `hints.ts` (hint files and matching), `functions.ts`
   (saved functions: the file format, `functionsOf`, the one set of functions that the run, `search_tools` and the skills all take, `mentionsLib` and `usedFunctions`, the failure nudge, and the front matter line `skill: off`: `SavedFunction.skill`, `SKILL_REASON`, `parseFunctionWhy` (the file as a function or the reason it is not one); such a function runs and `search_tools` lists it, and no skill, `more-hints` entry or export is made for it), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
   (config parse, `${VAR}` expansion, config location, self-loop guard, the Claude Code bridges), `catalog.ts`
-  (downstream tools, the `search_tools` result, argument specs from input schemas), `policy.ts` (the allow, deny and
+  (downstream tools, the `search_tools` result, argument specs from input schemas, exact alias targets), `policy.ts` (the allow, deny and
   ask rules: the decision before a run, the check of each call and the refusal texts), `mux.ts` (the router of one
   child process that several sessions share, pure; it speaks the legacy era or the 2026-07-28 era to its child, fixed once, and `muxmodern.ts`
   holds the parts of the modern era: the discover test, the `_meta` size, the stream stamp and the `requestState` set. The legacy effects are
@@ -96,7 +96,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `launch.ts`: starts the runner with the sandbox layers of each OS, the host kill timer and the exchange dir.
   - `diagnose.ts`: `toolscript-mcp tools <server>` (connects to one server and prints each tool with its hint and
     policy decision, then the `allow` commands) and `toolscript-mcp runs` (reads the run log and gives the next step
-    for each problem). With `runs --by server|tool|day`, `runsSummary` in `src/core/runlog.ts` summarizes both log files.
+    for each problem). With `runs --by server|tool|day`, `runsSummary` in `src/core/runlog.ts` summarizes both log files. `runs --json` uses the same selection and numeric summaries on stderr.
     It shares the run selection, warnings and exit status of the detailed report.
   - `allow.ts`: `toolscript-mcp allow <tool>...`, a dry run that prints its `--apply` command, or with `--apply` the
     write of the policy. `configfile.ts` writes the config for init and allow: a 0600 temp file, then a rename.
@@ -117,7 +117,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     and the broker list each child in it. A guard that cannot start logs one line and never fails a server. The pure parts
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
-  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is removed, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
+  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is removed, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. A configured checkpoint stores hashes of the config text and launch entry. Verification rechecks both. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
