@@ -58,25 +58,51 @@ A 2026-07-28 connection has no `roots/list`. The first call of the Workspace is 
 
 A client that declared no roots has no Workspace on that connection. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
 
-## Prototype a task with form input
+## MCP Tasks
 
-To try the prototype, use a build of this branch.
+MCP Tasks are experimental and off by default. Use a client that supports Tasks on the 2026-07-28 protocol.
+Select a trusted local stdio server for each feature that you need. A bridge or an untrusted server cannot serve this role.
 
 1. Set `TOOLSCRIPT_TASKS=1` in the host environment.
-2. Set `TOOLSCRIPT_TASK_ELICIT_SERVER` to the key of one trusted local stdio server in your config.
-3. Start a client that supports MCP Tasks and form elicitation on the 2026-07-28 protocol.
+2. Set one or both server keys below.
+3. Restart the client.
 
-An ordinary call gives its result as before. If the selected server needs form input during a run, the host returns a task ID.
+A client without Tasks gets the usual synchronous call. The host keeps up to 32 task records for ten minutes each.
+A host restart ends the tasks. Use `tasks/get` to read a task and `tasks/cancel` to cancel it.
+
+### Pause for a form
+
+Set `TOOLSCRIPT_TASK_ELICIT_SERVER` to the key of a server that can request form input. The client must also support forms.
+Do not enter secrets in a form.
+
+If the selected server needs form input, the host returns a task ID.
 The client reads the question with `tasks/get` and sends the answer with `tasks/update`. The same program continues after the answer.
-The client can cancel a paused run with `tasks/cancel`. A change to the policy during the pause prevents the pending call from continuing.
+A policy change during the pause prevents the pending call from continuing. The sandbox timeout includes the time to answer.
+The host accepts one form per round and up to four rounds per nested call.
 
-The sandbox timeout includes the time that the person takes to answer. A host restart ends the task.
-The host keeps up to 32 task records for ten minutes. The prototype supports one form per round and up to four rounds per nested call.
-See the [comparison with 1.1.2](../bench/RESULTS-task-input.md) for the test setup and results.
+### Follow a background command
+
+Set `TOOLSCRIPT_BACKGROUND_SERVER` to the key of the server that owns the command.
+The policy must permit both tools below.
+
+- `start_command` returns a receipt with a `backgroundOutputPath`.
+- `read_command_output` takes that path and returns `{"status":"working"}` or a result such as `{"status":"exited","exitCode":23,"output":"check failed"}`.
+
+After the program ends, the host checks the first receipt with the process owner.
+An early exit returns the result in the original call. If the owner still reports work after 90 seconds, the host can return a task ID.
+Check the exit code in the result. A completed task can report a command failure.
+
+The host follows up to eight commands at once. The wait ends after nine minutes from the receipt.
+To shorten the wait, set `TOOLSCRIPT_BACKGROUND_WAIT_MS` to 1,000 through 540,000 milliseconds.
+To shorten the time before a task starts, set `TOOLSCRIPT_BACKGROUND_PROMOTE_MS` to 1 through 90,000 milliseconds.
+
+Cancellation stops the status checks. The process owner controls the command and can keep it alive.
+If the status is unknown, check with the owner before you start the command again.
+See the [example client](../demo/command-watch.mjs) and [background tests](../bench/RESULTS-background-events.md).
 
 ## What auto does not do yet
 
-- Outside the prototype, a downstream request for input fails the call.
+- Outside the selected form server, a downstream request for input fails the call.
 - A downstream server cannot ask for a model answer (sampling).
-- A long command with no form request still runs in one call.
+- A command without a supported receipt stays in the original call unless it needs form input.
 - toolscript-mcp does not pass on the Skills of a downstream server. It serves its own hint notes. See [Skills](skills.md).

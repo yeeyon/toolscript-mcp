@@ -1,1 +1,0 @@
-- Add `mode` to Workspace `search`: `files` lists each matching file once, and `count` gives the number of matches in each file. Both cap their rows with `maxMatches` (up to 5,000). In the default `matches` mode, a `maxMatches` above its share of 2,000 for a `query` array is now lowered to the share, not refused.

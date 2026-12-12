@@ -1,1 +1,0 @@
-- Add `toolscript-mcp gain` to compare downstream text bytes with the full reply of a run and estimate the result tokens saved.
