@@ -46,8 +46,9 @@ const server = net.createServer(socket => {
   })
 })
 const end = reason => {
-  jobLog('keeper-end', { reason })
+  // A reader of keeper-end can immediately check that the old endpoint is gone.
   fs.rmSync(file, { force: true })
+  jobLog('keeper-end', { reason })
   process.exit(0)
 }
 server.listen(0, '127.0.0.1', () => {

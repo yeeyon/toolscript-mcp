@@ -19,6 +19,7 @@ import {
   measuresMemory,
   median,
   memoryOf,
+  memoryPlan,
   newestTag,
   pairedStart,
   parseDiffers,
@@ -652,6 +653,26 @@ describe('the baseline budgets', () => {
     const heavy = memoryOf(probe.head.map(t => turn(t.mem.mb + 3.7 / 6, t.mem.serversMb + 3.7 / 6, t.shared.mb)))
     assert.ok(heavy.sharedSavingMb! > head.sharedSavingMb! + 0.6)
     assert.ok(Math.abs(heavy.shareCostMb! - head.shareCostMb!) < 1e-9)
+  })
+
+  test('Linux samples each build first and second equally and requires six healthy turns per build', () => {
+    const { order, minimum } = memoryPlan('linux')
+    assert.equal(order.length, 16)
+    for (let i = 0; i < order.length; i += 4) assert.deepEqual(order.slice(i, i + 4), ['base', 'head', 'head', 'base'])
+    assert.equal(minimum, 6)
+    assert.deepEqual(memoryPlan('win32').order, ['base', 'head', 'head', 'base', 'base', 'head'])
+    const turns = [...probe.base, ...probe.base]
+    const base = memoryOf(turns, minimum)
+    assert.equal(sharing(base, base).ok, true)
+    const missing = { mem: null, shared: null }
+    assert.equal(sharing(base, memoryOf([...turns.slice(0, 5), missing, missing, missing], minimum)).na, true)
+    const extra = (mb: number) =>
+      memoryOf(
+        turns.map(t => ({ ...t, shared: { mb: t.shared.mb + mb } })),
+        minimum,
+      )
+    assert.equal(sharing(base, extra(0.49)).ok, true)
+    assert.equal(sharing(base, extra(0.51)).ok, false)
   })
 
   test('each way to lose the saving raises the cost over the budget', () => {
