@@ -4,6 +4,7 @@
 // does: the text is for a person, and the config file is the output.
 
 import fs from 'node:fs'
+import { sameId } from './fileid.ts'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { configPath, SECRET_NAMES, SECRET_PARTS, SECRET_WORD_LENGTH, type Env, type Launch } from '../core/config.ts'
@@ -148,7 +149,7 @@ export const projectFolders = async (start: string): Promise<ProjectFolders> => 
       const stat = await handle.stat({ bigint: true })
       if (O_NOFOLLOW === undefined) {
         const entry = await fs.promises.lstat(dotGit, { bigint: true })
-        if (entry.isSymbolicLink() || entry.dev !== stat.dev || entry.ino !== stat.ino) continue
+        if (entry.isSymbolicLink() || stat.ino === 0n || !sameId(stat, entry)) continue
       }
       if (stat.isDirectory()) return { start, local: dir, shared }
       if (!stat.isFile()) continue

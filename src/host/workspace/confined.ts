@@ -17,6 +17,7 @@ import type { FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { sameId, type FileId } from '../fileid.ts'
 import { WorkspaceError, fold, isInside, realParts, showPath } from '../../core/workspace.ts'
 
 const realpathNative = promisify(fs.realpath.native)
@@ -191,7 +192,7 @@ const linkError = (): WorkspaceError =>
 const kindOf = (st: fs.Stats | fs.BigIntStats): Kind =>
   st.isSymbolicLink() ? 'link' : st.isFile() ? 'file' : st.isDirectory() ? 'folder' : 'other'
 
-export type FileId = { readonly dev: bigint; readonly ino: bigint }
+export type { FileId } from '../fileid.ts'
 
 const idOf = (st: fs.BigIntStats): FileId => ({ dev: st.dev, ino: st.ino })
 
@@ -205,13 +206,6 @@ export const sameFile = (handle: FileId, atPath: FileId, rootDev: bigint, platfo
   (platform === 'win32'
     ? handle.dev === rootDev && (atPath.dev === 0n || atPath.dev === handle.dev)
     : handle.dev === atPath.dev)
-
-/**
- * True when two stats name one file. Node 22.13 on Windows gives `dev` 0 for `lstat` and `stat` of a path, and the volume
- * serial for `fstat`, so on Windows a `dev` of 0 matches any: the file id alone is then compared. A real `dev` that differs never matches.
- */
-const sameId = (a: FileId, b: FileId): boolean =>
-  a.ino === b.ino && (a.dev === b.dev || (process.platform === 'win32' && (a.dev === 0n || b.dev === 0n)))
 
 /** `lstat`, or undefined when nothing is there. */
 const lstatOrNothing = async (file: string): Promise<fs.Stats | undefined> => {

@@ -26,6 +26,7 @@ import {
   type Crypto,
   type Entry,
 } from '../src/core/broker.ts'
+import { sameId } from '../src/host/fileid.ts'
 import { brokerFolder } from '../src/core/paths.ts'
 import { makeLog, PROBE_VERSION, startBroker, takeLock, type Broker, type BrokerOptions } from '../src/host/broker.ts'
 import { BrokerError, BrokerTransport, idOf, openLink } from '../src/host/brokerlink.ts'
@@ -279,6 +280,14 @@ const closed = (socket: net.Socket): Promise<number> =>
     socket.on('close', () => resolve(Date.now() - start))
     socket.on('error', () => {})
   })
+
+test('a Windows path can omit the volume serial but must match the file id', () => {
+  const handle = { dev: 7n, ino: 42n }
+  assert.equal(sameId(handle, { dev: 0n, ino: 42n }, 'win32'), true)
+  assert.equal(sameId(handle, { dev: 0n, ino: 43n }, 'win32'), false)
+  assert.equal(sameId(handle, { dev: 8n, ino: 42n }, 'win32'), false)
+  assert.equal(sameId(handle, { dev: 0n, ino: 42n }, 'linux'), false)
+})
 
 test('the broker checks the current log before each append and leaves a linked file alone', () => {
   const dir = fs.mkdtempSync(path.join(root, 'log-'))

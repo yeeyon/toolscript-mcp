@@ -6,6 +6,7 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { sameId } from './fileid.ts'
 import net from 'node:net'
 import path from 'node:path'
 import crossSpawn from 'cross-spawn'
@@ -112,7 +113,7 @@ export const makeLog = (file: string): ((line: string) => void) => {
         // Where the open can follow links, check the name against the handle before any write.
         if (O_NOFOLLOW === undefined) {
           const entry = fs.lstatSync(file, { bigint: true })
-          if (!entry.isFile() || entry.dev !== stat.dev || entry.ino !== stat.ino) return
+          if (!entry.isFile() || stat.ino === 0n || !sameId(stat, entry)) return
         }
         const rotate = stat.size + BigInt(Buffer.byteLength(text)) > LOG_MAX
         if (rotate) fs.ftruncateSync(fd)

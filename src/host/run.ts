@@ -20,6 +20,7 @@ import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { writeConfig } from './configfile.ts'
 import fs from 'node:fs'
+import { sameId } from './fileid.ts'
 import path from 'node:path'
 import {
   argSpec,
@@ -569,7 +570,7 @@ const showImages = async (
       if (!stat.isFile()) return 'unreadable'
       if (fs.constants.O_NOFOLLOW === undefined) {
         const entry = await fs.promises.lstat(file, { bigint: true })
-        if (!entry.isFile() || entry.dev !== stat.dev || entry.ino !== stat.ino) return 'unreadable'
+        if (!entry.isFile() || stat.ino === 0n || !sameId(stat, entry)) return 'unreadable'
       }
       if (stat.size !== BigInt(record.bytes)) return 'changed'
       const bytes = await readExactly(handle, record.bytes)
