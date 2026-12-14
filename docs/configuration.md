@@ -2,6 +2,27 @@
 
 Back to the [documentation index](../README.md#documentation).
 
+## Local performance tracing
+
+Tracing is off by default. Run a local OpenTelemetry Collector with its OTLP HTTP receiver enabled.
+Set `TOOLSCRIPT_OTEL_ENDPOINT=http://127.0.0.1:4318/v1/traces` in the environment of the **ToolScript MCP host**.
+Restart that host. The port can be changed. Only the literal loopback address `127.0.0.1` and the
+`/v1/traces` path are accepted. Standard `OTEL_*` variables do not enable ToolScript tracing.
+
+| Span | What it measures |
+| --- | --- |
+| `toolscript.server.wake` | Restarting a sleeping downstream server, including its first tool list. |
+| `toolscript.broker.attach` | Connecting and authenticating to the broker and attaching to a shared child, including any wait for that child. |
+| `toolscript.call.queue` | Time waiting at ToolScript's per-run call concurrency limit. |
+| `toolscript.tool.call` | One downstream SDK tool exchange, including transport time. A resumed exchange gets its own span. |
+
+These timings can overlap. They are independent spans, not end-to-end traces of an MCP request. Export contains
+only static span names, generated IDs, times and coarse outcomes. ToolScript does not include tool or server names,
+prompts, inputs, outputs, error text, tokens, or host identifiers. It does not send trace context or baggage to
+downstream MCP servers. Use a local collector exporter to keep the data on your device.
+
+Export is best effort and bounded. Export does not delay MCP replies. The host can discard samples if the collector is unavailable, under load, or during shutdown. Remove the variable and restart to turn tracing off.
+
 ## The policy
 
 Each tool call of a program goes through the rules in `policy`. A tool is `mcp__<server>__<tool>`, with the server key

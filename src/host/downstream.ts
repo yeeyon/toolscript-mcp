@@ -45,6 +45,7 @@ import { metadataIssuerText } from '../core/issuer.ts'
 import { classify, idleStateWord } from '../core/share.ts'
 import { supportsTasks } from './mcptasks.ts'
 import { BrokerError, BrokerTransport, entryOf } from './brokerlink.ts'
+import { beginTiming } from './telemetry.ts'
 import type { Guard } from './childguard.ts'
 import { ChildTransport } from './childtransport.ts'
 import {
@@ -979,10 +980,14 @@ export const connectAll = (
     attempts.set(key, [...recent(key), now()])
     const woke = after !== undefined
     if (woke) waking.add(key)
+    const finishWake = woke ? beginTiming('toolscript.server.wake') : undefined
     const done = (async () => {
       await after
       await connect(key, server, woke)
-    })().finally(() => waking.delete(key))
+    })().finally(() => {
+      finishWake?.(closing ? 'cancelled' : links.get(key)?.status === 'connected' ? 'ok' : 'error')
+      waking.delete(key)
+    })
     links.set(key, { status: 'connecting', done, since: performance.now() })
     return done
   }

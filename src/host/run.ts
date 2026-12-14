@@ -3,6 +3,7 @@
 // nested calls through the downstream clients. The exchange dir goes in every case.
 
 import { callClientTool, isInputRequired, protocolOfClient } from './sdk/client.ts'
+import { beginTiming } from './telemetry.ts'
 import {
   backgroundPath,
   backgroundReport,
@@ -149,6 +150,23 @@ const MAX_PARALLEL_CALLS = 8
 const SETTLE_MS = 1000
 const MAX_READ_BYTES = 4 * 1024 * 1024
 const MAX_STDERR_CHARS = 8000
+
+// Observe an SDK exchange, not the time that a person spends answering an input request.
+const callWithTiming = (...args: Parameters<typeof callClientTool>): ReturnType<typeof callClientTool> => {
+  const finish = beginTiming('toolscript.tool.call')
+  if (finish === undefined) return callClientTool(...args)
+  try {
+    const result = callClientTool(...args)
+    void result.then(
+      r => finish(isInputRequired(r) ? 'input_required' : r.isError === true ? 'error' : 'ok'),
+      () => finish(args[2]?.signal?.aborted ? 'cancelled' : 'error'),
+    )
+    return result
+  } catch (error) {
+    finish('error')
+    throw error
+  }
+}
 
 /** What the person said to the tools that need approval before a run. */
 export type Approval = 'accept' | 'decline' | 'unsupported'
@@ -921,7 +939,7 @@ const execute = async (
         relay === undefined
           ? params
           : { ...params, _meta: { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } } }
-      let r = await callClientTool(link.client, scoped, options(), definition)
+      let r = await callWithTiming(link.client, scoped, options(), definition)
       for (let round = 0; isInputRequired(r); round++) {
         const inputs = Object.entries(r.inputRequests ?? {})
         const entry = inputs[0]
@@ -955,7 +973,7 @@ const execute = async (
         const refusedAgain = check(interactiveTools([{ key: server, status: 'connected', tools: live.tools }]))
         if (refusedAgain !== undefined) return refusedAgain
         // Resume only the outstanding nested exchange. No preceding call or sandbox code is replayed.
-        r = await callClientTool(
+        r = await callWithTiming(
           link.client,
           { ...scoped, requestState, inputResponses: { [entry[0]]: response } },
           options(),
@@ -1252,8 +1270,12 @@ const execute = async (
           follower = { ...sent, previous: { id: prev.call.id, usesResult: usesResult({ args: m.args, key }, prev) } }
         }
         timed.set(m.id, follower)
+        const finishQueue = beginTiming('toolscript.call.queue')
         answer(
-          limit(() => answerCall(m.id, m.tool, m.args, key)),
+          limit(() => {
+            finishQueue?.(ended ? 'cancelled' : 'ok')
+            return answerCall(m.id, m.tool, m.args, key)
+          }),
           m.id,
         )
         break

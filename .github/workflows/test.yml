@@ -64,6 +64,8 @@ jobs:
       - if: matrix.shard == 'e2e-a'
         run: node tests/lazy.e2e.mjs
       - if: matrix.shard == 'e2e-a'
+        run: node tests/telemetry.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
         run: node --experimental-strip-types tests/broker.integration.ts
       - if: matrix.shard == 'e2e-a'
         run: node tests/protocol-flag.e2e.mjs
