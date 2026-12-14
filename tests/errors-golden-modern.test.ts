@@ -76,7 +76,7 @@ const rig = (options: { callSeconds?: number; signal?: AbortSignal } = {}) => {
   const ctx: RunContext = {
     downstream,
     config,
-    kept: newKept(),
+    kept: newKept(1),
     written: new Map(),
     untrustedFiles: new Set(),
     shapes: new Map(),

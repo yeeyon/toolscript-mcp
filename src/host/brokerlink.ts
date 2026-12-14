@@ -33,6 +33,7 @@ import {
 import { childEnv, type Protocol, type StdioServer } from '../core/config.ts'
 import type { Keyed, Place } from '../core/share.ts'
 import { brokerFolder } from '../core/paths.ts'
+import { beginTiming } from './telemetry.ts'
 import { BAD_KEY, buildId, endpointFor, folderProblem, loadKey, makeCrypto, parseStderr } from './brokerwire.ts'
 
 /** An error whose text toolscript-mcp wrote: it holds no text of a server and no value of the config. */
@@ -365,10 +366,17 @@ export class BrokerTransport implements Transport {
   #lines: Awaited<ReturnType<typeof openLink>>['lines'] | undefined
 
   async #open(): Promise<void> {
-    const { socket, lines, era } = await openLink(this.#options)
-    this.#era = era
-    this.#socket = socket
-    this.#lines = lines
+    const finish = beginTiming('toolscript.broker.attach')
+    try {
+      const { socket, lines, era } = await openLink(this.#options)
+      this.#era = era
+      this.#socket = socket
+      this.#lines = lines
+      finish?.('ok')
+    } catch (error) {
+      finish?.('error')
+      throw error
+    }
   }
 
   async start(): Promise<void> {

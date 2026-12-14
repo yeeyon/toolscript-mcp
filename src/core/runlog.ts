@@ -467,6 +467,7 @@ export type RunsQuery = {
 
 /** What `toolscript-mcp runs` prints, and true when the newest run that it shows worked. */
 export type RunsReport = { readonly lines: readonly string[]; readonly ok: boolean }
+export type RunsGroup = 'server' | 'tool' | 'day'
 
 /** How far the time of a run can pass the time of the check before `runs` skips the run, for clocks a little apart. */
 export const CLOCK_SLACK_MS = 5 * 60_000
@@ -478,6 +479,123 @@ export const isFuture = (run: ReadRun, now: Date): boolean => Date.parse(run.tim
 export const futureLine = (count: number): string =>
   `skipped runs dated more than ${CLOCK_SLACK_MS / 60_000} minutes after now: ${count}`
 
+const serverOf = (call: ReadCall) => (call.tool === undefined ? undefined : splitToolName(call.tool)?.server)
+
+/** A median in ms. A missing measurement is distinct from a zero-duration call. */
+const medianMs = (sorted: number[]): number | null => {
+  if (!sorted.length) return null
+  const i = Math.floor(sorted.length / 2)
+  return sorted.length % 2 ? sorted[i]! : sorted[i - 1]! / 2 + sorted[i]! / 2
+}
+
+const ascending = (a: number, b: number) => a - b
+
+/** Only the calls of the selected server are shown. Run durations always include the whole program. */
+const summaryData = (runs: readonly ReadRun[], by: RunsGroup) => {
+  const groups = new Map<string, ReadCall[]>()
+  const withFunctions: number[] = []
+  const withoutFunctions: number[] = []
+  let partial = 0
+  for (const run of runs) {
+    if (run.omitted) partial++
+    const sample = run.functions?.length ? withFunctions : withoutFunctions
+    sample.push(run.ms)
+    const time = Date.parse(run.time)
+    const day = Number.isFinite(time) ? new Date(time).toISOString().split('T')[0]! : '(unknown day)'
+    for (const c of run.calls) {
+      const key = by === 'day' ? day : by === 'tool' ? c.tool : serverOf(c)
+      const name = key ?? '(unknown)'
+      const group = groups.get(name)
+      if (group === undefined) groups.set(name, [c])
+      else group.push(c)
+    }
+  }
+  const groupsByName = [...groups.keys()].sort().map(name => {
+    const calls = groups.get(name)!
+    const times: number[] = []
+    let ok = 0
+    const failures = new Map<string, number>()
+    for (const c of calls) {
+      if (!('unreadable' in c)) times.push(c.ms)
+      if (c.ok) ok++
+      else {
+        const why = 'unreadable' in c ? 'unreadable' : (c.class ?? c.error ?? 'not-run')
+        failures.set(why, (failures.get(why) ?? 0) + 1)
+      }
+    }
+    times.sort(ascending)
+    return {
+      name: shownName(name),
+      calls: calls.length,
+      ok,
+      failed: calls.length - ok,
+      p50Ms: medianMs(times),
+      p95Ms: times[Math.ceil(times.length * 0.95) - 1] ?? null,
+      failures: Object.fromEntries([...failures.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    }
+  })
+  const sample = (ms: number[]) => ({ p50Ms: medianMs(ms.sort(ascending)), runs: ms.length })
+  // Project only the metadata that the text report uses. No raw run records in JSON.
+  const slowest = [...runs]
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, 5)
+    .map(run => ({
+      ms: run.ms,
+      time: shownName(run.time),
+      ending: run.ending,
+      tools: run.calls.slice(0, 8).map(c => shownName(c.tool ?? '(unknown)')),
+      truncated: run.calls.length > 8 || !!run.omitted,
+    }))
+  return {
+    by,
+    runs: runs.length,
+    groups: groupsByName,
+    partialRuns: partial,
+    withFunctions: sample(withFunctions),
+    withoutFunctions: sample(withoutFunctions),
+    slowest,
+  }
+}
+
+const summaryLines = (summary: ReturnType<typeof summaryData>): string[] => {
+  const { by, groups, withFunctions, withoutFunctions, partialRuns: partial, slowest } = summary
+  const table = [[by === 'day' ? 'day (UTC)' : by, 'calls', 'ok', 'failed', 'p50 ms', 'p95 ms', 'failures']]
+  for (const { name, calls, ok, failed, p50Ms, p95Ms, failures } of groups) {
+    const reasons = Object.entries(failures)
+      .map(([why, count]) => `${why} ${count}`)
+      .join(', ')
+    table.push([name, calls, ok, failed, p50Ms ?? '-', p95Ms ?? '-', reasons || '-'].map(String))
+  }
+  // A long name in an untrusted log must not add unbounded padding to every other row.
+  const widths = table[0]!.map((_, i) => table.reduce((width, row) => Math.min(64, Math.max(width, row[i]!.length)), 0))
+  const lines = table.map(row =>
+    row.map((s, i) => (i === 0 ? s.padEnd(widths[i]!) : i === row.length - 1 ? s : s.padStart(widths[i]!))).join('  '),
+  )
+  const sample = ({ p50Ms, runs }: typeof withFunctions) => `${p50Ms ?? '-'} (${runs} ${runs === 1 ? 'run' : 'runs'})`
+  lines.push(`run p50 ms with saved functions ${sample(withFunctions)}, without ${sample(withoutFunctions)}`)
+  if (partial)
+    lines.push(
+      `${partial} ${partial === 1 ? 'run has' : 'runs have'} omitted calls. Counts and chains cover logged calls only.`,
+    )
+  lines.push('slowest runs (ms, time, ending, tools in log order)')
+  for (const run of slowest) {
+    const names = run.truncated ? [...run.tools, '...'] : run.tools
+    lines.push(`${run.ms}  ${run.time}  ${run.ending}  ${names.join(' -> ') || '-'}`)
+  }
+  return lines
+}
+
+/** Same selection, warnings and exit status as runsReport. The default summary spans both log files. */
+export const runsSummary = (
+  entries: readonly LogEntry[],
+  {
+    by,
+    last = entries.length,
+    json,
+    ...query
+  }: Omit<RunsQuery, 'last'> & { by: RunsGroup; last?: number; json?: { loggingDisabled: boolean } },
+): RunsReport => reportRuns(entries, { ...query, last }, by, json)
+
 /**
  * The newest `last` runs with a call of `server` (any run without one) at or after `since`, newest first, then the
  * next step for each distinct problem, then the count of skipped lines. `ok`: the newest ended done, called a tool of
@@ -488,18 +606,25 @@ export const futureLine = (count: number): string =>
  */
 export const runsReport = (
   entries: readonly LogEntry[],
-  { server, last, since, now }: RunsQuery,
+  query: RunsQuery,
   tools: (server: ServerKey) => string,
+): RunsReport => reportRuns(entries, query, tools)
+
+const reportRuns = (
+  entries: readonly LogEntry[],
+  { server, last, since, now }: RunsQuery,
+  format: RunsGroup | ((server: ServerKey) => string),
+  json?: { loggingDisabled: boolean },
 ): RunsReport => {
-  const serverOf = (call: ReadCall) => (call.tool === undefined ? undefined : splitToolName(call.tool)?.server)
   // An unreadable call without a server can be a call of any server.
   const counts = (call: ReadCall) =>
     server === undefined || serverOf(call) === server || ('unreadable' in call && serverOf(call) === undefined)
   const runs = entries.flatMap((run, at) =>
     run === 'unreadable' || (server !== undefined && !run.calls.some(counts)) ? [] : [{ run, at }],
   )
-  const future = runs.filter(({ run }) => isFuture(run, now))
-  const timely = runs.filter(r => !future.includes(r))
+  const future: typeof runs = []
+  const timely: typeof runs = []
+  for (const item of runs) (isFuture(item.run, now) ? future : timely).push(item)
   // A time that does not parse is never at or after `since`.
   const recent = since === undefined ? timely : timely.filter(({ run }) => Date.parse(run.time) >= since.getTime())
   const shown = recent.slice(-last).reverse()
@@ -510,9 +635,37 @@ export const runsReport = (
   ]
   const cutoff = since?.toISOString()
   const newest = shown[0]
-  if (newest === undefined)
+  const newer =
+    newest !== undefined &&
+    (entries.slice(newest.at + 1).includes('unreadable') || future.some(({ at }) => at > newest.at))
+  const warning = newer
+    ? ['A skipped line is newer than the newest run shown, so runs does not confirm that run. Run the task again.']
+    : []
+  const unlogged = newest?.run.omitted ?? 0
+  const mine = newest?.run.calls.filter(counts) ?? []
+  const called = mine.some(c => !('unreadable' in c) && serverOf(c) !== undefined)
+  const ok = !newer && unlogged === 0 && called && newest?.run.ending === 'done' && mine.every(c => c.ok)
+  const header = cutoff === undefined ? [] : [`runs since ${cutoff}`]
+  if (newest === undefined && !json)
     return { lines: [timely.length === 0 ? 'no run yet' : `no run since ${cutoff}`, ...skipped], ok: false }
-  const newer = entries.slice(newest.at + 1).includes('unreadable') || future.some(({ at }) => at > newest.at)
+  if (typeof format === 'string') {
+    const selected = shown.map(({ run }) => ({ ...run, calls: run.calls.filter(counts) }))
+    const summary = summaryData(selected, format)
+    if (json) {
+      const confirmed = ok && !json.loggingDisabled
+      const object = {
+        version: 1,
+        confirmed,
+        loggingDisabled: json.loggingDisabled,
+        since: cutoff ?? null,
+        skipped: { unreadable, future: future.length, newer },
+        ...summary,
+      }
+      return { lines: [JSON.stringify(object)], ok: confirmed }
+    }
+    return { lines: [...header, ...summaryLines(summary), ...skipped, ...warning], ok }
+  }
+  const tools = format
   const callText = (c: ReadCall) =>
     'unreadable' in c
       ? `  ${c.tool === undefined ? '-' : shownName(c.tool)} unreadable`
@@ -544,25 +697,17 @@ export const runsReport = (
   const fixes = shown.flatMap(({ run }) =>
     [...run.calls.map(fixOf), ENDING_FIXES[run.ending]].filter(f => f !== undefined),
   )
-  const warning = newer
-    ? ['A skipped line is newer than the newest run shown, so runs does not confirm that run. Run the task again.']
-    : []
-  const unlogged = newest.run.omitted ?? 0
   const partial =
     unlogged === 0
       ? []
       : [
           `${unlogged} calls of the newest run were not logged, so runs does not confirm that run. Run a task with at most ${MAX_CALLS} calls.`,
         ]
-  const mine = newest.run.calls.filter(counts)
-  const called = mine.some(c => !('unreadable' in c) && serverOf(c) !== undefined)
   // A failed call already says why the run does not count.
   const idle =
     called || !mine.every(c => c.ok)
       ? []
       : [`the newest run called no tool${server === undefined ? '' : ` of ${server}`}. Run a task that calls one.`]
-  const ok = !newer && unlogged === 0 && called && newest.run.ending === 'done' && mine.every(c => c.ok)
-  const header = cutoff === undefined ? [] : [`runs since ${cutoff}`]
   return {
     lines: [...header, ...lines, ...classLine, ...new Set(fixes), ...idle, ...partial, ...skipped, ...warning],
     ok,

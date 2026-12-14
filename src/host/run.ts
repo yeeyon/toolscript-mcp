@@ -3,6 +3,7 @@
 // nested calls through the downstream clients. The exchange dir goes in every case.
 
 import { callClientTool, isInputRequired, protocolOfClient } from './sdk/client.ts'
+import { beginTiming } from './telemetry.ts'
 import {
   backgroundPath,
   backgroundReport,
@@ -16,6 +17,7 @@ import {
 } from '../core/background.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { formOf, type AskForm } from './mcptasks.ts'
+import type { RunProgress } from './progress.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { writeConfig } from './configfile.ts'
@@ -83,6 +85,7 @@ import {
   mcpReply,
   mentionedTools,
   missingGlobalNote,
+  newKept,
   notListedText,
   problemReport,
   recallReply,
@@ -136,6 +139,10 @@ import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 import { readFunctions } from './skills.ts'
 
+// A fresh 48-bit start puts the numbers above old one-based handles. Consecutive
+// calls still have short ranges in the footer and stay well below the safe integer limit.
+export const sessionKept = (): Kept => newKept(2 ** 48 + randomBytes(6).readUIntBE(0, 6))
+
 const MAX_RESULT_CHARS = 20_000
 // Nested calls of one run that wait for a reply at one time: a program that
 // maps over hundreds of ids must not hit a server's rate limit at once.
@@ -146,6 +153,23 @@ const SETTLE_MS = 1000
 const MAX_READ_BYTES = 4 * 1024 * 1024
 const MAX_STDERR_CHARS = 8000
 
+// Observe an SDK exchange, not the time that a person spends answering an input request.
+const callWithTiming = (...args: Parameters<typeof callClientTool>): ReturnType<typeof callClientTool> => {
+  const finish = beginTiming('toolscript.tool.call')
+  if (finish === undefined) return callClientTool(...args)
+  try {
+    const result = callClientTool(...args)
+    void result.then(
+      r => finish(isInputRequired(r) ? 'input_required' : r.isError === true ? 'error' : 'ok'),
+      () => finish(args[2]?.signal?.aborted ? 'cancelled' : 'error'),
+    )
+    return result
+  } catch (error) {
+    finish('error')
+    throw error
+  }
+}
+
 /** What the person said to the tools that need approval before a run. */
 export type Approval = 'accept' | 'decline' | 'unsupported'
 
@@ -153,6 +177,8 @@ export type Approval = 'accept' | 'decline' | 'unsupported'
 export type RunContext = {
   readonly downstream: Downstream
   readonly config: Config
+  /** Only active while the original tools/call request with a progress token is open. */
+  readonly progress?: RunProgress
   /** The results kept for recall(n), for the whole session. */
   readonly kept: Kept
   /** The attachment files that the calls of this session wrote. */
@@ -909,7 +935,11 @@ const execute = async (
       // At the timeout the SDK sends notifications/cancelled, so the server can stop the work.
       const definition = link.tools.find(t => t.name === target.name)
       const params = { name: target.name, arguments: args }
-      const options = { timeout: callSeconds * 1000, signal: own.signal }
+      const options = () => {
+        // The SDK assigns a fresh token per exchange. No progress for a private status read or a resumed task.
+        const onprogress = after === undefined ? ctx.progress?.listen(id, own.signal) : undefined
+        return { timeout: callSeconds * 1000, signal: own.signal, ...(onprogress && { onprogress }) }
+      }
       const relay =
         after === undefined &&
         ctx.taskInput?.server === server &&
@@ -922,7 +952,7 @@ const execute = async (
         relay === undefined
           ? params
           : { ...params, _meta: { 'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } } } }
-      let r = await callClientTool(link.client, scoped, options, definition)
+      let r = await callWithTiming(link.client, scoped, options(), definition)
       for (let round = 0; isInputRequired(r); round++) {
         const inputs = Object.entries(r.inputRequests ?? {})
         const entry = inputs[0]
@@ -956,10 +986,10 @@ const execute = async (
         const refusedAgain = check(interactiveTools([{ key: server, status: 'connected', tools: live.tools }]))
         if (refusedAgain !== undefined) return refusedAgain
         // Resume only the outstanding nested exchange. No preceding call or sandbox code is replayed.
-        r = await callClientTool(
+        r = await callWithTiming(
           link.client,
           { ...scoped, requestState, inputResponses: { [entry[0]]: response } },
-          options,
+          options(),
           live.tools.find(t => t.name === target.name),
         )
       }
@@ -1253,8 +1283,12 @@ const execute = async (
           follower = { ...sent, previous: { id: prev.call.id, usesResult: usesResult({ args: m.args, key }, prev) } }
         }
         timed.set(m.id, follower)
+        const finishQueue = beginTiming('toolscript.call.queue')
         answer(
-          limit(() => answerCall(m.id, m.tool, m.args, key)),
+          limit(() => {
+            finishQueue?.(ended ? 'cancelled' : 'ok')
+            return answerCall(m.id, m.tool, m.args, key)
+          }),
           m.id,
         )
         break

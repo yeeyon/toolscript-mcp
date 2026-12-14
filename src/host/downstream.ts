@@ -42,8 +42,10 @@ import type { Bridges } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { httpStatus, isBoundElsewhere, probeCause, sdkErrorText, type ProbeCause } from './sdk/errors.ts'
 import { metadataIssuerText } from '../core/issuer.ts'
-import { classify } from '../core/share.ts'
+import { classify, idleStateWord } from '../core/share.ts'
+import { supportsTasks } from './mcptasks.ts'
 import { BrokerError, BrokerTransport, entryOf } from './brokerlink.ts'
+import { beginTiming } from './telemetry.ts'
 import type { Guard } from './childguard.ts'
 import { ChildTransport } from './childtransport.ts'
 import {
@@ -310,10 +312,10 @@ export type Downstream = {
    * Connects again each failed server of `keys` (all when undefined) that the
    * cap allows, and waits up to RETRY_WAIT_MS or until `signal` aborts. With `keys` (a run), it also waits
    * for an attempt that another caller started, and for the list after the last change, so the run can use the
-   * server. Without `keys` (a search), it waits only for the attempts that it started,
+   * server. In search mode it skips lazy servers and waits only for attempts it started,
    * so a server that hangs in its connect does not slow each search. Never rejects.
    */
-  retry(keys?: readonly ServerKey[], signal?: AbortSignal): Promise<void>
+  retry(keys?: readonly ServerKey[], signal?: AbortSignal, mode?: 'search'): Promise<void>
   /**
    * The client of a server, for a nested call. A failed server connects again
    * first when the cap allows, and every caller waits for the same attempt. Then the call waits for the list after
@@ -588,6 +590,8 @@ export type LazyOptions = {
   readonly bridges: Bridges
   /** The idle time in ms: a server with no open request for this long stops. */
   readonly idleMs: number
+  /** When set, even a lazy child must be in this set to stop on idle. */
+  readonly idleOnly?: ReadonlySet<ServerKey>
   readonly cache: ToolsStore
 }
 
@@ -637,6 +641,11 @@ export const connectAll = (
   // The cache on disk, read once at the start, and the lists that this process remembered since.
   const lazyServer = (key: ServerKey, server: ServerEntry): server is StdioServer =>
     lazy !== undefined && isLazy(key, server, lazy.bridges, true)
+  // Idle shutdown and lazy startup are separate. An ordinary stateless server starts with the
+  // session, retains only its last live list in memory, and never consults the lazy disk cache.
+  const canSleep = (key: ServerKey, server: ServerEntry): boolean =>
+    lazy !== undefined && server.kind === 'stdio' && (lazy.idleOnly?.has(key) ?? lazyServer(key, server))
+  const onDemand = (key: ServerKey, server: ServerEntry): boolean => lazyServer(key, server) || canSleep(key, server)
   // The file is read only when a lazy server exists.
   const cache = [...servers].some(([key, server]) => server.kind !== 'invalid' && lazyServer(key, server))
     ? lazy!.cache.load().then(loaded => new Map(loaded))
@@ -677,6 +686,7 @@ export const connectAll = (
     // The built-in Workspace holds no secret of a config, and its reasons are our own text.
     const hide: Hide = text => (server.kind === 'workspace' ? text : redact(text, server, secrets()))
     const lazily = lazy !== undefined && lazyServer(key, server)
+    let idleStop = canSleep(key, server)
     // `hidden`: the start of the reason without the error text of the server or its child, when it holds such text.
     const fail = (reason: string, hidden?: string, final?: true) => {
       const safe = hide(reason)
@@ -695,7 +705,7 @@ export const connectAll = (
       if (closing || link?.status !== 'connected' || link.client !== client) return false
       // A lazy server that is lost is asleep again with its last live list: a search does not start it, and the next
       // call wakes it (the cap of attempts applies). A server that fails to wake stays failed, with its reason.
-      if (lazily) {
+      if (lazily || idleStop) {
         const stopping = client.close().catch(() => {})
         links.set(key, { status: 'asleep', tools: link.lists.tools(), stopping })
         log(`${key}: lost: ${hide(reason)}. It is asleep and starts on the next call that names it`)
@@ -737,6 +747,15 @@ export const connectAll = (
           log(`${key}: the tool list has more than ${MAX_PAGES} pages, so toolscript-mcp uses the first ${MAX_PAGES}`),
         ms => void (staleAt = ms === undefined ? undefined : now() + Math.max(MIN_TTL_MS, ms)),
       )
+      // A newly listed tool or advertised task support can veto an idle stop, never authorize one.
+      // Keep this child pinned even if a later list removes the tool.
+      if (idleStop && lazy?.idleOnly) {
+        const caps = client.getServerCapabilities()
+        if (supportsTasks(caps) || (caps && 'tasks' in caps) || tools.some(t => idleStateWord(t.name))) {
+          idleStop = false
+          log(`${key}: idle stop disabled (possible session state in live server)`)
+        }
+      }
       remember(tools).catch(() => {})
       return tools
     }
@@ -849,8 +868,12 @@ export const connectAll = (
       let idle: NodeJS.Timeout | undefined
       const check = () => {
         const link = links.get(key)
-        if (closing || link?.status !== 'connected' || link.client !== client) return
-        const wait = made.child!.open > 0 ? lazy!.idleMs : last + lazy!.idleMs - performance.now()
+        if (!idleStop || closing || link?.status !== 'connected' || link.client !== client) return
+        // A short test timeout can hit the retry cap. Keep a healthy child until a new start is possible.
+        const wait =
+          made.child!.open > 0
+            ? lazy!.idleMs
+            : Math.max(last + lazy!.idleMs - performance.now(), lazy!.idleOnly ? capWait(key) : 0)
         if (wait > 0) return void (idle = setTimeout(check, wait).unref())
         // The client closes first, and the link is asleep in the same tick: no late event of this client changes it.
         const stopping = client.close().catch(() => {})
@@ -858,7 +881,7 @@ export const connectAll = (
         log(`${key}: stopped after ${Math.round(lazy!.idleMs / 1000)} s idle`)
       }
       const touch = () => void (last = performance.now())
-      if (lazily && made.child !== undefined) {
+      if (idleStop && made.child !== undefined) {
         made.child.onactivity = touch
         idle = setTimeout(check, lazy!.idleMs).unref()
       }
@@ -887,7 +910,7 @@ export const connectAll = (
         probed: probing || era !== undefined || fell !== undefined,
         ...(fell !== undefined && { fell }),
         ...(modern && { staleAt: () => staleAt, ensureStream }),
-        ...(lazily && { touch }),
+        ...(idleStop && { touch }),
       })
       if (woke) log(`${key}: started on first use, ${Math.round(performance.now() - began)} ms, ${first.length} tools`)
       else log(`${key}: connected, ${first.length} tools`)
@@ -957,10 +980,14 @@ export const connectAll = (
     attempts.set(key, [...recent(key), now()])
     const woke = after !== undefined
     if (woke) waking.add(key)
+    const finishWake = woke ? beginTiming('toolscript.server.wake') : undefined
     const done = (async () => {
       await after
       await connect(key, server, woke)
-    })().finally(() => waking.delete(key))
+    })().finally(() => {
+      finishWake?.(closing ? 'cancelled' : links.get(key)?.status === 'connected' ? 'ok' : 'error')
+      waking.delete(key)
+    })
     links.set(key, { status: 'connecting', done, since: performance.now() })
     return done
   }
@@ -983,7 +1010,7 @@ export const connectAll = (
     if (link?.status !== 'failed' || link.final || capWait(key) > 0) return undefined
     // A lazy server that failed starts again as a wake: a failed link has no child, because `connect` closes its client
     // before it fails the link, so nothing is left to wait for.
-    if (lazyServer(key, server)) return attempt(key, server, Promise.resolve())
+    if (onDemand(key, server)) return attempt(key, server, Promise.resolve())
     log(`${key}: connecting again`)
     return attempt(key, server)
   }
@@ -1026,7 +1053,7 @@ export const connectAll = (
         !link.final &&
         server !== undefined &&
         server.kind !== 'invalid' &&
-        lazyServer(key, server))
+        onDemand(key, server))
     )
   }
 
@@ -1094,12 +1121,15 @@ export const connectAll = (
       return Promise.race([all, own]).then(() => clearTimeout(timer))
     },
     states: () => [...links].map(([key, link]) => stateOf(key, link)),
-    retry: async (keys, signal) => {
-      // A search (no keys) starts no lazy server: one that failed to wake shows its reason, and a call wakes it.
-      if (keys === undefined) {
-        const waits = [...servers].flatMap(([key, server]) =>
-          server.kind !== 'invalid' && lazyServer(key, server) ? [] : (reconnect(key) ?? []),
-        )
+    retry: async (keys, signal, mode) => {
+      if (signal?.aborted) return
+      // A search never wakes an idle or lazy server, even if it names that server explicitly.
+      if (keys === undefined || mode === 'search') {
+        const waits = (keys ?? [...servers.keys()]).flatMap(key => {
+          const server = servers.get(key)
+          if (!server || server.kind === 'invalid' || onDemand(key, server)) return []
+          return reconnect(key) ?? []
+        })
         return within(Promise.all(waits), deadline(signal))
       }
       // Each key has its own deadline: a wake waits longer than a reconnect, and must not give the others its time.

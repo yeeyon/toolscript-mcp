@@ -199,12 +199,12 @@ describe('sharing on', () => {
 
   test('a recall handle and a saved file of A fail in B', async () => {
     const [a, b] = six
-    // A keeps 45 results, more than B has: its last handle means nothing in B.
-    const loop = 'let last; for (let i = 0; i < 45; i++) last = await call("mcp__pid__sleep", { ms: 1 }); return last'
-    assert.match((await a.run(loop)).text, /slept 1/)
-    assert.match((await a.run('return await recall(45)')).text, /slept 1/, 'A recalls its own result')
-    const recalled = await b.run('try { return await recall(45) } catch (e) { return "CAUGHT " + e.message }')
-    assert.match(recalled.text, /CAUGHT|error|not/i)
+    const result = await a.run('return await call("mcp__pid__sleep", { ms: 1 })')
+    const ref = /await recall\((\d+)\)/.exec(result.text)?.[1]
+    assert.ok(ref, result.text)
+    assert.match((await a.run(`return await recall(${ref})`)).text, /slept 1/, 'A recalls its own result')
+    const recalled = await b.run(`try { return await recall(${ref}) } catch (e) { return "CAUGHT " + e.message }`)
+    assert.match(recalled.text, /CAUGHT no result #\d+ in this session/)
     assert.ok(!recalled.text.includes('slept'), `B got a result of A: ${recalled.text}`)
     const saved = await a.run('return "FILE=" + await saveFile("a.txt", "from A")')
     const file = /FILE=(.+)/.exec(saved.text)?.[1]?.trim()

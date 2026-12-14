@@ -157,6 +157,9 @@ checks come in this order:
 3. `servers`: doctor connects to each server in parallel. Each line shows the tool count, the login command or the
    reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, which is the default, a connected line ends
    with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
+   For common `npx` and `uvx` commands, doctor also checks the configured reference server versions.
+   It warns about old or unpinned Filesystem and Fetch versions and explains the Git trust requirement.
+   This check reads the command arguments. It does not verify installed versions or prevent startup.
 4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
 5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
@@ -235,7 +238,7 @@ in the policy:
 in the config. If the server wrote to stderr, the reason says so. To read that text, run the command of the server in a terminal. When
 your client starts toolscript-mcp, the log of the client also holds that text.
 
-`toolscript-mcp runs [--server <key>] [--last <n>] [--since <time>] [--config <path>]` reads the
+`toolscript-mcp runs [--by server|tool|day] [--json] [--server <key>] [--last <n>] [--since <time>] [--config <path>]` reads the
 [run log](configuration.md#run-log). It shows the newest `n` runs that call a tool of the server, newest first. The default of `n`
 is 1. Without `--server`, it shows the newest runs of all servers.
 
@@ -268,12 +271,47 @@ worked. Without `--server`, the run must call a tool of any server. These cases 
 - The config sets `"log": false`. `runs` says so in its first line.
 - `runs` cannot read the config of `--config`.
 
+### Compare call times
+
+Use `--by` to summarize all matching runs in both log files. Add `--last` to limit the summary to the newest matching runs.
+
+```sh
+npx -y toolscript-mcp runs --by server --since 1d
+npx -y toolscript-mcp runs --by tool --server demo --last 50
+npx -y toolscript-mcp runs --by day
+```
+
+Each row gives counts of logged calls, successes and failures. It groups failures by class or by error code when the class is absent.
+The median (p50) and nearest-rank p95 use call times in milliseconds. Unreadable calls count as failures and add no time sample.
+Days use the run time in UTC. The exit code follows the same rule as `runs`.
+
+The next line compares median run times with and without saved functions. It gives the sample size for each group.
+The five slowest runs show up to eight tools each in log order. With `--server`, only matching calls appear.
+Run times always cover the whole program.
+
+### JSON run summary
+
+Use `--json` to get one JSON object on stderr. The default group is `server`.
+For example, save the report for a script or dashboard with the installed command.
+
+```sh
+toolscript-mcp runs --by tool --since 1d --json 2> report.json
+```
+
+- `version` is 1. Each item in `groups` gives the name, counts, `failures` by class or code, `p50Ms` and `p95Ms`.
+- `withFunctions` and `withoutFunctions` give run counts and medians. A missing time is `null`.
+- `slowest` lists up to five runs. Each has up to eight tool names and a `truncated` flag.
+- `skipped` counts unreadable lines and future runs. `partialRuns` counts runs with omitted calls.
+- `confirmed` follows the exit code. A false value can indicate a failed call, no data, or a log that is off.
+
+If the command cannot read the log or rejects the options, it prints a diagnostic instead of JSON.
+
 ## onboard
 
 `toolscript-mcp onboard` guides a first setup in Claude Code, one step at a time. It needs package 1.1.0 or later. It prints to stderr, as `init` does.
 
 - `toolscript-mcp onboard [--server <key>] [--config <path>]` prints what it found and one next step.
-- `toolscript-mcp onboard verify` checks that a new session of Claude Code ran a task through toolscript-mcp.
+- `toolscript-mcp onboard verify` checks a marked run with the selected config and server.
 - `toolscript-mcp onboard reset` removes the checkpoint and nothing else.
 
 `onboard` writes one file: the checkpoint `~/.toolscript-mcp/onboard.json`. It writes no config and no client file, and it installs nothing.
@@ -293,8 +331,13 @@ A checkpoint that is not valid, or is larger than 4 KiB, counts as no checkpoint
 
 In the state `configured`, `onboard` prints a marker line, `// toolscript-onboard <id>`. Restart Claude Code. In the new session, give a task
 that calls a tool of the chosen server. The first line of the `run_code` program must be exactly the marker line. A server that started before the
-attempt does not know the id, so it cannot stamp a run. A server that started later writes the id as the field `attempt` on the
-[run log](configuration.md#run-log) line of each program that holds the marker line.
+attempt does not know the id, so it cannot stamp a run. A later server with the same config file and content can stamp a run.
+It writes `attempt` in the [run log](configuration.md#run-log) only for a program with that marker.
+
+The checkpoint records hashes of the config text and the ToolScript launch entry. The log holds neither hash.
+Verification checks both again, even after success. A marked run proves the ToolScript route. It cannot prove which client sent the program.
+If you edit the config or registration, run `onboard reset` and then `onboard` again.
+Use the same steps for a configured or ready checkpoint from an earlier version.
 
 `onboard verify` exits 0 and writes `ready` only for a run with the id of this attempt that ended `done`. The run must call a tool of the chosen server.
 Each call of that server must have worked. The log must list every call. No unreadable line or line from the future can follow the run.
@@ -309,7 +352,7 @@ Restart Claude Code, then give it a task whose run_code program starts with this
 If the config sets `"log": false`, no run is recorded. `onboard verify` then prints:
 
 ```text
-unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, restart Claude Code and run the task again.
+unverified: "log" is false in the config, so no run is recorded and no run can prove the restart. Set it to true, run onboard reset, then run onboard again.
 ```
 
 `--server <key>` chooses the server to check. The default is `demo`, or the first server of the config. An attempt checks one server. If you pass another key,

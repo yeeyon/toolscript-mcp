@@ -16,6 +16,7 @@ import {
   hiddenBy,
   nodeFinding,
   policyFindings,
+  referenceFindings,
   shareFindings,
   skillsFindings,
   skillsMayServe,
@@ -46,6 +47,35 @@ const connected = (server: string, ...tools: { name: string; _meta?: unknown }[]
 })
 const failed = (server: string) => ({ key: key(server), status: 'failed' as const, reason: 'down' })
 const texts = (findings: readonly { status: string; detail: string }[]) => findings.map(f => `${f.status} ${f.detail}`)
+
+describe('reference server checks', () => {
+  const check = (command: string, ...args: string[]) =>
+    texts(referenceFindings(key('example'), { kind: 'stdio', command, args, env: { TOKEN: SECRET } })).join('\n')
+
+  test('checks only the npx package and warns about calendar versions, old pins and floating tags', () => {
+    const pkg = '@modelcontextprotocol/server-filesystem'
+    for (const suffix of ['', '@2.4.2', '@2.3.10', '@2026.8.31', '@latest', '@' + SECRET]) {
+      const line = check('C:\\tools\\npx.cmd', '-y', pkg + suffix, SECRET)
+      assert.match(line, /^warn example: pin Filesystem to 2\.4\.3/)
+      assert.ok(!line.includes(SECRET))
+    }
+    for (const suffix of ['@2.4.3', '@2.4.10', '@2.10.0', '@3.0.0', '-other'])
+      assert.equal(check('/bin/npx', '--yes', pkg + suffix), '')
+    assert.equal(check('npx', 'another-package', pkg), '')
+    assert.equal(check('node', pkg), '')
+  })
+
+  test('checks uvx Fetch pins and warns about Git repository trust without printing any arguments', () => {
+    for (const suffix of ['', '@2026.12.5', '==2026.12.10', '@latest'])
+      assert.match(check('uvx.exe', 'mcp-server-fetch' + suffix), /^warn example: pin Fetch to 2026\.12\.11/)
+    for (const suffix of ['@2026.12.11', '==2027.1.2', '-other'])
+      assert.equal(check('uvx', 'mcp-server-fetch' + suffix), '')
+    const line = check('/bin/uvx', 'mcp-server-git@2026.12.11', '--repository', SECRET)
+    assert.match(line, /^warn example: use Git only with trusted repositories/)
+    assert.ok(!line.includes(SECRET))
+    assert.equal(check('uvx', 'mcp-server-github'), '')
+  })
+})
 
 describe('hiddenBy', () => {
   test('`*` covers every glob, and no narrower glob covers `*`', () => {

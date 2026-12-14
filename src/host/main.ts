@@ -129,6 +129,10 @@ log(`Claude Code bridges: ${[...config.bridges].join(', ') || 'none'}`)
 // Items of TOOLSCRIPT_LEGACY_SERVERS that name no server: one line, never fatal, and only key-shaped items.
 const unknownLegacy = unknownLegacyLine(config.protocol)
 if (unknownLegacy !== undefined) log(unknownLegacy)
+if (config.idlePlan && config.lazy) {
+  for (const [key, reason] of config.idlePlan.blocked) log(`${key}: idle stop disabled (${reason})`)
+  if (config.idlePlan.unknown) log(`TOOLSCRIPT_STATELESS_SERVERS: ${config.idlePlan.unknown} unknown keys`)
+}
 
 // The built-in Workspace binds its root one time, after the client roots settle (issue #150): at the answer to
 // roots/list, or ROOTS_WAIT_MS after the client initialized. The section is never read again. The server starts at once,
@@ -178,6 +182,7 @@ const downstream = connectAll(config.servers, version, log, {
   ...(config.lazy && {
     lazy: {
       bridges: config.bridges,
+      ...(config.idlePlan && { idleOnly: config.idlePlan.eligible }),
       idleMs: lazyIdleMs(process.env.TOOLSCRIPT_LAZY_IDLE_MS),
       cache: toolsStore(os.homedir(), log),
     },
@@ -236,7 +241,7 @@ const { make, stopRuns } = createHost(
     skills: () => skills,
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
-    attempt: pendingAttempt(os.homedir()),
+    attempt: pendingAttempt(os.homedir(), file, loaded.text),
     ...(process.env.TOOLSCRIPT_TASKS === '1' &&
       backgroundServer !== undefined && {
         backgroundServer,

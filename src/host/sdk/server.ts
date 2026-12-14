@@ -85,6 +85,8 @@ type ToolResult = CallToolResult | InputRequiredResult | CreateTaskResult
 export type CallExtra = {
   readonly signal: AbortSignal
   readonly requestId: RequestId
+  /** Only the client that supplied a token gets updates. The token stays on this link. */
+  readonly sendProgress?: (progress: number, message: string) => Promise<void>
   readonly capabilities?: unknown
   readonly inputResponses?: Record<string, unknown>
   readonly requestState?: string
@@ -141,9 +143,14 @@ export const onCallTool = (
     const { inputResponses } = ctx.mcpReq
     const capabilities = requestCapabilities(ctx)
     const state = ctx.mcpReq.requestState<unknown>()
+    const progressToken = request.params._meta?.progressToken
     const reply = await handler(request, {
       signal: ctx.mcpReq.signal,
       requestId: ctx.mcpReq.id,
+      ...(progressToken !== undefined && {
+        sendProgress: async (progress: number, message: string) =>
+          ctx.mcpReq.notify({ method: 'notifications/progress', params: { progressToken, progress, message } }),
+      }),
       ...(capabilities !== undefined && { capabilities }),
       ...(inputResponses !== undefined && { inputResponses }),
       ...(typeof state === 'string' && { requestState: state }),

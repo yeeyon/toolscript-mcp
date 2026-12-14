@@ -295,6 +295,66 @@ const runLines = home => {
     : []
 }
 
+const boundCase = async () => {
+  const home = newHome()
+  const a = writeConfigFile(tempDir('config-a'))
+  const b = writeConfigFile(tempDir('config-b'))
+  const registration = writeClaudeJson(home, a)
+  const first = cli(home, ['onboard', '--config', a])
+  assert.equal(first.code, 0, first.text)
+  const marker = MARKER.exec(first.text)[1]
+  const code =
+    '// toolscript-onboard ' +
+    marker +
+    '\nreturn (await call("mcp__demo__list_pull_requests", {})).pull_requests.length'
+  const run = async file => {
+    const host = await startHost(file, home).open()
+    try {
+      assert.match(await host.run(code), /^\d+/u)
+    } finally {
+      await host.close()
+    }
+  }
+  const verify = file => cli(home, ['onboard', 'verify', '--config', file])
+  await run(b)
+  assert.equal(verify(a).code, 1)
+  assert.equal(verify(b).code, 1)
+  const original = fs.readFileSync(a, 'utf8')
+  fs.writeFileSync(a, original + '\n')
+  await run(a)
+  fs.writeFileSync(a, original)
+  assert.ok(runLines(home).every(r => r.attempt === undefined))
+  assert.equal(verify(a).code, 1)
+  await run(a)
+  writeClaudeJson(home, b)
+  assert.equal(verify(a).code, 1)
+  writeClaudeJson(home, a)
+  const ready = verify(a)
+  assert.equal(ready.code, 0, ready.text)
+  assert.match(ready.text, /client identity is unverified/)
+  assert.equal(verify(b).code, 1)
+  assert.equal(cli(home, ['onboard', '--config', a, '--server', 'another']).code, 1)
+  fs.writeFileSync(a, original + '\n')
+  assert.equal(verify(a).code, 1)
+  fs.writeFileSync(a, original)
+  const changed = JSON.parse(fs.readFileSync(registration, 'utf8'))
+  changed.mcpServers.toolscript.env = { EXAMPLE: 'PRIVATE-TEST-VALUE' }
+  fs.writeFileSync(registration, JSON.stringify(changed))
+  const mismatch = verify(a)
+  assert.equal(mismatch.code, 1)
+  assert.ok(!mismatch.text.includes('PRIVATE-TEST-VALUE'))
+  assert.equal(cli(home, ['onboard', '--config', a]).code, 1)
+  fs.rmSync(registration)
+  assert.equal(verify(a).code, 1)
+  const log = JSON.stringify(runLines(home))
+  for (const secret of [a, b, checkpoint(home).configHash, checkpoint(home).registrationHash])
+    assert.ok(!log.includes(JSON.stringify(secret).slice(1, -1)))
+  cli(home, ['onboard', 'reset'])
+  writeClaudeJson(home, b)
+  assert.equal(cli(home, ['onboard', '--config', a]).code, 1)
+  assert.ok(!fs.existsSync(checkpointFile(home)))
+}
+
 const stampCase = async () => {
   const home = newHome()
   const cfg = writeConfigFile(tempDir('cfg'))
@@ -488,6 +548,7 @@ const cases = [
   ['3: 20 onboard processes at once share one attempt', concurrentCase],
   ['4: a process killed while it writes leaves no checkpoint or a good one', killedCase],
   ['5: only a server that started after the attempt stamps, and only a stamped run is ready', stampCase],
+  ['5b: a different config or registration cannot prove an attempt, even after ready', boundCase],
   ['6a: a --server that differs from the attempt is refused, and a reset gives a new attempt', serverCase],
   ['6b: concurrent onboard runs over a bad checkpoint share one attempt', badCheckpointCase],
   ['6c: servers only in a local or project scope get init --list, not a plain init', scopedCase],

@@ -36,11 +36,11 @@ import {
   writeTools,
 } from '../core/functionstry.ts'
 import { decide, printableText } from '../core/policy.ts'
-import { errorText, newKept, splitToolName } from '../core/protocol.ts'
+import { errorText, splitToolName } from '../core/protocol.ts'
 import type { CallLog } from '../core/runlog.ts'
 import type { CheckIo } from './diagnose.ts'
 import { connectAll } from './downstream.ts'
-import { runCode } from './run.ts'
+import { runCode, sessionKept } from './run.ts'
 import { loadConfig, loginFor } from './start.ts'
 import { readFunctionFiles, readFunctions } from './skills.ts'
 import { SKILL_MAX_FILES } from '../core/skills.ts'
@@ -303,7 +303,7 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
         downstream: live.downstream,
         // A trial writes no run log.
         config: { ...config, log: false },
-        kept: newKept(),
+        kept: sessionKept(),
         written: new Map(),
         untrustedFiles: new Set(),
         shapes: new Map(),

@@ -7,9 +7,17 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.3** — [MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
-Both features are experimental and off by default. Workspace search adds regular expressions, file lists and counts.
-Run `toolscript-mcp gain` to estimate how much result text stays out of the model context.
+**New in 1.1.4** — Clients can request [progress updates](docs/protocol.md#progress-during-a-run) while tools run.
+Use `toolscript-mcp runs --by tool` to find slow calls and failures in the [run log](docs/configuration.md#run-log).
+Add `--json` for a [machine-readable report](docs/cli.md#json-run-summary).
+
+Search by server key without waiting for other servers. Search tool descriptions in their original language.
+For English-only tools, add [local search aliases](docs/configuration.md#local-search-aliases).
+[Setup verification](docs/cli.md#onboard) now checks the selected config and registration again.
+Copy the number for `recall(n)` from the current session. Each session now starts at a random number.
+
+[MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
+Both features are experimental and off by default.
 
 **Protocol support.** The server runs on SDK v2. By default, a client of the
 2026-07-28 protocol gets a session of that protocol and finds the hint notes of toolscript-mcp as [Skills](docs/skills.md). Every other
@@ -160,7 +168,7 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 | [Configuration](docs/configuration.md) | [The policy](docs/configuration.md#the-policy), [Tools that require a person](docs/configuration.md#tools-that-require-a-person), [With Claude Code auto mode](docs/configuration.md#with-claude-code-auto-mode), [Files of a program](docs/configuration.md#files-of-a-program), [Non-text results](docs/configuration.md#non-text-results), [Untrusted text](docs/configuration.md#untrusted-text), [The config file](docs/configuration.md#the-config-file), [Run log](docs/configuration.md#run-log), [Learned result shapes](docs/configuration.md#learned-result-shapes), [Guarded folders](docs/configuration.md#guarded-folders) |
 | [Protocol](docs/protocol.md) | [Go back to 1.0.5](docs/protocol.md#go-back-to-105), [The default and the two variables](docs/protocol.md#the-default-and-the-two-variables), [What a link ends on](docs/protocol.md#what-a-link-ends-on), [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection), [Roots and the Workspace on a 2026-07-28 connection](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection), [MCP Tasks](docs/protocol.md#mcp-tasks), [What auto does not do yet](docs/protocol.md#what-auto-does-not-do-yet) |
 | [Skills](docs/skills.md) | [What toolscript-mcp serves](docs/skills.md#what-toolscript-mcp-serves), [Which skills a session gets](docs/skills.md#which-skills-a-session-gets), [See them](docs/skills.md#see-them), [Turn Skills off](docs/skills.md#turn-skills-off), [Turn a local skill into a function](docs/skills.md#turn-a-local-skill-into-a-function), [Claude Code](docs/skills.md#claude-code), [Permission](docs/skills.md#permission) |
-| [Sharing](docs/sharing.md) | [Shared servers](docs/sharing.md#shared-servers), [Lazy start](docs/sharing.md#lazy-start), [Child guard](docs/sharing.md#child-guard) |
+| [Sharing](docs/sharing.md) | [Shared servers](docs/sharing.md#shared-servers), [Lazy start](docs/sharing.md#lazy-start), [Idle shutdown](docs/sharing.md#idle-shutdown-for-stateless-servers), [Child guard](docs/sharing.md#child-guard) |
 | [Authentication](docs/auth.md) | [OAuth login](docs/auth.md#oauth-login), [AWS SigV4](docs/auth.md#aws-sigv4) |
 | [Sandbox and limits](docs/sandbox.md) | [Sandbox](docs/sandbox.md#sandbox), [Limits](docs/sandbox.md#limits) |
 | [Workspace](docs/workspace.md) | [Turn it on](docs/workspace.md#turn-it-on), [The root of a session](docs/workspace.md#the-root-of-a-session), [The tools](docs/workspace.md#the-tools), [What the read tools cover](docs/workspace.md#what-the-read-tools-cover), [Named tasks](docs/workspace.md#named-tasks), [Set a task up safely](docs/workspace.md#set-a-task-up-safely), [Change files](docs/workspace.md#change-files), [How a file is opened](docs/workspace.md#how-a-file-is-opened), [What stays possible](docs/workspace.md#what-stays-possible), [Check it](docs/workspace.md#check-it), [Tested clients](docs/workspace.md#tested-clients) |
@@ -205,5 +213,5 @@ endorsed by Anthropic. Claude and Claude Code are trademarks of Anthropic.
 MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 The package has no runtime dependency. `dist/host/main.js` holds the MCP TypeScript SDK v2, `@modelcontextprotocol/client`,
-`server` and `core` 2.4.0 (Apache License 2.0), and the packages that they use. These are under the MIT, ISC and BSD-3-Clause licences.
+`server` and `core` 2.5.0 (Apache License 2.0), and the packages that they use. These are under the Apache-2.0, MIT, ISC and BSD-3-Clause licences.
 `dist/third-party-licenses.txt` holds their licence texts.

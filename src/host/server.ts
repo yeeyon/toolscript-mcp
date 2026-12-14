@@ -28,9 +28,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foundNames, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
+import { foundNames, namedServer, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
-import { policyOf, type Config, type ServerKey } from '../core/config.ts'
+import { aliasKey, policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
 import {
   askText,
@@ -43,7 +43,7 @@ import {
   stalePolicyNote,
   type Policy,
 } from '../core/policy.ts'
-import { errorText, newKept, serverInstructions, type Written } from '../core/protocol.ts'
+import { errorText, serverInstructions, type Written } from '../core/protocol.ts'
 import {
   MAX_ROUNDS,
   answerOf,
@@ -58,7 +58,8 @@ import {
 import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
-import { runCode, type Approval, type RunContext } from './run.ts'
+import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
+import { createProgress, type RunProgress } from './progress.ts'
 import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
 import { readFunctions, readHintFiles } from './skills.ts'
@@ -76,7 +77,7 @@ const ASK_TIMEOUT_MS = 10 * 60_000
  * What a call reads of its request. `round` is the state of an approval that this request carries (opened, and used up), and
  * the flags of the stages that read it: a policy stage and a tools stage, in that order, share one request.
  */
-type Extra = CallExtra & { readonly round: Round }
+type Extra = CallExtra & { readonly round: Round; readonly progress?: RunProgress }
 
 type Round = {
   /** The hash of this call's tool name and arguments. */
@@ -136,6 +137,7 @@ type Subject =
     }
 
 type Context = {
+  readonly aliases: Config['searchAliases']
   readonly downstream: Downstream
   /** The shapes that `search_tools` shows now: the session's, and the stored ones that match their tool's schema. */
   readonly shapes: (states: readonly ServerState[]) => Promise<ReadonlyMap<string, string>>
@@ -166,17 +168,45 @@ const formCapability = (capabilities: unknown): boolean => {
 
 type Handler = (args: object, ctx: Context) => Promise<CallToolResult | CreateTaskResult>
 
+// A cancelled search drops its wait. Other callers still share the connection and the Workspace bind.
+const waitForSearch = async (wait: Promise<unknown>, signal: AbortSignal): Promise<void> => {
+  signal.throwIfAborted()
+  let stop!: () => void
+  const aborted = new Promise<void>(resolve => {
+    stop = resolve
+  })
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    await Promise.race([wait, aborted])
+    signal.throwIfAborted()
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 const HANDLERS: Record<ServedName, Handler> = {
-  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints }) => {
+  search_tools: async (args, { downstream, shapes, canAsk, workspaceWait, functions, hints, extra, aliases }) => {
     const { query, limit: asked } = parseInput('search_tools', args)
     const limit = Math.min(100, Math.max(1, asked || SEARCH_LIMIT))
-    // The two waits run together: the bound on the Workspace counts from now (the settle of the roots), not after the first wait.
-    await Promise.all([downstream.settled, workspaceWait?.()])
-    await downstream.retry()
+    // Match the same key as the catalog, including case ambiguity. The roots round has already run.
+    const initial = downstream.states()
+    const key = namedServer(initial, query)
+    const alias = !key && query.length <= 100 ? aliases?.get(aliasKey(query)) : undefined
+    const named = alias ? initial.find(s => s.key === alias.server) : key
+    if (alias && !named) return text('The server for this search alias is unavailable. Check the server configuration.')
+    const signal = extra.signal
+    if (named === undefined) {
+      await waitForSearch(Promise.all([downstream.settled, workspaceWait?.()]), signal)
+    } else if (named.status === 'connecting') {
+      const wait = named.key === WORKSPACE_KEY && workspaceWait ? workspaceWait() : downstream.settledFor([named.key])
+      await waitForSearch(wait, signal)
+    }
+    await downstream.retry(named ? [named.key] : undefined, signal, 'search')
+    signal.throwIfAborted()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
-    const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints)
-    const section = functions(foundNames(states, query, limit), query)
+    const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints, alias?.tool)
+    const section = functions(foundNames(states, query, limit, alias?.tool), alias?.tool ?? query)
     return text(section === '' ? found : `${found}\n\n${section}`)
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
@@ -258,7 +288,7 @@ export const createHost = (
 ): Host => {
   // One server process serves one client session: its kept results and its saveFile folder. All of it is made one time
   // here, whatever the number of instances that the factory makes.
-  const kept = newKept()
+  const kept = sessionKept()
   const written: Written = new Map()
   const untrustedFiles = new Set<string>()
   const home = os.homedir()
@@ -489,6 +519,7 @@ export const createHost = (
             },
           ),
         canAsk: () => canAsk(extra),
+        ...(extra.progress !== undefined && { progress: extra.progress }),
         signal: AbortSignal.any([
           extra.signal,
           stopping.signal,
@@ -596,11 +627,14 @@ export const createHost = (
         used: false,
         policySeen: false,
       }
-      const extra: Extra = { ...call, round }
+      const progress =
+        name === 'run_code' && call.sendProgress ? createProgress(call.sendProgress, call.signal) : undefined
+      const extra: Extra = { ...call, round, ...(progress !== undefined && { progress }) }
       try {
         if (isServed(name))
           return await HANDLERS[name](args, {
             downstream: view,
+            aliases: config.searchAliases,
             shapes: shownNow,
             functions: functionsText,
             hints: hintFiles,
@@ -621,6 +655,9 @@ export const createHost = (
         // Nothing ran: no sandbox, no nested call and no run-log line came from this round.
         const fields = { s: err.kind, r: err.round, a: hash, t: err.tools, p: err.policy }
         return approvalRequest(err.prompt, sealer.seal(APPROVAL, fields))
+      } finally {
+        // A task can outlive the tools/call request that created it.
+        progress?.close()
       }
     })
     return mcp

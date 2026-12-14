@@ -68,6 +68,8 @@ describe('the checkpoint shape', () => {
       ['ready without its run', { ...good, state: 'ready' }],
       ['a run on a state that is not ready', { ...good, run: 'r', readyAt: NOW.toISOString() }],
       ['a time that is no time', { ...good, started: 'yesterday' }],
+      ['an incomplete digest pair', { ...good, configHash: 'a'.repeat(64) }],
+      ['malformed verification data', { ...good, configHash: 'a'.repeat(64), registrationHash: 'not-a-hash' }],
       ['a config that is empty', { ...good, config: '' }],
     ]
     for (const [name, value] of bad)

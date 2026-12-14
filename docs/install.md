@@ -145,7 +145,7 @@ Use the config from init, or write one by hand. The config uses the `mcpServers`
 ```json
 {
   "mcpServers": {
-    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "${NOTES_DIR}"] },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.3", "${NOTES_DIR}"] },
     "tracker": {
       "type": "http",
       "url": "https://mcp.example.com/mcp",
@@ -166,6 +166,13 @@ Use the config from init, or write one by hand. The config uses the `mcpServers`
 4. Start a new client session and confirm that `search_tools` lists your servers and tools.
 5. Remove the imported servers from your client config. This prevents duplicate direct connections.
 6. Ask the model for a task that needs your tools. It finds them with `search_tools` and uses `run_code`.
+
+Check the [reference server releases](https://github.com/modelcontextprotocol/servers/releases/tag/v2.8.0) before you start a downstream server.
+
+- Use Filesystem 2.4.3 or later for the read-only directory fix. Replace a date version explicitly.
+- Use Fetch 2026.12.11 or later for the response size and memory limits.
+- Give Git access only to repositories you trust. From 2026.12.11, Git can run programs from the repository configuration.
+  Review permissions for `git_checkout` and `git_merge` before you allow them.
 
 Keep one path to each server. If your client also lists a server directly, the model calls the direct tools, and each
 full result goes into the context. In one real session with both paths, the model never called `run_code`. MCP gives

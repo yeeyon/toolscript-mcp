@@ -594,6 +594,26 @@ describe('a modern stdio link and its tool list changes', () => {
     await untilExtra(downstream)
   })
 
+  test('a new browser tool vetoes an idle stop for the life of a declared stateless process', async () => {
+    const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [SERVER, 'modern'], env: {} }
+    const { downstream, log } = await open(new Map([[KEY, server]]), 'auto', {
+      lazy: { bridges: new Set(), idleOnly: new Set([KEY]), idleMs: 500, cache: memoryStore() },
+      listFloorMs: 50,
+    })
+    await lastChild!.send({ control: 'add-tool', name: 'browser_open' } as never)
+    const end = Date.now() + 8000
+    while (!toolNames(downstream).includes('browser_open')) {
+      assert.ok(Date.now() < end, 'missing browser tool')
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.ok(log.some(s => s.includes('idle stop disabled')))
+    await lastChild!.send({ control: 'remove-tool', name: 'browser_open' } as never)
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    assert.equal(stateOf(downstream).status, 'connected')
+    await serves(downstream)
+    assert.equal(starts.length, 1)
+  })
+
   test('a lazy link sees add-tool while awake, still sleeps after idleMs, and the wake serves on the modern protocol', async () => {
     const server: ServerConfig = {
       kind: 'stdio',
@@ -1032,7 +1052,7 @@ describe('a call that a modern server answers with a request for input', () => {
     const ctx: RunContext = {
       downstream,
       config,
-      kept: newKept(),
+      kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
       shapes: new Map(),
@@ -1157,7 +1177,7 @@ describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x
     const ctx: RunContext = {
       downstream,
       config,
-      kept: newKept(),
+      kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
       shapes: new Map(),

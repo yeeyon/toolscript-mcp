@@ -2,6 +2,27 @@
 
 Back to the [documentation index](../README.md#documentation).
 
+## Local performance tracing
+
+Tracing is off by default. Run a local OpenTelemetry Collector with its OTLP HTTP receiver enabled.
+Set `TOOLSCRIPT_OTEL_ENDPOINT=http://127.0.0.1:4318/v1/traces` in the environment of the **ToolScript MCP host**.
+Restart that host. The port can be changed. Only the literal loopback address `127.0.0.1` and the
+`/v1/traces` path are accepted. Standard `OTEL_*` variables do not enable ToolScript tracing.
+
+| Span | What it measures |
+| --- | --- |
+| `toolscript.server.wake` | Restarting a sleeping downstream server, including its first tool list. |
+| `toolscript.broker.attach` | Connecting and authenticating to the broker and attaching to a shared child, including any wait for that child. |
+| `toolscript.call.queue` | Time waiting at ToolScript's per-run call concurrency limit. |
+| `toolscript.tool.call` | One downstream SDK tool exchange, including transport time. A resumed exchange gets its own span. |
+
+These timings can overlap. They are independent spans, not end-to-end traces of an MCP request. Export contains
+only static span names, generated IDs, times and coarse outcomes. ToolScript does not include tool or server names,
+prompts, inputs, outputs, error text, tokens, or host identifiers. It does not send trace context or baggage to
+downstream MCP servers. Use a local collector exporter to keep the data on your device.
+
+Export is best effort and bounded. Export does not delay MCP replies. The host can discard samples if the collector is unavailable, under load, or during shutdown. Remove the variable and restart to turn tracing off.
+
 ## The policy
 
 Each tool call of a program goes through the rules in `policy`. A tool is `mcp__<server>__<tool>`, with the server key
@@ -124,10 +145,13 @@ server. The program can catch the error and continue.
 - Recall keeps at most 50 results and 8,000,000 JSON characters per session. The oldest results leave first.
 - A result larger than 8,000,000 JSON characters is not kept. A server restart loses every recall handle.
 
-Use the handle shown in the run result. For example, if the result shows `await recall(1)`:
+Each session starts at a random number. Copy the number from the current run result.
+If you resume a conversation after a restart, call the tool again to get a new handle.
+
+For example, the run result can show `await recall(412345678901234)`.
 
 ```js
-const issues = await recall(1)
+const issues = await recall(412345678901234)
 return issues.issues.map(issue => ({ key: issue.key, title: issue.fields.summary }))
 ```
 
@@ -281,6 +305,7 @@ hold text with instructions. Return an image only from a source that you trust.
 - `"share": true` or `false` at the top level, and `TOOLSCRIPT_SHARE=1` or `0`, set the share switch. The variable wins. The default is off.
 - `"share": true`, `false` or `"folder"` on a stdio server sets its class. See [Shared servers](sharing.md#shared-servers).
 - `"lazy": true` or `false` on a stdio server, and `TOOLSCRIPT_LAZY=0`, set when it starts. See [Lazy start](sharing.md#lazy-start).
+- `TOOLSCRIPT_STATELESS_SERVERS` limits [idle shutdown](sharing.md#idle-shutdown-for-stateless-servers) to the listed stateless servers.
 
 Only `policy` reloads at each run. After changes to server entries or sandbox options, restart toolscript-mcp.
 OAuth login needs no restart.
@@ -291,7 +316,9 @@ A stdio server gets only its `env` from the config and a short list of system va
 If a server does not connect, the other servers still work. `search_tools` shows the failed server and the reason.
 toolscript-mcp refuses to start from its own config, so it cannot start copies of itself in a loop.
 
-If a server fails or stops, toolscript-mcp connects to it again on the next search or call. It tries at most 3 times
+A search for an exact server key waits only for that server. Other servers can still show as connecting.
+This search retries only the named server. A search never wakes a server that has a cached list and sleeps.
+A general search still waits for all servers up to the time limit. ToolScript tries a failed connection at most 3 times
 in 60 seconds for each server. Then `search_tools` shows the time until the next attempt.
 
 `search_tools` with an empty query shows one line for each server: its tool count and its first 5 tool names, and
@@ -301,8 +328,33 @@ fewer), or all its names when it has more tools than `limit`. Add a word to the 
 each failed server again. Its "Not connected" section lists the servers that are still not connected. If all servers
 connect, the result has no such section.
 
+Search in the language of a tool description. For example, `创建工单` and `关闭工单` find different tools when their descriptions contain those phrases.
+You can mix English words with a local phrase. Search matches the text directly and does not translate it.
+For a query with non-ASCII text, search checks the first 8,192 characters of each description.
+
 The description of `search_tools` tells the model to read "Not connected" after a reconnect. On a catalog of 640 tools on 10
 servers, the empty query returned 1,409 characters. The key of the server with 210 tools returned 4,106.
+
+### Local search aliases
+
+For a server with English descriptions, add your own search phrases in the client entry that starts ToolScript.
+Set `TOOLSCRIPT_SEARCH_ALIASES` to a JSON object. The following example shows the value of that variable.
+
+```json
+{
+  "查看合并请求": "mcp__demo__list_pull_requests",
+  "Senarai PR": "mcp__demo__list_pull_requests"
+}
+```
+
+Replace each target with a full name from `search_tools`. Restart ToolScript.
+A query such as `senarai pr` now shows the matching tool. Use the full tool name in `call()`.
+Aliases change search only. The policy and approvals still apply to the real tool.
+
+- Use at most 128 phrases and 16,384 characters in total.
+- Use 1 to 100 characters per phrase. Leave out `__` and control characters.
+- Search ignores case and spaces at the ends of a phrase. A server key takes priority.
+- A missing target gives a message. ToolScript never substitutes a similar tool.
 
 ## The folder of a server
 
@@ -347,6 +399,8 @@ toolscript-mcp writes one line to `~/.toolscript-mcp/runs.jsonl` for each `run_c
   `validation`, `not-found`, `auth`, `rate-limit`, `timeout`, `server` or `other`. toolscript-mcp picks it from the
   error text and the JSON-RPC code, and writes only the word.
 - The log never holds arguments, results, program text or error messages.
+- `time` is the UTC time of the run. `ms` gives its duration. `functions` lists saved functions when present.
+- Each entry in `calls` has `tool`, `decision`, `ms` and `ok`. Failures can include `error` and `class`. See [Compare call times](cli.md#compare-call-times).
 - On Linux and macOS, only your user account can read the file.
 - A run that holds the marker line of a pending [onboard](cli.md#onboard) attempt also has the field `attempt`. It holds the id of that attempt.
 - When the file passes 5 MB, toolscript-mcp renames it to `runs.1.jsonl`. It keeps one old file.

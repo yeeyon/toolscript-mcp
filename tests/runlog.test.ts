@@ -23,6 +23,7 @@ import {
   runLine,
   runRecord,
   runsReport,
+  runsSummary,
   type CallLog,
 } from '../src/core/runlog.ts'
 import { appendRunLog } from '../src/host/runlog.ts'
@@ -46,6 +47,74 @@ const input = (calls: CallLog[]) => ({
   chars: 42,
   calls,
   known: new Set(['mcp__f__echo']),
+})
+
+describe('run summaries', () => {
+  const now = new Date('2026-01-04T00:00:00Z')
+  const run = runRecord(input([call()]))
+  test('a row has the median, nearest-rank p95, classes for server failures and codes for refusals', () => {
+    const calls = Array.from({ length: 20 }, (_, i) => call({ ms: i + 1 }))
+    calls[2] = call({ ms: 3, ok: false, error: 'failed', class: 'auth' })
+    calls[3] = call({ ms: 4, ok: false, decision: 'denied', error: 'denied' })
+    const r = runsSummary([{ ...run, calls }], { by: 'server', now })
+    assert.equal(r.ok, false)
+    assert.equal(r.lines[1]!.replace(/ +/g, ' '), 'f 20 18 2 10.5 19 auth 1, denied 1')
+  })
+
+  test('UTC days, tool groups and function timing use only selected calls and runs', () => {
+    const a = {
+      ...run,
+      time: '2026-01-03T01:00:00+08:00',
+      ms: 14,
+      functions: ['one'],
+      calls: [call({ ms: 3 }), call({ tool: 'mcp__other__x', ms: 1000, ok: false, error: 'timeout' })],
+    }
+    const q = { now, server: 'f' as ServerKey }
+    const report = runsSummary([run, a], { ...q, by: 'day' })
+    assert.equal(report.lines[1]!.replace(/ +/g, ' '), '2026-01-02 2 2 0 7.5 12 -')
+    assert.match(report.lines[2]!, /with saved functions 14 .*without 251 /)
+    assert.equal(report.lines.join('\n').includes('other'), false)
+    assert.equal(report.ok, true)
+    const last = runsSummary([run, a], { ...q, by: 'tool', last: 1 })
+    assert.equal(last.lines[1]!.replace(/ +/g, ' '), 'mcp__f__echo 1 1 0 3 3 -')
+    const since = runsSummary([run, a], { ...q, by: 'server', since: new Date('2026-01-02T16:00:00Z') })
+    assert.equal(since.lines[2]!.replace(/ +/g, ' '), 'f 1 1 0 3 3 -')
+  })
+
+  test('slowest five are ordered by run time and long chains show the cut', () => {
+    const entries = [10, 70, 20, 60, 35, 55, 40].map(ms => ({ ...run, ms, calls: Array(9).fill(call()) }))
+    const lines = runsSummary(entries, { now, by: 'server' }).lines.slice(-5)
+    assert.deepEqual(
+      lines.map(s => Number(s.split(' ')[0])),
+      [70, 60, 55, 40, 35],
+    )
+    assert.ok(lines.every(s => s.endsWith(' -> ...') && s.split('mcp__f__echo').length === 9))
+  })
+
+  test('untrusted text, lost timings, unlogged calls and a later invalid line never produce a clean report', () => {
+    const line = parseRunLine(
+      JSON.stringify({
+        ...run,
+        id: SECRET,
+        omitted: 5,
+        time: 'bad\u001b[2J',
+        calls: [{ tool: 'mcp__f__x\u001b[2J', message: SECRET, ms: -1 }],
+      }),
+    )
+    const r = runsSummary([line, 'unreadable'], { by: 'tool', now })
+    assert.equal(r.ok, false)
+    assert.match(r.lines[1]!.replace(/ +/g, ' '), /1 0 1 - - unreadable 1/)
+    assert.match(r.lines.join('\n'), /omitted calls/)
+    assert.match(r.lines.join('\n'), /skipped unreadable lines/)
+    assert.equal(r.lines.join('').includes(SECRET), false)
+    assert.equal(r.lines.join('').includes('\u001b'), false)
+    assert.deepEqual(runsSummary([], { by: 'tool', now }), { lines: ['no run yet'], ok: false })
+    const future = { ...run, time: '2026-01-05T06:00:00Z' }
+    const skipped = runsSummary([run, future], { by: 'day', now })
+    assert.equal(skipped.ok, false)
+    assert.match(skipped.lines.join('\n'), /newer than the newest/)
+    assert.equal(skipped.lines.join('').includes('2026-01-05'), false)
+  })
 })
 
 describe('the run record', () => {

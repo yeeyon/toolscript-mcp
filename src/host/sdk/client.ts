@@ -46,7 +46,10 @@ type CallToolParams = CallToolRequestParams & {
   readonly inputResponses?: Record<string, unknown>
 }
 
-type CallToolOptions = Pick<CallToolRequestOptions, 'timeout' | 'signal' | 'resetTimeoutOnProgress' | 'maxTotalTimeout'>
+type CallToolOptions = Pick<
+  CallToolRequestOptions,
+  'timeout' | 'signal' | 'onprogress' | 'resetTimeoutOnProgress' | 'maxTotalTimeout'
+>
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 

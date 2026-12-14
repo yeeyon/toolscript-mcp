@@ -11,6 +11,7 @@
 //   --write-on-call    a call of `probe` writes its `text` argument to its `path` argument
 //   --requires-person  lists `probe` with _meta["anthropic/requiresUserInteraction"] = true
 //   --add-later        after n calls, its lists also have the tools `added1` to `added<n>`, with no notification
+//   --offers-jobs     advertises tasks in the server capabilities
 //   --gate             answers `initialize` only once the file plus `.gate` exists, so a test holds it in its connect
 //   --endless-list     each page of its tool list names a next page
 //   --list-changed     declares tools.listChanged. After each call it sends notifications/tools/list_changed, as
@@ -85,7 +86,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const answer = () =>
       reply({
         protocolVersion: msg.params.protocolVersion,
-        capabilities: { tools: announces ? { listChanged: true } : {} },
+        capabilities: {
+          tools: announces ? { listChanged: true } : {},
+          ...(mode === '--offers-jobs' && { extensions: { 'io.modelcontextprotocol/tasks': {} } }),
+        },
         serverInfo: { name: 'probe', version: '1.0.0' },
       })
     return flaky === undefined ? answer() : void setTimeout(answer, flaky)

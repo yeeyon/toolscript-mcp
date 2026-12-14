@@ -142,6 +142,10 @@ describe('the bundled hints', () => {
   test('a Jira-like target gets the jira skill, a Datadog-like one the datadog skill, an unrelated one none', () => {
     const files = [bundled('datadog.md'), bundled('jira.md')]
     const jira = make(files, [{ serverKey: 'atlassian', serverTools: ['getJiraIssue', 'search'] }])
+    assert.match(
+      jira[0]!.text,
+      /read the issue by key with getJiraIssue\. searchJiraIssuesUsingJql can miss recent changes/,
+    )
     assert.deepEqual(
       jira.map(s => s.name),
       ['jira-hints'],

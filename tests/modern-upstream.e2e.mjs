@@ -71,7 +71,7 @@ const CONFIGS = {
 }
 
 /** A host of the built server with a raw client. `protocol`: the value of TOOLSCRIPT_PROTOCOL, or undefined for none. */
-const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, workspace } = {}) => {
+const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, workspace, aliases, stateless } = {}) => {
   const home = tempDir('home')
   const tmp = tempDir('tmp')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
@@ -90,6 +90,8 @@ const start = (config, { protocol, capabilities = CLAUDE_CODE_CAPABILITIES, work
       TEMP: tmp,
       TMP: tmp,
       TOOLSCRIPT_SHARE: '0',
+      ...(stateless && { TOOLSCRIPT_STATELESS_SERVERS: stateless, TOOLSCRIPT_LAZY_IDLE_MS: '1000' }),
+      ...(aliases && { TOOLSCRIPT_SEARCH_ALIASES: JSON.stringify(aliases) }),
       ...(protocol !== undefined && { TOOLSCRIPT_PROTOCOL: protocol }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -151,11 +153,120 @@ const PROGRAMS = [
   ['saveFile', 'await saveFile("a.txt", "hello"); return await readFile("a.txt")'],
   [
     'recall',
-    'return await recall(1)',
-    'bench',
-    'const r = await call("mcp__bench__list_issues", { project: "A" }); return r.length',
+    ref => `return (await recall(${ref})).issues.length`,
+    'return (await call("mcp__bench__list_issues", { project: "OPS" })).issues.length',
   ],
 ]
+
+for (const legacy of [true, false]) {
+  test(`a ${legacy ? 'legacy' : 'modern'} search alias resolves only an exact target without changing permissions`, async () => {
+    const aliases = {
+      查看工单: 'mcp__bench__list_issues',
+      'Cari Tiket': 'mcp__bench__list_issues',
+      部署: 'mcp__bench__get_deploys',
+      旧工具: 'mcp__bench__list_issue',
+      未连接: 'mcp__gone__list_issues',
+      bench: 'mcp__bench__get_deploys',
+    }
+    const host = start(CONFIGS.denying, { protocol: 'auto', aliases })
+    try {
+      const opening = await (legacy ? host.client.legacyOpen() : host.client.discover())
+      assert.ok(!opening.error)
+      const call = legacy ? host.legacyCall : host.modernCall
+      const search = async query => textOf(await call('search_tools', { query }))
+      assert.equal(await search('查看工单'), await search('mcp__bench__list_issues'))
+      assert.equal(await search('  CARI tiket '), await search('查看工单'))
+      assert.match(await search('bench'), /bench: 5 tools/)
+      assert.match(await search('旧工具'), /not listed/)
+      assert.match(await search('未连接'), /unavailable/)
+      assert.match(await search('部署'), /mcp__bench__get_deploys/)
+      const blocked = await call('run_code', {
+        code: 'return await call("mcp__bench__get_deploys", { date: "2026-10-09" })',
+      })
+      assert.match(textOf(blocked), /denied|deny/i)
+      const shortcut = await call('run_code', { code: 'return await call("查看工单", {})' })
+      assert.ok(shortcut.isError, textOf(shortcut))
+      onlyJsonRpc(host)
+    } finally {
+      await host.close()
+    }
+  })
+
+  test(`a ${legacy ? 'legacy' : 'modern'} call wakes only the stateless child, and a browser keeps its session`, async () => {
+    const peer = { command: process.execPath, args: [path.join(ROOT, 'tests', 'pid-server.mjs')] }
+    const host = start(
+      {
+        mcpServers: { lookup: peer, browser: { ...peer, lazy: true }, unlisted: peer },
+        policy: [
+          { match: 'mcp__lookup__exit', action: 'deny' },
+          { match: 'mcp__*', action: 'allow' },
+        ],
+      },
+      { protocol: 'auto', stateless: 'lookup,browser' },
+    )
+    try {
+      const opening = await (legacy ? host.client.legacyOpen() : host.client.discover())
+      assert.ok(!opening.error)
+      const call = legacy ? host.legacyCall : host.modernCall
+      const run = code => call('run_code', { code })
+      const read = async key => {
+        const reply = await run(`return Number(await call("mcp__${key}__pid",{}))`)
+        assert.ok(!reply.isError, textOf(reply))
+        const pid = Number(textOf(reply).split('\n')[0])
+        assert.ok(pid > 0, textOf(reply))
+        return pid
+      }
+      const lookup = await read('lookup')
+      const browser = await read('browser')
+      const unlisted = await read('unlisted')
+      const search = async () => textOf(await call('search_tools', { query: 'lookup' }))
+      const before = await search()
+      await until('idle shutdown', () => host.stderr().includes('lookup: stopped after'))
+      assert.equal(await search(), before)
+      const denied = await run('return await call("mcp__lookup__exit",{})')
+      assert.ok(denied.isError, textOf(denied))
+      assert.doesNotMatch(host.stderr(), /started on first use/)
+      assert.equal(await read('browser'), browser)
+      assert.equal(await read('unlisted'), unlisted)
+      assert.notEqual(await read('lookup'), lookup)
+      await until('one restart', () => host.stderr().includes('lookup: started on first use'))
+      assert.doesNotMatch(host.stderr(), /(browser|unlisted): (stopped after|started on first use)/)
+      onlyJsonRpc(host)
+    } finally {
+      await host.close()
+    }
+  })
+
+  test(`a ${legacy ? 'legacy' : 'modern'} key search finishes before an unrelated server can initialize`, async () => {
+    const file = path.join(tempDir('slow-search'), 'probe')
+    const gate = file + '.gate'
+    const slow = {
+      command: process.execPath,
+      args: [path.join(ROOT, 'tests', 'probe-server.mjs'), file, '--gate'],
+      share: false,
+    }
+    const host = start({ mcpServers: { slow, bench: BENCH } }, { protocol: 'auto' })
+    try {
+      const opening = await (legacy ? host.client.legacyOpen() : host.client.discover())
+      assert.ok(!opening.error)
+      await until('the unrelated server is held in initialize', () => fs.existsSync(file))
+      const call = legacy ? host.legacyCall : host.modernCall
+      for (const query of ['BENCH', ' mcp__bench__ ']) {
+        const answer = textOf(await call('search_tools', { query }))
+        assert.match(answer, /bench: .*tools/)
+        assert.match(answer, /slow: still connecting/)
+      }
+      fs.writeFileSync(gate, '')
+      const overview = textOf(await call('search_tools', { query: '' }))
+      assert.match(overview, /slow: 1 tool/)
+      assert.match(overview, /bench: /)
+      onlyJsonRpc(host)
+    } finally {
+      fs.writeFileSync(gate, '')
+      await host.close()
+    }
+  })
+}
 
 test('rule 5: discover, tools/list and a table of programs equal the legacy ones', async () => {
   const modern = start(CONFIGS.bench, { protocol: 'auto' })
@@ -193,19 +304,24 @@ test('rule 5: discover, tools/list and a table of programs equal the legacy ones
       ]
       assert.equal(textOf(m), textOf(l), `search_tools ${JSON.stringify(query)}`)
     }
-    for (const [label, code, config, before] of PROGRAMS) {
-      void config
-      if (before !== undefined) {
-        // `recall`: a first run keeps a result, a second recalls it, through the same connection.
-        await modern.modernCall(...Object.values(RUN(before)))
-        await legacy.legacyCall(...Object.values(RUN(before)))
+    for (const [label, code, before] of PROGRAMS) {
+      const run = async call => {
+        if (before === undefined) return call(...Object.values(RUN(code)))
+        const initial = textOf(await call(...Object.values(RUN(before))))
+        const ref = /await recall\((\d+)\)/.exec(initial)?.[1]
+        assert.ok(ref, initial)
+        const reply = await call(...Object.values(RUN(code(ref))))
+        assert.match(textOf(reply), /^180\b/)
+        return reply
       }
-      const [m, l] = [
-        await modern.modernCall(...Object.values(RUN(code))),
-        await legacy.legacyCall(...Object.values(RUN(code))),
-      ]
-      // The two connections keep their results at different moments: the time of a run and the age of a kept result are masked.
-      const mask = text => text.replace(/\d+\.\d+ s/g, '<s>').replace(/\(\d+ s old\)/g, '(<n> s old)')
+      const [m, l] = [await run(modern.modernCall), await run(legacy.legacyCall)]
+      // The two sessions have independent counters and clocks.
+      const mask = text =>
+        text
+          .replace(/\d+\.\d+ s/g, '<s>')
+          .replace(/\(\d+ s old\)/g, '(<n> s old)')
+          .replace(/#\d{15}\b/g, '#<ref>')
+          .replace(/recall\(\d{15}\)/g, 'recall(<ref>)')
       assert.equal(mask(textOf(m)), mask(textOf(l)), `run_code: ${label}`)
       assert.equal(m.isError, l.isError, `run_code isError: ${label}`)
     }

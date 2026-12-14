@@ -1,6 +1,6 @@
 {
   "name": "toolscript-mcp",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "mcpName": "io.github.yeeyon/toolscript-mcp",
   "description": "Standalone MCP server for code mode: the model writes one JavaScript program that calls your MCP tools in a sandbox.",
   "keywords": [
@@ -45,10 +45,10 @@
     "format": "sh scripts/format.sh --write ."
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "2.4.0",
-    "@modelcontextprotocol/core": "2.4.0",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/core": "2.5.0",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "@types/cross-spawn": "6.0.6",
     "@types/node": "22.20.5",
     "cross-spawn": "7.1.2",

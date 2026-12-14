@@ -4,7 +4,8 @@
 // file is and the self-loop guard.
 
 import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
-import { classify } from './share.ts'
+import { splitToolName } from './protocol.ts'
+import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
@@ -170,7 +171,19 @@ export type Sandbox = {
   readonly callTimeoutSeconds: number
 }
 
+export type SearchAliases = ReadonlyMap<string, { readonly server: ServerKey; readonly tool: string }>
+
+/** A host with an explicit list permits idle stops only for these direct stdio children. */
+export type IdlePlan = {
+  readonly eligible: ReadonlySet<ServerKey>
+  readonly blocked: ReadonlyMap<ServerKey, string>
+  readonly unknown: number
+}
+
 export type Config = {
+  readonly idlePlan?: IdlePlan
+  /** Exact search phrases only. The runner never resolves an alias. */
+  readonly searchAliases?: SearchAliases
   readonly servers: ReadonlyMap<ServerKey, ServerEntry>
   /** The servers that are Claude Code itself (isBridge). Only an allow rule that names one allows its tools. */
   readonly bridges: Bridges
@@ -733,6 +746,48 @@ const parseProtocol = (env: Env, known: ReadonlySet<string>, errors: string[]): 
   return { value, source, legacy, unknown: { keys, more } }
 }
 
+const parseIdlePlan = (
+  env: Env,
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  bridges: Bridges,
+  sharing: boolean,
+  errors: string[],
+): IdlePlan | undefined => {
+  const raw = env.TOOLSCRIPT_STATELESS_SERVERS
+  if (raw === undefined) return undefined
+  const eligible = new Set<ServerKey>()
+  const blocked = new Map<ServerKey, string>()
+  const plan = (unknown: number) => ({ eligible, blocked, unknown })
+  if (!raw.trim()) return plan(0)
+  const names = raw.length <= 16384 ? raw.split(',').map(s => s.trim()) : []
+  if (!names.length || names.length > 128 || names.some(name => !serverKey(name))) {
+    errors.push(
+      'TOOLSCRIPT_STATELESS_SERVERS must be empty or a comma list of up to 128 exact server keys (16384 characters maximum)',
+    )
+    return plan(0)
+  }
+  let unknown = 0
+  for (const name of new Set(names)) {
+    const key = serverKey(name)!
+    const server = servers.get(key)
+    if (!server) unknown++
+    else if (server.kind !== 'stdio') blocked.set(key, 'only direct stdio children can stop')
+    else if (bridges.has(key)) blocked.set(key, 'Claude Code bridge')
+    else if (key === env.TOOLSCRIPT_TASK_ELICIT_SERVER || key === env.TOOLSCRIPT_BACKGROUND_SERVER)
+      blocked.set(key, 'task server')
+    else if (server.lazy === false) blocked.set(key, '"lazy": false')
+    else if (
+      server.share === true ||
+      server.share === 'folder' ||
+      (sharing && classify(key, server, bridges)?.class !== 'session')
+    )
+      blocked.set(key, 'shared server')
+    else if ([key, server.command, ...server.args].some(idleStateWord)) blocked.set(key, 'possible session state')
+    else eligible.add(key)
+  }
+  return plan(unknown)
+}
+
 const parseServer = (
   raw: unknown,
   path: string,
@@ -916,6 +971,44 @@ export const parseJson = (text: string): { ok: true; value: unknown } | { ok: fa
   }
 }
 
+/** One bounded lookup key for a local phrase and the same query from a client. */
+export const aliasKey = (phrase: string): string => phrase.trim().normalize('NFC').toLowerCase()
+
+const parseSearchAliases = (env: Env, errors: string[]): SearchAliases | undefined => {
+  const raw = env.TOOLSCRIPT_SEARCH_ALIASES
+  if (raw === undefined || raw === '') return undefined
+  const parsed = raw.length <= 16_384 ? parseJson(raw) : undefined
+  if (!parsed?.ok || !isObject(parsed.value) || Object.keys(parsed.value).length > 128) {
+    errors.push('TOOLSCRIPT_SEARCH_ALIASES must be a JSON object of up to 128 phrases and 16384 characters')
+    return undefined
+  }
+  const aliases = new Map<string, { server: ServerKey; tool: string }>()
+  for (const [phrase, tool] of Object.entries(parsed.value)) {
+    const key = aliasKey(phrase)
+    const target = typeof tool === 'string' ? splitToolName(tool) : undefined
+    const server = target && serverKey(target.server)
+    if (
+      !key ||
+      phrase.length > 100 ||
+      key.includes('__') ||
+      /[\p{Cc}\p{Cf}]/u.test(phrase) ||
+      aliases.has(key) ||
+      !server ||
+      !target ||
+      !/^[a-zA-Z0-9_.-]{1,128}$/.test(target.name) ||
+      typeof tool !== 'string' ||
+      tool.length > 200
+    ) {
+      errors.push(
+        'TOOLSCRIPT_SEARCH_ALIASES needs distinct phrases of 1 to 100 characters without "__", each mapped to a full mcp__server__tool name',
+      )
+      return undefined
+    }
+    aliases.set(key, { server, tool })
+  }
+  return aliases
+}
+
 /**
  * The config in `text`. `execPath` is the default Node of the sandbox and
  * `platform` the host's process.platform. Every error names the key it is
@@ -999,7 +1092,9 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
           ],
         })
     }
+  const searchAliases = parseSearchAliases(env, errors)
   const lazy = parseLazy(env, errors)
+  const idlePlan = parseIdlePlan(env, servers, bridges, share.on, errors)
   const skills = parseSkills(env, errors)
   const skillCaps = parseSkillCaps(env, errors)
   const protocol = parseProtocol(env, new Set<string>(servers.keys()), errors)
@@ -1009,6 +1104,8 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
     : {
         ok: true,
         config: {
+          ...(searchAliases && { searchAliases }),
+          ...(idlePlan && { idlePlan }),
           servers,
           bridges,
           guards: { bridges, workspace: workspace !== undefined },

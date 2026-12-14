@@ -985,7 +985,7 @@ describe('a change of the policy in the config file', () => {
 
 describe('kept results', () => {
   test('recall gives a kept result back as it is, and says why one is missing', () => {
-    const kept = newKept()
+    const kept = newKept(1)
     assert.equal(keep(kept, '{"n":7}', 0, false), 1)
     assert.equal(recallReply(kept, 1), '{"ok":true,"value":{"n":7}}')
     assert.deepEqual(JSON.parse(recallReply(kept, 9)), { ok: false, error: 'no result #9 in this session' })
@@ -996,8 +996,20 @@ describe('kept results', () => {
     })
   })
 
+  test('a handle below the first is foreign, and an exhausted counter cannot overwrite a result', () => {
+    for (const first of [0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => newKept(first), RangeError)
+    const last = Number.MAX_SAFE_INTEGER
+    const kept = newKept(last - 1)
+    assert.equal(keep(kept, '7', 0, false), last - 1)
+    assert.equal(keep(kept, '8', 0, false), last)
+    assert.equal(keep(kept, '9', 0, false), undefined)
+    assert.equal(recallReply(kept, last), '{"ok":true,"value":8}')
+    assert.equal(JSON.parse(recallReply(kept, 1)).error, 'no result #1 in this session')
+    assert.equal(kept.results.size, 2)
+  })
+
   test('a result larger than the limit is not kept', () => {
-    const kept = newKept()
+    const kept = newKept(1)
     assert.equal(keep(kept, 'x'.repeat(8_000_001), 0, false), undefined)
     assert.equal(kept.results.size, 0)
   })

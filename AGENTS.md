@@ -1,6 +1,6 @@
 # toolscript-mcp
 
-A standalone MCP server, version 1.1.3: the model writes one JavaScript program that calls the tools of other MCP
+A standalone MCP server, version 1.1.4: the model writes one JavaScript program that calls the tools of other MCP
 servers in a sandbox, and only the return value goes back into the context. It is derived from the MIT project
 claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`, and on a 2026-07-28 connection of a process
 with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` stays the two tools of a legacy connection).
@@ -10,7 +10,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   results, kept results for recall, search, model-facing text), `hints.ts` (hint files and matching), `functions.ts`
   (saved functions: the file format, `functionsOf`, the one set of functions that the run, `search_tools` and the skills all take, `mentionsLib` and `usedFunctions`, the failure nudge, and the front matter line `skill: off`: `SavedFunction.skill`, `SKILL_REASON`, `parseFunctionWhy` (the file as a function or the reason it is not one); such a function runs and `search_tools` lists it, and no skill, `more-hints` entry or export is made for it), `paths.ts` (folders and guarded ones), `tools.ts` (the tool table and `SERVED`), `config.ts`
   (config parse, `${VAR}` expansion, config location, self-loop guard, the Claude Code bridges), `catalog.ts`
-  (downstream tools, the `search_tools` result, argument specs from input schemas), `policy.ts` (the allow, deny and
+  (downstream tools, the `search_tools` result, argument specs from input schemas, exact alias targets), `policy.ts` (the allow, deny and
   ask rules: the decision before a run, the check of each call and the refusal texts), `mux.ts` (the router of one
   child process that several sessions share, pure; it speaks the legacy era or the 2026-07-28 era to its child, fixed once, and `muxmodern.ts`
   holds the parts of the modern era: the discover test, the `_meta` size, the stream stamp and the `requestState` set. The legacy effects are
@@ -78,9 +78,12 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
-    readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result. Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
+    readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result.
+    `sessionKept` picks a random first number for each client session. A restart discards all results (issue #90).
+    Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
-    The run log line has `functions`.
+    The run log line has `functions`. `progress.ts` (issue #91) counts numeric updates across the nested calls of a single
+    `run_code` request with a progress token. The host closes it on the first reply, including a task handle.
   - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode
@@ -93,7 +96,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `launch.ts`: starts the runner with the sandbox layers of each OS, the host kill timer and the exchange dir.
   - `diagnose.ts`: `toolscript-mcp tools <server>` (connects to one server and prints each tool with its hint and
     policy decision, then the `allow` commands) and `toolscript-mcp runs` (reads the run log and gives the next step
-    for each problem).
+    for each problem). With `runs --by server|tool|day`, `runsSummary` in `src/core/runlog.ts` summarizes both log files. `runs --json` uses the same selection and numeric summaries on stderr.
+    It shares the run selection, warnings and exit status of the detailed report.
   - `allow.ts`: `toolscript-mcp allow <tool>...`, a dry run that prints its `--apply` command, or with `--apply` the
     write of the policy. `configfile.ts` writes the config for init and allow: a 0600 temp file, then a rename.
   - `shapes.ts`: the learned result shapes in `~/.toolscript-mcp/learned/shapes.json` (`shapesFile` in `paths.ts`).
@@ -106,6 +110,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     `~/.toolscript-mcp/learned/tools.json` (`toolsFile` in `paths.ts`; `parseToolsCache` and `isLazy` in `src/core/lazy.ts`).
     `downstream.ts` holds the `asleep` state, the wake and the idle clock. `TOOLSCRIPT_LAZY=0` turns every lazy start off, and
     `TOOLSCRIPT_LAZY_IDLE_MS` (at least 1000) shortens the idle time for tests and the bench.
+    `TOOLSCRIPT_STATELESS_SERVERS` restricts idle stops to declared direct children (`parseIdlePlan` in `config.ts`).
+    The list does not enable lazy startup. A live tool or task capability can veto a stop. See `docs/sharing.md`.
   - `childguard.ts`: the child guard, so a stdio child never outlives a host or a broker that was killed with no cleanup:
     `createGuard` (outside Windows one `/bin/sh` watchdog that reads `+<pgid>` and `-<pgid>` lines and, at EOF, ends the groups
     still listed; on Windows, only with `TOOLSCRIPT_CHILD_GUARD=1`, `runtime/child-guard.cs` compiled one time with the
@@ -113,7 +119,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     and the broker list each child in it. A guard that cannot start logs one line and never fails a server. The pure parts
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
-  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is removed, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
+  - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is removed, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. A configured checkpoint stores hashes of the config text and launch entry. Verification rechecks both. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
@@ -197,6 +203,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `memory.mjs`: what N sessions cost in private bytes, processes and start time, with no model and no spend.
     Fixture mode by default; `--config <file>` is real mode, for the owner only. Results in `RESULTS-memory.md`.
     `tests/memory.e2e.mjs` runs its smoke and the hard-kill case.
+  - `idle.mjs`: paired Linux private memory, wake and warm call times on the bundled demo with a persistent control.
+    Optional local tokenizers. No model or login. See `bench/RESULTS-idle.md`.
   - `broker-race.mjs`: N brokers started at once on a fresh HOME, R rounds, counts the rounds with two brokers at once
     (issue #133). Linux and macOS; no model and no spend. `--contenders 20 --rounds 300` is the case that reproduced it.
   - `bridge-modes.mjs`: interactive Claude Code through node-pty, with the real `claude mcp serve` bridge behind toolscript-mcp

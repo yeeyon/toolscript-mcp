@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.1.4
+
+Follow a call while it runs, then use the run log to find slow tools and failures.
+
+- **Progress.** Send a progress token with `run_code` to get [numeric updates](docs/protocol.md#progress-during-a-run)
+  from nested tools. ToolScript sends up to four updates per second and omits the original message text.
+  Updates stop when the request ends. Time limits stay the same.
+- **Run summaries.** Use `toolscript-mcp runs --by server`, `--by tool` or `--by day` for counts, failures and p50 and p95 times.
+  The report compares median run times with and without saved functions and lists the five slowest runs. Days use UTC.
+- **Recall.** Each session starts at a random number. Use the `await recall(n)` shown in the current result.
+  A restart discards all results. Call the tool again if a number comes from an earlier session.
+- **Jira.** The bundled hint now recommends reading an issue by key after a create or edit while JQL search catches up.
+- **Tool search.** Use a server key to get its tools while other servers still connect.
+  Search descriptions in their original language, including Chinese. Set [local search aliases](docs/configuration.md#local-search-aliases)
+  for tools with English descriptions. A missing target never falls back to a different tool.
+- **Automation.** Export a [JSON summary](docs/cli.md#json-run-summary) with `toolscript-mcp runs --by tool --json`.
+  The report includes timing, failures, skipped lines and the status of the newest run.
+- **Setup verification.** A different config cannot stamp an onboarding attempt.
+  Verification checks the config and registration again, even after success.
+  For older configured or ready checkpoints, run `onboard reset` and then `onboard` again.
+- **Idle memory.** Set [`TOOLSCRIPT_STATELESS_SERVERS`](docs/sharing.md#idle-shutdown-for-stateless-servers) to the exact keys of safe, stateless stdio servers.
+  After ten idle minutes, only eligible children stop. Search keeps their tool lists visible. The next call restarts just the server it needs.
+- **Compatibility.** ToolScript bundles MCP TypeScript SDK 2.5.0. Telemetry stays off by default.
+  Check the [Claude Code bridge](docs/claude-code-bridge.md) with `search_tools` before you rely on Grep or Glob.
+- **Reference servers.** [Doctor](docs/cli.md) warns about old or unpinned Filesystem and Fetch packages in common launch commands.
+  It also warns that the Git server needs a trusted repository. Review [server versions](docs/install.md) before startup.
+- **Local tracing.** Opt in to [OpenTelemetry timing spans](docs/configuration.md#local-performance-tracing)
+  for idle wakes, broker attachment, call queueing and downstream calls. Tracing is off by default.
+- **File safety.** `saveFile` replaces files with private copies. The broker skips linked log files.
+  `init` ignores symbolic links to worktree markers. Image checks and reads use the same open file.
+- **Sandbox.** The POSIX launcher now uses a packaged script. Saved function errors keep messages and source text separate from executable code.
+
 ## 1.1.3
 
 A program can pause for a form answer or wait for a background command. Both features are experimental and off by default.

@@ -3,7 +3,7 @@
 // the policy against the listed tools and the stale OAuth stores. src/host/doctor.ts runs the checks.
 
 import { catalogOf, interactiveTools, protocolWords, type ServerState, type SettledState } from './catalog.ts'
-import { loginReason, type Config, type ServerKey } from './config.ts'
+import { loginReason, type Config, type ServerKey, type StdioServer } from './config.ts'
 import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
@@ -79,6 +79,47 @@ export const nodeFinding = (what: string, version: string): Finding => {
   const shown = shownName(version.trim())
   if (recent === undefined) return fail(`${what} printed ${shown}, which is not a Node version`)
   return recent ? ok(`${what} ${shown}`) : fail(`${what} ${shown} is older than 22.13, which the sandbox needs`)
+}
+
+/**
+ * Check the configured package only. Never echo a specifier: it can contain credentials.
+ * Recognize direct npx and uvx launches and leave wrappers and options with ambiguous operands alone.
+ */
+export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[] => {
+  const command = server.command
+    .split(/[\\/]/)
+    .at(-1)!
+    .toLowerCase()
+    .replace(/\.(cmd|exe)$/, '')
+  const args = server.args
+  if (command === 'npx') {
+    const spec = args.find(arg => !['-y', '--yes', '--'].includes(arg))
+    const files = /^@modelcontextprotocol\/server-filesystem(?:@(.+))?$/.exec(spec ?? '')
+    if (!files) return []
+    // The old calendar versions sort above the fixed semantic version.
+    const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(files[1] ?? '')
+    if (version) {
+      const major = Number(version[1]),
+        minor = Number(version[2]),
+        patch = Number(version[3])
+      if (major < 2025 && (major > 2 || (major === 2 && (minor > 4 || (minor === 4 && patch >= 3))))) return []
+    }
+    return [
+      warn(
+        `${key}: pin Filesystem to 2.4.3 or later for the read-only directory fix. Replace date versions explicitly`,
+      ),
+    ]
+  }
+  if (command !== 'uvx') return []
+  const spec = args[0] ?? ''
+  if (/^mcp-server-git(?:@|[=~<>!]|$)/.test(spec))
+    return [
+      warn(`${key}: use Git only with trusted repositories. From 2026.12.11, repository settings can run programs`),
+    ]
+  if (!/^mcp-server-fetch(?:@|[=~<>!]|$)/.test(spec)) return []
+  const version = /^mcp-server-fetch(?:@|==)(\d{4})\.(\d{1,2})\.(\d{1,2})$/.exec(spec)
+  if (version && Number(version[1]) * 10000 + Number(version[2]) * 100 + Number(version[3]) >= 20261211) return []
+  return [warn(`${key}: pin Fetch to 2026.12.11 or later for the response size and memory limits`)]
 }
 
 /**
@@ -220,19 +261,34 @@ const shareLine = (key: ServerKey, c: Class): string => {
  * `cached` gives the number of tools of the cached list of a server, or undefined when none is cached. No path, argument
  * or env text. Starts no server.
  */
-export const lazyFindings = (config: Config, cached: (key: ServerKey) => number | undefined): Finding[] => {
+export const lazyFindings = (
+  config: Config,
+  cached: (key: ServerKey) => number | undefined,
+  idleMs = LAZY_IDLE_MS,
+): Finding[] => {
   const lazy = [...config.servers].filter(([key, server]) => isLazy(key, server, config.bridges, true))
   if (!config.lazy)
-    return lazy.length === 0
+    return lazy.length === 0 && !config.idlePlan
       ? []
       : [info('lazy start is off (TOOLSCRIPT_LAZY=0): every server starts with the session')]
-  return lazy.map(([key]) => {
+  const plan = config.idlePlan
+  const duration = idleMs % 60000 === 0 ? `${idleMs / 60000} min` : `${idleMs / 1000} s`
+  const lines = lazy.map(([key]) => {
     const tools = cached(key)
     const list = tools === undefined ? 'not cached yet (starts once at the next session)' : `cached (${tools} tools)`
-    return info(
-      `${shownName(key)}: starts on first use and stops after ${LAZY_IDLE_MS / 60_000} min idle, tool list ${list}`,
-    )
+    const stop = plan && !plan.eligible.has(key) ? 'stays up' : `stops after ${duration} idle`
+    return info(`${shownName(key)}: starts on first use and ${stop}, tool list ${list}`)
   })
+  if (plan) {
+    if (!plan.eligible.size) lines.push(info('no direct server can stop on idle'))
+    for (const key of plan.eligible) {
+      if (!isLazy(key, config.servers.get(key)!, config.bridges, true))
+        lines.push(info(`${shownName(key)}: stateless, stops after ${duration} idle and restarts on a call`))
+    }
+    for (const [key, reason] of plan.blocked) lines.push(warn(`${shownName(key)}: idle stop disabled (${reason})`))
+    if (plan.unknown) lines.push(warn(`TOOLSCRIPT_STATELESS_SERVERS: ${plan.unknown} unknown keys`))
+  }
+  return lines
 }
 
 /** The share check, from the config alone: nothing without a stdio server. */
