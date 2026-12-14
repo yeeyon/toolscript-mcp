@@ -7,6 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   anyFailed,
+  BROKER_METRIC,
   cell,
   checkedBytes,
   decode,
@@ -299,7 +300,13 @@ describe('the profiles', () => {
   test('tests/stress.json: each profile has entries that name a target and a count, and the files exist', () => {
     // `baseline` is not a list of targets: its `differs` names the rows of the baseline that may differ on purpose.
     assert.deepEqual(Object.keys(config).sort(), ['baseline', 'bench', 'cpu1', 'flakes', 'load'])
-    assert.deepEqual(parseDiffers(config), [], 'all baseline hashes must match v1.1.3')
+    const entries = parseDiffers(config)
+    assert.deepEqual(
+      entries.map(e => e.row),
+      [BROKER_METRIC],
+    )
+    assert.equal(entries[0].pr, 349)
+    assert.ok(entries[0].fromSha256 && entries[0].toSha256)
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
         assert.ok(typeof e.target === 'string' && e.count >= 1, name + ' ' + e.target)
@@ -989,6 +996,24 @@ describe('the hash rows of the upgrade gate', () => {
     // A metric that is missing from a build was not measured.
     const missing = Object.fromEntries(HASH_METRICS.slice(1).map(m => [m, sha256('same')]))
     assert.equal(judgeHashes(missing, same())[0]!.ok, false)
+  })
+
+  test('only the reviewed broker change from 1.1.3 passes, then the next release requires equality', () => {
+    const entries = parseDiffers(JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'stress.json'), 'utf8')))
+    const { fromSha256: base, toSha256: head } = entries[0]
+    const check = (a: string, b: string) =>
+      rowOf(judgeHashes(withRow(BROKER_METRIC, a), withRow(BROKER_METRIC, b), entries), BROKER_METRIC)
+    assert.equal(check(base, head).ok, true)
+    assert.equal(check(base, sha256('unreviewed')).ok, false)
+    assert.equal(check(sha256('other base'), head).ok, false)
+    assert.equal(check(head, head).ok, true)
+    assert.equal(check(head, base).ok, false)
+    assert.equal(rowOf(judgeHashes(same(), withRow(instruction, head), entries), instruction).ok, false)
+    for (const bad of [{ fromSha256: undefined }, { toSha256: 'short' }, { toSha256: base }, { row: instruction }])
+      assert.throws(
+        () => parseDiffers({ baseline: { differs: [{ ...entries[0], ...bad }] } }),
+        /two distinct broker hashes/,
+      )
   })
 
   test('a row in differs that differs passes with its reason, one that is equal fails as stale', () => {

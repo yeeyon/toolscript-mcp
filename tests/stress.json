@@ -228,6 +228,14 @@
     }
   ],
   "baseline": {
-    "differs": []
+    "differs": [
+      {
+        "row": "dist/host/broker.js sha256",
+        "reason": "the broker checks and rotates the log through one file descriptor",
+        "pr": 349,
+        "fromSha256": "85e8c4c94da94e21f29ebddaab8150cd27fb0f86a5f4b830a6d0e5df2d7d5bcb",
+        "toSha256": "ee14a0d6e1fd2bc52c00d004f9da5f14f3ffdd6e2596f7110b2ba727a8f75187"
+      }
+    ]
   }
 }
