@@ -3,7 +3,7 @@
 // the policy against the listed tools and the stale OAuth stores. src/host/doctor.ts runs the checks.
 
 import { catalogOf, interactiveTools, protocolWords, type ServerState, type SettledState } from './catalog.ts'
-import { loginReason, type Config, type ServerKey } from './config.ts'
+import { loginReason, type Config, type ServerKey, type StdioServer } from './config.ts'
 import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
@@ -79,6 +79,47 @@ export const nodeFinding = (what: string, version: string): Finding => {
   const shown = shownName(version.trim())
   if (recent === undefined) return fail(`${what} printed ${shown}, which is not a Node version`)
   return recent ? ok(`${what} ${shown}`) : fail(`${what} ${shown} is older than 22.13, which the sandbox needs`)
+}
+
+/**
+ * Check the configured package only. Never echo a specifier: it can contain credentials.
+ * Recognize direct npx and uvx launches and leave wrappers and options with ambiguous operands alone.
+ */
+export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[] => {
+  const command = server.command
+    .split(/[\\/]/)
+    .at(-1)!
+    .toLowerCase()
+    .replace(/\.(cmd|exe)$/, '')
+  const args = server.args
+  if (command === 'npx') {
+    const spec = args.find(arg => !['-y', '--yes', '--'].includes(arg))
+    const files = /^@modelcontextprotocol\/server-filesystem(?:@(.+))?$/.exec(spec ?? '')
+    if (!files) return []
+    // The old calendar versions sort above the fixed semantic version.
+    const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(files[1] ?? '')
+    if (version) {
+      const major = Number(version[1]),
+        minor = Number(version[2]),
+        patch = Number(version[3])
+      if (major < 2025 && (major > 2 || (major === 2 && (minor > 4 || (minor === 4 && patch >= 3))))) return []
+    }
+    return [
+      warn(
+        `${key}: pin Filesystem to 2.4.3 or later for the read-only directory fix. Replace date versions explicitly`,
+      ),
+    ]
+  }
+  if (command !== 'uvx') return []
+  const spec = args[0] ?? ''
+  if (/^mcp-server-git(?:@|[=~<>!]|$)/.test(spec))
+    return [
+      warn(`${key}: use Git only with trusted repositories. From 2026.12.11, repository settings can run programs`),
+    ]
+  if (!/^mcp-server-fetch(?:@|[=~<>!]|$)/.test(spec)) return []
+  const version = /^mcp-server-fetch(?:@|==)(\d{4})\.(\d{1,2})\.(\d{1,2})$/.exec(spec)
+  if (version && Number(version[1]) * 10000 + Number(version[2]) * 100 + Number(version[3]) >= 20261211) return []
+  return [warn(`${key}: pin Fetch to 2026.12.11 or later for the response size and memory limits`)]
 }
 
 /**

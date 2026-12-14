@@ -5,7 +5,7 @@
 //
 //   node tests/bridge.e2e.mjs
 //
-// Case 1: one run_code program finds a function with Grep, reads it with Read, changes it with Edit
+// Case 1: one run_code program uses Grep when listed, reads the known file with Read, changes it with Edit
 // and runs node --test through the shell tool of the bridge. The temp config has allow rules that
 // start with mcp__claude-code__ for those four tools only, and nothing broader.
 // Case 2: the command of the bridge does not exist. The server must start, search_tools must
@@ -95,26 +95,32 @@ try {
     const listed = await real.client.callTool({ name: 'search_tools', arguments: { query: KEY, limit: 100 } })
     const names = [...textOf(listed).matchAll(/^### (mcp__claude-code__\S+)$/gm)].map(m => m[1])
     console.log('claude mcp serve lists ' + names.length + ' tools: ' + names.join(', '))
-    assert.ok(names.includes('mcp__' + KEY + '__' + SHELL), 'the bridge lists ' + SHELL)
+    const listedTool = tool => names.includes('mcp__' + KEY + '__' + tool)
+    const grep = listedTool('Grep')
+    const expected = grep ? TOOLS : TOOLS.slice(1)
+    for (const tool of expected) assert.ok(listedTool(tool), 'the bridge lists ' + tool)
     const q = JSON.stringify
     const program = [
-      'const g = await call("mcp__claude-code__Grep", { pattern: "function add", path: ' +
-        q(forward(PROJECT)) +
-        ', output_mode: "files_with_matches" })',
+      grep
+        ? 'const g = await call("mcp__claude-code__Grep", { pattern: "function add", path: ' +
+          q(forward(PROJECT)) +
+          ', output_mode: "files_with_matches" })'
+        : '',
       'const r = await call("mcp__claude-code__Read", { file_path: ' + q(forward(SOURCE)) + ' })',
+      'if (!JSON.stringify(r).includes("function add")) throw new Error("missing function in Read")',
+      grep ? 'if (!JSON.stringify(g).includes("calc.mjs")) throw new Error("missing file in Grep")' : '',
       'const e = await call("mcp__claude-code__Edit", { file_path: ' +
         q(forward(SOURCE)) +
         ', old_string: "return a - b", new_string: "return a + b" })',
       'const t = await call("mcp__claude-code__' + SHELL + '", { command: "node --test" })',
       'const out = JSON.stringify(t)',
       'if (!/pass 1/.test(out) || !/fail 0/.test(out)) throw new Error("the test did not pass: " + out.slice(0, 800))',
-      'return { grep: JSON.stringify(g).includes("calc.mjs"), pass: /pass 1/.test(out), fail0: /fail 0/.test(out) }',
+      'return { pass: /pass 1/.test(out), fail0: /fail 0/.test(out) }',
     ].join('\n')
     const result = await real.client.callTool({ name: 'run_code', arguments: { code: program } })
     const text = textOf(result)
     console.log('run_code result:\n' + text.split('\n\n---')[0])
     assert.notEqual(result.isError, true, text)
-    assert.match(text, /"grep": ?true/)
     assert.match(text, /"pass": ?true/)
     assert.match(text, /"fail0": ?true/)
     assert.equal(
@@ -125,8 +131,8 @@ try {
     const last = runLines(real.home).at(-1)
     assert.deepEqual(
       last.calls.map(c => c.tool),
-      TOOLS.map(t => 'mcp__' + KEY + '__' + t),
-      'the run log lists the four tools in order',
+      expected.map(t => 'mcp__' + KEY + '__' + t),
+      'the run log lists the selected tools in order',
     )
     assert.ok(
       last.calls.every(c => c.ok === true),

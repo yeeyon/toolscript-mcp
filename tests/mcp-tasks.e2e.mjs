@@ -495,6 +495,32 @@ test('a real background exit outlives the run limit and reaches the caller once 
   assert.equal(line.calls.length, 1)
 })
 
+test('command output over 50,000 characters keeps one compact, verified failure across repeated reads', async t => {
+  const host = start(t, { background: true, fixture: { record: true } })
+  await host.request('server/discover')
+  const handle = await run(host, `return ${START}`)
+  assert.equal(handle.resultType, 'task')
+  const deliveries = []
+  const check = watchTask(host.request, handle.taskId, result => deliveries.push(result))
+  assert.equal((await check()).status, 'working')
+  assert.deepEqual(deliveries, [])
+  const log = fs.readdirSync(host.home).find(name => /^[a-f0-9-]{36}\.log$/.test(name))
+  assert.ok(log)
+  fs.appendFileSync(path.join(host.home, log), 'discarded-prefix\n' + 'x'.repeat(60_000) + '\nlast-line\n')
+  fs.writeFileSync(path.join(host.home, log.replace('.log', '.release')), '')
+  const terminal = await waitForTask(check, AbortSignal.timeout(30000))
+  await check()
+  assert.deepEqual(deliveries, [terminal])
+  const text = textOf(terminal.result)
+  assert.match(text, /^Background command finished: FAILED, exit code 23/)
+  assert.match(text, /last-line/)
+  assert.doesNotMatch(text, /discarded-prefix/)
+  assert.ok(text.length < 50_000)
+  assert.equal(count(host.events(), 'start'), 1)
+  assert.equal(count(host.events(), 'exit'), 1)
+  assert.equal(host.client.messages.filter(m => m.method === 'sampling/createMessage').length, 0)
+})
+
 test('a passing command, lines after the start, a failing program and a program past its limit are all reported', async t => {
   const host = start(t, { background: true, limit: 5, fixture: { jobMs: 1500, record: true } })
   await host.request('server/discover')

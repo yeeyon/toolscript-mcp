@@ -157,6 +157,9 @@ checks come in this order:
 3. `servers`: doctor connects to each server in parallel. Each line shows the tool count, the login command or the
    reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, which is the default, a connected line ends
    with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
+   For common `npx` and `uvx` commands, doctor also checks the configured reference server versions.
+   It warns about old or unpinned Filesystem and Fetch versions and explains the Git trust requirement.
+   This check reads the command arguments. It does not verify installed versions or prevent startup.
 4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
 5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`

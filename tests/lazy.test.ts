@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { shownStates, type DownstreamTool } from '../src/core/catalog.ts'
+import { interactiveTools, shownStates, type DownstreamTool } from '../src/core/catalog.ts'
 import { lazyFindings } from '../src/core/doctor.ts'
 import { parseConfig, serverKey, type ServerConfig, type ServerKey, type StdioServer } from '../src/core/config.ts'
 import {
@@ -338,6 +338,31 @@ describe('idle shutdown of declared stateless servers', () => {
     )
     await sleep(300)
     assert.equal(downstream.states()[0]?.status, 'connected')
+    await downstream.close()
+  })
+
+  test('a wake refreshes approval marks even when the server never advertises listChanged', async () => {
+    const key = serverKey('catalog')!
+    const file = path.join(DIR, randomUUID())
+    const cfg = parse(
+      { catalog: { command: process.execPath, args: [PROBE, file] } },
+      { TOOLSCRIPT_STATELESS_SERVERS: 'catalog' },
+    )
+    const downstream = connectAll(cfg.servers, '0', () => {}, {
+      lazy: { bridges: cfg.bridges, idleOnly: cfg.idlePlan!.eligible, idleMs: 150, cache: memoryStore().store },
+    })
+    opened.push(downstream)
+    await downstream.settled
+    const marks = () => [...interactiveTools(shownStates(downstream.states()))]
+    assert.deepEqual(marks(), [])
+    await until(() => downstream.states()[0]?.status === 'asleep', 'idle before the approval change')
+    fs.writeFileSync(file + '.changes', '1')
+    await downstream.retry([key], undefined, 'search')
+    assert.equal(downstream.states()[0]?.status, 'asleep')
+    assert.deepEqual(marks(), [])
+    const link = await downstream.client(key)
+    assert.ok(link.ok, link.ok ? '' : link.reason)
+    assert.deepEqual(marks(), ['mcp__catalog__probe'])
     await downstream.close()
   })
 

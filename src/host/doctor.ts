@@ -25,6 +25,7 @@ import {
   nodeFinding,
   ok,
   policyFindings,
+  referenceFindings,
   serverFinding,
   protocolFindings,
   skillsFindings,
@@ -270,9 +271,12 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
         ),
       ]
     const login = loginFor(io.launch, file, io.env, io.platform, io.home)
-    return settled.map(s => {
+    return settled.flatMap(s => {
       const entry = loaded.config.servers.get(s.key)
-      return serverFinding(s, entry !== undefined && entry.kind !== 'invalid' && entry.untrusted === true, login(s.key))
+      return [
+        serverFinding(s, entry !== undefined && entry.kind !== 'invalid' && entry.untrusted === true, login(s.key)),
+        ...(entry?.kind === 'stdio' ? referenceFindings(s.key, entry) : []),
+      ]
     })
   },
 

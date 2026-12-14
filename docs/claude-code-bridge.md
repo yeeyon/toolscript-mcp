@@ -37,7 +37,7 @@ Add the entry to `mcpServers`, and the rules to `policy`, in your config:
   PowerShell.
 - Do not use the `claude.ps1` or `claude.cmd` shim on Windows. In a test, the `claude.ps1` shim did not connect.
 - On Linux and macOS, `command` is `claude`.
-- `cwd` is the folder of the project. Bash commands start there, and Grep and Glob search there.
+- `cwd` is the folder of the project. Shell commands start there. Grep and Glob search there when available.
 - Without `cwd`, Claude Code works in the folder where your client started toolscript-mcp.
 - Put the rules before a broad `deny` or `ask` rule, such as `{ "match": "*", "action": "deny" }`. The first rule that
   matches decides.
@@ -102,6 +102,11 @@ program that calls Bash skips each `PreToolUse` hook on Bash, for example a guar
 
 ## In a program
 
+Call `search_tools` with the server key `claude-code` before you write a program.
+Check which search and shell tools the bridge lists.
+If Grep is absent and you know the path, use Read with the absolute path and search the text in JavaScript.
+Keep the shell on `ask`.
+
 - A command that exits with an error throws. The error message starts with `Exit code N` and holds the output. Use
   `try` and `catch` to read the output of a failing test.
 - Grep and Glob return paths relative to `cwd`, with `\` on Windows. Read and Edit take an absolute `file_path`, so
@@ -110,7 +115,7 @@ program that calls Bash skips each `PreToolUse` hook on Bash, for example a guar
 - For a longer test run, raise `sandbox.callTimeoutSeconds` and `sandbox.timeoutSeconds`, and give Bash a
   `timeout` in milliseconds.
 
-This program finds a line, reads its file and runs the tests. If you approve `Bash`, it returns the pass and fail
+This example needs Grep and Bash. It finds a line, reads its file and runs the tests. If you approve `Bash`, it returns the pass and fail
 counts, also when a test fails:
 
 ```js
@@ -126,6 +131,13 @@ try {
 }
 return { path, line, lines: file.file.numLines, test: test.split('\n').filter(l => /^# (pass|fail)/.test(l)) }
 ```
+
+## Tested with Claude Code 2.1.346
+
+On Linux with Node 24, `claude mcp serve` listed 23 tools on 2026-12-14. The list included Bash and omitted Grep and Glob.
+The bridge test read a known file, edited it and ran `node --test` through Bash.
+The run log recorded Read, Edit and Bash in that order. Each call succeeded.
+The test still checks Grep when the bridge lists it.
 
 ## Tested with Claude Code 2.1.332
 
