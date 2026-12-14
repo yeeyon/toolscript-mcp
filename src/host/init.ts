@@ -4,6 +4,7 @@
 // does: the text is for a person, and the config file is the output.
 
 import fs from 'node:fs'
+import { sameId } from './fileid.ts'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { configPath, SECRET_NAMES, SECRET_PARTS, SECRET_WORD_LENGTH, type Env, type Launch } from '../core/config.ts'
@@ -132,12 +133,38 @@ export const projectFolders = async (start: string): Promise<ProjectFolders> => 
   const shared = upFrom(start)
   for (const dir of shared) {
     const dotGit = path.join(dir, '.git')
-    const stat = await fs.promises.stat(dotGit).catch(() => undefined)
-    if (stat?.isDirectory()) return { start, local: dir, shared }
-    if (stat?.isFile()) {
-      const main = mainCheckoutOf(await fs.promises.readFile(dotGit, 'utf8').catch(() => ''))
-      return { start, local: main === undefined ? dir : path.resolve(dir, main), shared }
+    // Open first. A directory can fail to open on Windows, and a FIFO must not wait for a writer.
+    const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants
+    const handle = await fs.promises
+      .open(dotGit, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0))
+      .catch(() => undefined)
+    if (!handle) {
+      // Preserve the local scope for a directory or unreadable marker. Never reopen it by name.
+      const entry = await fs.promises.lstat(dotGit).catch(() => undefined)
+      if (entry?.isDirectory() || entry?.isFile()) return { start, local: dir, shared }
+      continue
     }
+    let main: string | undefined
+    try {
+      const stat = await handle.stat({ bigint: true })
+      if (O_NOFOLLOW === undefined) {
+        const entry = await fs.promises.lstat(dotGit, { bigint: true })
+        if (entry.isSymbolicLink() || stat.ino === 0n || !sameId(stat, entry)) continue
+      }
+      if (stat.isDirectory()) return { start, local: dir, shared }
+      if (!stat.isFile()) continue
+      // Git writes a single short line. Ignore a truncated marker or one that grew during the read.
+      if (stat.size <= 65536n) {
+        const buf = Buffer.alloc(Number(stat.size) + 1)
+        const { bytesRead } = await handle.read(buf)
+        if (bytesRead === Number(stat.size)) main = mainCheckoutOf(buf.toString('utf8', 0, bytesRead))
+      }
+    } catch {
+      // An unreadable marker still sets the local scope to this folder.
+    } finally {
+      await handle.close()
+    }
+    return { start, local: main === undefined ? dir : path.resolve(dir, main), shared }
   }
   return { start, local: start, shared }
 }

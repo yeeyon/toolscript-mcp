@@ -18,7 +18,7 @@ import {
 } from '../src/core/init.ts'
 import { readCodexToml } from '../src/core/toml.ts'
 import { decide, NO_GUARDS, shownName } from '../src/core/policy.ts'
-import { runInit } from '../src/host/init.ts'
+import { projectFolders, runInit } from '../src/host/init.ts'
 import { detectLaunch } from '../src/host/start.ts'
 
 const SECRETS = ['fake-secret-env', 'fake-secret-header', 'fake-secret-pass', 'fake-secret-query']
@@ -1294,6 +1294,21 @@ describe('init --list and --add', () => {
 
   // Claude Code keys the local scope on the root of the main checkout, also from a subfolder or a git worktree
   // (checked with claude mcp add --scope local in a temp CLAUDE_CONFIG_DIR, Claude Code 2.1).
+  test('a worktree marker cannot redirect local scope through a symbolic link', async t => {
+    const project = homeWith({})
+    fs.mkdirSync(path.join(project, '.git'))
+    const sub = path.join(project, 'sub')
+    fs.mkdirSync(sub)
+    const marker = path.join(project, 'marker')
+    fs.writeFileSync(marker, 'gitdir: ../other/.git/worktrees/example\n')
+    try {
+      fs.symlinkSync(marker, path.join(sub, '.git'))
+    } catch (err) {
+      return t.skip(String(err))
+    }
+    assert.equal((await projectFolders(sub)).local, project)
+  })
+
   test('--list from a subfolder or a worktree finds the local scope of the main checkout', async () => {
     const { home, project } = setup()
     fs.mkdirSync(path.join(project, '.git', 'worktrees', 'wt'), { recursive: true })

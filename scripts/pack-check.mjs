@@ -26,6 +26,7 @@ const REQUIRED = [
   'hints/jira.md',
   'hints/sha256.json',
   'runtime/runner.mjs',
+  'runtime/launch.sh',
   'runtime/task-job.ps1',
   'runtime/child-guard.cs',
   'runtime/task-reap.pl',

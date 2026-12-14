@@ -18,7 +18,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { formOf, type AskForm } from './mcptasks.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { writeConfig } from './configfile.ts'
 import fs from 'node:fs'
+import { sameId } from './fileid.ts'
 import path from 'node:path'
 import {
   argSpec,
@@ -510,7 +512,8 @@ const saveFile = async (dir: string, name: string, data: unknown): Promise<Reply
   const file = path.join(dir, name)
   const old = await fs.promises.lstat(file).catch(() => undefined)
   if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
-  await fs.promises.writeFile(file, text, { mode: 0o600 })
+  // As for config files, publish a new private file by rename. Never open the old name for writing.
+  await writeConfig(file, text, true)
   return { ok: true, value: file }
 }
 
@@ -560,16 +563,26 @@ const showImages = async (
     if (record.bytes > MAX_IMAGE_BYTES) return 'size'
     if (images.length >= MAX_SHOWN_IMAGES) return 'count'
     if (total + record.bytes > MAX_SHOWN_IMAGE_BYTES) return 'total'
-    const stat = await fs.promises.lstat(file).catch(() => undefined)
-    if (stat === undefined || !stat.isFile()) return 'unreadable'
-    if (stat.size !== record.bytes) return 'changed'
-    const bytes = await fs.promises.readFile(file).catch(() => undefined)
-    if (bytes === undefined) return 'unreadable'
-    // saveFile can write over the file, also between the stat and the read.
-    if (bytes.length !== record.bytes || sha256(bytes) !== record.sha256) return 'changed'
-    if (!holdsImage(record.mimeType, bytes)) return 'not-image'
-    total += bytes.length
-    return { data: bytes.toString('base64'), mimeType: record.mimeType }
+    const handle = await openRead(file)
+    if (!handle) return 'unreadable'
+    try {
+      const stat = await handle.stat({ bigint: true })
+      if (!stat.isFile()) return 'unreadable'
+      if (fs.constants.O_NOFOLLOW === undefined) {
+        const entry = await fs.promises.lstat(file, { bigint: true })
+        if (!entry.isFile() || stat.ino === 0n || !sameId(stat, entry)) return 'unreadable'
+      }
+      if (stat.size !== BigInt(record.bytes)) return 'changed'
+      const bytes = await readExactly(handle, record.bytes)
+      if (!bytes || bytes.length !== record.bytes || sha256(bytes) !== record.sha256) return 'changed'
+      if (!holdsImage(record.mimeType, bytes)) return 'not-image'
+      total += bytes.length
+      return { data: bytes.toString('base64'), mimeType: record.mimeType }
+    } catch {
+      return 'unreadable'
+    } finally {
+      await handle.close().catch(() => {})
+    }
   }
   for (const file of returned.files) {
     const loaded = await load(file)
@@ -593,6 +606,12 @@ const readExactly = async (handle: fs.promises.FileHandle, size: number): Promis
   }
   return total > size ? undefined : buffer.subarray(0, total)
 }
+
+// Never wait for a FIFO writer. Refuse a link in the last component where the OS supports it.
+const openRead = (file: string) =>
+  fs.promises
+    .open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0))
+    .catch(() => undefined)
 
 /** Most characters of the asked path that a refusal echoes, as the search echo of a long query. */
 const ASKED_MAX = 200
@@ -625,13 +644,7 @@ const readFile = async (
     fs.promises.realpath(dir).catch(() => undefined),
   ])
   if (real === undefined || realDir === undefined || !isInside(real, realDir)) return refusal
-  // O_NONBLOCK: the open of a FIFO in the folder does not wait for a writer. isFile then refuses it.
-  // O_NOFOLLOW: a link swapped in for the last part of the path since the realpath fails the open (ELOOP).
-  // One open: the checks and the read go through this handle, so the file cannot change into another between them.
-  // An fs error carries the real path: it is the refusal, never the text of the error.
-  const handle = await fs.promises
-    .open(real, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0))
-    .catch(() => undefined)
+  const handle = await openRead(real)
   if (handle === undefined) return refusal
   try {
     const stat = await handle.stat()

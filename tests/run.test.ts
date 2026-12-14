@@ -603,6 +603,18 @@ describe('files', () => {
     assert.equal(fs.existsSync(path.join(filesDir, '..', 'x')), false)
   })
 
+  test('saveFile replaces a name without writing through a hard link', async () => {
+    fs.mkdirSync(filesDir, { recursive: true })
+    const other = path.join(ROOT, 'untouched.txt')
+    const file = path.join(filesDir, 'replace.txt')
+    fs.writeFileSync(other, 'old')
+    fs.linkSync(other, file)
+    const r = await setup().run('return await saveFile("replace.txt", "new")')
+    assert.equal(r.isError, false, r.text)
+    assert.equal(fs.readFileSync(other, 'utf8'), 'old')
+    assert.equal(fs.readFileSync(file, 'utf8'), 'new')
+  })
+
   test('readFile reads files from saveFile, nothing else', async () => {
     const outside = path.join(ROOT, 'secret.txt')
     fs.writeFileSync(outside, 'fake-secret')
@@ -1270,6 +1282,22 @@ describe('attachments', () => {
     const other = await setup().run(code)
     assert.deepEqual(other.images, [])
     assert.match(other.text, /- a reference to a file that no call of this session wrote/)
+  })
+
+  test('an image replaced by a link does not show even with the original bytes', async t => {
+    const written: RunContext['written'] = new Map()
+    const first = await setup({ written }).run('return (await call("mcp__f__render", {})).attachments[0].file')
+    const file = JSON.parse(first.text.slice(0, first.text.indexOf('\n\n---')))
+    const other = path.join(ROOT, 'original.png')
+    fs.renameSync(file, other)
+    try {
+      fs.symlinkSync(other, file)
+    } catch (err) {
+      return t.skip(String(err))
+    }
+    const result = await setup({ written }).run(`return { type: "image", file: ${JSON.stringify(file)} }`)
+    assert.deepEqual(result.images, [])
+    assert.match(result.text, /1 returned image is not shown/)
   })
 
   test('at most 4 images show, and the text names the ones that do not', async () => {

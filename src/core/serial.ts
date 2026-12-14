@@ -112,7 +112,7 @@ const valuesOf = (v: unknown, out: Set<string>): Set<string> => {
 // The plain search first skips most numbers: V8 runs a new RegExp on a text under
 // 1000 characters in its interpreter, at about 150 µs for each number.
 const holdsNumber = (json: string, n: string): boolean =>
-  json.includes(n) && new RegExp(`(?<![0-9.])${n.replace(/[.+]/g, '\\$&')}(?![0-9.])`).test(json)
+  json.includes(n) && new RegExp(`(?<![0-9.])${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![0-9.])`).test(json)
 
 // The scan runs in the host's message handler, so these limits bound it: past
 // them, usesResult says true and the calls get no note. The walk of the arguments

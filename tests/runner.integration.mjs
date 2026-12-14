@@ -338,6 +338,19 @@ const cases = {
     ])
   },
 
+  'a broken saved function keeps its source as data in the context': async () => {
+    const source = 'async () => {\n  // quotes \'" and a backslash \\\n'
+    const r = await run(
+      `const message = await lib.bad().catch(e => e instanceof SyntaxError && e.message)
+       return [lib.bad.toString(), message, typeof globalThis.__install, typeof globalThis.__broken]`,
+      { lib: { bad: source } },
+    )
+    const [original, message, install, broken] = value(r)
+    assert.equal(original, source)
+    assert.match(message, /^lib\.bad does not compile:/)
+    assert.deepEqual([install, broken], ['undefined', 'undefined'])
+  },
+
   'an error in a saved function shows its frame': async () => {
     const r = await run('return await lib.boom()', { lib: { boom: 'async () => {\n  null.x\n}' } })
     assert.match(failure(r), /TypeError[\s\S]*lib\/boom\.js:2/)
@@ -514,6 +527,17 @@ const cases = {
       fs.writeFileSync(path.join(dir, 'unshare'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
       const r = await run('return 1 + 1', { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } })
       assert.equal(value(r), 2)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }),
+
+  ...posixOnly('the launch keeps punctuation in the Node path literal', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-node-'))
+    try {
+      const node = path.join(dir, "node with '$dollar; (test)")
+      fs.symlinkSync(process.execPath, node)
+      assert.equal(value(await run('return 42', { node })), 42)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
