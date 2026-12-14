@@ -26,6 +26,11 @@ Follow a call while it runs, then use the run log to find slow tools and failure
   Check the [Claude Code bridge](docs/claude-code-bridge.md) with `search_tools` before you rely on Grep or Glob.
 - **Reference servers.** [Doctor](docs/cli.md) warns about old or unpinned Filesystem and Fetch packages in common launch commands.
   It also warns that the Git server needs a trusted repository. Review [server versions](docs/install.md) before startup.
+- **Local tracing.** Opt in to [OpenTelemetry timing spans](docs/configuration.md#local-performance-tracing)
+  for idle wakes, broker attachment, call queueing and downstream calls. Tracing is off by default.
+- **File safety.** `saveFile` replaces files with private copies. The broker skips linked log files.
+  `init` ignores symbolic links to worktree markers. Image checks and reads use the same open file.
+- **Sandbox.** The POSIX launcher now uses a packaged script. Saved function errors keep messages and source text separate from executable code.
 
 ## 1.1.3
 

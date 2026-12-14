@@ -217,7 +217,12 @@ const BOOTSTRAP = String.raw`
     defineProperty: () => false,
     deleteProperty: () => false,
   })
-  globalThis.__lib = saved
+  // Keep the fallback in the context. Its message and source are data, even
+  // when they contain quotes or line breaks.
+  globalThis.__install = (name, fn) => { saved[name] = fn }
+  globalThis.__broken = (name, message, source) => {
+    saved[name] = Object.defineProperty(async () => { throw new SyntaxError(message) }, 'toString', { value: () => source })
+  }
   globalThis.call = call
   globalThis.recall = recall
   globalThis.sleep = sleep
@@ -274,6 +279,9 @@ try {
   deliver = (id, text) => {
     if (!finished) toContext(id, text)
   }
+  const install = runSync('globalThis.__install', 'x.js')
+  const broken = runSync('globalThis.__broken', 'x.js')
+  runSync('delete globalThis.__install; delete globalThis.__broken', 'x.js')
   const start = runSync('globalThis.__start', 'x.js')
   const logsOf = runSync('globalThis.__logs', 'x.js')
   runSync('delete globalThis.__deliver; delete globalThis.__start; delete globalThis.__logs', 'x.js')
@@ -283,19 +291,12 @@ try {
   // toString still gives its code, so the model can read the code to fix it.
   for (const [name, src] of Object.entries(input.lib ?? {})) {
     if (!/^[A-Za-z_$][\w$]{0,39}$/.test(name)) continue
-    const key = JSON.stringify(name)
     try {
-      runSync(`globalThis.__lib[${key}] = (${src}\n)`, `lib/${name}.js`)
+      install(name, runSync(`(${src}\n)`, `lib/${name}.js`))
     } catch (err) {
-      const message = JSON.stringify(`lib.${name} does not compile: ${err?.message ?? err}`)
-      const code = JSON.stringify(String(src))
-      runSync(
-        `globalThis.__lib[${key}] = Object.defineProperty(async () => { throw new SyntaxError(${message}) }, 'toString', { value: () => ${code} })`,
-        'x.js',
-      )
+      broken(name, `lib.${name} does not compile: ${err?.message ?? err}`, String(src))
     }
   }
-  runSync('delete globalThis.__lib', 'x.js')
 
   const main = runSync(`(async () => {\n${input.code}\n})`, 'code.js')
   start(main)
