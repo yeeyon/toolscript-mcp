@@ -132,12 +132,30 @@ export const projectFolders = async (start: string): Promise<ProjectFolders> => 
   const shared = upFrom(start)
   for (const dir of shared) {
     const dotGit = path.join(dir, '.git')
-    const stat = await fs.promises.stat(dotGit).catch(() => undefined)
-    if (stat?.isDirectory()) return { start, local: dir, shared }
-    if (stat?.isFile()) {
-      const main = mainCheckoutOf(await fs.promises.readFile(dotGit, 'utf8').catch(() => ''))
-      return { start, local: main === undefined ? dir : path.resolve(dir, main), shared }
+    const entry = await fs.promises.lstat(dotGit, { bigint: true }).catch(() => undefined)
+    if (entry?.isDirectory()) return { start, local: dir, shared }
+    if (!entry?.isFile()) continue
+    // A worktree marker is a short text file. Read at most one buffer, even if it grows.
+    const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants
+    const handle = await fs.promises
+      .open(dotGit, O_RDONLY | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0))
+      .catch(() => undefined)
+    let main: string | undefined
+    if (handle) {
+      try {
+        const stat = await handle.stat({ bigint: true })
+        if (stat.isFile() && stat.dev === entry.dev && stat.ino === entry.ino) {
+          const buf = Buffer.alloc(65537)
+          const { bytesRead } = await handle.read(buf)
+          if (bytesRead < buf.length) main = mainCheckoutOf(buf.toString('utf8', 0, bytesRead))
+        }
+      } catch {
+        // An unreadable marker still sets the local scope to this folder.
+      } finally {
+        await handle.close()
+      }
     }
+    return { start, local: main === undefined ? dir : path.resolve(dir, main), shared }
   }
   return { start, local: start, shared }
 }

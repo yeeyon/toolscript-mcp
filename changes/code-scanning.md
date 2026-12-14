@@ -1,0 +1,1 @@
+- `saveFile` replaces files with private copies. The broker skips shared log files, and `init` ignores symbolic links to worktree markers.

@@ -89,22 +89,37 @@ const PROBE = 'probe'
 export const PROBE_VERSION = '2025-11-25'
 
 /** The lines of broker.log: lifecycle only, never an argument, a variable, a path or a key. It never throws. */
-const makeLog = (file: string): ((line: string) => void) => {
-  let size = 0
-  try {
-    size = fs.statSync(file).size
-    if (size > LOG_MAX) fs.writeFileSync(file, '')
-    if (size > LOG_MAX) size = 0
-  } catch {}
+export const makeLog = (file: string): ((line: string) => void) => {
+  const { O_WRONLY, O_APPEND, O_CREAT, O_NONBLOCK, O_NOFOLLOW } = fs.constants
+  // Windows append-only handles do not grant the write access needed for truncation.
+  const windows = process.platform === 'win32'
+  const flags = O_WRONLY | (windows ? 0 : O_APPEND | O_CREAT) | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0)
+  const open = () => {
+    try {
+      return fs.openSync(file, flags, 0o600)
+    } catch (err) {
+      if (!windows || (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+      return fs.openSync(file, 'wx', 0o600)
+    }
+  }
   return line => {
     const text = `${new Date().toISOString()} ${line}\n`
     try {
-      if (size + text.length > LOG_MAX) {
-        fs.writeFileSync(file, '')
-        size = 0
+      const fd = open()
+      try {
+        const stat = fs.fstatSync(fd, { bigint: true })
+        if (!stat.isFile() || stat.nlink !== 1n) return
+        // Where the open can follow links, check the name against the handle before any write.
+        if (O_NOFOLLOW === undefined) {
+          const entry = fs.lstatSync(file, { bigint: true })
+          if (!entry.isFile() || entry.dev !== stat.dev || entry.ino !== stat.ino) return
+        }
+        const rotate = stat.size + BigInt(Buffer.byteLength(text)) > LOG_MAX
+        if (rotate) fs.ftruncateSync(fd)
+        fs.writeSync(fd, text, windows ? (rotate ? 0 : Number(stat.size)) : null)
+      } finally {
+        fs.closeSync(fd)
       }
-      fs.appendFileSync(file, text)
-      size += text.length
     } catch {}
   }
 }

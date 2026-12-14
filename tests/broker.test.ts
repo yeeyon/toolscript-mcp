@@ -27,7 +27,7 @@ import {
   type Entry,
 } from '../src/core/broker.ts'
 import { brokerFolder } from '../src/core/paths.ts'
-import { PROBE_VERSION, startBroker, takeLock, type Broker, type BrokerOptions } from '../src/host/broker.ts'
+import { makeLog, PROBE_VERSION, startBroker, takeLock, type Broker, type BrokerOptions } from '../src/host/broker.ts'
 import { BrokerError, BrokerTransport, idOf, openLink } from '../src/host/brokerlink.ts'
 import { alive, serverEntry, staleSocket, text, until } from './broker-rig.ts'
 import {
@@ -279,6 +279,24 @@ const closed = (socket: net.Socket): Promise<number> =>
     socket.on('close', () => resolve(Date.now() - start))
     socket.on('error', () => {})
   })
+
+test('the broker checks the current log before each append and leaves a linked file alone', () => {
+  const dir = fs.mkdtempSync(path.join(root, 'log-'))
+  const file = path.join(dir, 'broker.log')
+  const log = makeLog(file)
+  log('start')
+  log('listen')
+  assert.match(fs.readFileSync(file, 'utf8'), /^\S+ start\n\S+ listen\n$/)
+  fs.writeFileSync(file, Buffer.alloc(1 << 20))
+  log('after rotation')
+  assert.match(fs.readFileSync(file, 'utf8'), /^\S+ after rotation\n$/)
+  const other = path.join(dir, 'other.txt')
+  fs.writeFileSync(other, 'unchanged')
+  fs.unlinkSync(file)
+  fs.linkSync(other, file)
+  log('skip')
+  assert.equal(fs.readFileSync(other, 'utf8'), 'unchanged')
+})
 
 describe('attach and routing', () => {
   test('a link lists the tools and calls one, as it would on a direct child', async () => {

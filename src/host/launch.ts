@@ -64,33 +64,12 @@ type Command = { readonly file: string; readonly args: readonly string[]; readon
 // A version-manager shim is a script that needs the environment, so the shell
 // asks it for the real binary.
 const NO_NETWORK = '(version 1)(allow default)(deny network*)'
-const LAUNCH = [
-  'ulimit -t "$1"',
-  'profile=$2',
-  'node=$(command -v "$3") || { echo "toolscript-mcp: $3: not found" >&2; exit 127; }',
-  'case $(head -c 2 "$node") in "#!") node=$("$node" -p process.execPath) || exit 127 ;; esac',
-  'set -- env -i "$node" --permission --allow-fs-read="$4" --allow-fs-read="$5" "$4" "$5"',
-  'if [ -x /usr/bin/sandbox-exec ]; then',
-  '  exec /usr/bin/sandbox-exec -p "$profile" "$@"',
-  'fi',
-  'if unshare -rn true 2>/dev/null; then',
-  '  exec unshare -rn "$@"',
-  'fi',
-  'exec "$@"',
-].join('\n')
+const LAUNCH = fileURLToPath(new URL('../../runtime/launch.sh', import.meta.url))
 
+// The shell reads only the packaged script. Paths are positional arguments.
 const posix = (o: LaunchOptions, runner: string, xdir: string): Command => ({
   file: '/bin/sh',
-  args: [
-    '-c',
-    LAUNCH,
-    'toolscript-mcp',
-    String(Math.max(1, Math.ceil(o.timeoutMs / 1000))),
-    NO_NETWORK,
-    o.node,
-    runner,
-    xdir,
-  ],
+  args: [LAUNCH, String(Math.max(1, Math.ceil(o.timeoutMs / 1000))), NO_NETWORK, o.node, runner, xdir],
   env: o.env ?? process.env,
 })
 
@@ -163,7 +142,7 @@ export const launch = (o: LaunchOptions): Sandbox => {
   // The runner's timer and the kill timer both count from here: on a busy machine Node can take
   // longer than KILL_GRACE_MS to start the runner. Both processes read the same system clock.
   const deadline = Date.now() + o.timeoutMs
-  const child = spawn(command.file, command.args, { env: command.env, stdio: 'pipe', windowsHide: true })
+  const child = spawn(command.file, command.args, { env: command.env, stdio: 'pipe', windowsHide: true, shell: false })
   child.stdin.on('error', () => {}) // a process that ends early does not read stdin
   child.stdin.end(JSON.stringify({ code: o.code, lib: o.lib ?? {}, timeoutMs: o.timeoutMs, deadline }))
 

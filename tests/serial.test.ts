@@ -134,6 +134,13 @@ describe('usesResult', () => {
     assert.equal(uses({ offset: 5 }, { offset: 0 }, json), false)
   })
 
+  test('decimal points and exponent signs match literally', () => {
+    for (const n of [1.25, -2.5, 1e21, 1.25e22]) {
+      assert.equal(uses({ n }, {}, JSON.stringify([n])), true)
+      assert.equal(uses({ n }, {}, JSON.stringify(['0' + n])), false)
+    }
+  })
+
   test('a value that the previous call also sent does not count', () => {
     const json = JSON.stringify({ repo: 'fake-repo', number: 5, title: 'a fake issue' })
     assert.equal(uses({ repo: 'fake-repo', number: 6 }, { repo: 'fake-repo', number: 5 }, json), false)
