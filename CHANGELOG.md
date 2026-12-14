@@ -22,6 +22,10 @@ Follow a call while it runs, then use the run log to find slow tools and failure
   For older configured or ready checkpoints, run `onboard reset` and then `onboard` again.
 - **Idle memory.** Set [`TOOLSCRIPT_STATELESS_SERVERS`](docs/sharing.md#idle-shutdown-for-stateless-servers) to the exact keys of safe, stateless stdio servers.
   After ten idle minutes, only eligible children stop. Search keeps their tool lists visible. The next call restarts just the server it needs.
+- **Compatibility.** ToolScript bundles MCP TypeScript SDK 2.5.0. Telemetry stays off by default.
+  Check the [Claude Code bridge](docs/claude-code-bridge.md) with `search_tools` before you rely on Grep or Glob.
+- **Reference servers.** [Doctor](docs/cli.md) warns about old or unpinned Filesystem and Fetch packages in common launch commands.
+  It also warns that the Git server needs a trusted repository. Review [server versions](docs/install.md) before startup.
 
 ## 1.1.3
 
