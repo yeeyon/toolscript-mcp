@@ -391,6 +391,21 @@ test('a reset that cannot make its lock fails and changes nothing', async () => 
   })
 })
 
+test('a reset whose lock was taken over between the read and the write changes nothing', async () => {
+  await withHome(async home => {
+    const later = new Date(Date.now() + 60_000)
+    assert.equal((await gain(home, ['--reset', '--yes'], { now: () => later })).code, 0)
+    const text = fs.readFileSync(gainFile(home), 'utf8')
+    const taken = async () => {
+      fs.writeFileSync(gainLockFile(home), lockText({ pid: process.pid, id: 'another-host', at: Date.now() }))
+    }
+    const done = await resetStore(home, () => new Date(later.getTime() + 1000), undefined, taken)
+    assert.equal(done.ok, false)
+    assert.ok(!done.ok && /lock was taken over/.test(done.text), JSON.stringify(done))
+    assert.equal(fs.readFileSync(gainFile(home), 'utf8'), text)
+  })
+})
+
 test('the time of a reset is taken after the question: a run that ended during it is not counted', async () => {
   await withHome(async home => {
     const errors: string[] = []

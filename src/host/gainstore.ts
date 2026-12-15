@@ -8,7 +8,7 @@ import { dayOfParts, emptyStore, parseGain, resetMs, storeText, type GainStore }
 import { gainFile, gainLockFile, gainLockName } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { blockedRetry, writeConfig } from './configfile.ts'
-import { dropLock, takeLock, type LockFs } from './oauthlock.ts'
+import { dropLock, holdsLock, takeLock, type LockFs } from './oauthlock.ts'
 import { readText } from './shapes.ts'
 
 /** The one local day function: the local year, month and date of a time, as `YYYY-MM-DD`. No locale, no zone table. */
@@ -70,6 +70,7 @@ export const resetStore = async (
   home: string,
   now: () => Date,
   lockIo?: LockFs,
+  afterRead?: () => Promise<void>,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly text: string }> => {
   if (await lockBlocked(home))
     return { ok: false, text: `${gainLockFile(home)} is not a regular file. Remove it, then run gain --reset again.` }
@@ -95,10 +96,23 @@ export const resetStore = async (
       return { ok: false, text: `the saved gain history cannot be read (${loaded.reason}), so it was not changed.` }
     const folded = loaded.kind === 'ok' ? loaded.store.folded : null
     const before = loaded.kind === 'ok' ? resetMs(loaded.store) : undefined
+    await afterRead?.()
+    // A lock that another process took over (it looked stale) is no longer ours: what was read may be out of date. The
+    // check also runs before each try of a blocked write.
+    const lost = Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
+    const guarded: typeof writeConfig = async (...args) => {
+      if (!(await holdsLock(held))) throw lost
+      return writeConfig(...args)
+    }
     const at = new Date(Math.max(now().getTime(), before ?? 0))
-    await writeStore(home, { version: 1, folded, resetAt: at.toISOString(), rows: [] })
+    await writeStore(home, { version: 1, folded, resetAt: at.toISOString(), rows: [] }, guarded)
     return { ok: true }
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOCKLOST')
+      return {
+        ok: false,
+        text: 'the gain history lock was taken over by another process, so the history was not changed. Run gain --reset again.',
+      }
     return { ok: false, text: `cannot write the gain history: ${errorText(err)}` }
   } finally {
     await dropLock(held)
