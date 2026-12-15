@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { gainReport, shiftDay, totalsOf, type GainRow } from '../src/core/gain.ts'
 import {
   GRAPH_BAR,
+  serverLines,
   bucketKey,
   bucketsOf,
   graphViewLines,
@@ -99,11 +100,25 @@ test('a server table says which runs it counts, and no run gives the no-run text
   const text = tableViewLines('weekly', bucketsOf(only, 'weekly'), gainReport(totalsOf(only)), WINDOW, 'jira')
   assert.match(
     text.join('\n'),
-    /^Tokens saved by week .*\nRuns that called jira only\. A run that called two servers counts for both\.\nweek of \(local time\)/,
+    /^Tokens saved by week .*\nServer: jira\nOnly the runs that called it\. A run that called two servers counts for both\.\nweek of \(local time\)/,
   )
   const none = tableViewLines('daily', [], gainReport(totalsOf([])), WINDOW, 'nope')
-  assert.deepEqual(none.slice(1, 2), ['No run in the window called nope.'])
-  assert.match(none.join('\n'), /Measured 0 text-only runs/)
+  assert.deepEqual(none, [
+    'Server: nope',
+    'Only the runs that called it. A run that called two servers counts for both.',
+    'No run in the window called it.',
+  ])
+  assert.doesNotMatch(none.join('\n'), /Run a program/)
+  const long = 'k'.repeat(64)
+  const rows = rowsOfServer([row('2026-12-14', [long], 1, 4000, 0)], long)
+  const total = gainReport(totalsOf(rows))
+  for (const lines of [
+    tableViewLines('daily', bucketsOf(rows, 'daily'), total, WINDOW, long),
+    graphViewLines(rows, total, WINDOW, long),
+    serverLines(long),
+    tableViewLines('daily', [], gainReport(totalsOf([])), WINDOW, long),
+  ])
+    for (const l of lines) assert.ok(l.length <= 80, l)
 })
 
 test('the graph shows each date of the last 30 days once, across a 23 h day, a month end and a leap day', () => {
@@ -147,6 +162,15 @@ test('the graph scales to the best day, keeps one # for a small value and none f
     assert.ok(l.length <= 80, l)
     assert.match(l, /^[\x20-\x7e]+$/)
   }
+})
+
+test('a row of the day after today (a zone ahead) shows on the graph, which keeps 30 lines', () => {
+  const rows = [row('2026-12-14', null, 1, 4000, 0), row('2026-12-15', null, 1, 8000, 0)]
+  const lines = graphViewLines(rows, gainReport(totalsOf(rows)), gainWindow('2026-12-14', 90))
+  assert.equal(lines.length, 31)
+  assert.equal(lines[1]!.slice(0, 10), '2026-11-16')
+  assert.equal(lines.at(-1), '2026-12-15 ' + '#'.repeat(40) + ' 2.0K')
+  assert.match(lines[0]!, /Longest bar \(40 #\): 2\.0K\./)
 })
 
 test('the graph of a window shorter than 30 days has that many lines', () => {
@@ -256,10 +280,14 @@ test('--server counts the runs that called it, and a key with no run is a clear 
     // 19 runs call both servers, so the two counts add up to more than the total.
     assert.equal(github.measured + jira.measured, 56 + 19)
     const view = await gain(home, ['--weekly', '--server', 'github'])
-    assert.match(view.text, /Runs that called github only\. A run that called two servers counts for both\./)
+    assert.match(
+      view.text,
+      /Server: github\nOnly the runs that called it\. A run that called two servers counts for both\./,
+    )
     const none = await gain(home, ['--daily', '--server', 'nope'])
     assert.equal(none.code, 0)
-    assert.match(none.text, /No run in the window called nope\./)
+    assert.match(none.text, /Server: nope\n.*\nNo run in the window called it\./)
+    assert.doesNotMatch(none.text, /Run a program/)
   }))
 
 test('--json has view, dayZone and, for a table view, buckets', () =>

@@ -75,23 +75,23 @@ const cells = (key: string, r: Omit<GainReport, 'version' | 'bytesPerToken'>): s
   percentText(r.reductionPercent),
 ]
 
-/** The line that says which runs a `--server` view counts. */
-export const serverLine = (server: string): string =>
-  `Runs that called ${server} only. A run that called two servers counts for both.`
+/** The lines that say which runs a `--server` view counts. Each is at most 80 columns, whatever the key. */
+export const serverLines = (server: string): string[] => [
+  `Server: ${server}`,
+  'Only the runs that called it. A run that called two servers counts for both.',
+]
 
 const spanText = (window: GainWindow): string => `in the last ${formatCount(window.days)} days (since ${window.since})`
 
-/** With no measured run in the rows: the text of #358, with the server that was asked for. */
-const noRun = (total: GainReport, window: GainWindow, server?: string): string[] => [
-  ...(server === undefined ? [] : [serverLine(server), `No run in the window called ${server}.`]),
-  ...gainLines(total, window),
-]
+/** With no measured run in the rows: the text of #358. With a server it ends at the line that says no run called it. */
+const noRun = (total: GainReport, window: GainWindow, server?: string): string[] =>
+  server === undefined ? gainLines(total, window) : [...serverLines(server), 'No run in the window called it.']
 
 /** The lines of plain `gain`: those of #358 for the window, with the server that was asked for. */
 export const totalViewLines = (total: GainReport, window: GainWindow, server?: string): string[] =>
   total.measured === 0
     ? noRun(total, window, server)
-    : [...(server === undefined ? [] : [serverLine(server)]), ...gainLines(total, window)]
+    : [...(server === undefined ? [] : serverLines(server)), ...gainLines(total, window)]
 
 /** One table, oldest bucket first, and a total line. The total comes from the total bytes, so the buckets may differ from it by a few tokens. */
 export const tableViewLines = (
@@ -107,7 +107,7 @@ export const tableViewLines = (
   table.push(cells('total', total))
   return [
     `Tokens saved by ${NOUN[view]} ${spanText(window)}.`,
-    ...(server === undefined ? [] : [serverLine(server)]),
+    ...(server === undefined ? [] : serverLines(server)),
     ...tableLines(table, false),
   ]
 }
@@ -121,7 +121,9 @@ export const graphViewLines = (
 ): string[] => {
   if (total.measured === 0) return noRun(total, window, server)
   const n = Math.min(GRAPH_DAYS, window.days)
-  const days = Array.from({ length: n }, (_, i) => shiftDay(window.until, i + 1 - n))
+  // A run of a zone ahead can hold the day after today: the graph then ends on it and drops its oldest day.
+  const end = rows.some(r => r.day === shiftDay(window.until, 1)) ? shiftDay(window.until, 1) : window.until
+  const days = Array.from({ length: n }, (_, i) => shiftDay(end, i + 1 - n))
   const saved = days.map(day => gainReport(totalsOf(rows.filter(r => r.day === day))).tokensSaved)
   const best = Math.max(0, ...saved)
   const lines = days.map((day, i) => {
@@ -131,7 +133,7 @@ export const graphViewLines = (
   })
   return [
     `Tokens saved per day, last ${n} days (local time). Longest bar (${GRAPH_BAR} #): ${formatTokens(best)}.`,
-    ...(server === undefined ? [] : [serverLine(server)]),
+    ...(server === undefined ? [] : serverLines(server)),
     ...lines,
   ]
 }

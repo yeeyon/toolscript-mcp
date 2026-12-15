@@ -507,6 +507,7 @@ Only one view at a time: two of `--daily`, `--weekly`, `--monthly` and `--graph`
 
 `--daily`, `--weekly` and `--monthly` print one table, oldest first, with only the buckets that hold a run, and a total line.
 A week starts on Monday and is named by that date. A month is `YYYY-MM`. The days are local days.
+The first and the last week or month can be partial: they hold only the days of the window.
 A bucket's tokens and percent come from its own bytes. The total line comes from the total bytes. So the buckets can differ from the total by a few tokens.
 
 ```
@@ -523,13 +524,16 @@ A window of fewer than 30 days shows that many lines.
 
 ```
 Tokens saved per day, last 30 days (local time). Longest bar (40 #): 10.0M.
-2026-11-23                                          0
+...
 2026-12-10 ######################################## 10.0M
 2026-12-11 #                                        100
+...
 ```
 
+The sample cuts days (`...`). A real graph has all 30 lines. A run of a zone ahead can hold the day after today: the graph then ends on that day and drops its oldest day.
+
 `--server <key>` takes only the runs that called that server, in every view and in `--json`. A run that called two servers counts for both, so the counts of two servers can add up to more than the total.
-The bytes of a run are not split between its servers. A key that is not a server key (letters, digits, `-`, `_`, at most 64 characters) exits 2. A key with no run in the window prints the no-run text that names it and exits 0.
+The bytes of a run are not split between its servers. A `--server` view misses the runs in the "other" set: a run with more than 8 servers, or the 17th and later server set of a day. A key that is not a server key (letters, digits, `-`, `_`, at most 64 characters) exits 2. A key with no run in the window prints the no-run text that names it and exits 0.
 
 `--json` always has `view` (`total`, `daily`, `weekly` or `monthly`), `dayZone: "local"`, `days`, `since` and `until`, and `server` when `--server` is given. A table view also has `buckets`: a list of `key` and the same exact numbers as the total.
 
