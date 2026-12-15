@@ -82,6 +82,10 @@ type Rig = {
   launched: (n: number) => Promise<void>
 }
 
+/** A search window launched nothing: no `launch` in the trace from `from`. */
+const noLaunchSince = (r: Rig, from: number) =>
+  assert.ok(!r.trace.slice(from).includes('launch'), `a search launched nothing: ${JSON.stringify(r.trace)}`)
+
 /** One lazy probe server. `warm`: the cache already holds a list for its launch. */
 const rig = (
   {
@@ -117,7 +121,7 @@ const rig = (
     lazy: { bridges: new Set([KEY]), idleMs, cache: store },
     onLaunch: () => {
       trace.push('launch')
-      for (const w of waiting.filter(w => w.n <= launches())) w.resolve()
+      for (let i = waiting.length - 1; i >= 0; i--) if (waiting[i]!.n <= launches()) waiting.splice(i, 1)[0]!.resolve()
     },
     ...connect,
   })
@@ -815,7 +819,8 @@ describe('a lazy server', () => {
     })
   })
 
-  // Proof by order: every launch is recorded at the spawn boundary (`onLaunch`), the trace holds the launches and the
+  // Proof by order: the `asleep` state, read after the searches, is the deterministic proof that a search scheduled
+  // nothing, and the trace is the record. Every launch is recorded at the spawn boundary (`onLaunch`), the trace holds the launches and the
   // states in the order they happened, and a count is read only after an awaited event. No clock decides a verdict.
   test('a search never starts it again: after a crash it is asleep with its last list, after a failed wake it stays failed', async () => {
     const crash = rig({ warm: true, mode: '--exit-on-call' })
@@ -826,6 +831,7 @@ describe('a lazy server', () => {
     await link.client.callTool({ name: 'probe', arguments: {} }).catch(() => {})
     await until(() => crash.downstream.states()[0]?.status === 'asleep', 'the crash puts the link asleep')
     crash.trace.push('asleep')
+    const from = crash.trace.length
     const shown = shownStates(crash.downstream.states())[0]
     assert.equal(shown?.status, 'connected', 'a search shows its last live list')
     assert.deepEqual(shown?.status === 'connected' ? shown.tools.map(t => t.name) : [], ['probe'])
@@ -834,11 +840,17 @@ describe('a lazy server', () => {
     crash.trace.push('search')
     await crash.downstream.retry()
     crash.trace.push('search')
-    assert.deepEqual(crash.trace, ['launch', 'asleep', 'search', 'search'], 'a search launched nothing')
+    noLaunchSince(crash, from)
+    assert.deepEqual(crash.trace, ['launch', 'asleep', 'search', 'search'])
     assert.equal(crash.downstream.states()[0]?.status, 'asleep')
     assert.ok(!crash.logs.some(l => l.includes('connecting again')), crash.logs.join(String.fromCharCode(10)))
+    crash.trace.push('call')
     assert.ok((await crash.downstream.client(KEY)).ok, 'a call wakes it')
-    assert.deepEqual(crash.trace, ['launch', 'asleep', 'search', 'search', 'launch'], 'the call woke exactly one child')
+    assert.deepEqual(
+      crash.trace,
+      ['launch', 'asleep', 'search', 'search', 'call', 'launch'],
+      'the call woke exactly one child, and no launch came before it',
+    )
     assert.equal(crash.starts(), 2)
 
     const bad = rig({ warm: true, server: { command: 'toolscript-no-such-command' } })
@@ -860,31 +872,37 @@ describe('a lazy server', () => {
   })
 
   test('a search during a slow wake launches nothing, and the slow child changes no verdict', async () => {
-    const slow = rig({ warm: true, mode: '--flaky-start:600', connect: { connectTimeoutMs: 10_000 } })
-    // The mode makes the first start of a file exit: count one start, so the wake is the child that answers late.
-    fs.writeFileSync(`${slow.file}.log`, `${JSON.stringify({ event: 'start' })}\n`)
+    // `--gate` holds `initialize` until the test writes the gate file, so the wake is observed in flight.
+    const slow = rig({ warm: true, mode: '--gate', connect: { connectTimeoutMs: 10_000 } })
     await slow.downstream.settled
     await slow.downstream.retry()
     await slow.downstream.retry()
     assert.deepEqual(slow.trace, [], 'a search before the wake launched nothing')
     const wake = slow.downstream.client(KEY)
     await slow.launched(1)
+    assert.equal(slow.downstream.states()[0]?.status, 'connecting', 'the wake is in flight')
     slow.trace.push('wake in flight')
     await slow.downstream.retry()
     await slow.downstream.retry()
+    assert.equal(slow.downstream.states()[0]?.status, 'connecting', 'the wake is still in flight after the searches')
     assert.deepEqual(slow.trace, ['launch', 'wake in flight'], 'a search during the wake launched nothing')
+    fs.writeFileSync(`${slow.file}.gate`, '')
     assert.ok((await wake).ok, slow.logs.join(String.fromCharCode(10)))
     assert.deepEqual(slow.trace, ['launch', 'wake in flight'], 'the wake was the only launch')
   })
 
-  test('negative control: one extra launch fails the assertions of the search tests', async () => {
-    const control = rig({ warm: true })
+  test('negative control: one launch inside the search window fails the no-launch assertion', async () => {
+    const control = rig({ warm: true, mode: '--gate', connect: { connectTimeoutMs: 10_000 } })
     await control.downstream.settled
-    await control.downstream.retry()
+    const from = control.trace.length
+    noLaunchSince(control, from)
+    const woken = control.downstream.client(KEY)
+    await control.launched(1)
     control.trace.push('search')
-    assert.deepEqual(control.trace, ['search'])
-    assert.ok((await control.downstream.client(KEY)).ok, 'the injected extra launch')
-    assert.throws(() => assert.deepEqual(control.trace, ['search']), /launch/)
+    assert.deepEqual(control.trace, ['launch', 'search'], 'the injected launch came before the search ended')
+    assert.throws(() => noLaunchSince(control, from), /a search launched nothing/)
+    fs.writeFileSync(`${control.file}.gate`, '')
+    assert.ok((await woken).ok)
   })
 
   test('the cache file is read only when a lazy server exists', async () => {
