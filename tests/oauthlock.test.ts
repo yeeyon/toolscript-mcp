@@ -3,10 +3,11 @@
 
 import { after, describe, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { handoverName } from '../src/core/handover.ts'
 import { lockStale, lockText, parseLock, silentReason } from '../src/core/lock.ts'
 import { oauthProvider } from '../src/host/oauth.ts'
 import { takeLock, type LockFs } from '../src/host/oauthlock.ts'
@@ -234,6 +235,36 @@ describe('one refresh in one process', () => {
       assert.equal(fs.existsSync(h.lock), false)
     } finally {
       mock.timers.reset()
+    }
+  })
+
+  test('a read of the chain while a save folds it never stops at a used up token', async () => {
+    // By order: the store is read, then a save of another process renames the store and removes the handover file, then
+    // the read follows the chain. Without a second read of the store the chain ends at r0, which is used up.
+    const h = harness(ok)
+    const tokens = (n: number) => ({ access_token: `fake-access-${n}`, refresh_token: `r${n}`, token_type: 'Bearer' })
+    const client = { info: { client_id: 'fake-client' }, redirectUrl: 'http://127.0.0.1:1/callback' }
+    fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(0) }))
+    const next = path.join(h.dir, handoverName(path.basename(h.file), createHash('sha256').update('r0').digest('hex')))
+    fs.writeFileSync(next, JSON.stringify(tokens(1)))
+    const real = fs.promises.readFile.bind(fs.promises)
+    let folded = false
+    mock.method(fs.promises, 'readFile', async (...args: Parameters<typeof real>) => {
+      const text = await real(...args)
+      if (!folded && args[0] === h.file) {
+        folded = true
+        fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(2) }))
+        fs.rmSync(next)
+      }
+      return text
+    })
+    try {
+      // The call failed with the access token of an older refresh, so the tokens of the chain end are newer than it.
+      const out = (await h.refresh()) as Record<string, string>
+      assert.equal(out.refresh_token, 'r2', JSON.stringify(out))
+      assert.equal(h.sent(), 0)
+    } finally {
+      mock.restoreAll()
     }
   })
 

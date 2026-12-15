@@ -195,9 +195,24 @@ const chainOf = (file: string, tokens: OAuthTokens): Promise<OAuthTokens[]> =>
 const counting = async (file: string, stored: OAuthTokens | undefined): Promise<OAuthTokens | undefined> =>
   stored && (await chainOf(file, stored)).at(-1)
 
-/** The tokens that count in the store file `file`. */
-const readCounting = async (file: string): Promise<OAuthTokens | undefined> =>
-  counting(file, (await readStore(file)).tokens)
+/**
+ * The tokens that count in the store file `file`. A save that folds the chain renames the store first and then removes
+ * the handover files, so a read that follows the chain of the old store tokens can find the files gone and stop at a used
+ * up token. The store is read again after the chain: tokens that changed meanwhile start the read over.
+ */
+const readCounting = async (file: string): Promise<OAuthTokens | undefined> => {
+  for (let tries = 1; ; tries++) {
+    const stored = (await readStore(file)).tokens
+    const end = await counting(file, stored)
+    const after = (await readStore(file)).tokens
+    if (
+      tries >= READ_TRIES ||
+      (after?.refresh_token === stored?.refresh_token && after?.access_token === stored?.access_token)
+    )
+      return end
+  }
+}
+const READ_TRIES = 5
 
 /**
  * Keeps the tokens that a refresh got when the store would not take them, in a new file beside it: creating a file is
