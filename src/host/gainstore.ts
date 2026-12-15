@@ -5,7 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { dayOfParts, emptyStore, parseGain, storeText, type GainStore } from '../core/gain.ts'
-import { gainFile, gainLockName } from '../core/paths.ts'
+import { gainFile, gainLockFile, gainLockName } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { blockedRetry, writeConfig } from './configfile.ts'
 import { dropLock, takeLock } from './oauthlock.ts'
@@ -45,13 +45,19 @@ export const STORE_WRITE_RETRIES = 4
 export const STORE_WRITE_WAIT_MS = 250
 
 /** Writes the store: a 0600 temp file and a rename, in a 0700 folder. The caller holds the lock. */
-export const writeStore = async (home: string, store: GainStore): Promise<void> => {
+export const writeStore = async (
+  home: string,
+  store: GainStore,
+  put: typeof writeConfig = writeConfig,
+): Promise<void> => {
   await fs.promises.mkdir(path.dirname(gainFile(home)), { recursive: true, mode: 0o700 })
-  await blockedRetry(
-    () => writeConfig(gainFile(home), storeText(store), true),
-    STORE_WRITE_RETRIES,
-    STORE_WRITE_WAIT_MS,
-  )
+  await blockedRetry(() => put(gainFile(home), storeText(store), true), STORE_WRITE_RETRIES, STORE_WRITE_WAIT_MS)
+}
+
+/** True when `gain.lock` exists and is not a regular file: a folder or a link that a nested call put there is no lock. */
+export const lockBlocked = async (home: string): Promise<boolean> => {
+  const found = await fs.promises.lstat(gainLockFile(home)).catch(() => undefined)
+  return found !== undefined && !found.isFile()
 }
 
 /** Sets the store back to zero: no rows, `resetAt` now, `folded` kept. The run log is not touched. */
@@ -59,6 +65,8 @@ export const resetStore = async (
   home: string,
   now: Date,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly text: string }> => {
+  if (await lockBlocked(home))
+    return { ok: false, text: `${gainLockFile(home)} is not a regular file. Remove it, then run gain --reset again.` }
   const held = await takeLock(gainLockName(home), Date.now() + GAIN_LOCK_WAIT_MS, GAIN_LOCK_STALE_MS)
   if (held === 'busy')
     return { ok: false, text: 'another toolscript-mcp process holds the gain history. Try again in a moment.' }

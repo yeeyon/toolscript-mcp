@@ -93,6 +93,9 @@ export const gainFile = (home: string): string => `${shapesFolder(home)}/gain.js
  */
 export const gainLockName = (home: string): string => appPath(home, 'gain')
 
+/** The lock file that `takeLock` makes for `gainLockName`: it adds `.lock`. */
+export const gainLockFile = (home: string): string => `${gainLockName(home)}.lock`
+
 /**
  * The folder of the shared-server broker under HOME (issue #63): its key file, its log and, outside Windows, its
  * socket. The key file is alone in it with them, so a guard on the folder covers nothing else.

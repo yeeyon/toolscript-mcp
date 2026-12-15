@@ -537,7 +537,9 @@ A clock that was set back after a reset makes `gain` skip the lines dated before
 - The fold reads and parses the old log file once at each rotation, in the run that rotates it: about 0.3 s for 5 MiB. A file over 16 MiB is not folded (one stderr line).
 - A lock file `~/.toolscript-mcp/gain.lock` that is not a regular file means no fold: the log rotates, with one stderr line.
 - If another process takes the lock over during a fold, the log is not rotated that time, with one stderr line. No run is counted twice.
-- A line of the two log files that is not a run has no day, so it is not in the window. `gain` says how many there are on one line, and `--json` has `unreadable`. They are not in `skipped`, which counts only runs without byte counts. When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
+- A line of the two log files that is not a run has no day, so it is not in the window. `gain` says how many there are on one line, and `--json` has `unreadable`. They are not in `skipped`, which counts only runs without byte counts.
+- When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
+- An old log file whose runs have no usable id (a hand-made file) is not folded: its runs leave the score, with one stderr line.
 
 ### The numbers
 

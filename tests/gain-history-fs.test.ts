@@ -6,11 +6,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { MAX_FOLD_BYTES, parseGain, shiftDay } from '../src/core/gain.ts'
+import { MAX_FOLD_BYTES, emptyStore, parseGain, shiftDay } from '../src/core/gain.ts'
 import { lockText } from '../src/core/lock.ts'
-import { gainFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
+import { gainFile, gainLockFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
 import { readGainRows, runGain, type GainIo } from '../src/host/gain.ts'
-import { STORE_WRITE_RETRIES, STORE_WRITE_WAIT_MS, localDay, writeStore } from '../src/host/gainstore.ts'
+import { STORE_WRITE_RETRIES, localDay, writeStore } from '../src/host/gainstore.ts'
 import { dropLock, takeLock } from '../src/host/oauthlock.ts'
 import { appendRunLog, readLog } from '../src/host/runlog.ts'
 
@@ -295,8 +295,53 @@ test('a reset with no history yet writes the marker only', async () => {
   })
 })
 
-test('the retry of a blocked write of the history is bounded to about one second', () => {
-  assert.ok(STORE_WRITE_RETRIES * STORE_WRITE_WAIT_MS <= 1000)
+test('a write of the history that stays blocked is tried once and 4 times again, then given up', async () => {
+  await withHome(async home => {
+    let attempts = 0
+    const put = async () => {
+      attempts++
+      throw Object.assign(new Error('blocked'), { code: 'EBUSY' })
+    }
+    await assert.rejects(writeStore(home, emptyStore(), put), /blocked/)
+    assert.equal(attempts, 1 + STORE_WRITE_RETRIES)
+  })
+})
+
+test('a process that rotated during the fold leaves its small new log in place', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const all: number[] = []
+    let swapped = false
+    // The fold has written; then the log is rotated by a process that no longer needs the lock.
+    const write: typeof writeStore = async (h, store) => {
+      await writeStore(h, store)
+      if (!swapped) {
+        swapped = true
+        fs.renameSync(runLogFile(h), oldRunLogFile(h))
+        fs.writeFileSync(runLogFile(h), measured(999))
+        all.push(999)
+      }
+    }
+    for (let n = 0; n < 40; n++) {
+      await append(home, n, errors, { write })
+      all.push(n)
+    }
+    assert.ok(swapped)
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+  })
+})
+
+test('gain --reset with a gain.lock that is not a regular file names it and does not wait', async () => {
+  await withHome(async home => {
+    fs.mkdirSync(gainLockFile(home), { recursive: true })
+    const started = Date.now()
+    const r = await gain(home, ['--reset', '--yes'])
+    assert.ok(Date.now() - started < 1500)
+    assert.equal(r.code, 1)
+    assert.ok(r.text.includes(`${gainLockFile(home)} is not a regular file`), r.text)
+    assert.equal(fs.existsSync(gainFile(home)), false)
+  })
 })
 
 test('a lock that another process took over during the fold stops the rotation: nothing is counted twice or lost', async () => {
@@ -373,20 +418,26 @@ test('an old log over the fold size rotates without a fold and says so', async (
   })
 })
 
-test('a run id that gain.json cannot hold never makes the history unreadable', async () => {
+test('an old log with no usable run id is not folded, and its runs are not counted twice', async () => {
   await withHome(async home => {
     const errors: string[] = []
     const odd = (n: number) => measured(n).replace(`"id":"run-${n}"`, `"id":"odd_id/${n}"`)
-    const all: number[] = []
-    for (let n = 0; n < 40; n++) {
-      await appendRunLog(home, odd(n), e => errors.push(e), { maxBytes: MAX })
-      all.push(n)
-    }
-    assert.deepEqual(errors, [])
-    assert.deepEqual(await totals(home), expected(all))
-    const parsed = parseGain(fs.readFileSync(gainFile(home), 'utf8'))
-    assert.equal(parsed.kind, 'ok')
-    assert.equal(parsed.kind === 'ok' && parsed.store.folded, null)
+    for (let n = 0; n < 40; n++) await appendRunLog(home, odd(n), e => errors.push(e), { maxBytes: MAX })
+    assert.ok(errors.length > 0)
+    assert.ok(
+      errors.every(e => /no run id that the gain history can hold/.test(e)),
+      errors.join('\n'),
+    )
+    assert.equal(fs.existsSync(gainFile(home)), false)
+    // Only the runs still in the two logs count, each once.
+    const inLogs = [oldRunLogFile(home), runLogFile(home)].flatMap(f =>
+      fs
+        .readFileSync(f, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(l => Number(/odd_id\/(\d+)/.exec(l)![1])),
+    )
+    assert.deepEqual(await totals(home), expected(inLogs))
   })
 })
 
