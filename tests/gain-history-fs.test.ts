@@ -10,8 +10,8 @@ import { MAX_FOLD_BYTES, emptyStore, parseGain, shiftDay } from '../src/core/gai
 import { lockText } from '../src/core/lock.ts'
 import { gainFile, gainLockFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
 import { readGainRows, runGain, type GainIo } from '../src/host/gain.ts'
-import { STORE_WRITE_RETRIES, localDay, writeStore } from '../src/host/gainstore.ts'
-import { dropLock, takeLock } from '../src/host/oauthlock.ts'
+import { STORE_WRITE_RETRIES, localDay, resetStore, writeStore } from '../src/host/gainstore.ts'
+import { dropLock, takeLock, type LockFs } from '../src/host/oauthlock.ts'
 import { appendRunLog, readLog } from '../src/host/runlog.ts'
 
 const MAX = 1200
@@ -329,6 +329,52 @@ test('a process that rotated during the fold leaves its small new log in place',
     assert.ok(swapped)
     assert.deepEqual(errors, [])
     assert.deepEqual(await totals(home), expected(all))
+  })
+})
+
+test('a reset that cannot make its lock fails and changes nothing', async () => {
+  await withHome(async home => {
+    const readOnly = {
+      ...fs.promises,
+      open: async () => {
+        throw Object.assign(new Error('read-only'), { code: 'EROFS' })
+      },
+    } as unknown as LockFs
+    const done = await resetStore(home, () => new Date(), readOnly)
+    assert.equal(done.ok, false)
+    assert.ok(!done.ok && done.text.includes(gainLockFile(home)), JSON.stringify(done))
+    assert.equal(fs.existsSync(gainFile(home)), false)
+  })
+})
+
+test('the time of a reset is taken after the question: a run that ended during it is not counted', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const base = Date.now() - 3600_000
+    for (let n = 0; n < 3; n++) await appendRunLog(home, measured(n, base + n), e => errors.push(e), { maxBytes: MAX })
+    const ask = async () => {
+      await appendRunLog(home, measured(50, Date.now()), e => errors.push(e), { maxBytes: MAX })
+      await new Promise(resolve => setTimeout(resolve, 20))
+      return 'y'
+    }
+    const r = await gain(home, ['--reset'], { ask })
+    assert.equal(r.code, 0)
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected([]))
+    await appendRunLog(home, measured(51, Date.now() + 1000), e => errors.push(e), { maxBytes: MAX })
+    assert.deepEqual(await totals(home), expected([51]))
+  })
+})
+
+test('a reset that is confirmed after another one never moves the reset time back', async () => {
+  await withHome(async home => {
+    const later = new Date(Date.now() + 60_000)
+    const ask = async () => {
+      assert.equal((await gain(home, ['--reset', '--yes'], { now: () => later })).code, 0)
+      return 'yes'
+    }
+    assert.equal((await gain(home, ['--reset'], { ask })).code, 0)
+    assert.equal(folded(home)!.resetAt, later.toISOString())
   })
 })
 

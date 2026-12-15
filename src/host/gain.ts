@@ -144,7 +144,8 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
         return 0
       }
     }
-    const done = await resetStore(io.home, now)
+    // The time of the reset is read once the lock is held, after the question.
+    const done = await resetStore(io.home, () => io.now?.() ?? new Date())
     io.print(done.ok ? RESET_TEXT : `gain --reset failed: ${done.text}`)
     return done.ok ? 0 : 1
   }

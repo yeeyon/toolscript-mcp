@@ -4,11 +4,11 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { dayOfParts, emptyStore, parseGain, storeText, type GainStore } from '../core/gain.ts'
+import { dayOfParts, emptyStore, parseGain, resetMs, storeText, type GainStore } from '../core/gain.ts'
 import { gainFile, gainLockFile, gainLockName } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { blockedRetry, writeConfig } from './configfile.ts'
-import { dropLock, takeLock } from './oauthlock.ts'
+import { dropLock, takeLock, type LockFs } from './oauthlock.ts'
 import { readText } from './shapes.ts'
 
 /** The one local day function: the local year, month and date of a time, as `YYYY-MM-DD`. No locale, no zone table. */
@@ -60,16 +60,30 @@ export const lockBlocked = async (home: string): Promise<boolean> => {
   return found !== undefined && !found.isFile()
 }
 
-/** Sets the store back to zero: no rows, `resetAt` now, `folded` kept. The run log is not touched. */
+/**
+ * Sets the store back to zero: no rows, `resetAt` now, `folded` kept. The run log is not touched. `now` is read once
+ * the lock is held, after any question to the person, so runs that ended during the question are not counted, and
+ * `resetAt` never moves back past an earlier reset. With no lock the history is not changed: two resets at once could
+ * overwrite each other. `lockIo` is for a test.
+ */
 export const resetStore = async (
   home: string,
-  now: Date,
+  now: () => Date,
+  lockIo?: LockFs,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly text: string }> => {
   if (await lockBlocked(home))
     return { ok: false, text: `${gainLockFile(home)} is not a regular file. Remove it, then run gain --reset again.` }
-  const held = await takeLock(gainLockName(home), Date.now() + GAIN_LOCK_WAIT_MS, GAIN_LOCK_STALE_MS)
+  const held = await takeLock(
+    gainLockName(home),
+    Date.now() + GAIN_LOCK_WAIT_MS,
+    GAIN_LOCK_STALE_MS,
+    lockIo,
+    'gain --reset needs it, so it changes nothing.',
+  )
   if (held === 'busy')
     return { ok: false, text: 'another toolscript-mcp process holds the gain history. Try again in a moment.' }
+  if (held === 'none')
+    return { ok: false, text: `cannot make the lock file ${gainLockFile(home)}, so the gain history was not changed.` }
   try {
     const loaded = await loadStore(home)
     if (loaded.kind === 'newer')
@@ -80,11 +94,13 @@ export const resetStore = async (
     if (loaded.kind === 'unreadable')
       return { ok: false, text: `the saved gain history cannot be read (${loaded.reason}), so it was not changed.` }
     const folded = loaded.kind === 'ok' ? loaded.store.folded : null
-    await writeStore(home, { version: 1, folded, resetAt: now.toISOString(), rows: [] })
+    const before = loaded.kind === 'ok' ? resetMs(loaded.store) : undefined
+    const at = new Date(Math.max(now().getTime(), before ?? 0))
+    await writeStore(home, { version: 1, folded, resetAt: at.toISOString(), rows: [] })
     return { ok: true }
   } catch (err) {
     return { ok: false, text: `cannot write the gain history: ${errorText(err)}` }
   } finally {
-    if (held !== 'none') await dropLock(held)
+    await dropLock(held)
   }
 }
