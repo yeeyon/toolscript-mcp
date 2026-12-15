@@ -256,8 +256,8 @@ test('a task stops requesting progress when the original call returns its handle
 })
 
 test(titleOf('answer-once'), async t => {
-  const began = Date.now()
   const host = start(t)
+  const clk = clock()
   assert.deepEqual((await host.request('server/discover')).capabilities.extensions[ID], {})
   const { taskId, key } = await pending(host)
   assert.deepEqual(host.events(), ['prepare', 'ask'])
@@ -276,6 +276,7 @@ test(titleOf('answer-once'), async t => {
   assert.equal((await host.poll(taskId)).status, 'input_required')
   await Promise.all([1, 2].map(() => host.request('tasks/update', { taskId, inputResponses: input(key) })))
   const complete = await host.poll(taskId)
+  clk.mark('tasks/get', complete.status)
   assert.equal(complete.status, 'completed')
   assert.equal(complete.result.isError, false)
   assert.deepEqual(host.events(), ['prepare', 'ask', 'commit'])
@@ -289,10 +290,9 @@ test(titleOf('answer-once'), async t => {
       Buffer.byteLength(JSON.stringify({ receipt, color: 'blue' })),
     returnedBytes: Buffer.byteLength(complete.result.content[0].text),
   })
-  const elapsedMs = Date.now() - began
   trace('answer-once', {
-    elapsedMs,
-    steps: [{ method: 'tasks/get', state: complete.status, atMs: elapsedMs }],
+    elapsedMs: clk.elapsedMs(),
+    steps: clk.steps,
     task: complete.status,
     isError: complete.result.isError,
     commits: count(host.events(), 'commit'),
@@ -436,13 +436,25 @@ const exitOf = text => {
   return code === undefined ? null : Number(code)
 }
 const startAt = host => host.records().find(r => r.event === 'start').at
+// Times each wire answer as it arrives, from the moment the test sends its first request (never after the fact).
+const clock = () => {
+  const sent = Date.now()
+  const steps = []
+  return {
+    sent,
+    steps,
+    mark: (method, state) => steps.push({ method, state, atMs: Date.now() - sent }),
+    elapsedMs: () => steps.at(-1).atMs,
+  }
+}
 const samplingOf = host => host.client.messages.filter(m => m.method === 'sampling/createMessage').length
-// True when the job was still running at a read that began at or after the 90 s cutoff, by the order of the fixture records.
-const runningAtCutoff = records => {
-  const begun = records.find(r => r.event === 'start')
+// True when the job was still running at a read that began at or after 90 s from the send of the call, by the order of
+// the fixture records. The host counts its 90 s from the receipt, which is never earlier than the send, so a read in this
+// window is one that the host took for a read after its cutoff, also when the job started late.
+const runningAtCutoff = (records, sent) => {
   for (const r of records) {
     if (r.event === 'exit') return false
-    if (r.event === 'read' && r.at >= begun.at + 90_000) return true
+    if (r.event === 'read' && r.at >= sent + 90_000) return true
   }
   return false
 }
@@ -454,15 +466,16 @@ test(
     const one = async (id, jobMs, expected) => {
       const host = start(t, { background: true, promoteMs: null, fixture: { jobMs, record: true } })
       await host.request('server/discover')
+      const clk = clock()
       const first = await host.request(
         'tools/call',
         { name: 'run_code', arguments: { code: `return ${START}` } },
         { ...commandClient, ms: 110_000 },
       )
+      clk.mark('tools/call', first.resultType)
       const received = Date.now() - startAt(host)
-      const steps = [{ method: 'tools/call', state: first.resultType, atMs: received }]
-      if (first.resultType !== expected && (expected === 'complete') === runningAtCutoff(host.records())) {
-        invalidTiming(id, { elapsedMs: received, steps, starts: count(host.events(), 'start') })
+      if (first.resultType !== expected && (expected === 'complete') === runningAtCutoff(host.records(), clk.sent)) {
+        invalidTiming(id, { elapsedMs: clk.elapsedMs(), steps: clk.steps, starts: count(host.events(), 'start') })
         assert.fail('the runner was too slow for this case; rerun the job')
       }
       assert.equal(first.resultType, expected, JSON.stringify(first))
@@ -471,7 +484,7 @@ test(
       if (expected === 'task') {
         assert.ok(received >= 90_000, String(received))
         const terminal = await finalOf(host, first)
-        steps.push({ method: 'tasks/get', state: terminal.status, atMs: Date.now() - startAt(host) })
+        clk.mark('tasks/get', terminal.status)
         task = terminal.status
         result = terminal.result
         const again = await host.request('tasks/get', { taskId: first.taskId })
@@ -483,8 +496,8 @@ test(
       assert.equal(count(host.events(), 'exit'), 1)
       const text = textOf(result)
       trace(id, {
-        elapsedMs: received,
-        steps,
+        elapsedMs: clk.elapsedMs(),
+        steps: clk.steps,
         task,
         command: commandOf(text),
         exitCode: exitOf(text),
@@ -494,7 +507,10 @@ test(
       })
       t.diagnostic(`${jobMs / 1000} s job: first response ${first.resultType} at ${received} ms, one start, exit 23`)
     }
-    await Promise.all([one('inline-88', 88_000, 'complete'), one('handle-94', 94_000, 'task')])
+    // Both jobs end before the test does, so one case that fails or runs too slow never hides the trace of the other.
+    const settled = await Promise.allSettled([one('inline-88', 88_000, 'complete'), one('handle-94', 94_000, 'task')])
+    const failed = settled.find(s => s.status === 'rejected')
+    if (failed) throw failed.reason
   },
 )
 
@@ -502,12 +518,15 @@ test(titleOf('terminal-stable'), async t => {
   // The shortest limit that the config allows is 5 s: the job runs 7 s, past it.
   const host = start(t, { background: true, limit: 5, fixture: { jobMs: 7000, record: true } })
   await host.request('server/discover')
+  const clk = clock()
   const handle = await run(host, `return ${START}`)
+  clk.mark('tools/call', handle.resultType)
   const modelDeliveries = []
   const check = watchTask(host.request, handle.taskId, result => modelDeliveries.push(result))
   for (let i = 0; i < 2; i++) assert.equal((await check()).status, 'working')
   assert.deepEqual(modelDeliveries, [])
   const terminal = await waitForTask(check, AbortSignal.timeout(30000))
+  clk.mark('tasks/get', terminal.status)
   await Promise.all([check(), check()])
   assert.deepEqual(modelDeliveries, [terminal])
   assert.equal(terminal.status, 'completed')
@@ -545,11 +564,8 @@ test(titleOf('terminal-stable'), async t => {
   assert.ok(line.background.reads >= 2 && line.background.waitMs >= 7000, JSON.stringify(line.background))
   assert.equal(line.calls.length, 1)
   trace('terminal-stable', {
-    elapsedMs: Date.now() - startAt(host),
-    steps: [
-      { method: 'tools/call', state: handle.resultType, atMs: 0 },
-      { method: 'tasks/get', state: terminal.status, atMs: Date.now() - startAt(host) },
-    ],
+    elapsedMs: clk.elapsedMs(),
+    steps: clk.steps,
     task: terminal.status,
     command: commandOf(text),
     exitCode: exitOf(text),
@@ -669,7 +685,9 @@ test('the wait has its own cap and then reads no more', async t => {
 test(titleOf('cancel-stops-reads'), async t => {
   const host = start(t, { background: true, fixture: { jobMs: 6000, record: true } })
   await host.request('server/discover')
+  const clk = clock()
   const handle = await run(host, `return ${START}`)
+  clk.mark('tools/call', handle.resultType)
   assert.equal(handle.resultType, 'task')
   await until(() => count(host.events(), 'read') >= 1, 'the host read the status')
   await host.request('tasks/cancel', { taskId: handle.taskId })
@@ -678,14 +696,12 @@ test(titleOf('cancel-stops-reads'), async t => {
   await delay(1000)
   assert.equal(count(host.events(), 'read'), reads)
   const task = await host.request('tasks/get', { taskId: handle.taskId })
+  clk.mark('tasks/get', task.status)
   assert.equal(task.status, 'cancelled')
   assert.equal(task.result, undefined)
   trace('cancel-stops-reads', {
-    elapsedMs: Date.now() - startAt(host),
-    steps: [
-      { method: 'tools/call', state: handle.resultType, atMs: 0 },
-      { method: 'tasks/get', state: task.status, atMs: Date.now() - startAt(host) },
-    ],
+    elapsedMs: clk.elapsedMs(),
+    steps: clk.steps,
     task: task.status,
     starts: count(host.events(), 'start'),
     reads,
@@ -739,9 +755,9 @@ test('clients without Tasks, a host without the flag and a legacy connection get
 })
 
 test(titleOf('failure-report-once'), async t => {
-  const began = Date.now()
   const host = start(t, { background: true })
   await host.request('server/discover')
+  const clk = clock()
   const external = processOwner(t, host.home)
   const reports = []
   let lookups = 0
@@ -782,6 +798,7 @@ test(titleOf('failure-report-once'), async t => {
     [failed],
   )
   await Promise.all([watch(), watch()])
+  clk.mark('events/poll', 'none')
   assert.deepEqual(reports, [{ jobId: failed, exitCode: 23 }])
   assert.equal(lookups, 1)
   assert.equal(host.client.messages.filter(m => m.method === 'sampling/createMessage').length, 0)
@@ -789,7 +806,8 @@ test(titleOf('failure-report-once'), async t => {
     'external success and idle polls: 0 reports; failure plus replay: 1 ToolScript lookup, 1 report, exit 23',
   )
   trace('failure-report-once', {
-    elapsedMs: Date.now() - began,
+    elapsedMs: clk.elapsedMs(),
+    steps: clk.steps,
     command: reports[0].exitCode === 0 ? 'passed' : 'failed',
     exitCode: reports[0].exitCode,
     reports: reports.length,
@@ -800,7 +818,9 @@ test(titleOf('failure-report-once'), async t => {
 test(titleOf('refusal-unverified'), async t => {
   const host = start(t, { background: true, denyReader: true, fixture: { jobMs: 1500, record: true } })
   await host.request('server/discover')
+  const clk = clock()
   const result = await run(host, `return ${START}`)
+  clk.mark('tools/call', result.resultType)
   assert.equal(result.resultType, 'complete')
   assert.equal(result.isError, true)
   const text = textOf(result)
@@ -810,8 +830,8 @@ test(titleOf('refusal-unverified'), async t => {
   assert.equal(count(host.events(), 'start'), 1)
   assert.equal(count(host.events(), 'read'), 0)
   trace('refusal-unverified', {
-    elapsedMs: Date.now() - startAt(host),
-    steps: [{ method: 'tools/call', state: result.resultType, atMs: Date.now() - startAt(host) }],
+    elapsedMs: clk.elapsedMs(),
+    steps: clk.steps,
     command: commandOf(text),
     exitCode: exitOf(text),
     isError: result.isError,

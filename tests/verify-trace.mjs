@@ -44,7 +44,17 @@ export const titleOf = id => {
   return found.title
 }
 
-export const REASONS = ['skipped', 'unmatched', 'failed', 'no-trace', 'duplicate', 'invalid-timing', 'bad-trace']
+// `sampling`: the case saw a sampling request, so the host called a model. It has its own word so that it never reads as `failed`.
+export const REASONS = [
+  'skipped',
+  'unmatched',
+  'failed',
+  'no-trace',
+  'duplicate',
+  'invalid-timing',
+  'bad-trace',
+  'sampling',
+]
 const METHODS = ['tools/call', 'tasks/get', 'tasks/update', 'tasks/cancel', 'events/poll']
 const STEP_STATES = ['none', 'working', 'input_required', 'completed', 'cancelled', 'failed', 'complete', 'task']
 const TASK_STATES = ['none', 'working', 'input_required', 'completed', 'cancelled', 'failed']
@@ -130,6 +140,15 @@ export function lineOf(line, ids = ALL_IDS) {
     if (!accepts) throw new TypeError(`trace line: unknown key ${key}`)
     if (!accepts(value)) throw new TypeError(`trace line: bad value for ${key}`)
   }
+  if (line.kind === 'scenario' && Array.isArray(line.steps)) {
+    let last = 0
+    for (const step of line.steps) {
+      if (step.atMs < last) throw new TypeError('trace line: steps go back in time')
+      last = step.atMs
+    }
+    if (line.elapsedMs !== undefined && last > line.elapsedMs)
+      throw new TypeError('trace line: a step is after elapsedMs')
+  }
   const text = JSON.stringify(line)
   if (text.length > MAX_LINE) throw new TypeError('trace line: too long')
   return text
@@ -166,13 +185,33 @@ export function readTrace(text, ids = ALL_IDS, kinds = ['scenario']) {
   return { lines, bad }
 }
 
-// A string value of a line that holds one of the needles. Keys are fixed words, so only values are read.
-export function leaks(lines, needles) {
-  const wanted = needles.filter(n => typeof n === 'string' && n !== '')
-  const walk = v =>
-    typeof v === 'string'
-      ? wanted.some(n => v.includes(n))
-      : v !== null && typeof v === 'object' && Object.values(v).some(walk)
+// Every string that a valid line can hold is a fixed word, an id of the table or fixed-length hex, so a leak cannot pass
+// `lineOf`. This is the second check, on the lines as read back. A path is found as a part of a value. The user name is
+// found only as a whole value that is not a fixed word: a user named `ed`, `fail` or `dad` must not turn every run red.
+const VOCABULARY = new Set([
+  ...ALL_IDS,
+  ...REASONS,
+  ...METHODS,
+  ...STEP_STATES,
+  ...TASK_STATES,
+  ...COMMANDS,
+  ...MODES,
+  'run',
+  'scenario',
+  'verdict',
+  'tasks',
+  process.platform,
+  process.arch,
+  process.versions.node,
+])
+
+export function leaks(lines, { paths = [], name = '' } = {}) {
+  const where = paths.filter(n => typeof n === 'string' && n !== '')
+  const walk = v => {
+    if (typeof v === 'string')
+      return where.some(n => v.includes(n)) || (name !== '' && v === name && !VOCABULARY.has(v))
+    return v !== null && typeof v === 'object' && Object.values(v).some(walk)
+  }
   return lines.some(walk)
 }
 
@@ -202,7 +241,7 @@ function wordOf(c, found, mine) {
   const [line] = mine
   if (line.ok !== true) return 'failed'
   if (line.task === 'failed' || (line.isError === true && c.error !== true)) return 'failed'
-  if (line.samplingRequests !== undefined && line.samplingRequests !== 0) return 'failed'
+  if (line.samplingRequests !== undefined && line.samplingRequests !== 0) return 'sampling'
   if (c.sampling === true && line.samplingRequests === undefined) return 'bad-trace'
   return 'ok'
 }

@@ -127,9 +127,20 @@ describe('the writer', () => {
     const read = readTrace(text)
     assert.equal(read.lines.length, 1)
     assert.equal(read.bad, 2)
-    assert.equal(leaks([{ steps: [{ method: 'tasks/get' }], id: 'answer-once' }], ['/tmp/x', 'runner']), false)
-    assert.equal(leaks([{ id: 'answer-once' }], ['once']), true)
-    assert.equal(leaks([{ id: 'answer-once' }], ['']), false)
+    const line = { kind: 'scenario', id: 'answer-once', command: 'failed' }
+    assert.equal(leaks([line], { paths: ['/tmp/x'], name: 'runner' }), false)
+    assert.equal(leaks([{ ...line, id: '/tmp/x/home' }], { paths: ['/tmp/x'] }), true)
+    assert.equal(leaks([{ ...line, id: 'jo' }], { name: 'jo' }), true)
+    // A user named like a fixed word or like hex never turns a run red.
+    for (const name of ['ed', 'fail', 'failed', 'dad', 'bee', 'run', 'tasks', 'ok', ''])
+      assert.equal(leaks([{ ...line, commit: 'dadbee'.repeat(6) + 'dead' }], { name }), false, name)
+  })
+
+  test('a step that goes back in time or lies after elapsedMs is refused', () => {
+    const step = (atMs: number) => ({ method: 'tools/call', state: 'task', atMs })
+    assert.ok(lineOf(scenario({ elapsedMs: 10, steps: [step(0), step(4), step(10)] })))
+    assert.throws(() => lineOf(scenario({ elapsedMs: 10, steps: [step(5), step(4)] })), /back in time/)
+    assert.throws(() => lineOf(scenario({ elapsedMs: 10, steps: [step(11)] })), /after elapsedMs/)
   })
 })
 
@@ -201,7 +212,7 @@ describe('the judge', () => {
     )
     assert.equal(
       word(x => (x.lines[0].samplingRequests = 1)),
-      'failed',
+      'sampling',
     )
     assert.equal(
       word(x => {
@@ -275,6 +286,54 @@ describe('the failing control, through the real path', () => {
     }
   })
 
+  test('a trace line that holds the user name turns the run red and no scenario line is written', async () => {
+    const name = os.userInfo().username
+    const table = [{ id: name, mode: 'fast', title: 'control case named after the user' }]
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
+    try {
+      const result = await runVerify({
+        mode: 'fast',
+        outDir: out,
+        meta: META,
+        table,
+        testFile: path.join(import.meta.dirname, 'fixtures', 'verify-control-leak.mjs'),
+        stderr: quiet as never,
+      })
+      assert.equal(result.code, 1)
+      assert.ok(result.lines.some(l => l.startsWith('bad-trace: a trace line holds')))
+      const text = fs.readFileSync(path.join(out, 'fast', 'tasks.jsonl'), 'utf8')
+      assert.deepEqual(
+        text
+          .trim()
+          .split('\n')
+          .map(l => JSON.parse(l).kind),
+        ['run', 'verdict'],
+      )
+      assert.equal(JSON.parse(text.trim().split('\n')[1]).badTrace, 1)
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true })
+    }
+  })
+
+  test('a stale trace file is removed at the start of a run', async () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
+    try {
+      fs.mkdirSync(path.join(out, 'fast'))
+      fs.writeFileSync(path.join(out, 'fast', 'tasks.jsonl'), 'stale\n')
+      await runVerify({
+        mode: 'fast',
+        outDir: out,
+        meta: META,
+        table: CONTROL.slice(0, 1),
+        testFile: CONTROL_FILE,
+        stderr: quiet as never,
+      })
+      assert.doesNotMatch(fs.readFileSync(path.join(out, 'fast', 'tasks.jsonl'), 'utf8'), /stale/)
+    } finally {
+      fs.rmSync(out, { recursive: true, force: true })
+    }
+  })
+
   test('a table that holds only the traced passing case is green', async () => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
     try {
@@ -308,6 +367,25 @@ describe('the command line', () => {
       assert.equal(result.code, 2, argv.join(' '))
       assert.equal(result.err.length, 1)
       assert.match(result.err[0], /^usage: npm run verify -- tasks/)
+    }
+  })
+
+  test('--out takes a folder, never the next flag', async () => {
+    const result = await run(['tasks', '--out', '--real-time'])
+    assert.equal(result.code, 2)
+    assert.match(result.err[0], /^usage:/)
+  })
+
+  test('no git commit exits 1 with the reason', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-root-'))
+    try {
+      fs.mkdirSync(path.join(root, 'dist', 'host'), { recursive: true })
+      fs.writeFileSync(path.join(root, 'dist', 'host', 'main.js'), '')
+      const result = await run(['tasks'], root)
+      assert.equal(result.code, 1)
+      assert.match(result.err[0], /no git commit/)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 
