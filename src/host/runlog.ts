@@ -7,6 +7,7 @@ import path from 'node:path'
 import {
   MAX_FOLD_BYTES,
   emptyStore,
+  type GainStore,
   gainDays,
   gainRows,
   lastRunId,
@@ -46,6 +47,8 @@ export type RunLogOptions = {
   readonly maxBytes?: number
   readonly rename?: (from: string, to: string) => Promise<void>
   readonly write?: typeof writeStore
+  /** Runs between the open of the log and the write of a line: a test rotates the log there. */
+  readonly afterOpen?: () => Promise<void>
   readonly now?: () => Date
   readonly env?: NodeJS.ProcessEnv
 }
@@ -60,7 +63,8 @@ const foldRunLog = async (
   held: Held,
   log: (line: string) => void,
   options: RunLogOptions,
-): Promise<void> => {
+  again?: GainStore,
+): Promise<Folded | undefined> => {
   try {
     const old = oldRunLogFile(home)
     const info = await fs.promises.stat(old).catch(() => undefined)
@@ -69,16 +73,20 @@ const foldRunLog = async (
       log('the run log is too large to fold into the gain history: its runs leave the gain count')
       return
     }
-    const loaded = await loadStore(home)
-    if (loaded.kind === 'newer' || loaded.kind === 'unreadable') {
-      log(
-        loaded.kind === 'newer'
-          ? 'the gain history is from a newer version: the runs of the old run log leave the gain count'
-          : `the gain history cannot be read (${loaded.reason}): the runs of the old run log leave the gain count`,
-      )
-      return
+    // A second pass starts from the store before the first one: its rows are not added twice.
+    let store = again
+    if (store === undefined) {
+      const loaded = await loadStore(home)
+      if (loaded.kind === 'newer' || loaded.kind === 'unreadable') {
+        log(
+          loaded.kind === 'newer'
+            ? 'the gain history is from a newer version: the runs of the old run log leave the gain count'
+            : `the gain history cannot be read (${loaded.reason}): the runs of the old run log leave the gain count`,
+        )
+        return
+      }
+      store = loaded.kind === 'ok' ? loaded.store : emptyStore()
     }
-    const store = loaded.kind === 'ok' ? loaded.store : emptyStore()
     const entries = entriesOf(await readLog(old))
     const last = lastRunId(entries)
     // A file with no run that `gain.json` can name by its id cannot be told from a folded one: it is not folded.
@@ -87,7 +95,7 @@ const foldRunLog = async (
         log('the old run log has no run id that the gain history can hold: its runs leave the gain count')
       return
     }
-    if (last === store.folded) return
+    if (again === undefined && last === store.folded) return
     const now = (options.now ?? (() => new Date()))()
     const { days } = gainDays((options.env ?? process.env).TOOLSCRIPT_GAIN_DAYS)
     const { rows } = gainRows(entries, { dayOf: localDay, now, after: resetMs(store) })
@@ -100,10 +108,18 @@ const foldRunLog = async (
       resetAt: store.resetAt,
       rows: pruneRows(mergeRows(store.rows, rows), localDay(now), days),
     })
+    return { size: info.size, base: store }
   } catch (err) {
     log(`cannot fold the run log into the gain history: ${errorText(err)}`)
+    return undefined
   }
 }
+
+/** A fold that was written: the size that the old log had before it was read, and the store that it started from. */
+type Folded = { readonly size: number; readonly base: GainStore }
+
+/** How many times a fold starts again because a late write made the old log grow before the rename. */
+const REFOLDS = 3
 
 /**
  * Rotates the run log under the lock of the gain history: fold, then rename. 'busy' (another process holds the lock to
@@ -135,21 +151,44 @@ const rotate = async (
     // Another process may have rotated while this one waited for the lock.
     if (held !== 'none') {
       if (!rotates(await sizeOf(file), add, max)) return
-      await foldRunLog(home, held, log, options)
-      // The rename overwrites `runs.1.jsonl`: with a lock that another process took over, that file may be one that it
-      // has not folded yet. The line is appended and the next run tries again.
-      if (!(await holdsLock(held))) {
-        log('the gain history lock was taken over: the run log is not rotated this time')
-        return
+      let folded = await foldRunLog(home, held, log, options)
+      for (let refolds = 0; ; refolds++) {
+        // The rename overwrites `runs.1.jsonl`: with a lock that another process took over, that file may be one that it
+        // has not folded yet. The line is appended and the next run tries again.
+        if (!(await holdsLock(held))) {
+          log('the gain history lock was taken over: the run log is not rotated this time')
+          return
+        }
+        // A process that took the lock over may have rotated already: a new small file is never renamed over runs.1.jsonl.
+        if (!rotates(await sizeOf(file), add, max)) return
+        // A host that opened the log before the last rotation can still write into `runs.1.jsonl`: a line that came after
+        // the fold read the file is folded again, from the store before the first fold, before the rename takes it away.
+        if (folded === undefined || refolds >= REFOLDS || (await sizeOf(oldRunLogFile(home))) === folded.size) break
+        folded = await foldRunLog(home, held, log, options, folded.base)
       }
-      // A process that took the lock over may have rotated already: a new small file is never renamed over runs.1.jsonl.
-      if (!rotates(await sizeOf(file), add, max)) return
     }
     await (options.rename ?? fs.promises.rename)(file, oldRunLogFile(home)).catch(err => {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
     })
   } finally {
     if (held !== 'none') await dropLock(held)
+  }
+}
+
+/**
+ * Appends one line. A rotation by another process that overwrote the file between the open and the write leaves the line
+ * in a file that has no name any more (`nlink` 0): the line is written again to the new log, a few times at most.
+ */
+const appendLine = async (file: string, line: string, options: RunLogOptions): Promise<void> => {
+  for (let tries = 0; tries < 3; tries++) {
+    const handle = await fs.promises.open(file, 'a', 0o600)
+    try {
+      await options.afterOpen?.()
+      await handle.appendFile(line)
+      if ((await handle.stat()).nlink > 0) return
+    } finally {
+      await handle.close()
+    }
   }
 }
 
@@ -171,7 +210,7 @@ export const appendRunLog = async (
       // Another process may rotate between the size check and the rename: a missing file means it did.
       if (rotates(await sizeOf(file), add, options.maxBytes)) await rotate(home, add, log, options)
       // Only the person reads it: tool names show what the programs did.
-      await fs.promises.appendFile(file, line, { mode: 0o600 })
+      await appendLine(file, line, options)
     } catch (err) {
       log(`cannot write the run log: ${errorText(err)}`)
     }

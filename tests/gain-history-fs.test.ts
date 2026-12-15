@@ -307,6 +307,50 @@ test('a write of the history that stays blocked is tried once and 4 times again,
   })
 })
 
+test('a line that a late writer adds to runs.1.jsonl after the fold read it is folded before the rename takes it away', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const all: number[] = []
+    let late = false
+    // The interleaving: host B opened the log before the last rotation and writes after host A read runs.1.jsonl.
+    const write: typeof writeStore = async (h, store) => {
+      await writeStore(h, store)
+      if (!late) {
+        late = true
+        fs.appendFileSync(oldRunLogFile(h), measured(777))
+        all.push(777)
+      }
+    }
+    for (let n = 0; n < 40; n++) {
+      await append(home, n, errors, { write })
+      all.push(n)
+    }
+    assert.ok(late, 'a fold happened')
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+  })
+})
+
+test('a line that a host writes after another host overwrote the file it opened is written again', async t => {
+  if (process.platform === 'win32') return t.skip('a file that is open cannot be replaced on Windows')
+  await withHome(async home => {
+    const errors: string[] = []
+    let rotated = false
+    // The interleaving: host B opened runs.jsonl; host A rotated twice, and the file of B is now overwritten.
+    const afterOpen = async () => {
+      if (rotated) return
+      rotated = true
+      fs.renameSync(runLogFile(home), oldRunLogFile(home))
+      fs.writeFileSync(runLogFile(home), '')
+      fs.renameSync(runLogFile(home), oldRunLogFile(home))
+    }
+    await append(home, 0, errors, { afterOpen })
+    assert.ok(rotated)
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected([0]))
+  })
+})
+
 test('a process that rotated during the fold leaves its small new log in place', async () => {
   await withHome(async home => {
     const errors: string[] = []
