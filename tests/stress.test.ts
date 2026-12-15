@@ -1076,8 +1076,13 @@ describe('the plan of a run', () => {
 
 describe('the plan command in a git repository', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stress-plan-'))
-  after(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' }
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'stress-gitcfg-'))
+  fs.writeFileSync(path.join(empty, 'config'), '')
+  after(() => {
+    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(empty, { recursive: true, force: true })
+  })
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(empty, 'config'), GIT_CONFIG_NOSYSTEM: '1' }
   const git = (...args: string[]) => {
     const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true, env: gitEnv })
     assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr)
