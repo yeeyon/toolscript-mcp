@@ -5,7 +5,9 @@
 #   gh workflow run stress.yml --ref <branch> -f profile=one -f target=tests/lazy.e2e.mjs -f pattern="2 s kill" -f count=200 -f os=windows-latest
 # or push a copy of a branch to stress/<name>: the profile of the stress.json at the root of that branch runs (default flakes).
 # A stress/** branch is deleted by the person who pushed it, when the run is read. A schedule runs flakes and baseline on main
-# every Sunday: its baseline compares main with the newest v* release tag. A green flakes and baseline run on main is a
+# every Sunday: its baseline compares main with the newest v* release tag. An empty base of a dispatch means the same: the newest
+# stable tag whose commit is not the run's own, never the commit itself. An explicit base (also main) is kept for a diagnostic.
+# The plan records the base as a commit (artifact stress-plan, plan.json) and each baseline job proves its two checkouts. A green flakes and baseline run on main is a
 # condition of the release (AGENTS.md). A run of one profile ends its repeats at 55 minutes (--deadline 55, the setup before it was not timed, so 15 minutes stay for it and the upload) and writes the block of
 # each target when it ends, so the 70-minute limit of a job never leaves a run with no summary.
 #
@@ -44,9 +46,9 @@ on:
         default: default
         options: [default, '22.13', '24']
       base:
-        description: 'baseline: the ref to compare with'
+        description: 'baseline: the ref to compare with; empty is the newest release tag at another commit than this run'
         type: string
-        default: main
+        default: ''
   push:
     branches: ['stress/**']
   schedule:
@@ -72,6 +74,7 @@ jobs:
       baseline: ${{ steps.plan.outputs.baseline }}
       has_baseline: ${{ steps.plan.outputs.has_baseline }}
       base: ${{ steps.plan.outputs.base }}
+      base_ref: ${{ steps.plan.outputs.base_ref }}
     steps:
       # The whole history with its tags: the schedule compares with the newest v* tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -80,7 +83,7 @@ jobs:
           persist-credentials: false
       # The inputs reach the script as environment variables, never inside a shell command.
       - id: plan
-        run: node scripts/stress.mjs plan
+        run: node scripts/stress.mjs plan --plan-json stress-plan/plan.json
         env:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_PROFILE: ${{ inputs.profile }}
@@ -90,6 +93,12 @@ jobs:
           INPUT_OS: ${{ inputs.os }}
           INPUT_NODE: ${{ inputs.node }}
           INPUT_BASE: ${{ inputs.base }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stress-plan
+          path: stress-plan/plan.json
+          retention-days: 90
+          if-no-files-found: error
 
   stress:
     needs: plan
@@ -172,6 +181,20 @@ jobs:
           ref: ${{ needs.plan.outputs.base }}
           path: base
           persist-credentials: false
+      # The base is a commit that the plan resolved once, and the head is the commit of this run: a moved tag cannot change either.
+      - name: Prove the base and head checkouts
+        shell: bash
+        run: |
+          base="$(git -C base rev-parse HEAD)"
+          head="$(git -C head rev-parse HEAD)"
+          echo "base $BASE_REF $base"
+          echo "head $head"
+          if [ "$base" != "$BASE_SHA" ]; then echo "::error::base is $base, the plan said $BASE_SHA ($BASE_REF)"; exit 1; fi
+          if [ "$head" != "$HEAD_SHA" ]; then echo "::error::head is $head, this run is $HEAD_SHA"; exit 1; fi
+        env:
+          BASE_SHA: ${{ needs.plan.outputs.base }}
+          BASE_REF: ${{ needs.plan.outputs.base_ref }}
+          HEAD_SHA: ${{ github.sha }}
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: ${{ matrix.node }}

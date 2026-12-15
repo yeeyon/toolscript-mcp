@@ -1071,9 +1071,12 @@ const SAFE_REF = /^[A-Za-z0-9._/-]+$/
  * The jobs of one run. `event` is the name of the GitHub event, `inputs` the inputs of a dispatch (profile, target, pattern,
  * count, os, node, base), `branch` the stress.json of a stress/** branch. A schedule is flakes and baseline. cpu1 has no macOS
  * job: macOS has no way to limit a job to one CPU. At most 3 macOS jobs run for one event (flakes 2, baseline 1), under the
- * unverified macOS limit of GitHub, which is taken as 5.
+ * unverified macOS limit of GitHub, which is taken as 5. `tags` is [{ name, sha }] (or a function that gives it, called only when
+ * the default base is needed) and `head` the commit of the run. The base is { ref, sha?, explicit } or null when no baseline job
+ * runs: an explicit ref is kept as given (even main or the head, for a diagnostic), an empty base of a dispatch and a schedule is
+ * the newest release tag whose commit is not the head, and a push to stress/** compares with main. `sha` is known only for a tag.
  */
-export const planOf = ({ event, inputs = {}, branch = {}, latestTag }) => {
+export const planOf = ({ event, inputs = {}, branch = {}, tags, head }) => {
   const source = event === 'push' ? { profile: 'flakes', ...branch } : inputs
   const profiles = event === 'schedule' ? ['flakes', 'baseline'] : [source.profile || 'flakes']
   for (const p of profiles)
@@ -1105,28 +1108,59 @@ export const planOf = ({ event, inputs = {}, branch = {}, latestTag }) => {
       }
   }
   // The base goes to $GITHUB_OUTPUT: a ref has no newline, no leading dash and no `..`, so no line of output can be forged.
-  // The weekly run compares with the newest release, not with main: main against main shows nothing.
-  if (event === 'schedule' && !latestTag)
-    throw new Error('the weekly baseline needs a v* release tag, and there is none')
-  const ref = String(event === 'schedule' ? latestTag : source.base || 'main')
-  if (!SAFE_REF.test(ref) || ref.startsWith('-') || ref.includes('..'))
+  // The weekly run and an empty base compare with the newest release, not with main: main against main shows nothing.
+  const given = event === 'schedule' ? '' : String(source.base ?? '')
+  if (given !== '' && (!SAFE_REF.test(given) || given.startsWith('-') || given.includes('..')))
     throw new Error('base is a ref: letters, digits and . _ / -')
+  let base = null
+  if (baseline.length > 0) {
+    if (given !== '') base = { ref: given, explicit: true }
+    else if (event === 'push') base = { ref: 'main', explicit: false }
+    else {
+      const tag = defaultBase(typeof tags === 'function' ? tags() : (tags ?? []), head)
+      base = { ref: tag.name, sha: tag.sha, explicit: false }
+    }
+  }
   const mac = [...stress, ...baseline].filter(j => j.os === 'macos-latest').length
   if (mac > 3) throw new Error('more than 3 macOS jobs: ' + mac)
-  return { stress, baseline, base: ref }
+  return { stress, baseline, profiles, base }
 }
 
-/** The newest release tag (vX.Y.Z, no prerelease) in a list of tag names, one for each line, or undefined. */
-export const newestTag = text =>
-  text
-    .split('\n')
-    .map(t => t.trim())
-    .filter(t => /^v\d+\.\d+\.\d+$/.test(t))
+/**
+ * The default base: the newest stable tag (vX.Y.Z, no prerelease, nothing like `latest`) whose commit is not the head, so a run
+ * on a release commit compares with the release before it and never with itself. `tags` is [{ name, sha }] with peeled commits.
+ */
+export const defaultBase = (tags, head) => {
+  const [newest] = tags
+    .filter(t => /^v\d+\.\d+\.\d+$/.test(t.name) && t.sha !== head)
     .sort((a, b) => {
-      const x = a.slice(1).split('.').map(Number)
-      const y = b.slice(1).split('.').map(Number)
+      const x = a.name.slice(1).split('.').map(Number)
+      const y = b.name.slice(1).split('.').map(Number)
       return y[0] - x[0] || y[1] - x[1] || y[2] - x[2]
-    })[0]
+    })
+  if (!newest) throw new Error('no release tag vX.Y.Z at another commit than the head to compare with: pass base')
+  return newest
+}
+
+/**
+ * The plan with its base as a commit. `commitOf` gives the 40-hex commit of a ref or null. A 40-hex ref passes through, a ref that
+ * does not resolve fails with its name, and a tag of the default keeps the commit that the tag list gave.
+ */
+export const resolvePlan = (plan, commitOf) => {
+  if (plan.base === null || plan.base.sha) return plan
+  const sha = /^[0-9a-f]{40}$/.test(plan.base.ref) ? plan.base.ref : commitOf(plan.base.ref)
+  if (!sha) throw new Error('base ' + plan.base.ref + ' does not resolve to a commit')
+  return { ...plan, base: { ...plan.base, sha } }
+}
+
+/** The plan.json of the artifact stress-plan: what a later reader needs to know about the base without reading a log. */
+export const planJson = (plan, { event, head }) => ({
+  v: 1,
+  event,
+  head,
+  profiles: plan.profiles,
+  baseline: plan.base && { ref: plan.base.ref, sha: plan.base.sha, explicit: plan.base.explicit },
+})
 
 /** The lines for $GITHUB_OUTPUT of a plan. */
 export const planOutputs = plan =>
@@ -1135,7 +1169,8 @@ export const planOutputs = plan =>
     'has_stress=' + String(plan.stress.length > 0),
     'baseline=' + JSON.stringify({ include: plan.baseline }),
     'has_baseline=' + String(plan.baseline.length > 0),
-    'base=' + plan.base,
+    'base=' + (plan.base?.sha ?? ''),
+    'base_ref=' + (plan.base?.ref ?? ''),
   ].join('\n')
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1162,6 +1197,7 @@ const main = async () => {
       kind: { type: 'string' },
       only: { type: 'string' },
       base: { type: 'string' },
+      'plan-json': { type: 'string' },
       head: { type: 'string' },
       'seed-base': { type: 'string', default: '0' },
       deadline: { type: 'string' },
@@ -1218,12 +1254,29 @@ const main = async () => {
       ]),
     )
     const event = env.EVENT_NAME ?? 'workflow_dispatch'
-    const tags =
-      event === 'schedule'
-        ? spawnSync('git', ['tag', '--list', 'v*'], { cwd: ROOT, encoding: 'utf8', windowsHide: true })
-        : null
-    const latestTag = tags === null ? undefined : newestTag(tags.stdout ?? '')
-    const text = planOutputs(planOf({ event, inputs, branch, latestTag }))
+    const git = args => {
+      const r = spawnSync('git', args, { cwd: ROOT, encoding: 'utf8', windowsHide: true })
+      return r.status === 0 ? r.stdout.trim() : null
+    }
+    const commitOf = ref =>
+      git(['rev-parse', '--verify', '--quiet', ref + '^{commit}']) ??
+      git(['rev-parse', '--verify', '--quiet', 'origin/' + ref + '^{commit}'])
+    const head = env.GITHUB_SHA ?? git(['rev-parse', 'HEAD'])
+    const tags = () =>
+      (git(['tag', '--list', 'v*']) ?? '')
+        .split('\n')
+        .map(name => name.trim())
+        .filter(name => /^v\d+\.\d+\.\d+$/.test(name))
+        .flatMap(name => {
+          const sha = commitOf('refs/tags/' + name)
+          return sha ? [{ name, sha }] : []
+        })
+    const plan = resolvePlan(planOf({ event, inputs, branch, tags, head }), commitOf)
+    if (values['plan-json']) {
+      fs.mkdirSync(path.dirname(path.resolve(values['plan-json'])), { recursive: true })
+      fs.writeFileSync(values['plan-json'], JSON.stringify(planJson(plan, { event, head })) + '\n')
+    }
+    const text = planOutputs(plan)
     console.log(text)
     if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, text + '\n')
     process.exit(0)

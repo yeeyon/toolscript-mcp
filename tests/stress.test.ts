@@ -21,12 +21,14 @@ import {
   median,
   memoryOf,
   memoryPlan,
-  newestTag,
+  defaultBase,
   pairedStart,
   parseDiffers,
   parseJunit,
   planOf,
+  planJson,
   planOutputs,
+  resolvePlan,
   profileOf,
   renderBaseline,
   renderSummary,
@@ -843,7 +845,8 @@ describe('the plan of a run', () => {
     [...plan.stress, ...plan.baseline].filter(j => j.os === 'macos-latest').length
 
   test('each profile has its systems and Node versions, and at most 3 macOS jobs', () => {
-    const jobs = (profile: string) => planOf({ event: 'workflow_dispatch', inputs: { profile } })
+    const jobs = (profile: string) =>
+      planOf({ event: 'workflow_dispatch', inputs: { profile }, tags: [{ name: 'v1.0.4', sha: 'b'.repeat(40) }] })
     assert.equal(jobs('flakes').stress.length, 6)
     assert.deepEqual([...new Set(jobs('flakes').stress.map(j => j.node))].sort(), ['22.13', '24'])
     assert.equal(jobs('load').stress.length, 3)
@@ -856,20 +859,114 @@ describe('the plan of a run', () => {
     for (const profile of ['flakes', 'load', 'cpu1', 'bench', 'baseline']) assert.ok(macs(jobs(profile)) <= 3, profile)
   })
 
+  const tag = (name: string, sha: string) => ({ name, sha })
+  const A = 'a'.repeat(40)
+  const B = 'b'.repeat(40)
+  const C = 'c'.repeat(40)
+  const HEAD = 'd'.repeat(40)
+
   test('the weekly schedule is flakes and baseline against the newest release tag: 9 jobs, 3 on macOS', () => {
-    const plan = planOf({ event: 'schedule', latestTag: 'v1.0.4' })
+    const tags = [tag('v1.0.3', A), tag('v1.0.4', B)]
+    const plan = planOf({ event: 'schedule', tags, head: HEAD })
     assert.equal(plan.stress.length + plan.baseline.length, 9)
     assert.equal(macs(plan), 3)
-    assert.equal(plan.base, 'v1.0.4')
-    assert.throws(() => planOf({ event: 'schedule' }), /needs a v\* release tag/)
+    assert.deepEqual(plan.base, { ref: 'v1.0.4', sha: B, explicit: false })
+    assert.throws(() => planOf({ event: 'schedule', head: HEAD }), /no release tag/)
     // An input of a dispatch never reaches a scheduled run.
-    assert.equal(planOf({ event: 'schedule', latestTag: 'v1.0.4', inputs: { base: 'dev' } }).base, 'v1.0.4')
+    const ignored = planOf({ event: 'schedule', tags, head: HEAD, inputs: { base: 'dev' } })
+    assert.deepEqual(ignored.base, { ref: 'v1.0.4', sha: B, explicit: false })
   })
 
-  test('the newest tag is the highest stable version, by number', () => {
-    assert.equal(newestTag('v1.0.9\nv1.0.10\nv0.12.20\nv1.0.2\n'), 'v1.0.10')
-    assert.equal(newestTag('v1.1.0-beta.1\nv1.0.4\nlatest\nv2\n'), 'v1.0.4')
-    assert.equal(newestTag(''), undefined)
+  test('the default base is the highest stable tag at another commit than the head', () => {
+    const tags = [tag('v1.0.9', A), tag('v1.0.10', B), tag('v0.12.20', C), tag('v1.0.2', C)]
+    // main is ahead of the newest tag: that tag
+    assert.equal(defaultBase(tags, HEAD).name, 'v1.0.10')
+    // the head is the newest tag's commit: the one before, never the head itself
+    assert.equal(defaultBase(tags, B).name, 'v1.0.9')
+    // two tags on the head's commit are both skipped
+    assert.equal(defaultBase([...tags, tag('v1.0.11', B)], B).name, 'v1.0.9')
+    // a prerelease, latest and a short version are never picked
+    assert.equal(
+      defaultBase([tag('v1.1.0-beta.1', A), tag('latest', A), tag('v2', A), tag('v1.0.4', B)], HEAD).name,
+      'v1.0.4',
+    )
+    assert.throws(() => defaultBase([tag('v1.1.0-beta.1', A), tag('latest', B)], HEAD), /no release tag/)
+    assert.throws(() => defaultBase([tag('v1.0.4', HEAD)], HEAD), /no release tag/)
+    assert.throws(() => defaultBase([], HEAD), /no release tag/)
+  })
+
+  test('an empty base of a dispatch is the default, an explicit one is kept as given, and a push compares with main', () => {
+    const tags = [tag('v1.0.4', B)]
+    const base = (inputs: Record<string, string>, head = HEAD) =>
+      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', ...inputs }, tags, head }).base
+    assert.deepEqual(base({ base: '' }), { ref: 'v1.0.4', sha: B, explicit: false })
+    assert.deepEqual(base({}), { ref: 'v1.0.4', sha: B, explicit: false })
+    // the head on the newest tag: a self-comparison is never the default
+    assert.throws(() => base({}, B), /no release tag/)
+    // diagnostics: main, a branch, a tag and the head itself stay possible
+    assert.deepEqual(base({ base: 'main' }), { ref: 'main', explicit: true })
+    assert.deepEqual(base({ base: 'v1.0.4' }, B), { ref: 'v1.0.4', explicit: true })
+    assert.deepEqual(base({ base: HEAD }), { ref: HEAD, explicit: true })
+    assert.deepEqual(planOf({ event: 'push', branch: { profile: 'baseline' }, tags, head: HEAD }).base, {
+      ref: 'main',
+      explicit: false,
+    })
+    assert.equal(planOf({ event: 'push', branch: { profile: 'baseline', base: 'v1.0.3' } }).base?.ref, 'v1.0.3')
+  })
+
+  test('the tag list is read only when the default base is needed, and a plan with no baseline job has no base', () => {
+    const boom = () => {
+      throw new Error('tags read')
+    }
+    assert.equal(planOf({ event: 'workflow_dispatch', inputs: { profile: 'flakes' }, tags: boom }).base, null)
+    assert.throws(
+      () => planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline' }, tags: boom }),
+      /tags read/,
+    )
+    assert.equal(
+      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'main' }, tags: boom }).base?.ref,
+      'main',
+    )
+  })
+
+  test('the plan resolves the base to a commit: a ref that does not resolve fails by name, a 40-hex value passes', () => {
+    const commits: Record<string, string> = { main: A, 'release/v1': B }
+    const commitOf = (ref: string) => commits[ref] ?? null
+    const plan = (base: string) =>
+      resolvePlan(planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base } }), commitOf)
+    assert.equal(plan('main').base?.sha, A)
+    assert.equal(plan('release/v1').base?.sha, B)
+    assert.equal(plan(C).base?.sha, C)
+    assert.throws(() => plan('nope'), /base nope does not resolve to a commit/)
+    // a tag of the default keeps the commit of the list, with no lookup
+    const tags = [tag('v1.0.4', B)]
+    const def = resolvePlan(planOf({ event: 'schedule', tags, head: HEAD }), () => assert.fail('no lookup'))
+    assert.equal(def.base?.sha, B)
+    const none = resolvePlan(planOf({ event: 'workflow_dispatch', inputs: { profile: 'flakes' } }), commitOf)
+    assert.equal(none.base, null)
+  })
+
+  test('plan.json says what ran: version, event, head, profiles and the base as a commit', () => {
+    const tags = [tag('v1.0.4', B)]
+    const sched = resolvePlan(planOf({ event: 'schedule', tags, head: HEAD }), () => null)
+    assert.deepEqual(planJson(sched, { event: 'schedule', head: HEAD }), {
+      v: 1,
+      event: 'schedule',
+      head: HEAD,
+      profiles: ['flakes', 'baseline'],
+      baseline: { ref: 'v1.0.4', sha: B, explicit: false },
+    })
+    const explicit = resolvePlan(
+      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'main' } }),
+      () => A,
+    )
+    assert.deepEqual(planJson(explicit, { event: 'workflow_dispatch', head: HEAD }).baseline, {
+      ref: 'main',
+      sha: A,
+      explicit: true,
+    })
+    const flakes = planOf({ event: 'workflow_dispatch', inputs: { profile: 'flakes' } })
+    assert.equal(planJson(flakes, { event: 'workflow_dispatch', head: HEAD }).baseline, null)
   })
 
   test('a push to stress/** runs the profile of the stress.json of the branch, flakes by default', () => {
@@ -908,7 +1005,7 @@ describe('the plan of a run', () => {
         count: '200',
       },
     ])
-    assert.equal(plan.base, 'dev')
+    assert.equal(plan.base, null)
     assert.equal(
       planOf({ event: 'workflow_dispatch', inputs: { profile: 'flakes', os: 'ubuntu-latest' } }).stress.length,
       2,
@@ -936,7 +1033,7 @@ describe('the plan of a run', () => {
     for (const base of ['main\nstress={"include":[]}', 'main\r\nx=1', '-x', '../x', 'a b', 'a;b', 'v1\n'])
       bad({ profile: 'baseline', base }, /base is a ref/)
     assert.equal(
-      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'release/v1.0.5' } }).base,
+      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'release/v1.0.5' } }).base?.ref,
       'release/v1.0.5',
     )
     assert.throws(
@@ -946,15 +1043,17 @@ describe('the plan of a run', () => {
   })
 
   test('the outputs are one line each, as $GITHUB_OUTPUT wants, with no newline inside a value', () => {
-    const lines = planOutputs(planOf({ event: 'schedule', latestTag: 'v1.0.4' })).split('\n')
+    const lines = planOutputs(planOf({ event: 'schedule', tags: [tag('v1.0.4', B)], head: HEAD })).split('\n')
     assert.deepEqual(
       lines.map(l => l.split('=')[0]),
-      ['stress', 'has_stress', 'baseline', 'has_baseline', 'base'],
+      ['stress', 'has_stress', 'baseline', 'has_baseline', 'base', 'base_ref'],
     )
+    assert.equal(lines[4], 'base=' + B)
+    assert.equal(lines[5], 'base_ref=v1.0.4')
     assert.equal(JSON.parse(lines[0]!.slice('stress='.length)).include.length, 6)
     assert.equal(lines[1], 'has_stress=true')
     assert.equal(
-      planOutputs(planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline' } })).split('\n')[1],
+      planOutputs(planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'main' } })).split('\n')[1],
       'has_stress=false',
     )
   })
