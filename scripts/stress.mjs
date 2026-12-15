@@ -870,7 +870,8 @@ export const judgeHashes = (base, head, differs = []) => {
     if (row.na) return { ...row, ok: false }
     const entry = listed.get(metric)
     // Apply a pinned change only to its exact base. Once the release becomes the base, require equality again.
-    if (!entry || (entry.fromSha256 !== undefined && b !== entry.fromSha256)) return { ...row, ok: b === h }
+    if (!entry || (metric === BROKER_METRIC && (entry.fromSha256 === undefined || b !== entry.fromSha256)))
+      return { ...row, ok: b === h }
     if (entry.toSha256 !== undefined && h !== entry.toSha256)
       return { ...row, ok: false, note: 'expected ' + entry.toSha256.slice(0, 12) }
     if (b === h) return { ...row, ok: false, stale: true }
@@ -891,7 +892,7 @@ export const parseDiffers = config => {
     if (typeof d.reason !== 'string' || d.reason.trim() === '')
       throw new Error('baseline.differs needs a reason: ' + d.row)
     if (!Number.isInteger(d.pr) || d.pr < 1) throw new Error('baseline.differs needs a PR number: ' + d.row)
-    if (d.fromSha256 !== undefined || d.toSha256 !== undefined) {
+    if (d.row === BROKER_METRIC || d.fromSha256 !== undefined || d.toSha256 !== undefined) {
       const valid = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
       if (d.row !== BROKER_METRIC || !valid(d.fromSha256) || !valid(d.toSha256) || d.fromSha256 === d.toSha256)
         throw new Error('baseline.differs needs two distinct broker hashes: ' + d.row)
