@@ -120,9 +120,9 @@ export const graphViewLines = (
   server?: string,
 ): string[] => {
   if (total.measured === 0) return noRun(total, window, server)
-  const n = Math.min(GRAPH_DAYS, window.days)
-  // A run of a zone ahead can hold the day after today: the graph then ends on it and drops its oldest day.
+  // A run of a zone ahead can hold the day after today: the graph then ends on it. At 30 days it drops its oldest day, a short window gets one more line.
   const end = rows.some(r => r.day === shiftDay(window.until, 1)) ? shiftDay(window.until, 1) : window.until
+  const n = Math.min(GRAPH_DAYS, window.days + (end === window.until ? 0 : 1))
   const days = Array.from({ length: n }, (_, i) => shiftDay(end, i + 1 - n))
   const saved = days.map(day => gainReport(totalsOf(rows.filter(r => r.day === day))).tokensSaved)
   const best = Math.max(0, ...saved)

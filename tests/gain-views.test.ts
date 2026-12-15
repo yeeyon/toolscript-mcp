@@ -173,6 +173,15 @@ test('a row of the day after today (a zone ahead) shows on the graph, which keep
   assert.match(lines[0]!, /Longest bar \(40 #\): 2\.0K\./)
 })
 
+test('a short window with a row on tomorrow keeps its since day and gets one more line', () => {
+  const rows = [row('2026-12-08', null, 1, 4000, 0), row('2026-12-15', null, 1, 4000, 0)]
+  const lines = graphViewLines(rows, gainReport(totalsOf(rows)), gainWindow('2026-12-14', 7))
+  assert.equal(lines.length, 9)
+  assert.match(lines[0]!, /last 8 days/)
+  assert.equal(lines[1]!.slice(0, 10), '2026-12-08')
+  assert.equal(lines.at(-1)!.slice(0, 10), '2026-12-15')
+})
+
 test('the graph of a window shorter than 30 days has that many lines', () => {
   const rows = [row('2026-12-14', null, 1, 4000, 0)]
   const lines = graphViewLines(rows, gainReport(totalsOf(rows)), gainWindow('2026-12-14', 7))

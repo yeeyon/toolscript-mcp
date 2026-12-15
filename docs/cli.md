@@ -530,7 +530,7 @@ Tokens saved per day, last 30 days (local time). Longest bar (40 #): 10.0M.
 ...
 ```
 
-The sample cuts days (`...`). A real graph has all 30 lines. A run of a zone ahead can hold the day after today: the graph then ends on that day and drops its oldest day.
+The sample cuts days (`...`). A real graph has all 30 lines. A run of a zone ahead can hold the day after today: the graph then ends on that day. It drops its oldest day when the window has 30 days or more.
 
 `--server <key>` takes only the runs that called that server, in every view and in `--json`. A run that called two servers counts for both, so the counts of two servers can add up to more than the total.
 The bytes of a run are not split between its servers. A `--server` view misses the runs in the "other" set: a run with more than 8 servers, or the 17th and later server set of a day. A key that is not a server key (letters, digits, `-`, `_`, at most 64 characters) exits 2. A key with no run in the window prints the no-run text that names it and exits 0.
