@@ -22,13 +22,13 @@ From the repository root with Node 22.13 or later:
 ```sh
 npm ci
 npm run build
-node --test tests/mcp-tasks.e2e.mjs
+npm run verify -- tasks
 ```
 
-Run the optional wall-clock cutoff test:
+Run the wall-clock cutoff case (about 100 s). Each command writes `verify-out/<mode>/tasks.jsonl`, a trace with no free text:
 
 ```sh
-TOOLSCRIPT_TEST_BACKGROUND_REAL_TIME=1 node --test --test-name-pattern='real 90 s cutoff' tests/mcp-tasks.e2e.mjs
+npm run verify -- tasks --real-time
 ```
 
 The local stdio test returned the 88 s job inline at 88.527 s. It returned a handle for the 94 s job at 90.019 s. Both commands started once and reported exit 23.

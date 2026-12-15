@@ -76,7 +76,13 @@ jobs:
       - if: matrix.shard == 'e2e-a'
         run: node tests/modern-approval.e2e.mjs
       - if: matrix.shard == 'e2e-a'
-        run: node tests/mcp-tasks.e2e.mjs
+        run: npm run verify -- tasks
+      - if: always() && matrix.shard == 'e2e-a'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-tasks-fast-${{ matrix.os }}-node${{ matrix.node }}
+          path: verify-out/fast/tasks.jsonl
+          retention-days: 14
       - if: matrix.shard == 'e2e-a'
         run: node tests/skills-serve.e2e.mjs
       # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e

@@ -10,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { watchTask, waitForTask, watchFailures, commandStatusReader } from '../demo/command-watch.mjs'
 import { createClient, streamTransport, within } from './modern-client.mjs'
+import { invalidTiming, titleOf, trace } from './verify-trace.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const MAIN = path.join(ROOT, 'dist', 'host', 'main.js')
@@ -254,7 +255,8 @@ test('a task stops requesting progress when the original call returns its handle
   assert.deepEqual(progressOf(host), before)
 })
 
-test('promotes a live run, polls one stable question, and consumes duplicate answers once', async t => {
+test(titleOf('answer-once'), async t => {
+  const began = Date.now()
   const host = start(t)
   assert.deepEqual((await host.request('server/discover')).capabilities.extensions[ID], {})
   const { taskId, key } = await pending(host)
@@ -286,6 +288,14 @@ test('promotes a live run, polls one stable question, and consumes duplicate ans
       Buffer.byteLength(JSON.stringify({ receipt, question: 'Choose a color.' })) +
       Buffer.byteLength(JSON.stringify({ receipt, color: 'blue' })),
     returnedBytes: Buffer.byteLength(complete.result.content[0].text),
+  })
+  const elapsedMs = Date.now() - began
+  trace('answer-once', {
+    elapsedMs,
+    steps: [{ method: 'tasks/get', state: complete.status, atMs: elapsedMs }],
+    task: complete.status,
+    isError: complete.result.isError,
+    commits: count(host.events(), 'commit'),
   })
 })
 
@@ -414,12 +424,34 @@ const finalOf = async (host, handle) => {
 }
 const textOf = result => result.content.map(block => block.text).join('\n')
 const count = (events, name) => events.filter(event => event === name).length
+const commandOf = text => {
+  if (/^Background command finished: PASSED/.test(text)) return 'passed'
+  if (/^Background command finished: FAILED/.test(text)) return 'failed'
+  if (/^Background command: exit NOT VERIFIED/.test(text)) return 'unverified'
+  if (/^Background command NOT FINISHED/.test(text)) return 'not-finished'
+  return assert.fail('the result text is none of the four command outcomes')
+}
+const exitOf = text => {
+  const code = /^Background command finished: [A-Z]+, exit code (\d+)/.exec(text)?.[1]
+  return code === undefined ? null : Number(code)
+}
+const startAt = host => host.records().find(r => r.event === 'start').at
+const samplingOf = host => host.client.messages.filter(m => m.method === 'sampling/createMessage').length
+// True when the job was still running at a read that began at or after the 90 s cutoff, by the order of the fixture records.
+const runningAtCutoff = records => {
+  const begun = records.find(r => r.event === 'start')
+  for (const r of records) {
+    if (r.event === 'exit') return false
+    if (r.event === 'read' && r.at >= begun.at + 90_000) return true
+  }
+  return false
+}
 
 test(
-  'the real 90 s cutoff returns an 88 s exit inline and promotes a 94 s command once',
+  titleOf('inline-88'),
   { skip: process.env.TOOLSCRIPT_TEST_BACKGROUND_REAL_TIME !== '1', timeout: 120_000 },
   async t => {
-    const one = async (jobMs, expected) => {
+    const one = async (id, jobMs, expected) => {
       const host = start(t, { background: true, promoteMs: null, fixture: { jobMs, record: true } })
       await host.request('server/discover')
       const first = await host.request(
@@ -427,12 +459,20 @@ test(
         { name: 'run_code', arguments: { code: `return ${START}` } },
         { ...commandClient, ms: 110_000 },
       )
-      const received = Date.now() - host.records().find(r => r.event === 'start').at
+      const received = Date.now() - startAt(host)
+      const steps = [{ method: 'tools/call', state: first.resultType, atMs: received }]
+      if (first.resultType !== expected && (expected === 'complete') === runningAtCutoff(host.records())) {
+        invalidTiming(id, { elapsedMs: received, steps, starts: count(host.events(), 'start') })
+        assert.fail('the runner was too slow for this case; rerun the job')
+      }
       assert.equal(first.resultType, expected, JSON.stringify(first))
       let result = first
+      let task = 'none'
       if (expected === 'task') {
         assert.ok(received >= 90_000, String(received))
         const terminal = await finalOf(host, first)
+        steps.push({ method: 'tasks/get', state: terminal.status, atMs: Date.now() - startAt(host) })
+        task = terminal.status
         result = terminal.result
         const again = await host.request('tasks/get', { taskId: first.taskId })
         assert.deepEqual(again.result, result)
@@ -441,13 +481,24 @@ test(
       assert.match(textOf(result), /^Background command finished: FAILED, exit code 23/)
       assert.equal(count(host.events(), 'start'), 1)
       assert.equal(count(host.events(), 'exit'), 1)
+      const text = textOf(result)
+      trace(id, {
+        elapsedMs: received,
+        steps,
+        task,
+        command: commandOf(text),
+        exitCode: exitOf(text),
+        isError: result.isError,
+        starts: count(host.events(), 'start'),
+        exits: count(host.events(), 'exit'),
+      })
       t.diagnostic(`${jobMs / 1000} s job: first response ${first.resultType} at ${received} ms, one start, exit 23`)
     }
-    await Promise.all([one(88_000, 'complete'), one(94_000, 'task')])
+    await Promise.all([one('inline-88', 88_000, 'complete'), one('handle-94', 94_000, 'task')])
   },
 )
 
-test('a real background exit outlives the run limit and reaches the caller once as a finished command', async t => {
+test(titleOf('terminal-stable'), async t => {
   // The shortest limit that the config allows is 5 s: the job runs 7 s, past it.
   const host = start(t, { background: true, limit: 5, fixture: { jobMs: 7000, record: true } })
   await host.request('server/discover')
@@ -493,6 +544,21 @@ test('a real background exit outlives the run limit and reaches the caller once 
   assert.equal(line.background.outcome, 'exit')
   assert.ok(line.background.reads >= 2 && line.background.waitMs >= 7000, JSON.stringify(line.background))
   assert.equal(line.calls.length, 1)
+  trace('terminal-stable', {
+    elapsedMs: Date.now() - startAt(host),
+    steps: [
+      { method: 'tools/call', state: handle.resultType, atMs: 0 },
+      { method: 'tasks/get', state: terminal.status, atMs: Date.now() - startAt(host) },
+    ],
+    task: terminal.status,
+    command: commandOf(text),
+    exitCode: exitOf(text),
+    isError: terminal.result.isError,
+    starts: count(events, 'start'),
+    exits: count(events, 'exit'),
+    reports: modelDeliveries.length,
+    samplingRequests: samplingOf(host),
+  })
 })
 
 test('command output over 50,000 characters keeps one compact, verified failure across repeated reads', async t => {
@@ -600,7 +666,7 @@ test('the wait has its own cap and then reads no more', async t => {
   assert.equal(count(host.events(), 'start'), 1)
 })
 
-test('cancelling the task stops the reads and leaves no result', async t => {
+test(titleOf('cancel-stops-reads'), async t => {
   const host = start(t, { background: true, fixture: { jobMs: 6000, record: true } })
   await host.request('server/discover')
   const handle = await run(host, `return ${START}`)
@@ -614,6 +680,16 @@ test('cancelling the task stops the reads and leaves no result', async t => {
   const task = await host.request('tasks/get', { taskId: handle.taskId })
   assert.equal(task.status, 'cancelled')
   assert.equal(task.result, undefined)
+  trace('cancel-stops-reads', {
+    elapsedMs: Date.now() - startAt(host),
+    steps: [
+      { method: 'tools/call', state: handle.resultType, atMs: 0 },
+      { method: 'tasks/get', state: task.status, atMs: Date.now() - startAt(host) },
+    ],
+    task: task.status,
+    starts: count(host.events(), 'start'),
+    reads,
+  })
 })
 
 test('a process that follows eight commands does not promote a ninth', async t => {
@@ -662,7 +738,8 @@ test('clients without Tasks, a host without the flag and a legacy connection get
   }
 })
 
-test('Events observes an external failure, verifies it through ToolScript and deduplicates a wire replay', async t => {
+test(titleOf('failure-report-once'), async t => {
+  const began = Date.now()
   const host = start(t, { background: true })
   await host.request('server/discover')
   const external = processOwner(t, host.home)
@@ -711,9 +788,16 @@ test('Events observes an external failure, verifies it through ToolScript and de
   t.diagnostic(
     'external success and idle polls: 0 reports; failure plus replay: 1 ToolScript lookup, 1 report, exit 23',
   )
+  trace('failure-report-once', {
+    elapsedMs: Date.now() - began,
+    command: reports[0].exitCode === 0 ? 'passed' : 'failed',
+    exitCode: reports[0].exitCode,
+    reports: reports.length,
+    samplingRequests: samplingOf(host),
+  })
 })
 
-test('the background reader needs its own policy permission', async t => {
+test(titleOf('refusal-unverified'), async t => {
   const host = start(t, { background: true, denyReader: true, fixture: { jobMs: 1500, record: true } })
   await host.request('server/discover')
   const result = await run(host, `return ${START}`)
@@ -725,4 +809,13 @@ test('the background reader needs its own policy permission', async t => {
   assert.match(text, /read_command_output/)
   assert.equal(count(host.events(), 'start'), 1)
   assert.equal(count(host.events(), 'read'), 0)
+  trace('refusal-unverified', {
+    elapsedMs: Date.now() - startAt(host),
+    steps: [{ method: 'tools/call', state: result.resultType, atMs: Date.now() - startAt(host) }],
+    command: commandOf(text),
+    exitCode: exitOf(text),
+    isError: result.isError,
+    starts: count(host.events(), 'start'),
+    reads: count(host.events(), 'read'),
+  })
 })

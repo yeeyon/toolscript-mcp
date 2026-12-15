@@ -248,6 +248,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   request), a raw client with the openings as data (`OPENINGS`, `replay`, Claude Code's two among them), and the engine they share.
   `tests/modern-peers.test.ts` checks the peers. `tests/conformance.json` is the matrix, one row for each (side, kind, link, flag), `pending` with
   its PR or `covered` with a test; `tests/conformance.test.ts` keeps a row from being dropped or marked covered with no test.
+- `scripts/verify.mjs` (issue #356): `npm run verify -- tasks [--real-time]`. It runs `tests/mcp-tasks.e2e.mjs` as a child on a fresh temp home (no `TOOLSCRIPT_*`, `CLAUDE*` or `ANTHROPIC*` variable of the caller), judges the test events (`tests/verify-reporter.mjs`) and the trace lines that the test wrote through `trace` of `tests/verify-trace.mjs` (the table `CASES` of required cases, the one writer with closed key sets and no free text, and the pure `judge`), and writes `verify-out/<mode>/tasks.jsonl`. A required case that is skipped, renamed, untraced or failed turns the run red (exit 1; exit 2 for a bad command line or no build). `--real-time` runs only the 88 s and 94 s cutoff case, with the real 90 s cutoff and no tolerance. The failing control is in `tests/verify.test.ts`, through `runVerify` and `tests/fixtures/verify-control.mjs`.
 - `tests/*.test.ts` run with `node:test`. `tests/run.test.ts` runs `src/host/run.ts` with the real sandbox and fake
   servers. `tests/*.check.mjs` and `tests/runner.integration.mjs` are plain Node.
 
@@ -255,6 +256,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
 - `npm test`, `npm run typecheck`, `npm run build`, `npm run check`.
 - `node tests/runner.integration.mjs` runs the real sandbox on Linux, macOS and Windows.
 - `node tests/server.e2e.mjs` runs the built server over stdio. Run `npm run build` first.
+- `npm run verify -- tasks` runs the MCP Tasks cases of `tests/mcp-tasks.e2e.mjs` (about 45 s) and writes the trace `verify-out/fast/tasks.jsonl`; `npm run verify -- tasks --real-time` runs the real 90 s cutoff case (about 100 s, `verify-out/real-time/tasks.jsonl`). Run `npm run build` first. CI runs the first in `e2e-a`; plain `node tests/mcp-tasks.e2e.mjs` still works and writes no trace.
 - `node tests/bridge.e2e.mjs` runs one program through the real `claude mcp serve` bridge (Grep, Read, Edit, a shell test run)
   and the missing-binary case. It needs `claude` on PATH, else it prints one line and exits 0. It is not in `npm test`.
 - `node tests/workspace.e2e.mjs` runs the built server with the built-in Workspace and no Claude. Run `npm run build` first.

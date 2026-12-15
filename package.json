@@ -42,6 +42,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.host.json --noEmit",
     "test": "node --experimental-strip-types --test \"tests/*.test.ts\"",
     "check": "node tests/docs.check.mjs && node tests/code.check.mjs",
+    "verify": "node scripts/verify.mjs",
     "format": "sh scripts/format.sh --write ."
   },
   "devDependencies": {
