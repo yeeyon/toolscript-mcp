@@ -120,7 +120,7 @@ export const hintsCommand = (
   file?: string,
   apply = false,
   as?: string,
-  replace?: number,
+  replace?: string,
 ): string | undefined => {
   if (sub === 'list') return `    ${run} hints list`
   if (file === undefined || !PENDING_NAME.test(file)) return undefined

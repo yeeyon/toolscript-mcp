@@ -838,11 +838,13 @@ describe('hints approve --replace (issue #350)', () => {
     assert.match(dry.text, /1\. may conflict: transitionJiraIssue takes/)
     assert.doesNotMatch(dry.text, /2\. may conflict/)
     assert.deepEqual(snapshot(home), before)
-    const dryReplace = await cli(home, 'approve', file, '--replace', '1')
+    const given = /--replace (1:[0-9a-f]{8})\)/.exec(dry.text)?.[1]
+    assert.ok(given)
+    const dryReplace = await cli(home, 'approve', file, '--replace', given)
     assert.match(dryReplace.text, /replaces hint 1: transitionJiraIssue takes/)
-    assert.match(dryReplace.text, /--replace 1 --apply/)
+    assert.ok(dryReplace.text.includes(`--replace ${given} --apply`))
     assert.deepEqual(snapshot(home), before)
-    const done = await cli(home, 'approve', file, '--replace', '1', '--apply')
+    const done = await cli(home, 'approve', file, '--replace', given, '--apply')
     assert.equal(done.code, 0, done.text)
     assert.equal(
       fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
@@ -856,12 +858,65 @@ describe('hints approve --replace (issue #350)', () => {
     putHint(home, 'notes.md', OLD)
     const file = putPending(home, fix)
     const before = snapshot(home)
-    for (const n of ['9', '0', 'x', '-1', '1.5']) {
+    for (const n of ['9', '0', 'x', '-1', '1.5', '1', '1:', '1:abc', '9:00000000', '1:00000000']) {
       const r = await cli(home, 'approve', file, '--replace', n, '--apply')
       assert.equal(r.code, 2, n)
     }
     assert.equal((await cli(home, 'discard', file, '--replace', '1')).code, 2)
     assert.deepEqual(snapshot(home), before)
+  })
+})
+
+describe('hints approve --replace: the file changed, a second run, other sections (issue #350)', () => {
+  const OLD = '---\nservers: ["notes"]\n---\n# Jira\n\n- (transitionJiraIssue) old\n\n- (getJiraIssue) keep\n'
+  const fix = f({ text: 'new', tools: ['transitionJiraIssue'] })
+  const hashOf = async (home: string, file: string): Promise<string> => {
+    const dry = await cli(home, 'approve', file)
+    const given = /--replace (\d+:[0-9a-f]{8})\)/.exec(dry.text)?.[1]
+    assert.ok(given, dry.text)
+    return given
+  }
+
+  test('a file that changed since the dry run is exit 2 with nothing written, also when only a line above moved the number', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    const changed = OLD.replace('# Jira\n', '# Jira\n- added by hand\n')
+    putHint(home, 'notes.md', changed)
+    const before = snapshot(home)
+    const r = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(r.code, 2)
+    assert.match(r.text, /changed since the dry run/)
+    assert.deepEqual(snapshot(home), before)
+  })
+
+  test('every other line stays byte for byte: headings, blank lines and CRLF', async () => {
+    const home = newHome()
+    const crlf = OLD.replace(/\n/g, '\r\n')
+    putHint(home, 'notes.md', crlf)
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    assert.equal((await cli(home, 'approve', file, '--replace', given, '--apply')).code, 0)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
+      crlf.replace('- (transitionJiraIssue) old', '- (transitionJiraIssue) new'),
+    )
+  })
+
+  test('a second run after the proposal stayed removes only the proposal and keeps the new hint', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    const done = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(done.code, 0)
+    const after = fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8')
+    putPending(home, fix)
+    const again = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(again.code, 0, again.text)
+    assert.equal(fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'), after)
+    assert.deepEqual(fs.readdirSync(pendingHintsFolder(home)), [])
   })
 })
 

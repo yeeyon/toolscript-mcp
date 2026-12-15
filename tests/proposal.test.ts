@@ -282,6 +282,36 @@ describe('--replace and the may-conflict list of an approval (issue #350)', () =
     ])
   })
 
+  test('--replace keeps headings, blank lines and CRLF, and a hint with a heading under it is refused', () => {
+    const body = '---\nservers: ["atlassian"]\n---\n# Jira\n\n- (getJiraIssue) old\n\n- (searchJira) keep me\n'
+    const crlf = body.replace(/\n/g, '\r\n')
+    const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: crlf }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(
+      plan.text,
+      crlf.replace('- (getJiraIssue) old', '- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.'),
+    )
+    const sections = '# Jira\n\n- (getJiraIssue) old\n\n## Other section\nprose under it\n\n- (searchJira) keep me\n'
+    const refused = planApprove(fix(), 'atlassian.md', { kind: 'file', text: sections }, 1, 2)
+    assert.equal(refused.ok, false)
+  })
+
+  test('equal bullets are told apart by position: only bullet n changes', () => {
+    const twice = '- same\n- middle\n- same\n'
+    const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: twice }, 1, 3)
+    assert.ok(plan.ok)
+    assert.equal(plan.text, '- same\n- middle\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n')
+  })
+
+  test('--replace when the file holds the new bullet already changes nothing', () => {
+    const first = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
+    assert.ok(first.ok)
+    const again = planApprove(fix(), 'atlassian.md', { kind: 'file', text: first.text }, 1, 2)
+    assert.ok(again.ok)
+    assert.equal(again.changed, false)
+    assert.equal(again.text, first.text)
+  })
+
   test('--replace n puts the new bullet in place of bullet n and leaves every other line', () => {
     const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
     assert.ok(plan.ok)
@@ -302,16 +332,6 @@ describe('--replace and the may-conflict list of an approval (issue #350)', () =
     assert.match(why(1), /hint 1 of atlassian.md is not a bullet/)
     assert.match(why(1, { kind: 'missing' }), /needs an existing file/)
     assert.match(why(1, { kind: 'other' }), /link or a folder/)
-  })
-
-  test('--replace of a bullet when the file holds the new one already only removes the old', () => {
-    const plan1 = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
-    assert.ok(plan1.ok)
-    const both = `${plan1.text}- transitionJiraIssue takes \`transitionId\`.\n`
-    const plan2 = planApprove(fix(), 'atlassian.md', { kind: 'file', text: both }, 1, 4)
-    assert.ok(plan2.ok)
-    assert.equal(plan2.text.includes('transitionId'), false)
-    assert.equal(plan2.text.split('transition: {id}').length, 2)
   })
 })
 

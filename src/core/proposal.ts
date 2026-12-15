@@ -12,7 +12,7 @@ import {
   hintItems,
   hintKey,
   parseHint,
-  replaceInFile,
+  replaceItemAt,
   sameReach,
   textFlags,
 } from './hints.ts'
@@ -288,14 +288,22 @@ export const planApprove = (
     )
   } else {
     if (existing.kind !== 'file') return no(`--replace needs an existing file, and ${target} does not exist`)
-    const items = fileItems(existing.text)
-    const item = items[replace - 1]
-    if (item === undefined)
-      return no(`--replace ${replace}: ${target} has ${items.length} hints, so there is no hint ${replace}`)
-    if (!BULLET.test(item)) return no(`--replace ${replace}: hint ${replace} of ${target} is not a bullet`)
-    const swapped = replaceInFile(existing.text, hintKey(item), bulletText(proposal))
-    if (swapped === undefined) return no(`--replace ${replace}: hint ${replace} of ${target} cannot be found`)
-    text = swapped
+    if (holdsBullet(proposal, existing.text)) {
+      // An approve that runs again after a stop: the file has the new bullet, so only the proposal goes.
+      text = existing.text
+    } else {
+      const items = fileItems(existing.text)
+      const item = items[replace - 1]
+      if (item === undefined)
+        return no(`--replace ${replace}: ${target} has ${items.length} hints, so there is no hint ${replace}`)
+      if (!BULLET.test(item)) return no(`--replace ${replace}: hint ${replace} of ${target} is not a bullet`)
+      const swapped = replaceItemAt(existing.text, replace, bulletText(proposal))
+      if ('error' in swapped)
+        return no(
+          `--replace ${replace}: hint ${replace} of ${target} holds a line that is not indented under its bullet, such as a heading, so it is not replaced. Edit the file by hand`,
+        )
+      text = swapped.text
+    }
   }
   const hint = parseHint(text, target, 'user')
   if (hint.skill === 'invalid') return no(`${target}: ${SKILL_REASON}`)
