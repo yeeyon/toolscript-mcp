@@ -489,7 +489,10 @@ Run `toolscript-mcp gain [--json]` to estimate how much tool result text your pr
 The command reads the saved history and the current and previous run logs across projects under your account.
 It prints the estimated tokens saved first.
 Then it prints how many runs it measured in the window and how many log entries it skipped.
-The last line gives the size of the tool results and of the text returned to the model:
+The last line gives the size of the tool results and of the text returned to the model.
+With no measured run it prints only the coverage line and a hint.
+The hint says to run a program that calls a text tool, with the run log on.
+This is a full report:
 
 ```
 Estimated tokens saved: 11.5M (96.9% less result text)
@@ -533,7 +536,9 @@ A clock that was set back after a reset makes `gain` skip the lines dated before
 - A history that is not JSON counts as empty and `gain` says so. The next fold replaces it.
 - The fold reads and parses at most 5 MiB of log once for each 5 MiB of log, in the run that rotates it. When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
 
-Sizes use decimal units (1 KB is 1,000 bytes) with one decimal, and tokens use K, M and B. Counts below 1,000 are exact.
+### The numbers
+
+Sizes use decimal units (1 KB is 1,000 bytes) with one decimal. Sizes and token counts below 1,000 are exact. A token count uses K, M and B (billion).
 With `--json` the command prints one JSON object on stderr with the exact numbers.
 It has `version` (1), `measured`, `skipped`, `downstreamBytes`, `returnedBytes`, `bytesPerToken` (4) and `tokensSaved`.
 It also has `reductionPercent`, with one decimal, or `null` when the tool results had no bytes.
