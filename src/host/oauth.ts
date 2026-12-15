@@ -33,7 +33,14 @@ import {
 import { oauthFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { silentReason } from '../core/lock.ts'
-import { HANDOVER_MAX_BYTES, followChain, handoverName, isHandoverName, isTempName } from '../core/handover.ts'
+import {
+  HANDOVER_HOPS,
+  HANDOVER_MAX_BYTES,
+  followChain,
+  handoverName,
+  isHandoverName,
+  isTempName,
+} from '../core/handover.ts'
 import { writeConfig } from './configfile.ts'
 import { readRegular } from './regularfile.ts'
 import { dropLock, takeLock, type LockFs } from './oauthlock.ts'
@@ -297,6 +304,8 @@ const rotated = async (file: string, old: string): Promise<OAuthTokens | undefin
     await new Promise(resolve => setTimeout(resolve, ROTATE_POLL_MS))
   }
 }
+/** The reason of a refresh that waits for the store: HANDOVER_HOPS refreshes are in files beside it, and it still refuses. */
+const CHAIN_FULL = `the OAuth token store is blocked by another program and already has ${HANDOVER_HOPS} refreshes waiting to be saved`
 const ROTATE_WAIT_MS = 1000
 const ROTATE_POLL_MS = 100
 
@@ -393,6 +402,26 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
   // before another process saves, and then ask for a refresh with the refresh token that the other process saved.
   const newer = (stored: OAuthTokens | undefined, sent: string): stored is OAuthTokens =>
     stored?.refresh_token !== undefined && (stored.refresh_token !== sent || !rejected.has(stored.access_token))
+  // The readers follow at most HANDOVER_HOPS handover files, so a refresh whose tokens would sit past the last one must
+  // not start: its tokens could not be found, and the refresh token that it used up would be sent again. First the store
+  // is tried: tokens that it takes empty the chain. True when the chain is full and the store still refuses.
+  const chainFull = async (): Promise<boolean> => {
+    const stored = (await readStore(file)).tokens
+    if (stored === undefined) return false
+    const chain = await chainOf(file, stored)
+    const tail = chain[chain.length - 1]
+    if (chain.length <= HANDOVER_HOPS || tail === undefined) return false
+    try {
+      await updateStore(
+        file,
+        s => (s.tokens?.refresh_token === stored.refresh_token ? { ...s, tokens: tail } : undefined),
+        true,
+      )
+      return false
+    } catch {
+      return true
+    }
+  }
   // A refresh of the running server with the refresh token `sent`, one process at a time (the lock of the store), which
   // saves the new tokens. The lock wait and the request take `timeoutMs` together.
   const renew = async (
@@ -422,6 +451,7 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       // counts its time from its own start, so waiters that each sent with the rest would fail one after another.
       const left = deadline - Date.now()
       if (left < timeoutMs / 2) throw busy()
+      if (await chainFull()) throw new RefreshFailed(refreshReason(CHAIN_FULL))
       return await exchange(send, sent, now, left, timeoutMs, waited)
     } finally {
       if (typeof lock === 'object') await dropLock(lock, lockFs)

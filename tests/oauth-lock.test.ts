@@ -4,6 +4,7 @@ import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { HANDOVER_HOPS } from '../src/core/handover.ts'
 import { REFRESH_TIMEOUT_MS } from '../src/host/oauth.ts'
 import {
   PONG,
@@ -124,6 +125,52 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
     const sent = fake.seen.tokens.filter(f => f.get('grant_type') === 'refresh_token').map(f => f.get('refresh_token'))
     assert.equal(new Set(sent).size, sent.length, 'e: a refresh token was sent twice')
     assert.equal(revocations(s), 0, 'e: no revocation')
+    await stop(children)
+  })
+
+  test('6 processes, the store refuses every rename through more refreshes than the chain follows: none is lost or sent twice', async () => {
+    const s = await setup()
+    const [fake] = s.fakes as [Fake]
+    const children = await group(s, 6)
+    for (const c of children) c.block()
+    const why = () => children.map(c => c.stderr()).join('')
+    // Rounds 1 to HANDOVER_HOPS fill the chain, one refresh request each. By order: each round ends when all 6 have their answer.
+    for (let i = 1; i <= HANDOVER_HOPS; i++) {
+      const before = requests(fake)
+      const { lines } = await round(s, children)
+      assert.deepEqual(
+        lines.map(l => l.text),
+        Array(6).fill(PONG),
+        `round ${i}: ${why()}`,
+      )
+      assert.equal(requests(fake) - before, 1, `round ${i}: one refresh request`)
+    }
+    assert.equal(s.handovers().length, HANDOVER_HOPS)
+    // Two more rounds with the chain full: no refresh starts, so no refresh token is used up, and the reason is named.
+    for (const i of [1, 2]) {
+      const before = requests(fake)
+      const { lines } = await round(s, children)
+      assert.equal(lines.length, 6)
+      for (const l of lines)
+        assert.match(l.text, /could not refresh the OAuth token: .*blocked by another program/, l.text)
+      assert.equal(requests(fake) - before, 0, `full round ${i}: no refresh request`)
+    }
+    assert.equal(revocations(s), 0, 'no revocation')
+    // The store is free again: the chain folds, the refresh goes on, and every process is on the newest tokens.
+    for (const c of children) c.block(false)
+    const before = requests(fake)
+    const { lines } = await round(s, children)
+    assert.deepEqual(
+      lines.map(l => l.text),
+      Array(6).fill(PONG),
+      why(),
+    )
+    assert.equal(requests(fake) - before, 1, 'one refresh request once the store takes the tokens')
+    assert.equal(s.fileRefresh(), fake.seen.lastRefresh, 'the store file holds the newest token')
+    assert.deepEqual(s.handovers(), [], 'no handover file is left')
+    const sent = fake.seen.tokens.filter(f => f.get('grant_type') === 'refresh_token').map(f => f.get('refresh_token'))
+    assert.equal(new Set(sent).size, sent.length, 'a refresh token was sent twice')
+    assert.equal(revocations(s), 0, 'no revocation')
     await stop(children)
   })
 
