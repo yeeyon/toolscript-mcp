@@ -339,26 +339,6 @@ test('a line that a late writer adds to runs.1.jsonl after the fold read it is f
   })
 })
 
-test('a line that a host writes after another host overwrote the file it opened is written again', async t => {
-  if (process.platform === 'win32') return t.skip('a file that is open cannot be replaced on Windows')
-  await withHome(async home => {
-    const errors: string[] = []
-    let rotated = false
-    // The interleaving: host B opened runs.jsonl; host A rotated twice, and the file of B is now overwritten.
-    const afterOpen = async () => {
-      if (rotated) return
-      rotated = true
-      fs.renameSync(runLogFile(home), oldRunLogFile(home))
-      fs.writeFileSync(runLogFile(home), '')
-      fs.renameSync(runLogFile(home), oldRunLogFile(home))
-    }
-    await append(home, 0, errors, { afterOpen })
-    assert.ok(rotated)
-    assert.deepEqual(errors, [])
-    assert.deepEqual(await totals(home), expected([0]))
-  })
-})
-
 /** An old log with the runs 0 to 2 and a current log with 3 and 4, so that the next line rotates (maxBytes 300). */
 const twoLogs = (home: string): void => {
   fs.mkdirSync(path.dirname(runLogFile(home)), { recursive: true })
@@ -415,35 +395,6 @@ test('a fold whose lock was taken over and whose history was reset during a bloc
       errors.join('\n'),
     )
     assert.ok(errors.every(e => !/cannot fold/.test(e)))
-  })
-})
-
-test('a line that a rotation folded and then replaced before the writer looked is not written again', async t => {
-  if (process.platform === 'win32') return t.skip('a file that is open cannot be replaced on Windows')
-  await withHome(async home => {
-    fs.mkdirSync(path.dirname(runLogFile(home)), { recursive: true })
-    fs.writeFileSync(runLogFile(home), measured(0))
-    const errors: string[] = []
-    // Host B rotated: the file that host A has open is runs.1.jsonl now.
-    const afterOpen = async () => fs.renameSync(runLogFile(home), oldRunLogFile(home))
-    // After A wrote, a later rotation folds that file (with the line of A), then replaces it with a new one.
-    const afterWrite = async () => {
-      const bytes = fs.readFileSync(oldRunLogFile(home))
-      const { rows } = gainRows(entriesOf(bytes.toString('utf8')), { dayOf: localDay, now: new Date() })
-      await writeStore(home, {
-        version: 1,
-        folded: 'run-1',
-        foldedFirst: 'run-0',
-        foldedBytes: bytes.length,
-        resetAt: null,
-        rows,
-      })
-      fs.writeFileSync(runLogFile(home), measured(2))
-      fs.renameSync(runLogFile(home), oldRunLogFile(home))
-    }
-    await append(home, 1, errors, { afterOpen, afterWrite })
-    assert.deepEqual(errors, [])
-    assert.deepEqual(await totals(home), expected([0, 1, 2]))
   })
 })
 

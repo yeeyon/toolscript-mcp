@@ -539,6 +539,7 @@ A clock that was set back after a reset makes `gain` skip the lines dated before
 - If another process takes the lock over during a fold, the log is not rotated that time, with one stderr line. No run is counted twice.
 - A line of the two log files that is not a run has no day, so it is not in the window. `gain` says how many there are on one line, and `--json` has `unreadable`. They are not in `skipped`, which counts only runs without byte counts.
 - When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
+- A run written by a process that stalled across more than one rotation of the run log can be missing from the gain count. It is never counted twice.
 - An old log file whose runs have no usable id (a hand-made file) is not folded: its runs leave the score, with one stderr line.
 
 ### The numbers
