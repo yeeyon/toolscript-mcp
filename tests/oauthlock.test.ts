@@ -268,6 +268,51 @@ describe('one refresh in one process', () => {
     }
   })
 
+  test('a store that changes on every read of the chain fails closed: no token goes out', async () => {
+    const h = harness(ok)
+    const tokens = (n: number) => ({ access_token: `fake-access-${n}`, refresh_token: `r${n}`, token_type: 'Bearer' })
+    const client = { info: { client_id: 'fake-client' }, redirectUrl: 'http://127.0.0.1:1/callback' }
+    fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(0) }))
+    const real = fs.promises.readFile.bind(fs.promises)
+    let n = 0
+    mock.method(fs.promises, 'readFile', async (...args: Parameters<typeof real>) => {
+      const text = await real(...args)
+      if (args[0] === h.file) fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(++n) }))
+      return text
+    })
+    try {
+      const out = await h.refresh()
+      assert.match((out as Error).message, /the token store changed during 5 reads/)
+      assert.equal(h.sent(), 0)
+    } finally {
+      mock.restoreAll()
+    }
+  })
+
+  test('a stall between the take of the lock and the send that nears the age of the lock refuses, a shorter one sends', async () => {
+    // The clock is a frozen Date that the make of the lock moves. The lock goes stale at 3 s + 1 s + 10 s = 14 s from its
+    // mtime, and the request must end 1 s before that. The floor of the request is half of 3 s.
+    for (const [stall, sends] of [
+      [12_000, 0],
+      [11_000, 1],
+    ] as const) {
+      mock.timers.enable({ apis: ['Date'], now: Date.now() })
+      try {
+        const slow = {
+          ...(failing({}) as object),
+          open: (...args: Parameters<LockFs['open']>) => (mock.timers.tick(stall), fs.promises.open(...args)),
+        } as LockFs
+        const h = harness(ok, slow, 3000)
+        const out = await h.refresh()
+        if (sends === 0) assert.match((out as Error).message, /too slow/, String((out as Error).message))
+        assert.equal(h.sent(), sends, String(stall))
+        assert.equal(fs.existsSync(h.lock), false)
+      } finally {
+        mock.timers.reset()
+      }
+    }
+  })
+
   test('the lock is removed when the save of the tokens fails, and the tokens work in memory', async () => {
     const lines: string[] = []
     mock.method(console, 'error', (line: string) => void lines.push(line))

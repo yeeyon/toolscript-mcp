@@ -205,11 +205,9 @@ const readCounting = async (file: string): Promise<OAuthTokens | undefined> => {
     const stored = (await readStore(file)).tokens
     const end = await counting(file, stored)
     const after = (await readStore(file)).tokens
-    if (
-      tries >= READ_TRIES ||
-      (after?.refresh_token === stored?.refresh_token && after?.access_token === stored?.access_token)
-    )
-      return end
+    if (after?.refresh_token === stored?.refresh_token && after?.access_token === stored?.access_token) return end
+    // A store that still changes after the last try has no end that is safe to send: fail closed.
+    if (tries >= READ_TRIES) throw new Error(`the token store changed during ${READ_TRIES} reads`)
   }
 }
 const READ_TRIES = 5
@@ -462,7 +460,8 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
         ),
       )
     const waitStart = Date.now()
-    const lock = await takeLock(file, deadline, timeoutMs + RENAME_WAIT_MS + LOCK_MARGIN_MS, lockFs)
+    const staleAfter = timeoutMs + RENAME_WAIT_MS + LOCK_MARGIN_MS
+    const lock = await takeLock(file, deadline, staleAfter, lockFs)
     // Only a wait behind another holder counts as a wait: a slow take of a free lock is the load of this machine.
     const contended = typeof lock === 'object' && lock.contended
     const waited = contended ? Date.now() - waitStart : 0
@@ -476,6 +475,17 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       const left = deadline - Date.now()
       if (contended && left < timeoutMs / 2) throw busy()
       if (await chainFull()) throw new RefreshFailed(refreshReason(CHAIN_FULL))
+      // A stall between the take and the send can push the end of the request past the age at which a peer takes the lock
+      // over and sends the same unsaved refresh token. waitStart is a lower bound of the mtime of the lock.
+      if (
+        typeof lock === 'object' &&
+        Date.now() + Math.max(left, timeoutMs / 2) > waitStart + staleAfter - RENAME_WAIT_MS
+      )
+        throw new RefreshFailed(
+          refreshReason(
+            'this machine was too slow to start the refresh before its lock could be taken over; try again',
+          ),
+        )
       // Every start keeps at least half of the time for the request: a refresh token that the endpoint rotated must not
       // be dropped by an abort that this machine's own slowness brought near.
       return await exchange(send, sent, now, Math.max(left, timeoutMs / 2), timeoutMs, waited)
