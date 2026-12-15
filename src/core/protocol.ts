@@ -688,6 +688,8 @@ export const missingGlobalNote = (message: string): string => {
  * `changes` (changesText in runlog.ts) lists the Workspace changes that the run
  * applied. It comes after the console and the image note, inside the wrapper:
  * a path in it is a name from the disk.
+ * `hints` (failedCallHints in skills.ts) is trusted text from hint files. It comes last, after the footer and the notes and
+ * outside the wrapper, so no text of a tool sits beside it and a "## Usage hints" text of a tool stays inside the wrapper.
  */
 export const formatOutcome = (
   outcome: RunnerDone | RunnerError | undefined,
@@ -699,6 +701,7 @@ export const formatOutcome = (
   imageNote = '',
   notes = '',
   changes = '',
+  hints = '',
 ): string => {
   const parts: string[] = []
   if (outcome === undefined) {
@@ -720,8 +723,10 @@ export const formatOutcome = (
       ? `--- ${calls} MCP call${calls === 1 ? '' : 's'} ---`
       : projectionFooter(projection, outcome)
   const shown = parts.join('\n\n')
-  if (nonce === undefined) return notes === '' ? `${shown}\n\n${footer}` : `${shown}\n\n${footer}\n\n${notes}`
-  return `${untrustedBlock(shown, nonce)}\n\n${footer}`
+  const tail = hints === '' ? '' : `\n\n${hints}`
+  if (nonce === undefined)
+    return `${notes === '' ? `${shown}\n\n${footer}` : `${shown}\n\n${footer}\n\n${notes}`}${tail}`
+  return `${untrustedBlock(shown, nonce)}\n\n${footer}${tail}`
 }
 
 /** `shown` inside the wrapper of untrusted content, which the random `nonce` closes. */

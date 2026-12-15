@@ -68,7 +68,7 @@ and one block for each hint file name, such as `[jira-hints]`, the name of the s
 
 Every search shows the text again: toolscript-mcp keeps no memory of earlier searches, because subagents of one connection have separate contexts and a compaction drops the first result. The files are read at each search, with the same reader and limits as the skills (see above). A hint that you approve shows at the next search with no restart. It never reads `pending/`. A skipped file logs one line for the process, not one for each search. When no hint applies, the result is the same as without this section.
 
-The section is plain text of the result. It grants nothing: no rule, approval or guard changes, and `run_code` reads no hint. A session that never calls `search_tools` gets nothing from it. When a client also loads the skill, the text costs twice, and the cap bounds that.
+The section is plain text of the result. It grants nothing: no rule, approval or guard changes, and `run_code` reads no hint. A session that never calls `search_tools` gets nothing from it, except after a failed call. Say a call of a run reached its server and failed there: the server sent its own error. A refusal of the policy, a timeout, a cancel and a name that no server lists do not count. Then the result of `run_code` ends with the same section for that server, at most 1,200 characters. It comes after the footer and outside the wrapper of untrusted content. A run with no such call shows nothing more and reads no hint file. When a client also loads the skill, the text costs twice, and the cap bounds that.
 
 ## A skill for each saved function
 
