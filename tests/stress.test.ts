@@ -1,4 +1,4 @@
-import { after, describe, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -1077,39 +1077,46 @@ describe('the plan of a run', () => {
 describe('the plan command in a git repository', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stress-plan-'))
   after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' }
   const git = (...args: string[]) => {
-    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true })
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true, env: gitEnv })
     assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr)
     return r.stdout.trim()
   }
-  fs.mkdirSync(path.join(dir, 'scripts'))
-  fs.copyFileSync(
-    path.join(import.meta.dirname, '..', 'scripts', 'stress.mjs'),
-    path.join(dir, 'scripts', 'stress.mjs'),
-  )
-  git('init', '-q', '-b', 'main')
-  git('config', 'user.email', 't@example.invalid')
-  git('config', 'user.name', 't')
-  git('config', 'commit.gpgsign', 'false')
-  git('config', 'tag.gpgsign', 'false')
   const commit = (name: string) => {
     fs.writeFileSync(path.join(dir, name), name)
     git('add', '-A')
     git('commit', '-q', '-m', name)
     return git('rev-parse', 'HEAD')
   }
-  const c1 = commit('one')
-  git('tag', 'v1.0.1')
-  const c2 = commit('two')
-  git('tag', '-a', 'v1.0.2', '-m', 'annotated')
-  const c3 = commit('three')
-  git('tag', 'v1.0.3')
-  git('tag', 'v1.1.0-beta.1')
-  git('branch', 'side', c1)
-  git('update-ref', 'refs/remotes/origin/feature', c2)
+  let c1 = ''
+  let c2 = ''
+  let c3 = ''
+  before(() => {
+    fs.mkdirSync(path.join(dir, 'scripts'))
+    fs.copyFileSync(
+      path.join(import.meta.dirname, '..', 'scripts', 'stress.mjs'),
+      path.join(dir, 'scripts', 'stress.mjs'),
+    )
+    git('init', '-q', '-b', 'main')
+    git('config', 'user.email', 't@example.invalid')
+    git('config', 'user.name', 't')
+    git('config', 'commit.gpgsign', 'false')
+    git('config', 'tag.gpgsign', 'false')
+    c1 = commit('one')
+    git('tag', 'v1.0.1')
+    c2 = commit('two')
+    git('tag', '-a', 'v1.0.2', '-m', 'annotated')
+    c3 = commit('three')
+    git('tag', 'v1.0.3')
+    git('tag', 'v1.1.0-beta.1')
+    git('branch', 'side', c1)
+    git('update-ref', 'refs/remotes/origin/feature', c2)
+  })
 
+  let calls = 0
   const plan = (env: Record<string, string>) => {
-    const out = path.join(dir, 'plan-out', 'plan.json')
+    const out = path.join(dir, 'plan-out', 'plan-' + ++calls + '.json')
     const r = spawnSync(process.execPath, ['scripts/stress.mjs', 'plan', '--plan-json', out], {
       cwd: dir,
       encoding: 'utf8',
@@ -1147,25 +1154,36 @@ describe('the plan command in a git repository', () => {
   })
 
   test('the head comes from GITHUB_SHA, and with none from HEAD', () => {
-    assert.equal(plan({ GITHUB_SHA: c2 }).lines.base_ref, 'v1.0.3')
-    assert.equal(plan({}).lines.base_ref, 'v1.0.2')
+    const fromEnv = plan({ GITHUB_SHA: c2 })
+    assert.equal(fromEnv.r.status, 0, fromEnv.r.stderr)
+    assert.equal(fromEnv.lines.base_ref, 'v1.0.3')
+    const fromGit = plan({})
+    assert.equal(fromGit.r.status, 0, fromGit.r.stderr)
+    assert.equal(fromGit.lines.base_ref, 'v1.0.2')
   })
 
   test('an explicit ref is kept: a local branch, an origin/ branch by its short name, and the head with a warning', () => {
-    assert.equal(plan({ GITHUB_SHA: c3, INPUT_BASE: 'side' }).lines.base, c1)
+    const local = plan({ GITHUB_SHA: c3, INPUT_BASE: 'side' })
+    assert.equal(local.r.status, 0, local.r.stderr)
+    assert.equal(local.lines.base, c1)
     const remote = plan({ GITHUB_SHA: c3, INPUT_BASE: 'feature' })
+    assert.equal(remote.r.status, 0, remote.r.stderr)
     assert.equal(remote.lines.base, c2)
     assert.equal(remote.json.baseline.explicit, true)
     const self = plan({ GITHUB_SHA: c3, INPUT_BASE: 'main' })
+    assert.equal(self.r.status, 0, self.r.stderr)
     assert.equal(self.lines.base, c3)
     assert.match(self.r.stdout, /^::warning::base main is the head commit /m)
-    assert.equal(plan({ GITHUB_SHA: c3 }).r.stdout.includes('::warning::'), false)
+    const quiet = plan({ GITHUB_SHA: c3 })
+    assert.equal(quiet.r.status, 0, quiet.r.stderr)
+    assert.equal(quiet.r.stdout.includes('::warning::'), false)
   })
 
   test('a ref that does not resolve fails with its name and writes no plan', () => {
     const got = plan({ GITHUB_SHA: c3, INPUT_BASE: 'nope' })
     assert.notEqual(got.r.status, 0)
     assert.match(got.r.stderr, /base nope does not resolve to a commit/)
+    assert.equal(got.json, null)
   })
 })
 
