@@ -574,6 +574,8 @@ export type ConnectOptions = {
   readonly workspace?: WorkspaceLink | Promise<WorkspaceLink>
   /** The child guard: each direct stdio child is listed in it, so a host killed with no cleanup does not leave it. Absent: none. */
   readonly guard?: Guard
+  /** Called with the key each time a direct stdio child is about to be launched, before its start can block: a test records launches. */
+  readonly onLaunch?: (key: ServerKey) => void
 }
 
 /** The tool lists of lazy servers on disk. The host reads and writes the file; a test gives a fake. */
@@ -627,6 +629,7 @@ export const connectAll = (
     workspace,
     guard,
     protocol,
+    onLaunch,
   }: ConnectOptions = {},
 ): Downstream => {
   let closing: Promise<void> | undefined
@@ -795,6 +798,7 @@ export const connectAll = (
             })
           : transportOf(key, server, sessionEnded, auth, childStderr, share, guard)
       lastError = made.lastError
+      if (made.child !== undefined) onLaunch?.(key)
       // A shared link on `auto` (#154, PR 12): the broker probed the child, and its answer to the attach is the era. A legacy
       // child gets a client of the legacy mode (no host ever probes a shared child), a modern child one that negotiates. The
       // host never guesses the era and never starts a direct child in place of the shared one (decision 024). A `legacy`
