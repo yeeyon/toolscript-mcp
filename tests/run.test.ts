@@ -4818,6 +4818,24 @@ describe('hints after a failed call (issue #367)', () => {
     assert.ok(!(await unlisted.run('return await call("mcp__f__nope", {})')).text.includes('Usage hints'))
   })
 
+  test('a failure to write an attachment is not a failure of the server: no hint, no read', async () => {
+    const write = fs.promises.writeFile
+    fs.promises.writeFile = (async (file: fs.PathLike, ...rest: unknown[]) => {
+      if (String(file).endsWith('.png')) throw new Error('ENOSPC: fake full disk')
+      return (write as (...a: unknown[]) => Promise<void>)(file, ...rest)
+    }) as typeof write
+    try {
+      const s = setup({ hintFiles: () => assert.fail('read') })
+      const r = await s.run(
+        'try { await call("mcp__f__render", { n: 1 }) } catch (e) { return e.message }\nreturn "no error"',
+      )
+      assert.match(r.text, /could not write an attachment/)
+      assert.ok(!r.text.includes('Usage hints'), r.text)
+    } finally {
+      fs.promises.writeFile = write
+    }
+  })
+
   test('a reader that throws costs the run no hint', async () => {
     const s = setup({
       hintFiles: () => {
