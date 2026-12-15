@@ -3,12 +3,11 @@ import { parseArgs } from 'node:util'
 import {
   emptyStore,
   gainDays,
-  gainJson,
-  gainLines,
   gainReport,
   gainRows,
   formatCount,
   gainWindow,
+  isGainServerKey,
   mergeRows,
   resetMs,
   RESET_TEXT,
@@ -17,12 +16,25 @@ import {
   type GainStore,
 } from '../core/gain.ts'
 import { oldRunLogFile, runLogFile } from '../core/paths.ts'
+import {
+  bucketsOf,
+  graphViewLines,
+  rowsOfServer,
+  tableViewLines,
+  totalViewLines,
+  viewJson,
+  type GainView,
+  type TableView,
+} from '../core/gainviews.ts'
 import { errorText } from '../core/protocol.ts'
 import { type CheckIo } from './diagnose.ts'
 import { localDay, loadStore, resetStore, type Loaded } from './gainstore.ts'
 import { entriesOf, readLog, unfolded } from './runlog.ts'
 
-export const GAIN_USAGE = 'usage: toolscript-mcp gain [--json] [--reset [--yes]] [--help]'
+export const GAIN_USAGE =
+  'usage: toolscript-mcp gain [--daily | --weekly | --monthly | --graph] [--server <key>] [--json] [--reset [--yes]] [--help]'
+
+const TABLE_VIEWS = ['daily', 'weekly', 'monthly'] as const satisfies readonly TableView[]
 
 /** What `runGain` takes beyond the home folder and the printer. A test gives each of them. */
 export type GainIo = Pick<CheckIo, 'home' | 'print'> & {
@@ -102,6 +114,8 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
   let json = false
   let reset = false
   let yes = false
+  let view: GainView = 'total'
+  let server: string | undefined
   try {
     const { values } = parseArgs({
       args: [...args],
@@ -110,6 +124,11 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
         json: { type: 'boolean' },
         reset: { type: 'boolean' },
         yes: { type: 'boolean' },
+        daily: { type: 'boolean' },
+        weekly: { type: 'boolean' },
+        monthly: { type: 'boolean' },
+        graph: { type: 'boolean' },
+        server: { type: 'string' },
       },
     })
     if (values.help) {
@@ -119,8 +138,23 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
     json = values.json === true
     reset = values.reset === true
     yes = values.yes === true
-    if ((reset && json) || (yes && !reset)) {
+    const views: GainView[] = [
+      ...TABLE_VIEWS.filter(v => values[v] === true),
+      ...(values.graph === true ? ['graph' as const] : []),
+    ]
+    server = values.server
+    if (
+      (reset && (json || views.length > 0 || server !== undefined)) ||
+      (yes && !reset) ||
+      views.length > 1 ||
+      (views[0] === 'graph' && json)
+    ) {
       io.print(GAIN_USAGE)
+      return 2
+    }
+    view = views[0] ?? 'total'
+    if (server !== undefined && !isGainServerKey(server)) {
+      io.print(`--server needs a server key: letters, digits, - and _, at most 64 characters.\n${GAIN_USAGE}`)
       return 2
     }
   } catch (err) {
@@ -150,9 +184,12 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
   try {
     const { days, note } = gainDays((io.env ?? {}).TOOLSCRIPT_GAIN_DAYS)
     const { loaded, store, window, rows, unreadable } = await readGainRows(io.home, now, days)
-    const report = gainReport(totalsOf(rows))
+    const shown = server === undefined ? rows : rowsOfServer(rows, server)
+    const report = gainReport(totalsOf(shown))
+    const table = view === 'daily' || view === 'weekly' || view === 'monthly' ? view : undefined
+    const buckets = table === undefined ? undefined : bucketsOf(shown, table)
     if (json) {
-      io.print(JSON.stringify(gainJson(report, window, unreadable)))
+      io.print(JSON.stringify(viewJson(view, report, window, unreadable, server, buckets)))
       return 0
     }
     const notes = [
@@ -172,7 +209,13 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
             ? [`The saved history (learned/gain.json) cannot be read (${loaded.reason}), so it was not counted.`]
             : []),
     ]
-    io.print([...gainLines(report, window), ...notes].join('\n'))
+    const body =
+      table !== undefined && buckets !== undefined
+        ? tableViewLines(table, buckets, report, window, server)
+        : view === 'graph'
+          ? graphViewLines(shown, report, window, server)
+          : totalViewLines(report, window, server)
+    io.print([...body, ...notes].join('\n'))
     return 0
   } catch (err) {
     io.print(`cannot read the run log: ${errorText(err)}`)
