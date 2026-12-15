@@ -175,7 +175,7 @@ describe('one refresh in one process', () => {
       undefined,
       2000,
     )
-    assert.match(((await h.refresh()) as Error).message, /did not answer in 2 s\./)
+    assert.match(((await h.refresh()) as Error).message, /did not answer in \d(\.\d)? s\./)
     assert.equal(fs.existsSync(h.lock), false)
   })
 
@@ -208,9 +208,10 @@ describe('one refresh in one process', () => {
     }
   })
 
-  test('a slow take of a free lock is not a busy holder: the request still gets its time and the plain reason', async () => {
+  test('a slow take of a free lock is not a busy holder: the request keeps half of the time, and the reason names it', async () => {
     // The clock is a frozen Date that the make of the lock moves by 2 s of a 3 s refresh time, as a loaded machine would,
-    // so the proof is by order and no runner speed matters. No other process held the lock, so the wait is no wait.
+    // so the proof is by order and no runner speed matters. No other process held the lock, so the wait is no wait, and the
+    // request has the floor of half the time (1.5 s), not the 1 s that is left.
     mock.timers.enable({ apis: ['Date'], now: Date.now() })
     try {
       const slow = {
@@ -227,7 +228,7 @@ describe('one refresh in one process', () => {
         3000,
       )
       const message = ((await h.refresh()) as Error).message
-      assert.match(message, /the token endpoint did not answer in 3 s\./, message)
+      assert.match(message, /the token endpoint did not answer in 1\.5 s\./, message)
       assert.doesNotMatch(message, /another toolscript-mcp process/)
       assert.equal(h.sent(), 1)
       assert.equal(fs.existsSync(h.lock), false)

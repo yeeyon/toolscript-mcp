@@ -449,7 +449,7 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
     const waitStart = Date.now()
     const lock = await takeLock(file, deadline, timeoutMs + RENAME_WAIT_MS + LOCK_MARGIN_MS, lockFs)
     // Only a wait behind another holder counts as a wait: a slow take of a free lock is the load of this machine.
-    const contended = typeof lock === 'object' && lock.contended === true
+    const contended = typeof lock === 'object' && lock.contended
     const waited = contended ? Date.now() - waitStart : 0
     if (lock === 'busy') throw busy()
     try {
@@ -461,7 +461,9 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       const left = deadline - Date.now()
       if (contended && left < timeoutMs / 2) throw busy()
       if (await chainFull()) throw new RefreshFailed(refreshReason(CHAIN_FULL))
-      return await exchange(send, sent, now, left, timeoutMs, waited)
+      // Every start keeps at least half of the time for the request: a refresh token that the endpoint rotated must not
+      // be dropped by an abort that this machine's own slowness brought near.
+      return await exchange(send, sent, now, Math.max(left, timeoutMs / 2), timeoutMs, waited)
     } finally {
       if (typeof lock === 'object') await dropLock(lock, lockFs)
     }
@@ -480,7 +482,7 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
     // other tokens before the answer comes.
     const storeHad = unsaved.get(file)?.storeHad ?? sent
     // Every call and link of the server waits for this refresh, so a token endpoint that never answers must not hold it.
-    const signal = AbortSignal.timeout(Math.max(0, left))
+    const signal = AbortSignal.timeout(left)
     const silent = () => new RefreshFailed(refreshReason(silentReason(timeoutMs, left, waited)))
     let response: Response
     try {

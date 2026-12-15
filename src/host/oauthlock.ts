@@ -12,7 +12,7 @@ export type LockFs = Pick<typeof fs.promises, 'open' | 'readFile' | 'stat' | 'un
 
 /** The lock of this process: the file and the id that it holds. */
 /** `contended` is true when another holder was seen before this process got the lock. */
-export type Held = { readonly file: string; readonly id: string; readonly contended?: boolean }
+export type Held = { readonly file: string; readonly id: string; readonly contended: boolean }
 
 const POLL_MIN_MS = 50
 const POLL_SPAN_MS = 100

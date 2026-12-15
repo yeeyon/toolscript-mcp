@@ -841,7 +841,7 @@ describe('the running server', () => {
     // The refresh timer of the product is the only clock here: both calls end with its text, however slow the machine.
     const texts = await Promise.all([s.ping(downstream), s.ping(second)])
     assert.ok(fake.refreshRequests() >= 1, 'a refresh request reached the silent endpoint')
-    const silent = /could not refresh the OAuth token: the token endpoint did not answer in 0\.3 s\. No login/
+    const silent = /could not refresh the OAuth token: the token endpoint did not answer in \d(\.\d)? s\. No login/
     for (const text of texts) assert.match(text, silent, text)
     fake.change.stallRefreshes = false
     assert.deepEqual(await Promise.all([s.ping(downstream), s.ping(second)]), [PONG, PONG])
