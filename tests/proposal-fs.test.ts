@@ -823,6 +823,48 @@ describe('discard (item 17)', () => {
   })
 })
 
+describe('hints approve --replace (issue #350)', () => {
+  const OLD =
+    '---\nservers: ["notes"]\n---\n- transitionJiraIssue takes `transitionId`, not `transition`.\n- other fact.\n'
+  const fix = f({ text: 'transitionJiraIssue takes `transition: {id}`.', tools: ['transitionJiraIssue'] })
+
+  test('the dry run lists the same-tool bullet as may conflict and writes nothing; --apply --replace 1 leaves only the new bullet', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const before = snapshot(home)
+    const dry = await cli(home, 'approve', file)
+    assert.equal(dry.code, 0)
+    assert.match(dry.text, /1\. may conflict: transitionJiraIssue takes/)
+    assert.doesNotMatch(dry.text, /2\. may conflict/)
+    assert.deepEqual(snapshot(home), before)
+    const dryReplace = await cli(home, 'approve', file, '--replace', '1')
+    assert.match(dryReplace.text, /replaces hint 1: transitionJiraIssue takes/)
+    assert.match(dryReplace.text, /--replace 1 --apply/)
+    assert.deepEqual(snapshot(home), before)
+    const done = await cli(home, 'approve', file, '--replace', '1', '--apply')
+    assert.equal(done.code, 0, done.text)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
+      '---\nservers: ["notes"]\n---\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n- other fact.\n',
+    )
+    assert.deepEqual(fs.readdirSync(pendingHintsFolder(home)), [])
+  })
+
+  test('a bad number changes nothing and keeps the proposal: out of range, text, zero, or without approve', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const before = snapshot(home)
+    for (const n of ['9', '0', 'x', '-1', '1.5']) {
+      const r = await cli(home, 'approve', file, '--replace', n, '--apply')
+      assert.equal(r.code, 2, n)
+    }
+    assert.equal((await cli(home, 'discard', file, '--replace', '1')).code, 2)
+    assert.deepEqual(snapshot(home), before)
+  })
+})
+
 describe('readRegular', () => {
   test('reads a file at the cap, and refuses one byte over, a folder and bad UTF-8, with fixed reasons', () => {
     const home = newHome()

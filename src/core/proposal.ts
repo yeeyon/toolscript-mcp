@@ -4,7 +4,18 @@
 // proposal into `hints/<name>.md`, which the skills reader takes at its next read (`src/host/skills.ts`).
 
 import { serverKey } from './config.ts'
-import { appendHint, hintApplies, hintFileName, hintItems, hintKey, parseHint, sameReach, textFlags } from './hints.ts'
+import {
+  appendHint,
+  fileItems,
+  hintApplies,
+  hintFileName,
+  hintItems,
+  hintKey,
+  parseHint,
+  replaceInFile,
+  sameReach,
+  textFlags,
+} from './hints.ts'
 import { SKILL_REASON } from './skilloptions.ts'
 import { SKILL_BODY_CHARS, SKILL_MAX_FILES, SKILL_MAX_FILE_BYTES, type SkillHintFile } from './skills.ts'
 
@@ -216,6 +227,30 @@ export const utf8Length = (text: string): number => {
   return n
 }
 
+const BULLET = /^\s*[-*]\s+/
+
+/** A bullet of the target file that a proposal may contradict: its number (the first hint is 1) and its text on one line. */
+export type Conflict = { readonly n: number; readonly text: string }
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * The bullets of a hint file that name a tool that the proposal names: the ones that the new bullet may contradict. The person
+ * reads them in the dry run and picks one with `--replace <n>`; the proposal never picks. A proposal with no tools has none.
+ */
+export const conflictBullets = (proposal: Pick<Proposal, 'tools'>, fileText: string): Conflict[] => {
+  const names = proposal.tools
+    .filter(t => !t.includes('*'))
+    .map(t => new RegExp(`(?<![A-Za-z0-9_])${escapeRe(t)}(?![A-Za-z0-9_])`))
+  if (names.length === 0) return []
+  const out: Conflict[] = []
+  fileItems(fileText).forEach((item, i) => {
+    const key = hintKey(item)
+    if (BULLET.test(item) && names.some(re => re.test(key))) out.push({ n: i + 1, text: key })
+  })
+  return out
+}
+
 /** What `approve` finds at the target: no file, a regular file with its text, or a link, folder or other thing. */
 export type Existing =
   | { readonly kind: 'missing' }
@@ -231,18 +266,37 @@ export type Approval =
  * servers and tools, and gets one bullet; a bullet that it holds already changes nothing (so an approve that runs again after a stop
  * adds none). A file over the caps, or a 65th file of the folder, is refused. `files` is the number of `*.md` entries in `hints/`.
  */
-export const planApprove = (proposal: Proposal, target: string, existing: Existing, files: number): Approval => {
+export const planApprove = (
+  proposal: Proposal,
+  target: string,
+  existing: Existing,
+  files: number,
+  replace?: number,
+): Approval => {
   const no = (reason: string): Approval => ({ ok: false, reason })
   if (existing.kind === 'other') return no(`${target} is a link or a folder, not a file`)
   if (existing.kind === 'missing' && files >= HINT_FILES_MAX)
     return no(`the hint folder would hold more than ${HINT_FILES_MAX} files`)
-  const text = appendHint(
-    existing.kind === 'file' ? existing.text : undefined,
-    [proposal.server],
-    [],
-    [],
-    bulletText(proposal),
-  )
+  let text: string
+  if (replace === undefined) {
+    text = appendHint(
+      existing.kind === 'file' ? existing.text : undefined,
+      [proposal.server],
+      [],
+      [],
+      bulletText(proposal),
+    )
+  } else {
+    if (existing.kind !== 'file') return no(`--replace needs an existing file, and ${target} does not exist`)
+    const items = fileItems(existing.text)
+    const item = items[replace - 1]
+    if (item === undefined)
+      return no(`--replace ${replace}: ${target} has ${items.length} hints, so there is no hint ${replace}`)
+    if (!BULLET.test(item)) return no(`--replace ${replace}: hint ${replace} of ${target} is not a bullet`)
+    const swapped = replaceInFile(existing.text, hintKey(item), bulletText(proposal))
+    if (swapped === undefined) return no(`--replace ${replace}: hint ${replace} of ${target} cannot be found`)
+    text = swapped
+  }
   const hint = parseHint(text, target, 'user')
   if (hint.skill === 'invalid') return no(`${target}: ${SKILL_REASON}`)
   if (existing.kind === 'file' && text === existing.text) return { ok: true, text, created: false, changed: false }

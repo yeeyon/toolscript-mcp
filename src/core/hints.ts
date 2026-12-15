@@ -612,6 +612,9 @@ export const appendItems = (text: string, items: readonly string[]): string => {
   return added.length === 0 ? text : `${text.trimEnd()}\n${added.join('\n')}\n`
 }
 
+/** The hints of a hint file's body, in file order: what `--replace <n>` of `hints approve` counts (the first is 1). */
+export const fileItems = (text: string): string[] => hintItems(splitFile(text).body)
+
 /** A hint file's text without one hint (by key); undefined when no hint is left. */
 export const removeFromFile = (text: string, key: string): string | undefined => {
   const { head, body } = splitFile(text)

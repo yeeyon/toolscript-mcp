@@ -16,6 +16,7 @@ import {
   inspectPending,
   pendingLine,
   pendingText,
+  conflictBullets,
   planApprove,
   proposed,
   shownFlags,
@@ -265,6 +266,54 @@ const proposal = (over: Partial<Fields> = {}): Proposal => {
   assert.ok(r.ok)
   return r.proposal
 }
+
+describe('--replace and the may-conflict list of an approval (issue #350)', () => {
+  const OLD =
+    '---\nservers: ["atlassian"]\n---\n# a heading\n- transitionJiraIssue takes `transitionId`.\n- getJiraIssue needs cloudId.\n'
+  const fix = () => proposal({ text: 'transitionJiraIssue takes `transition: {id}`.', tools: ['transitionJiraIssue'] })
+
+  test('the bullets that name a tool of the proposal are listed by number; a longer name, a heading and a proposal with no tools are not', () => {
+    assert.deepEqual(conflictBullets(fix(), OLD), [{ n: 2, text: 'transitionJiraIssue takes `transitionId`.' }])
+    assert.deepEqual(conflictBullets(proposal(), OLD), [])
+    const longer = '---\nservers: ["atlassian"]\n---\n- transitionJiraIssueFast takes x.\n'
+    assert.deepEqual(conflictBullets(fix(), longer), [])
+    assert.deepEqual(conflictBullets(proposal({ tools: ['a.b'] }), '- axb\n- see a.b here\n'), [
+      { n: 2, text: 'see a.b here' },
+    ])
+  })
+
+  test('--replace n puts the new bullet in place of bullet n and leaves every other line', () => {
+    const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(plan.changed, true)
+    assert.equal(
+      plan.text,
+      '---\nservers: ["atlassian"]\n---\n# a heading\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n- getJiraIssue needs cloudId.\n',
+    )
+  })
+
+  test('--replace refuses a number out of range, a heading, a missing file and a link', () => {
+    const why = (n: number, existing: Parameters<typeof planApprove>[2] = { kind: 'file', text: OLD }) => {
+      const plan = planApprove(fix(), 'atlassian.md', existing, 1, n)
+      assert.equal(plan.ok, false)
+      return plan.ok ? '' : plan.reason
+    }
+    assert.match(why(4), /has 3 hints, so there is no hint 4/)
+    assert.match(why(1), /hint 1 of atlassian.md is not a bullet/)
+    assert.match(why(1, { kind: 'missing' }), /needs an existing file/)
+    assert.match(why(1, { kind: 'other' }), /link or a folder/)
+  })
+
+  test('--replace of a bullet when the file holds the new one already only removes the old', () => {
+    const plan1 = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
+    assert.ok(plan1.ok)
+    const both = `${plan1.text}- transitionJiraIssue takes \`transitionId\`.\n`
+    const plan2 = planApprove(fix(), 'atlassian.md', { kind: 'file', text: both }, 1, 4)
+    assert.ok(plan2.ok)
+    assert.equal(plan2.text.includes('transitionId'), false)
+    assert.equal(plan2.text.split('transition: {id}').length, 2)
+  })
+})
 
 describe('the plan of an approval (items 14, 15, 16)', () => {
   test('a new file is the frontmatter and one bullet, with no why, flags, kind or seen line', () => {
