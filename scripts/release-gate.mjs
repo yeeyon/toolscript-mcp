@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { planOf } from './stress.mjs'
+import { planOf, stableTags } from './stress.mjs'
 
 export const STRESS_PATH = '.github/workflows/stress.yml'
 /** The step of a baseline job whose success is the upgrade result. A test finds this name once in stress.yml. */
@@ -26,7 +26,6 @@ export const UPGRADE_STEP = 'Upgrade test, base and head on one HOME'
 export const PLAN_ARTIFACT = 'stress-plan'
 export const LIMITS = { runsRead: 100, runsJudged: 20, jobPages: 3, jobsPerPage: 100, planBytes: 65536 }
 
-const STABLE = /^v\d+\.\d+\.\d+$/
 const VERSION = /^\d+\.\d+\.\d+$/
 const SHA = /^[0-9a-f]{40}$/
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
@@ -64,6 +63,9 @@ export const readSnapshot = raw => {
   need(Array.isArray(raw.runs), 'runs')
   const notes = raw.notes ?? []
   need(Array.isArray(notes) && notes.every(isText), 'notes')
+  const runBase = 'https://github\\.com/' + raw.repo.replace(/\./g, '\\.') + '/actions/runs/\\d+'
+  const runUrl = new RegExp('^' + runBase + '$')
+  const jobUrl = new RegExp('^' + runBase + '/job/\\d+$')
   const tags = raw.tags.map(tag => {
     need(tag !== null && typeof tag === 'object' && isText(tag.name) && isText(tag.sha) && SHA.test(tag.sha), 'tag')
     return { name: tag.name, sha: tag.sha }
@@ -72,11 +74,13 @@ export const readSnapshot = raw => {
     need(run !== null && typeof run === 'object' && Number.isSafeInteger(run.id), 'run id')
     for (const key of ['url', 'path', 'event', 'branch', 'sha', 'repo', 'headRepo', 'status'])
       need(isText(run[key]), 'run ' + key)
+    need(runUrl.test(run.url), 'run url')
     need(isResult(run.conclusion), 'run conclusion')
     need(isText(run.createdAt) && !Number.isNaN(Date.parse(run.createdAt)), 'run createdAt')
     need(Array.isArray(run.jobs), 'run jobs')
     const jobs = run.jobs.map(job => {
       need(job !== null && typeof job === 'object' && isText(job.name) && isText(job.url), 'job')
+      need(jobUrl.test(job.url), 'job url')
       need(isResult(job.conclusion) && Number.isInteger(job.attempt) && job.attempt >= 1, 'job result')
       need(Array.isArray(job.steps), 'job steps')
       const steps = job.steps.map(step => {
@@ -306,14 +310,21 @@ export const decide = snapshot => {
   }
 }
 
+const judgedBy = (d, name) => !d.problems.some(p => p.code === d[name].code)
+const cell = text => String(text).replace(/\|/g, '\\|').replace(/\s+/g, ' ')
+
 /** The printed decision: always the candidate, the base and one line for each profile. */
 export const renderLines = d => {
   const profile = (name, p) =>
     name +
     ': ' +
-    (p.ok ? 'pass ' + (p.run?.url ?? '') : 'REFUSED ' + p.code + (p.run ? ' ' + p.run.url : '') + ' - ' + p.reason)
+    (p.ok
+      ? 'pass ' + (p.run?.url ?? '')
+      : !judgedBy(d, name)
+        ? 'not judged'
+        : 'REFUSED ' + p.code + (p.run ? ' ' + p.run.url : '') + ' - ' + p.reason)
   return [
-    'candidate: ' + (d.candidate ?? 'unknown') + (d.version ? ' (version ' + d.version + ')' : ''),
+    'candidate: ' + (d.candidate ?? 'unknown') + (d.version ? ' (version ' + safe(d.version) + ')' : ''),
     'base: ' + (d.base ? d.base.tag + ' ' + d.base.sha : 'none'),
     profile('flakes', d.flakes),
     profile('baseline', d.baseline),
@@ -323,11 +334,11 @@ export const renderLines = d => {
   ]
 }
 
-/** The workflow command lines of a refusal: each reason, and the dispatch that would fix it. */
+/** The workflow command lines of a refusal: each reason once, and the dispatch that would fix it. */
 export const renderErrors = d => [
   ...d.problems.map(p => '::error::release gate ' + p.code + ': ' + p.reason),
   ...['flakes', 'baseline'].flatMap(name =>
-    d[name].ok
+    d[name].ok || !judgedBy(d, name)
       ? []
       : [
           '::error::release gate ' + name + ' ' + d[name].code + ': ' + d[name].reason,
@@ -336,19 +347,32 @@ export const renderErrors = d => [
   ),
 ]
 
-export const renderMarkdown = d =>
-  [
+/** The step summary: the same facts as the printed lines, with each reason and the dispatch that fixes it. */
+export const renderMarkdown = d => {
+  const rows = ['flakes', 'baseline'].flatMap(name => {
+    const p = d[name]
+    if (p.ok) return ['| ' + name + ' | pass ' + cell(p.run?.url ?? '') + ' |']
+    if (!judgedBy(d, name)) return ['| ' + name + ' | not judged |']
+    return [
+      '| ' + name + ' | ' + cell(p.code + ' - ' + p.reason) + (p.run ? ' ' + cell(p.run.url) : '') + ' |',
+      ...(p.fix ? ['| fix ' + name + ' | ' + cell(p.fix) + ' |'] : []),
+    ]
+  })
+  return [
     '### Release gate: ' + (d.ok ? 'pass' : 'refused'),
     '',
     '| | |',
     '| --- | --- |',
-    '| candidate | ' + (d.candidate ?? 'unknown') + ' |',
-    '| base | ' + (d.base ? d.base.tag + ' ' + d.base.sha : 'none') + ' |',
-    '| flakes | ' + (d.flakes.ok ? 'pass' : d.flakes.code) + ' ' + (d.flakes.run?.url ?? '') + ' |',
-    '| baseline | ' + (d.baseline.ok ? 'pass' : d.baseline.code) + ' ' + (d.baseline.run?.url ?? '') + ' |',
-    ...d.problems.map(p => '| problem ' + p.code + ' | ' + p.reason + ' |'),
-    ...d.warnings.map(w => '| warning | ' + w + ' |'),
+    '| candidate | ' +
+      cell(d.candidate ?? 'unknown') +
+      (d.version ? ' (version ' + cell(safe(d.version)) + ')' : '') +
+      ' |',
+    '| base | ' + (d.base ? cell(d.base.tag + ' ' + d.base.sha) : 'none') + ' |',
+    ...rows,
+    ...d.problems.map(p => '| problem ' + cell(p.code) + ' | ' + cell(p.reason) + ' |'),
+    ...d.warnings.map(w => '| warning | ' + cell(w) + ' |'),
   ].join('\n')
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // The collector: the snapshot from two injected functions. get(path) gives the parsed JSON of a GET and throws on any error,
@@ -405,12 +429,15 @@ export const collect = async (get, download, { repo, candidate, version, tags })
     )
   const seen = new Map()
   for (const run of [...(atCandidate?.workflow_runs ?? []), ...(recent?.workflow_runs ?? [])]) seen.set(run?.id, run)
-  const all = [...seen.values()].sort((a, b) => Date.parse(b?.created_at) - Date.parse(a?.created_at) || b?.id - a?.id)
+  const rows = [...seen.values()].map(run => ({ run, row: runOf(run) }))
+  // The runs that can count come first: stress/** pushes at this commit never use up the reads of a run that can.
+  const rank = ({ row }) => (row.sha === candidate && trusted(row, repo) ? 0 : 1)
+  rows.sort((a, b) => rank(a) - rank(b) || newestFirst(a.row, b.row))
   let reads = 0
   const runs = []
-  for (const run of all) {
-    if (run?.head_sha !== candidate || reads >= LIMITS.runsJudged) {
-      runs.push(runOf(run))
+  for (const { run, row } of rows) {
+    if (row.sha !== candidate || reads >= LIMITS.runsJudged) {
+      runs.push(row)
       continue
     }
     reads++
@@ -458,15 +485,13 @@ const git = (args, cwd) => {
   return r.status === 0 ? r.stdout.trim() : null
 }
 
-const tagsOf = cwd =>
-  (git(['tag', '--list', 'v*'], cwd) ?? '')
-    .split('\n')
-    .map(name => name.trim())
-    .filter(name => STABLE.test(name))
-    .flatMap(name => {
-      const sha = git(['rev-parse', '--verify', '--quiet', 'refs/tags/' + name + '^{commit}'], cwd)
-      return sha ? [{ name, sha }] : []
-    })
+const tagsOf = cwd => stableTags(args => git(args, cwd))
+
+/** owner/name of a github.com remote URL (https or ssh), or null. */
+export const repoOf = url => {
+  const m = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url ?? '')
+  return m ? m[1] + '/' + m[2] : null
+}
 
 const wire = repo => {
   const get = route => JSON.parse(gh(['api', '--method', 'GET', route]))
@@ -476,9 +501,19 @@ const wire = repo => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-'))
     try {
       gh(['run', 'download', String(id), '--repo', repo, '--name', PLAN_ARTIFACT, '--dir', dir])
-      const file = path.join(dir, 'plan.json')
-      if (!fs.existsSync(file) || fs.statSync(file).size > LIMITS.planBytes) return null
-      return fs.readFileSync(file, 'utf8')
+      let fd
+      try {
+        fd = fs.openSync(path.join(dir, 'plan.json'), 'r')
+      } catch (err) {
+        if (err?.code === 'ENOENT') return null
+        throw err
+      }
+      try {
+        if (fs.fstatSync(fd).size > LIMITS.planBytes) return null
+        return fs.readFileSync(fd, 'utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }
@@ -508,16 +543,27 @@ const main = async () => {
   })
   if (replay) {
     if (!values.input) throw new Error('decide needs --input')
-    emit(decide(JSON.parse(fs.readFileSync(values.input, 'utf8'))))
+    let raw
+    try {
+      raw = JSON.parse(fs.readFileSync(values.input, 'utf8'))
+    } catch (err) {
+      emit(unreadable('the snapshot file does not read: ' + safe(err instanceof Error ? err.message : err)))
+    }
+    emit(decide(raw))
   }
   const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
-  const repo = process.env.GITHUB_REPOSITORY ?? ''
+  const repo = process.env.GITHUB_REPOSITORY || repoOf(git(['remote', 'get-url', 'origin'], root))
   const head = git(['rev-parse', 'HEAD'], root)
-  const candidate = values.candidate ?? head
+  const wanted = values.candidate ?? head
+  if (typeof wanted === 'string' && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(wanted))
+    throw new Error('--candidate is a commit or a ref of this checkout')
+  const candidate = wanted && git(['rev-parse', '--verify', '--quiet', wanted + '^{commit}'], root)
   if (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== head)
     throw new Error('the checkout is ' + head + ', this run is ' + process.env.GITHUB_SHA)
-  if (!REPO.test(repo) || !candidate || !SHA.test(candidate))
-    throw new Error('GITHUB_REPOSITORY (owner/name) and a commit are needed')
+  if (!repo || !REPO.test(repo) || !candidate || !SHA.test(candidate))
+    throw new Error(
+      'a GitHub repository (GITHUB_REPOSITORY, or an origin remote on github.com) and a commit of this checkout are needed',
+    )
   const version = values.version ?? JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
   let snapshot
   try {

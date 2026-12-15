@@ -1138,6 +1138,17 @@ export const planOf = ({ event, inputs = {}, branch = {}, tags, head }) => {
   return { stress, baseline, profiles, base }
 }
 
+/** The stable tags of a checkout as [{ name, sha }] with peeled commits. `git(args)` gives the trimmed output of git, or null. */
+export const stableTags = git =>
+  (git(['tag', '--list', 'v*']) ?? '')
+    .split('\n')
+    .map(name => name.trim())
+    .filter(name => /^v\d+\.\d+\.\d+$/.test(name))
+    .flatMap(name => {
+      const sha = git(['rev-parse', '--verify', '--quiet', 'refs/tags/' + name + '^{commit}'])
+      return sha ? [{ name, sha }] : []
+    })
+
 /**
  * The default base: the newest stable tag (vX.Y.Z, no prerelease, nothing like `latest`) whose commit is not the head, so a run
  * on a release commit compares with the release before it and never with itself. `tags` is [{ name, sha }] with peeled commits.
@@ -1284,15 +1295,7 @@ const main = async () => {
       git(['rev-parse', '--verify', '--quiet', ref + '^{commit}']) ??
       git(['rev-parse', '--verify', '--quiet', 'origin/' + ref + '^{commit}'])
     const head = env.GITHUB_SHA ?? git(['rev-parse', 'HEAD'])
-    const tags = () =>
-      (git(['tag', '--list', 'v*']) ?? '')
-        .split('\n')
-        .map(name => name.trim())
-        .filter(name => /^v\d+\.\d+\.\d+$/.test(name))
-        .flatMap(name => {
-          const sha = commitOf('refs/tags/' + name)
-          return sha ? [{ name, sha }] : []
-        })
+    const tags = () => stableTags(git)
     const plan = resolvePlan(planOf({ event, inputs, branch, tags, head }), commitOf)
     if (values['plan-json']) {
       fs.mkdirSync(path.dirname(path.resolve(values['plan-json'])), { recursive: true })

@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   collect,
   decide,
@@ -12,15 +12,20 @@ import {
   LIMITS,
   renderErrors,
   renderLines,
+  renderMarkdown,
+  repoOf,
   unreadable,
   UPGRADE_STEP,
 } from '../scripts/release-gate.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const SCRIPT = path.join(REPO, 'scripts', 'release-gate.mjs')
+const FAKE_GH = pathToFileURL(path.join(REPO, 'tests', 'fixtures', 'release-gate', 'fake-gh.mjs')).href
 const read = (...parts: string[]) => fs.readFileSync(path.join(REPO, ...parts), 'utf8')
 const FIXTURE = JSON.parse(read('tests', 'fixtures', 'release-gate', 'v1.1.4.json'))
 const CANDIDATE: string = FIXTURE.candidate
+const FLAKES = 49315816339
+const BASELINE = 49316774157
 const V112 = '1381adb3028bfacd2ec3406a675ee22727763ffc'
 const V113 = '0ecd7446f1467d4e490afbd8f4f7ca18aecc836d'
 
@@ -30,7 +35,15 @@ const snapshot = (change?: (s: any) => void) => {
   return s
 }
 const judge = (change?: (s: any) => void) => decide(snapshot(change))
+const byId = (s: any, id: number) => s.runs.find((r: any) => r.id === id)
 const named = (run: any, name: string) => run.jobs.find((j: any) => j.name === name)
+const later = (run: any, delta: number, createdAt: string) => {
+  const copy = structuredClone(run)
+  copy.id += delta
+  copy.url = copy.url.replace(String(run.id), String(copy.id))
+  copy.createdAt = createdAt
+  return copy
+}
 
 describe('expected jobs', () => {
   test('the nine jobs of a schedule are pinned: a change of the matrix is a deliberate edit of this test', () => {
@@ -58,19 +71,26 @@ describe('expected jobs', () => {
 })
 
 describe('passing rows', () => {
-  test('the two-run fixture of v1.1.4 passes with base v1.1.3', () => {
+  test('the snapshot of v1.1.4 (v1.1.4 already tagged at the candidate, as in a rerun) passes with base v1.1.3', () => {
     const d = judge()
     assert.equal(d.ok, true)
     assert.deepEqual(d.base, { tag: 'v1.1.3', sha: V113 })
-    assert.equal(d.flakes.run.id, 49315816339)
-    assert.equal(d.baseline.run.id, 49316774157)
+    assert.equal(d.flakes.run.id, FLAKES)
+    assert.equal(d.baseline.run.id, BASELINE)
     assert.deepEqual(d.warnings, [])
     assert.deepEqual(d.problems, [])
   })
 
+  test('the same snapshot before v1.1.4 is tagged passes with the same base', () => {
+    const d = judge(s => (s.tags = s.tags.filter((t: any) => t.name !== 'v1.1.4')))
+    assert.equal(d.ok, true)
+    assert.equal(d.base.tag, 'v1.1.3')
+  })
+
   test('one weekly run with all nine jobs passes', () => {
     const d = judge(s => {
-      const [flakes, baseline] = s.runs
+      const flakes = byId(s, FLAKES)
+      const baseline = byId(s, BASELINE)
       flakes.event = 'schedule'
       flakes.jobs.push(...baseline.jobs.filter((j: any) => j.name !== 'plan'))
       flakes.plan = baseline.plan
@@ -80,30 +100,19 @@ describe('passing rows', () => {
     assert.equal(d.flakes.run.id, d.baseline.run.id)
   })
 
-  test('a rerun after v<version> exists at the candidate still compares with the release before it', () => {
-    const d = judge(s => s.tags.push({ name: 'v1.1.4', sha: CANDIDATE }))
-    assert.equal(d.ok, true)
-    assert.equal(d.base.tag, 'v1.1.3')
-  })
-
   test('a newer partial run beside the green full run never decides and never blocks', () => {
     const d = judge(s => {
-      const part = structuredClone(s.runs[0])
-      part.id += 1000
-      part.createdAt = '2026-12-14T16:00:00Z'
+      const part = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
       part.jobs = part.jobs.slice(0, 2)
       s.runs.push(part)
     })
     assert.equal(d.ok, true)
-    assert.equal(d.flakes.run.id, 49315816339)
+    assert.equal(d.flakes.run.id, FLAKES)
   })
 
   test('a red full run and then a fresh green full run at the same commit pass, with a warning that links the red run', () => {
     const d = judge(s => {
-      const red = structuredClone(s.runs[0])
-      red.id -= 1000
-      red.url = red.url.replace('49315816339', String(red.id))
-      red.createdAt = '2026-12-14T10:00:00Z'
+      const red = later(byId(s, FLAKES), -1000, '2026-12-14T10:00:00Z')
       named(red, 'flakes macos-latest node 24').conclusion = 'failure'
       s.runs.push(red)
     })
@@ -114,8 +123,7 @@ describe('passing rows', () => {
 
   test('a run that is still in progress at the candidate is a warning', () => {
     const d = judge(s => {
-      const running = structuredClone(s.runs[0])
-      running.id += 1000
+      const running = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
       running.status = 'in_progress'
       running.conclusion = null
       s.runs.push(running)
@@ -126,9 +134,7 @@ describe('passing rows', () => {
 
   test('a newer red full run beats an older green one', () => {
     const d = judge(s => {
-      const red = structuredClone(s.runs[0])
-      red.id += 1000
-      red.createdAt = '2026-12-14T16:00:00Z'
+      const red = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
       named(red, 'flakes macos-latest node 24').conclusion = 'failure'
       s.runs.push(red)
     })
@@ -139,44 +145,38 @@ describe('passing rows', () => {
 
 describe('refusals: one change to the passing fixture, one reason code', () => {
   const rows: [string, 'flakes' | 'baseline', (s: any) => void][] = [
-    ['missing', 'flakes', s => s.runs.shift()],
-    ['stale', 'flakes', s => (s.runs[0].sha = 'e'.repeat(40))],
-    ['untrusted', 'flakes', s => (s.runs[0].path = '.github/workflows/stress2.yml')],
-    ['untrusted', 'flakes', s => (s.runs[0].branch = 'stress/x')],
-    ['untrusted', 'flakes', s => (s.runs[0].event = 'push')],
-    ['untrusted', 'flakes', s => (s.runs[0].headRepo = 'someone/toolscript-mcp')],
-    ['partial', 'flakes', s => s.runs[0].jobs.splice(1, 1)],
-    ['partial', 'baseline', s => s.runs[1].jobs.splice(1, 1)],
-    ['skipped', 'flakes', s => (named(s.runs[0], 'flakes ubuntu-latest node 24').conclusion = 'skipped')],
-    ['cancelled', 'flakes', s => (named(s.runs[0], 'flakes ubuntu-latest node 24').conclusion = 'cancelled')],
-    ['failed', 'flakes', s => (named(s.runs[0], 'flakes ubuntu-latest node 24').conclusion = 'failure')],
+    ['missing', 'flakes', s => (s.runs = s.runs.filter((r: any) => r.id === BASELINE))],
+    ['stale', 'flakes', s => (byId(s, FLAKES).sha = 'e'.repeat(40))],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).path = '.github/workflows/stress2.yml')],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).branch = 'stress/x')],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).event = 'push')],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).headRepo = 'someone/toolscript-mcp')],
+    ['partial', 'flakes', s => byId(s, FLAKES).jobs.splice(1, 1)],
+    ['partial', 'baseline', s => byId(s, BASELINE).jobs.splice(1, 1)],
+    ['skipped', 'flakes', s => (named(byId(s, FLAKES), 'flakes ubuntu-latest node 24').conclusion = 'skipped')],
+    ['cancelled', 'flakes', s => (named(byId(s, FLAKES), 'flakes ubuntu-latest node 24').conclusion = 'cancelled')],
+    ['failed', 'flakes', s => (named(byId(s, FLAKES), 'flakes ubuntu-latest node 24').conclusion = 'failure')],
     [
       'failed',
       'flakes',
       s => {
-        const job = named(s.runs[0], 'flakes ubuntu-latest node 24')
-        s.runs[0].jobs.push({ ...job, conclusion: 'failure' })
+        const run = byId(s, FLAKES)
+        const job = named(run, 'flakes ubuntu-latest node 24')
+        run.jobs.push({ ...job, conclusion: 'failure' })
         job.attempt = 2
       },
     ],
-    ['no-base-proof', 'baseline', s => (s.runs[1].plan = null)],
-    ['no-base-proof', 'baseline', s => (s.runs[1].plan.v = 2)],
-    ['no-base-proof', 'baseline', s => (s.runs[1].plan.head = 'd'.repeat(40))],
-    [
-      'no-base-proof',
-      'baseline',
-      s => {
-        const plan = named(s.runs[1], 'plan')
-        plan.attempt = 2
-      },
-    ],
-    ['wrong-base', 'baseline', s => (s.runs[1].plan.baseline.sha = V112)],
-    ['self-comparison', 'baseline', s => (s.runs[1].plan.baseline.sha = CANDIDATE)],
-    ['no-upgrade-result', 'baseline', s => (named(s.runs[1], 'baseline ubuntu-latest node 24').steps = [])],
+    ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan = null)],
+    ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan.v = 2)],
+    ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan.head = 'd'.repeat(40))],
+    ['no-base-proof', 'baseline', s => (named(byId(s, BASELINE), 'plan').attempt = 2)],
+    ['wrong-base', 'baseline', s => (byId(s, BASELINE).plan.baseline.sha = V112)],
+    ['self-comparison', 'baseline', s => (byId(s, BASELINE).plan.baseline.sha = CANDIDATE)],
+    ['no-upgrade-result', 'baseline', s => (named(byId(s, BASELINE), 'baseline ubuntu-latest node 24').steps = [])],
     [
       'no-upgrade-result',
       'baseline',
-      s => (named(s.runs[1], 'baseline ubuntu-latest node 24').steps[0].conclusion = 'skipped'),
+      s => (named(byId(s, BASELINE), 'baseline ubuntu-latest node 24').steps[0].conclusion = 'skipped'),
     ],
   ]
   for (const [row, [code, profile, change]] of rows.entries()) {
@@ -193,10 +193,13 @@ describe('refusals: one change to the passing fixture, one reason code', () => {
     })
   }
 
-  test('wrong-base names the dispatch with the base to use', () => {
-    const d = judge(s => (s.runs[1].plan.baseline.sha = V112))
+  test('wrong-base names the dispatch with the base to use, in the printed lines and in the step summary', () => {
+    const d = judge(s => (byId(s, BASELINE).plan.baseline.sha = V112))
     assert.match(d.baseline.fix, /-f profile=baseline -f base=v1.1.3$/)
     assert.match(d.baseline.reason, /1381adb/)
+    const md = renderMarkdown(d)
+    assert.match(md, /wrong-base - the baseline compared with 1381adb/)
+    assert.match(md, /\| fix baseline \| gh workflow run stress.yml --ref main -f profile=baseline -f base=v1.1.3 \|/)
   })
 
   test('version: the version of package.json is not above the previous release', () => {
@@ -218,6 +221,7 @@ describe('refusals: one change to the passing fixture, one reason code', () => {
     assert.equal(d.problems[0].code, 'no-base')
     assert.equal(d.flakes.code, 'no-base')
     assert.equal(d.base, null)
+    assert.equal(renderErrors(d).length, 1)
   })
 
   test('unreadable: a snapshot that does not read is never a pass', () => {
@@ -234,11 +238,52 @@ describe('refusals: one change to the passing fixture, one reason code', () => {
     assert.equal(decide(null).ok, false)
     assert.equal(unreadable('boom').flakes.code, 'unreadable')
   })
+
+  test('an unreadable decision prints its reason once', () => {
+    const d = unreadable('x')
+    assert.equal(renderErrors(d).length, 1)
+    assert.equal(renderLines(d).filter((l: string) => l.includes(' - x')).length, 1)
+    assert.equal(renderMarkdown(d).split('| x |').length - 1, 1)
+  })
+})
+
+describe('untrusted text in a snapshot never reaches the output as a workflow command', () => {
+  const evil = 'https://github.com/yeeyon/toolscript-mcp/actions/runs/1\n::warning::injected'
+
+  test('a run url or a job url that is not a run of this repository is unreadable', () => {
+    for (const change of [
+      (s: any) => (byId(s, FLAKES).url = evil),
+      (s: any) => (byId(s, FLAKES).url = 'https://github.com/other/repo/actions/runs/1'),
+      (s: any) => (byId(s, FLAKES).jobs[1].url = evil),
+      (s: any) => (byId(s, FLAKES).jobs[1].url = 'https://x.example/actions/runs/1/job/2'),
+    ]) {
+      const d = judge(change)
+      assert.equal(d.problems[0].code, 'unreadable')
+      const text = [...renderLines(d), ...renderErrors(d), renderMarkdown(d)].join('\n')
+      assert.ok(!text.split('\n').some(line => line.startsWith('::warning::')))
+    }
+  })
+
+  test('a version with a line break is printed as plain text', () => {
+    const d = judge(s => (s.version = '1.1.4\n::error::injected'))
+    const lines = [...renderLines(d), ...renderErrors(d), ...renderMarkdown(d).split('\n')]
+    assert.ok(!lines.some(line => line.startsWith('::error::injected')))
+  })
+})
+
+describe('repoOf', () => {
+  test('reads owner/name from a github.com remote', () => {
+    assert.equal(repoOf('https://github.com/yeeyon/toolscript-mcp.git'), 'yeeyon/toolscript-mcp')
+    assert.equal(repoOf('https://github.com/yeeyon/toolscript-mcp'), 'yeeyon/toolscript-mcp')
+    assert.equal(repoOf('git@github.com:yeeyon/toolscript-mcp.git'), 'yeeyon/toolscript-mcp')
+    assert.equal(repoOf('https://dev.azure.com/x/y/_git/z'), null)
+    assert.equal(repoOf(null), null)
+  })
 })
 
 describe('collect', () => {
   const sha = CANDIDATE
-  const raw = (id: number, created: string, other: string = sha) => ({
+  const raw = (id: number, created: string, other: string = sha, extra: object = {}) => ({
     id,
     html_url: 'https://github.com/yeeyon/toolscript-mcp/actions/runs/' + id,
     path: '.github/workflows/stress.yml',
@@ -252,8 +297,9 @@ describe('collect', () => {
     head_repository: { full_name: 'yeeyon/toolscript-mcp' },
     actor: { login: 'actor-login', email: 'actor@example.com' },
     head_commit: { author: { email: 'author@example.com' } },
+    ...extra,
   })
-  const rawJob = (job: any, run: number) => ({
+  const rawJob = (job: any) => ({
     name: job.name,
     conclusion: job.conclusion,
     run_attempt: job.attempt,
@@ -266,22 +312,22 @@ describe('collect', () => {
       { name: 'Post checkout', conclusion: 'success' },
     ],
   })
-  const serve = () => {
+  const serve = (atCandidate?: any[]) => {
     const routes: string[] = []
     const downloads: number[] = []
-    const jobsOf = (id: number) => FIXTURE.runs.find((r: any) => r.id === id).jobs.map((j: any) => rawJob(j, id))
+    const jobsOf = (id: number) => (byId(FIXTURE, id)?.jobs ?? []).map(rawJob)
     const get = async (route: string) => {
       routes.push(route)
       if (route.includes('/workflows/stress.yml/runs?head_sha='))
         return {
           total_count: 2,
-          workflow_runs: [raw(49316774157, '2026-12-14T15:04:07Z'), raw(49315816339, '2026-12-14T14:59:42Z')],
+          workflow_runs: atCandidate ?? [raw(BASELINE, '2026-12-14T15:04:07Z'), raw(FLAKES, '2026-12-14T14:59:42Z')],
         }
       if (route.includes('/workflows/stress.yml/runs?branch=main'))
         return {
           total_count: 3,
           workflow_runs: [
-            raw(49316774157, '2026-12-14T15:04:07Z'),
+            raw(BASELINE, '2026-12-14T15:04:07Z'),
             raw(49000000000, '2026-12-01T00:00:00Z', 'a'.repeat(40)),
           ],
         }
@@ -291,7 +337,7 @@ describe('collect', () => {
     }
     const download = async (id: number) => {
       downloads.push(id)
-      return JSON.stringify(FIXTURE.runs[1].plan)
+      return JSON.stringify(byId(FIXTURE, BASELINE).plan)
     }
     return { get, download, routes, downloads }
   }
@@ -303,9 +349,9 @@ describe('collect', () => {
     assert.equal(decide(s).ok, true)
     assert.ok(routes.length <= 10)
     assert.ok(routes.every(r => r.startsWith('repos/yeeyon/toolscript-mcp/actions/')))
-    assert.deepEqual(downloads, [49316774157])
+    assert.deepEqual(downloads, [BASELINE])
     assert.equal(s.runs.length, 3)
-    assert.deepEqual(s.runs.find((r: any) => r.sha !== sha).jobs, [])
+    assert.deepEqual(byId(s, 49000000000).jobs, [])
   })
 
   test('keeps only the fields of the snapshot: no actor, login, email, runner name or token URL', async () => {
@@ -313,6 +359,24 @@ describe('collect', () => {
     const text = JSON.stringify(await collect(get, download, input))
     for (const leak of ['actor', 'login', 'email', 'example.com', 'runner', 'token-url', 'Set up job', 'Post checkout'])
       assert.ok(!text.includes(leak), leak)
+  })
+
+  test('twenty newer stress/** push runs at the candidate do not use up the reads of a run that can count', async () => {
+    const pushes = Array.from({ length: 20 }, (_, i) =>
+      raw(50000000000 + i, '2026-12-14T17:00:' + String(i).padStart(2, '0') + 'Z', sha, {
+        event: 'push',
+        head_branch: 'stress/x',
+      }),
+    )
+    const { get, download } = serve([
+      ...pushes,
+      raw(BASELINE, '2026-12-14T15:04:07Z'),
+      raw(FLAKES, '2026-12-14T14:59:42Z'),
+    ])
+    const s = await collect(get, download, input)
+    assert.ok(byId(s, FLAKES).jobs.length > 0)
+    assert.ok(byId(s, BASELINE).jobs.length > 0)
+    assert.equal(decide(s).ok, true)
   })
 
   test('an API error or a plan that cannot be downloaded throws: the gate fails closed', async () => {
@@ -350,7 +414,7 @@ describe('collect', () => {
     const { get } = serve()
     for (const text of ['x'.repeat(LIMITS.planBytes + 1), '{nope', '[]', null]) {
       const s = await collect(get, async () => text, input)
-      assert.equal(s.runs.find((r: any) => r.id === 49316774157).plan, null)
+      assert.equal(byId(s, BASELINE).plan, null)
     }
   })
 
@@ -365,8 +429,35 @@ describe('collect', () => {
 })
 
 describe('the command', () => {
+  const env = () => {
+    const e: NodeJS.ProcessEnv = { ...process.env, GITHUB_STEP_SUMMARY: '', GITHUB_REPOSITORY: 'yeeyon/toolscript-mcp' }
+    delete e.GITHUB_SHA
+    return e
+  }
   const run = (args: string[]) =>
-    spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', windowsHide: true })
+    spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', windowsHide: true, env: env() })
+  const withFakeGh = (mode: string, args: string[]) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-test-'))
+    const log = path.join(dir, 'gh.log')
+    try {
+      const r = spawnSync(process.execPath, ['--import', FAKE_GH, SCRIPT, ...args], {
+        encoding: 'utf8',
+        windowsHide: true,
+        env: { ...env(), FAKE_GH: mode, FAKE_GH_LOG: log },
+      })
+      const calls = fs.existsSync(log)
+        ? fs
+            .readFileSync(log, 'utf8')
+            .trim()
+            .split('\n')
+            .map(l => JSON.parse(l))
+        : []
+      return { r, calls }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const head = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).stdout.trim()
 
   test('decide --input prints the decision and exits 0 for a pass', () => {
     const r = run(['decide', '--input', path.join(REPO, 'tests', 'fixtures', 'release-gate', 'v1.1.4.json')])
@@ -379,7 +470,7 @@ describe('the command', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-test-'))
     try {
       const file = path.join(dir, 'snapshot.json')
-      fs.writeFileSync(file, JSON.stringify(snapshot(s => (s.runs[1].plan.baseline.sha = V112))))
+      fs.writeFileSync(file, JSON.stringify(snapshot(s => (byId(s, BASELINE).plan.baseline.sha = V112))))
       const r = run(['decide', '--input', file])
       assert.equal(r.status, 1)
       assert.match(r.stdout, /::error::release gate baseline wrong-base/)
@@ -393,8 +484,46 @@ describe('the command', () => {
   })
 
   test('decide with no --input is a usage error', () => {
-    const r = run(['decide'])
-    assert.equal(r.status, 2)
+    assert.equal(run(['decide']).status, 2)
+  })
+
+  test('decide on a file that is not JSON, or is missing, is unreadable and exits 1', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-test-'))
+    try {
+      const file = path.join(dir, 'snapshot.json')
+      fs.writeFileSync(file, '{nope')
+      for (const input of [file, path.join(dir, 'missing.json')]) {
+        const r = run(['decide', '--input', input])
+        assert.equal(r.status, 1)
+        assert.match(r.stdout, /::error::release gate unreadable: the snapshot file does not read/)
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('an API error exits 1 as unreadable, with one ::error:: line, and a short --candidate resolves to the full commit', () => {
+    const { r, calls } = withFakeGh('down', ['--candidate', head().slice(0, 8)])
+    assert.equal(r.status, 1, r.stderr)
+    const errors = r.stdout.split('\n').filter(l => l.startsWith('::error::'))
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /^::error::release gate unreadable: could not read the GitHub API/)
+    assert.equal(calls.length, 1, 'a 401 is not retried')
+    assert.ok(calls[0].join(' ').includes('head_sha=' + head() + '&'))
+  })
+
+  test('one 5xx answer is retried once, and the run then reaches a decision', () => {
+    const { r, calls } = withFakeGh('flaky', ['--candidate', head()])
+    assert.equal(r.status, 1, r.stderr)
+    assert.doesNotMatch(r.stdout, /unreadable/)
+    assert.match(r.stdout, /release gate: REFUSED/)
+    assert.deepEqual(calls[0], calls[1], 'the first call is made again')
+    assert.ok(calls.length > 2)
+  })
+
+  test('a --candidate that is not a commit of this checkout is a usage error', () => {
+    assert.equal(run(['--candidate', 'no-such-ref-at-all']).status, 2)
+    assert.equal(run(['--candidate', '--help']).status, 2)
   })
 })
 
