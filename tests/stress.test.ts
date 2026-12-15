@@ -998,39 +998,23 @@ describe('the hash rows of the upgrade gate', () => {
     assert.equal(judgeHashes(missing, same())[0]!.ok, false)
   })
 
-  test('only the reviewed broker change from 1.1.3 passes, then the next release requires equality', () => {
+  test('a differs entry parses only with a reason, a PR number, and for the broker two distinct digests', () => {
     const entries = parseDiffers(JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'stress.json'), 'utf8')))
-    const { fromSha256: base, toSha256: head } = entries[0]
-    const check = (a: string, b: string) =>
-      rowOf(judgeHashes(withRow(BROKER_METRIC, a), withRow(BROKER_METRIC, b), entries), BROKER_METRIC)
-    assert.equal(check(base, head).ok, true)
-    assert.equal(check(base, sha256('unreviewed')).ok, false)
-    assert.equal(check(sha256('other base'), head).ok, false)
-    assert.equal(check(head, head).ok, true)
-    assert.equal(check(head, base).ok, false)
-    assert.equal(rowOf(judgeHashes(same(), withRow(instruction, head), entries), instruction).ok, false)
-    for (const bad of [{ fromSha256: undefined }, { toSha256: 'short' }, { toSha256: base }, { row: instruction }])
-      assert.throws(
-        () => parseDiffers({ baseline: { differs: [{ ...entries[0], ...bad }] } }),
-        /two distinct broker hashes/,
-      )
-  })
-
-  test('a broker exception parses only with a reason, a PR number and two distinct reviewed digests', () => {
-    const [entry] = parseDiffers(JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'stress.json'), 'utf8')))
+    const entry = entries[0]!
     const { fromSha256: from, toSha256: to } = entry
     const parse = (over: object) => parseDiffers({ baseline: { differs: [{ ...entry, ...over }] } })
     assert.equal(parse({}).length, 1)
-    const hex = (c: string) => c.repeat(64)
+    const bad = /two distinct broker hashes/
     for (const [name, over, message] of [
-      ['no digests', { fromSha256: undefined, toSha256: undefined }, /two distinct broker hashes/],
-      ['no from', { fromSha256: undefined }, /two distinct broker hashes/],
-      ['no to', { toSha256: undefined }, /two distinct broker hashes/],
-      ['uppercase from', { fromSha256: from.toUpperCase() }, /two distinct broker hashes/],
-      ['short to', { toSha256: to.slice(1) }, /two distinct broker hashes/],
-      ['non-hex from', { fromSha256: hex('g') }, /two distinct broker hashes/],
-      ['numeric to', { toSha256: 5 }, /two distinct broker hashes/],
-      ['identical', { toSha256: from }, /two distinct broker hashes/],
+      ['no digests', { fromSha256: undefined, toSha256: undefined }, bad],
+      ['no from', { fromSha256: undefined }, bad],
+      ['no to', { toSha256: undefined }, bad],
+      ['uppercase from', { fromSha256: from.toUpperCase() }, bad],
+      ['short to', { toSha256: to.slice(1) }, bad],
+      ['non-hex from', { fromSha256: 'g'.repeat(64) }, bad],
+      ['numeric to', { toSha256: 5 }, bad],
+      ['identical', { toSha256: from }, bad],
+      ['digests on another row', { row: instruction }, bad],
       ['empty reason', { reason: '  ' }, /needs a reason/],
       ['no reason', { reason: undefined }, /needs a reason/],
       ['pr 0', { pr: 0 }, /needs a PR number/],
@@ -1040,25 +1024,31 @@ describe('the hash rows of the upgrade gate', () => {
     ] as const)
       assert.throws(() => parse(over), message, name)
     assert.throws(
-      () => parseDiffers({ baseline: { differs: [{ row: BROKER_METRIC, reason: 'r', pr: 1 }] } }),
-      /two distinct broker hashes/,
+      () => parseDiffers({ baseline: { differs: [entry, entry] } }),
+      /names a row twice: dist\/host\/broker/,
     )
+    const byte = { row: 'tools/list bytes', reason: 'r', pr: 1, max: 9 }
+    assert.throws(() => parseDiffers({ baseline: { differs: [byte, { ...byte, max: 99 }] } }), /names a row twice/)
   })
 
-  test('a broker row that differs passes only for the reviewed pair', () => {
+  test('a broker row that differs passes only for the reviewed pair, then equality is required again', () => {
     const [entry] = parseDiffers(JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'stress.json'), 'utf8')))
     const { fromSha256: from, toSha256: to } = entry
-    const entries = [entry]
-    const verdict = (a: string, b: string, list: object[] = entries) =>
-      rowOf(judgeHashes(withRow(BROKER_METRIC, a), withRow(BROKER_METRIC, b), list), BROKER_METRIC)
-    assert.equal(verdict(from, to).ok, true)
-    assert.equal(verdict(to, from).ok, false, 'reversed')
-    assert.equal(verdict(sha256('unrelated'), sha256('other head')).ok, false, 'unrelated base, other head')
-    assert.equal(verdict(from, sha256('unreviewed')).ok, false, 'unreviewed head')
-    assert.equal(verdict(to, sha256('next')).ok, false, 'base advanced, head differs')
-    assert.equal(verdict(to, to).ok, true, 'base advanced, equal')
-    assert.equal(verdict(from, to, []).ok, false, 'no entry')
-    assert.equal(verdict(from, to, [{ row: BROKER_METRIC, reason: 'r', pr: 1 }]).ok, false, 'entry without a pair')
+    const verdict = (a: string, b: string, list: object[] = [entry]) =>
+      rowOf(judgeHashes(withRow(BROKER_METRIC, a), withRow(BROKER_METRIC, b), list), BROKER_METRIC).ok
+    assert.equal(verdict(from, to), true)
+    assert.equal(verdict(to, from), false, 'reversed')
+    assert.equal(verdict(sha256('unrelated'), sha256('other head')), false, 'unrelated base, other head')
+    assert.equal(verdict(sha256('other base'), to), false, 'unrelated base, reviewed head')
+    assert.equal(verdict(from, sha256('unreviewed')), false, 'unreviewed head')
+    assert.equal(verdict(to, sha256('next')), false, 'base advanced, head differs')
+    assert.equal(verdict(to, to), true, 'base advanced, equal')
+    assert.equal(verdict(from, to, []), false, 'no entry')
+    const unparsed = { row: BROKER_METRIC, reason: 'r', pr: 1 }
+    assert.equal(verdict(from, to, [unparsed]), false, 'no pair')
+    assert.equal(verdict(from, sha256('any'), [{ ...unparsed, fromSha256: from }]), false, 'from only')
+    assert.equal(verdict(from, to, [{ ...unparsed, toSha256: to }]), false, 'to only')
+    assert.equal(rowOf(judgeHashes(same(), withRow(instruction, to), [entry]), instruction).ok, false)
   })
 
   test('a row in differs that differs passes with its reason, one that is equal fails as stale', () => {

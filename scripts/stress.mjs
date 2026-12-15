@@ -870,7 +870,11 @@ export const judgeHashes = (base, head, differs = []) => {
     if (row.na) return { ...row, ok: false }
     const entry = listed.get(metric)
     // Apply a pinned change only to its exact base. Once the release becomes the base, require equality again.
-    if (!entry || (metric === BROKER_METRIC && (entry.fromSha256 === undefined || b !== entry.fromSha256)))
+    if (
+      !entry ||
+      (metric === BROKER_METRIC &&
+        (entry.fromSha256 === undefined || entry.toSha256 === undefined || b !== entry.fromSha256))
+    )
       return { ...row, ok: b === h }
     if (entry.toSha256 !== undefined && h !== entry.toSha256)
       return { ...row, ok: false, note: 'expected ' + entry.toSha256.slice(0, 12) }
@@ -886,7 +890,10 @@ export const BYTE_METRICS = ['tools/list bytes', 'instructions bytes', 'search_t
 export const parseDiffers = config => {
   const list = config?.baseline?.differs ?? []
   if (!Array.isArray(list)) throw new Error('baseline.differs must be a list')
+  const seen = new Set()
   for (const d of list) {
+    if (seen.has(d?.row)) throw new Error('baseline.differs names a row twice: ' + d.row)
+    seen.add(d?.row)
     if (!HASH_METRICS.includes(d?.row) && !BYTE_METRICS.includes(d?.row))
       throw new Error('baseline.differs names no row: ' + JSON.stringify(d?.row))
     if (typeof d.reason !== 'string' || d.reason.trim() === '')
