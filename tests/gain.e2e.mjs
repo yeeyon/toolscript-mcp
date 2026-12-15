@@ -7,6 +7,27 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { Client, StdioClientTransport } from './sdk.mjs'
 
+test('an invalid TOOLSCRIPT_GAIN_DAYS is said once at the start of the host', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-gain-days-'))
+  try {
+    const main = process.env.TOOLSCRIPT_E2E_MAIN || path.resolve(import.meta.dirname, '../dist/host/main.js')
+    const config = path.join(home, 'config.json')
+    fs.writeFileSync(config, JSON.stringify({ mcpServers: {} }))
+    const start = days =>
+      spawnSync(process.execPath, [main, '--config', config], {
+        env: { ...process.env, HOME: home, USERPROFILE: home, TOOLSCRIPT_GAIN_DAYS: days },
+        input: '',
+        encoding: 'utf8',
+        timeout: 15000,
+      }).stderr
+    const note = /TOOLSCRIPT_GAIN_DAYS is not a whole number from 1 to 730: using 90\./g
+    assert.equal((start('0').match(note) ?? []).length, 1)
+    assert.equal((start('45').match(note) ?? []).length, 0)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('gain matches the bytes received by an independent direct MCP client', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-gain-'))
   const main = process.env.TOOLSCRIPT_E2E_MAIN || path.resolve(import.meta.dirname, '../dist/host/main.js')
@@ -57,8 +78,11 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
       runs++
       const saved = Math.ceil(downstream / 4) - Math.ceil(returned / 4)
       const summary = report()
-      assert.ok(
-        summary.includes(`Measured ${runs} text-only run${runs === 1 ? '' : 's'}. Skipped 0 log entries.`),
+      assert.match(
+        summary,
+        new RegExp(
+          `Measured ${runs} text-only run${runs === 1 ? '' : 's'} in the last 90 days \\(since \\d{4}-\\d\\d-\\d\\d, local time\\)\\. Skipped 0 log entries\\.`,
+        ),
         summary,
       )
       const json = JSON.parse(report('--json'))
@@ -82,7 +106,10 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
         JSON.stringify({ ...old, gain: { downstreamBytes: -4, returnedBytes: 8 } }),
       ].join('\n'),
     )
-    assert.match(report(), /Measured 2 text-only runs. Skipped 3 log entries/)
+    assert.match(
+      report(),
+      /Measured 2 text-only runs in the last 90 days \(since [\d-]+, local time\)\. Skipped 2 log entries/,
+    )
   } finally {
     await Promise.all(clients.map(c => c.close()))
     fs.rmSync(home, { recursive: true, force: true })

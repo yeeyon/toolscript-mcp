@@ -21,7 +21,8 @@ import { parseArgs } from 'node:util'
 import { configPath, nestedStart, protocolOf, unknownLegacyLine } from '../core/config.ts'
 import { errorText } from '../core/protocol.ts'
 import { ALLOW_USAGE, runAllow } from './allow.ts'
-import { GAIN_USAGE, runGain } from './gain.ts'
+import { gainDays } from '../core/gain.ts'
+import { GAIN_USAGE, runGain, terminalAsk } from './gain.ts'
 import { RUNS_USAGE, runRuns, runTools, TOOLS_USAGE } from './diagnose.ts'
 import { DOCTOR_USAGE, runDoctor } from './doctor.ts'
 import { brokerFileBeside } from './brokerlink.ts'
@@ -91,7 +92,7 @@ const COMMANDS = {
   tools: runTools,
   allow: runAllow,
   runs: runRuns,
-  gain: runGain,
+  gain: (args: readonly string[], i: typeof io) => runGain(args, { ...i, ask: terminalAsk() }),
   doctor: runDoctor,
   onboard: runOnboard,
   skills: runSkills,
@@ -124,6 +125,9 @@ const file = configPath(flag, process.env, process.platform, os.homedir())
 const loaded = loadConfig(file, process.env, process.platform)
 if (!loaded.ok) fail(loaded.lines)
 const { config } = loaded
+// An invalid TOOLSCRIPT_GAIN_DAYS is said once at the start, not at the first rotation of the run log.
+const gainNote = gainDays(process.env.TOOLSCRIPT_GAIN_DAYS).note
+if (gainNote !== undefined) log(gainNote)
 // A launch of Claude Code that parseConfig does not see is not a bridge: this line lets the person see the miss.
 log(`Claude Code bridges: ${[...config.bridges].join(', ') || 'none'}`)
 // Items of TOOLSCRIPT_LEGACY_SERVERS that name no server: one line, never fatal, and only key-shaped items.

@@ -486,9 +486,9 @@ The output is `ok` or `failed` with the seconds, the calls for each tool, the re
 ## gain
 
 Run `toolscript-mcp gain [--json]` to estimate how much tool result text your programs keep out of context.
-The command reads the current and previous run logs across projects under your account.
+The command reads the saved history and the current and previous run logs across projects under your account.
 It prints the estimated tokens saved first.
-Then it prints how many runs it measured and how many log entries it skipped.
+Then it prints how many runs it measured in the window and how many log entries it skipped.
 The last line gives the size of the tool results and of the text returned to the model.
 With no measured run it prints only the coverage line and a hint.
 The hint says to run a program that calls a text tool, with the run log on.
@@ -496,14 +496,59 @@ This is a full report:
 
 ```
 Estimated tokens saved: 11.5M (96.9% less result text)
-Measured 768 text-only runs. Skipped 8,909 log entries.
+Measured 768 text-only runs in the last 90 days (since 2026-09-17, local time). Skipped 8,909 log entries.
 Tool results: 47.4 MB. Returned to the model: 1.5 MB.
 ```
+
+### The window and the history
+
+The score covers the last 90 days, the local today and the 89 days before it.
+The run log rotates at 5 MiB, and the file that a rotation overwrites used to leave the score in one chunk.
+Now the run that rotates the log first adds the runs of that file to the history `~/.toolscript-mcp/learned/gain.json`.
+The history holds counts only: a local date, the sorted server keys that the runs called, and the number of runs, skipped runs and bytes.
+It holds no tool name, argument, result, program text, path or error text. It is written only at a rotation and by `--reset`, under a lock, with mode 0600.
+Set `TOOLSCRIPT_GAIN_DAYS` (a whole number from 1 to 730) to change the window.
+Another value gives 90 and one line that says so.
+The host that rotates the log cuts the history with the variable in the `env` of its MCP entry. The shell that runs `gain` sets the window that it shows.
+It is an environment variable and never a config key.
+
+A day is a local calendar day: the local date of the run's time, in the zone of the process that cuts it.
+The runs that are still in a log file are cut when you run `gain`, in your zone.
+A row of the history keeps the day of the process that folded it and is never cut again.
+So two sessions in different zones, or a person who moves, can show the runs near midnight one day off for the other zone. The totals stay exact.
+Days count as calendar days: a day of 23 or 25 hours at a change of the clock is one day.
+`toolscript-mcp runs --by day` stays in UTC, because `runs` is a log view for debugging and `gain` is a score for a person.
+
+### Reset
+
+`toolscript-mcp gain --reset` sets the count back to zero.
+It asks `[y/N]` on a terminal, and only `y` or `yes` resets.
+With no terminal it changes nothing, names `--yes` and exits 2. `--reset --yes` resets without the question.
+`--reset` takes no other flag. It writes the time of the reset into the history and empties its rows.
+It never changes the run log: the lines stay for `runs` and `onboard verify`, and `gain` skips every line at or before the reset time.
+A clock that was set back after a reset makes `gain` skip the lines dated before the reset time.
+
+### What the history cannot do
+
+- A host older than this version on the same HOME rotates the log without a fold: the runs of that file leave the score.
+- The run log keeps its raw lines as before. `gain --reset` and `TOOLSCRIPT_GAIN_DAYS` do not delete them.
+- A history that is unreadable, from a newer version, or a run log file over 16 MiB is not folded. The host logs one line and rotates the log as before, and the runs of that file leave the score.
+- A history that is not JSON counts as empty and `gain` says so. The next fold replaces it.
+- The fold reads and parses the old log file once at each rotation, in the run that rotates it: about 0.3 s for 5 MiB. A file over 16 MiB is not folded (one stderr line).
+- A lock file `~/.toolscript-mcp/gain.lock` that is not a regular file means no fold: the log rotates, with one stderr line.
+- If another process takes the lock over during a fold, the log is not rotated that time, with one stderr line. No run is counted twice.
+- A line of the two log files that is not a run has no day, so it is not in the window. `gain` says how many there are on one line, and `--json` has `unreadable`. They are not in `skipped`, which counts only runs without byte counts.
+- When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
+- A run written by a process that stalled across more than one rotation of the run log can be missing from the gain count. It is never counted twice.
+- An old log file whose runs have no usable id (a hand-made file) is not folded: its runs leave the score, with one stderr line.
+
+### The numbers
 
 Sizes use decimal units (1 KB is 1,000 bytes) with one decimal. Sizes and token counts below 1,000 are exact. A token count uses K, M and B (billion).
 With `--json` the command prints one JSON object on stderr with the exact numbers.
 It has `version` (1), `measured`, `skipped`, `downstreamBytes`, `returnedBytes`, `bytesPerToken` (4) and `tokensSaved`.
 It also has `reductionPercent`, with one decimal, or `null` when the tool results had no bytes.
+The window is in `days`, `since` and `until` (local dates), `view` (`total`) and `dayZone` (`local`). `unreadable` counts the log lines that are not runs.
 
 The baseline counts the UTF-8 bytes in the text blocks of every downstream reply.
 A structured copy of the same result adds no bytes.

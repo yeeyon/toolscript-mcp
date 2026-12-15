@@ -26,6 +26,7 @@ import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { parseRunLine, parseSince, runsReport, runsSummary, type LogEntry } from '../core/runlog.ts'
 import { connectAll } from './downstream.ts'
+import { readLog } from './runlog.ts'
 import { loadConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
@@ -151,18 +152,6 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
     ].join('\n'),
   )
   return 0
-}
-
-/** The text of a run log file, empty when it does not exist. */
-const readLog = async (file: string): Promise<string> => {
-  try {
-    return await fs.promises.readFile(file, 'utf8')
-  } catch (err) {
-    // POSIX gives ENOTDIR when a file is where the folder of the log goes, Windows ENOENT. No folder holds no log.
-    const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return ''
-    throw err
-  }
 }
 
 /** The lines of the run log, oldest first. Throws when a file exists and cannot be read. */
