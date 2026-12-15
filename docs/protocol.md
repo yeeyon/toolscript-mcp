@@ -75,9 +75,17 @@ Use `tasks/get` to follow that task.
 MCP Tasks are experimental and off by default. Use a client that supports Tasks on the 2026-07-28 protocol.
 Select a trusted local stdio server for each feature that you need. A bridge or an untrusted server cannot serve this role.
 
-1. Set `TOOLSCRIPT_TASKS=1` in the host environment.
-2. Set one or both server keys below.
+1. For automatic command tracking, set `TOOLSCRIPT_TASKS=auto` in the host environment.
+2. Set `TOOLSCRIPT_BACKGROUND_SERVER` to the key of the trusted command server.
 3. Restart the client.
+
+In `auto` mode, ToolScript checks the client capability and the status reader on that server.
+The reader must declare a string argument named `backgroundOutputPath` and require no other argument.
+If the reader is absent, incompatible or lacks permission, the program gets its usual receipt.
+ToolScript never selects a server by its tool names alone.
+
+For forms or the original command tracking mode, set `TOOLSCRIPT_TASKS=1` and the applicable server keys below.
+To turn off both features, set `TOOLSCRIPT_TASKS=0` or remove the variable.
 
 A client without Tasks gets the usual synchronous call. The host keeps up to 32 task records for ten minutes each.
 A host restart ends the tasks. Use `tasks/get` to read a task and `tasks/cancel` to cancel it.

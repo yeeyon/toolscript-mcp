@@ -28,6 +28,9 @@ const start = (
   t,
   {
     flag = true,
+    mode = flag ? '1' : '0',
+    owner = 'bench',
+    untrusted = false,
     progress = false,
     ask = false,
     background = false,
@@ -51,6 +54,7 @@ const start = (
         mcpServers: {
           bench: {
             command: process.execPath,
+            ...(untrusted && { untrusted: true }),
             args: background
               ? [COMMANDS, home, JSON.stringify(fixture)]
               : [FIXTURE, calls, ...(progress ? [release] : [])],
@@ -76,10 +80,10 @@ const start = (
       TEMP: home,
       TOOLSCRIPT_PROTOCOL: 'auto',
       TOOLSCRIPT_SHARE: '0',
-      TOOLSCRIPT_TASKS: flag ? '1' : '0',
+      ...(mode !== null && { TOOLSCRIPT_TASKS: mode }),
       ...(waitMs !== undefined && { TOOLSCRIPT_BACKGROUND_WAIT_MS: String(waitMs) }),
       ...(promoteMs !== null && { TOOLSCRIPT_BACKGROUND_PROMOTE_MS: String(promoteMs) }),
-      ...(background ? { TOOLSCRIPT_BACKGROUND_SERVER: 'bench' } : { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
+      ...(background ? { TOOLSCRIPT_BACKGROUND_SERVER: owner } : { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -454,7 +458,7 @@ test(
   { skip: process.env.TOOLSCRIPT_TEST_BACKGROUND_REAL_TIME !== '1', timeout: 120_000 },
   async t => {
     const one = async (id, jobMs, expected) => {
-      const host = start(t, { background: true, promoteMs: null, fixture: { jobMs, record: true } })
+      const host = start(t, { mode: 'auto', background: true, promoteMs: null, fixture: { jobMs, record: true } })
       await host.request('server/discover')
       const clk = clock()
       const first = await host.request(
@@ -831,4 +835,54 @@ test(titleOf('refusal-unverified'), async t => {
     starts: count(host.events(), 'start'),
     reads: count(host.events(), 'read'),
   })
+})
+
+test('auto tracks a compatible command once and returns its terminal status on repeated reads', async t => {
+  const host = start(t, { mode: 'auto', background: true, fixture: { record: true } })
+  assert.deepEqual((await host.request('server/discover')).capabilities.extensions[ID], {})
+  const handle = await run(host, `return ${START}`)
+  assert.equal(handle.resultType, 'task')
+  const before = await host.request('tasks/get', { taskId: handle.taskId })
+  assert.equal(before.status, 'working')
+  const file = fs.readdirSync(host.home).find(f => f.endsWith('.log'))
+  fs.writeFileSync(path.join(host.home, file.replace('.log', '.release')), '')
+  const final = await finalOf(host, handle)
+  assert.equal(exitOf(textOf(final.result)), 23)
+  const replay = await host.request('tasks/get', { taskId: handle.taskId })
+  assert.equal(replay.status, 'completed')
+  assert.deepEqual(replay.result, final.result)
+  assert.equal(count(host.events(), 'start'), 1)
+  assert.equal(count(host.events(), 'exit'), 1)
+})
+
+test('auto keeps forms off and requires an eligible owner, a permitted reader and a capable request', async t => {
+  const forms = start(t, { mode: 'auto' })
+  assert.equal((await forms.request('server/discover')).capabilities.extensions?.[ID], undefined)
+  const cases = [
+    { mode: null },
+    { mode: '0' },
+    { mode: 'invalid' },
+    { owner: 'absent' },
+    { untrusted: true },
+    { denyReader: true },
+    { plain: true },
+    { legacy: true },
+  ]
+  for (const options of cases) {
+    const host = start(t, { mode: 'auto', background: true, fixture: { record: true }, ...options })
+    const params = { name: 'run_code', arguments: { code: `return ${START}` } }
+    let result
+    if (options.legacy) {
+      await host.client.legacyOpen()
+      result = (await host.client.legacyRequest('tools/call', params)).result
+    } else {
+      const discover = await host.request('server/discover')
+      if (!options.plain && !options.denyReader) assert.equal(discover.capabilities.extensions?.[ID], undefined)
+      result = await host.request('tools/call', params, options.plain ? noTasks : commandClient)
+      assert.equal(result.resultType, 'complete')
+    }
+    assert.match(textOf(result), /backgroundOutputPath/)
+    assert.doesNotMatch(textOf(result), /Background command/)
+    assert.deepEqual(host.events(), ['start'])
+  }
 })

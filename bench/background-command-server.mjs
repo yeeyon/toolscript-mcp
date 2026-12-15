@@ -10,9 +10,9 @@ const dir = process.argv[2]
 // Optional, for the timed tests: {"jobMs": n} makes each job exit by itself after n ms (no gate file), and {"record": true}
 // appends one line for each start, read and exit to calls.jsonl. With no option the server is as it was.
 const options = process.argv[3] === undefined ? {} : JSON.parse(process.argv[3])
-const record = event => {
+const record = (event, exitCode) => {
   if (options.record === true)
-    fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ event, at: Date.now() }) + '\n')
+    fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ event, at: Date.now(), exitCode }) + '\n')
 }
 const eventName = 'command.failed'
 const extension = 'io.modelcontextprotocol/events'
@@ -70,7 +70,7 @@ function start(exitCode) {
   child.once('close', (code, signal) => {
     children.delete(child)
     if (closing) return
-    record('exit')
+    record('exit', code)
     const status = { status: 'exited', exitCode: code, signal }
     const target = path.join(dir, jobId + '.json')
     fs.writeFileSync(target + '.tmp', JSON.stringify(status))

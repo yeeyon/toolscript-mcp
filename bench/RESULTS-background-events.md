@@ -35,7 +35,9 @@ The local stdio test returned the 88 s job inline at 88.527 s. It returned a han
 
 ## Compare with Claude Code
 
-Use a machine with the Claude Code CLI and your existing Claude subscription sign-in. Use an account on which your organization permits the benchmark and its custom local MCP server.
+Use Claude Code **2.1.347** and an existing Claude subscription sign-in that permits a local test server.
+The live test uses subscription quota. Keep API keys, custom endpoints and raw transcripts out of this test.
+Use `--claude <path>` for a separate installation of the pinned CLI.
 
 ```sh
 npm ci
@@ -44,11 +46,44 @@ node bench/background-cutoff.mjs --dry-run
 node bench/background-cutoff.mjs --reps 1
 ```
 
-The dry run makes no model calls. A single round runs four fresh sessions in series, usually at least seven minutes. Use `--reps 10` for medians, approximately 70 minutes of fixture time. The runner launches Claude in an empty temporary folder with only the synthetic MCP fixture configured. It loads no project checkout into Claude and does not accept an API key. Claude uses its own sign-in, and managed settings still apply. Do not work around a managed restriction that blocks this test.
+The dry run starts no sessions. A round runs eight fresh sessions in series, about 20 minutes of fixture time.
+Use `--reps 10` for ten samples per cell (80 sessions, at least 200 minutes). Arm order reverses each round.
+Each session starts in an empty directory with a fresh ToolScript home. Restricted mode and the explicit MCP list isolate the fixture.
+Safe mode disables the explicit server in 2.1.347.
 
-Both arms run the same synthetic 30 s and 180 s jobs, report the same exit code, and use the same build and Haiku model. Polling waits inside ToolScript in blocks of up to 100 s. The cutoff arm returns the receipt from the program at once so the host can watch. This is a new controlled comparison, not a reproduction of the historical prompt or session settings. A cell is invalid if the 180 s cutoff path did not use a real MCP Task, either command restarted, or Claude switched off Haiku.
+Both arms use the same build, Haiku model and jobs of 30, 90, 180 and 300 seconds.
+The poll arm sets `TOOLSCRIPT_TASKS=0` and polls inside ToolScript in blocks of up to 100 reads.
+The auto arm sets `TOOLSCRIPT_TASKS=auto` and returns the receipt from the program so the host can check status.
+The prompts give each arm its own program. This measures the two workflows, including their prompt differences.
 
-The runner prints fresh, cache-read and cache-write input tokens separately. Their sum is the prompt-token total. API calls are distinct assistant message IDs with provider usage. The runner keeps the stream input open until the verified answer and prints summary rows only. Copy those rows for comparison. Do not share credentials or raw Claude transcripts.
+Every job must start once, exit once with code 23, and get a status read after exit before the verified answer.
+The auto arm must return inline at 30 seconds and complete a matching task at 180 and 300 seconds.
+At 90 seconds the final read can find an exit or a command still at work. The report counts promotions separately.
+The runner rejects early task handles, missing provider usage, mixed models, version changes and partial comparisons.
+
+Save stdout as JSON Lines. The first line identifies the CLI and the build. Each session has one row.
+The last line gives medians, nearest-rank p95 and median differences (`autoMinusPoll`, negative means less).
+`wallMs` starts before CLI launch. `exitToAnswerMs` starts at the process owner's exit record. Both end at the verified answer.
+Prompt tokens include fresh input, cache reads and cache writes. Total tokens also include output.
+`apiCalls` counts distinct assistant message IDs with usage. `taskGets` counts separate MCP requests.
+Review token and timing results at every duration before changing the default. The benchmark never changes settings.
+
+### 2.1.347 local compatibility check
+
+The actual CLI ran each arm once with real Node processes and scripted responses from a loopback test server.
+The server returned the indicated program, repeated the polling loop for a receipt, waited on a task notification, and acknowledged the verified exit.
+The eight sessions ran concurrently. Each command started and exited once with code 23. Each promoted task delivered a completion.
+These are local request counts and milliseconds from process exit to the scripted answer. No provider participated.
+Provider token use, live answer speed and performance across repeated runs remain unmeasured.
+
+| Job | Poll requests | Auto requests | Poll ms | Auto ms | Auto handle |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 30 s | 2 | 2 | 301 | 213 | Inline |
+| 90 s | 2 | 3 | 1,012 | 1,031 | 90,028 ms |
+| 180 s | 3 | 3 | 1,150 | 1,594 | 90,042 ms |
+| 300 s | 4 | 3 | 1,230 | 498 | 90,024 ms |
+
+The extra request at 90 seconds and the slower local response at 180 seconds warrant a live comparison. Keep the default off.
 
 ## Use the prototype
 
