@@ -18,8 +18,8 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
     await client.connect(new StdioClientTransport({ command: process.execPath, args, env, stderr: 'ignore' }))
     return client
   }
-  const report = () => {
-    const cli = spawnSync(process.execPath, [main, 'gain'], { env, encoding: 'utf8', timeout: 15000 })
+  const report = (...flags) => {
+    const cli = spawnSync(process.execPath, [main, 'gain', ...flags], { env, encoding: 'utf8', timeout: 15000 })
     assert.equal(cli.status, 0, cli.stderr)
     assert.equal(cli.stdout, '')
     return cli.stderr.trim()
@@ -61,8 +61,12 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
         summary.includes(`Measured ${runs} text-only run${runs === 1 ? '' : 's'}. Skipped 0 log entries.`),
         summary,
       )
-      assert.ok(summary.includes(`Downstream text: ${downstream} bytes. Returned text: ${returned} bytes.`), summary)
-      assert.ok(summary.includes(`Estimated result tokens saved: ${saved} (`), summary)
+      const json = JSON.parse(report('--json'))
+      assert.equal(json.downstreamBytes, downstream)
+      assert.equal(json.returnedBytes, returned)
+      assert.equal(json.tokensSaved, saved)
+      assert.match(summary, /^Estimated tokens saved: -?[\d.]+[KMB]?( \(|\n)/, summary)
+      assert.match(summary, /\nTool results: [\d.,]+ (B|KB|MB)\. Returned to the model: [\d.,]+ (B|KB|MB)\.$/, summary)
       if (name === 'get_deploys') assert.ok(saved < 0, summary)
       else assert.ok(saved > 0, summary)
       t.diagnostic(`${name}: ${input} direct bytes, ${output} returned bytes.\n${summary}`)
