@@ -5,8 +5,11 @@
 # workflow, branch main.
 #
 # test runs every job of test.yml. build packs and checks the tarball with read
-# access only, because it runs the code of the dependencies. publish only
-# uploads that exact tarball. A rerun skips the steps that are done already,
+# access only, because it runs the code of the dependencies. gate reads the API
+# with read access only and refuses unless the trusted stress.yml on main has six
+# green flakes jobs and three green baseline jobs for this commit, and the baseline
+# compared it with the previous stable release (scripts/release-gate.mjs). No input
+# or variable skips it. publish only uploads that exact tarball. A rerun skips the steps that are done already,
 # and fails when npm holds a different tarball for the version.
 #
 # npm auth: npm trusted publishing (OIDC) only, with no token. The trusted
@@ -83,8 +86,40 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Refuse a branch other than main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run the release from main, not $GITHUB_REF"
+          exit 1
+      # The whole history with its tags: the base is the newest stable tag at another commit than this one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+      - name: Check the stress results of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-gate.mjs --snapshot gate/snapshot.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-gate
+          path: gate/snapshot.json
+          retention-days: 30
+          if-no-files-found: ignore
+
   publish:
-    needs: [test, build]
+    needs: [test, build, gate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -1,0 +1,351 @@
+{
+  "repo": "yeeyon/toolscript-mcp",
+  "candidate": "00b5192a77f1a2a3cebb45f38cbedd9351ff2944",
+  "version": "1.1.4",
+  "tags": [
+    {
+      "name": "v0.10.1",
+      "sha": "844b67ef419d124a013232c1f48fe578df52d221"
+    },
+    {
+      "name": "v0.10.2",
+      "sha": "64662859967be64021ea71dd0714b3bc1950153d"
+    },
+    {
+      "name": "v0.12.20",
+      "sha": "805a75e53b22a1b1bf38359915985b082ee94de6"
+    },
+    {
+      "name": "v0.12.5",
+      "sha": "d61b982bda439acd4fb09430bbf360ecb9221b33"
+    },
+    {
+      "name": "v0.12.7",
+      "sha": "12601b14f00537305c5ea3295db810adff939e25"
+    },
+    {
+      "name": "v0.12.8",
+      "sha": "99263ed61b67345a640864fc891e95ada3d1d0b8"
+    },
+    {
+      "name": "v0.3.0",
+      "sha": "d341624ce4d76985675d6ff6744b091821e9836b"
+    },
+    {
+      "name": "v1.0.0",
+      "sha": "738df984286f9f180b2acef2958912c0438b7788"
+    },
+    {
+      "name": "v1.0.1",
+      "sha": "6cfb32c253b8b0d3bfa2325ab85e8117f5420be6"
+    },
+    {
+      "name": "v1.0.2",
+      "sha": "4376dccc5a5d248633569f38c5020167b6234439"
+    },
+    {
+      "name": "v1.0.3",
+      "sha": "a259d1359fa1d10b23b58da05f76b7d069a29b68"
+    },
+    {
+      "name": "v1.0.4",
+      "sha": "e7c855c5db3ab9314142ac282dc11774f40f4b13"
+    },
+    {
+      "name": "v1.0.5",
+      "sha": "b38ab16d579d58bb66815dc890b69cd543001dd4"
+    },
+    {
+      "name": "v1.1.0",
+      "sha": "1bc5eb534dfda21c90b9c5e63153747475872398"
+    },
+    {
+      "name": "v1.1.1",
+      "sha": "10cfb46d6d9ea62fe4578babfeca44a242eb85a4"
+    },
+    {
+      "name": "v1.1.2",
+      "sha": "1381adb3028bfacd2ec3406a675ee22727763ffc"
+    },
+    {
+      "name": "v1.1.3",
+      "sha": "0ecd7446f1467d4e490afbd8f4f7ca18aecc836d"
+    },
+    {
+      "name": "v1.1.4",
+      "sha": "00b5192a77f1a2a3cebb45f38cbedd9351ff2944"
+    }
+  ],
+  "notes": [],
+  "runs": [
+    {
+      "id": 49316774157,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49316774157",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "00b5192a77f1a2a3cebb45f38cbedd9351ff2944",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-14T15:04:07Z",
+      "jobs": [
+        {
+          "name": "plan",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49316774157/job/151748883387",
+          "steps": []
+        },
+        {
+          "name": "baseline macos-latest node 24",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49316774157/job/151749005365",
+          "steps": [
+            {
+              "name": "Upgrade test, base and head on one HOME",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "name": "baseline ubuntu-latest node 24",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49316774157/job/151749005429",
+          "steps": [
+            {
+              "name": "Upgrade test, base and head on one HOME",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "name": "baseline windows-latest node 24",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49316774157/job/151749005537",
+          "steps": [
+            {
+              "name": "Upgrade test, base and head on one HOME",
+              "conclusion": "success"
+            }
+          ]
+        },
+        {
+          "name": "matrix.name",
+          "conclusion": "skipped",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49316774157/job/151749012314",
+          "steps": []
+        }
+      ],
+      "plan": {
+        "v": 1,
+        "event": "workflow_dispatch",
+        "head": "00b5192a77f1a2a3cebb45f38cbedd9351ff2944",
+        "profiles": ["baseline"],
+        "baseline": {
+          "ref": "v1.1.3",
+          "sha": "0ecd7446f1467d4e490afbd8f4f7ca18aecc836d",
+          "explicit": false
+        }
+      },
+      "_note": "plan added by hand from the log line base=v1.1.3 of the plan job: this run predates the stress-plan artifact (issue #355, slice 1)"
+    },
+    {
+      "id": 49315816339,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "00b5192a77f1a2a3cebb45f38cbedd9351ff2944",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-14T14:59:42Z",
+      "jobs": [
+        {
+          "name": "plan",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745460560",
+          "steps": []
+        },
+        {
+          "name": "flakes ubuntu-latest node 24",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745572870",
+          "steps": []
+        },
+        {
+          "name": "flakes windows-latest node 22.13",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745572875",
+          "steps": []
+        },
+        {
+          "name": "flakes ubuntu-latest node 22.13",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745572909",
+          "steps": []
+        },
+        {
+          "name": "flakes macos-latest node 22.13",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745572979",
+          "steps": []
+        },
+        {
+          "name": "flakes macos-latest node 24",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745572983",
+          "steps": []
+        },
+        {
+          "name": "flakes windows-latest node 24",
+          "conclusion": "success",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745573109",
+          "steps": []
+        },
+        {
+          "name": "matrix.name",
+          "conclusion": "skipped",
+          "attempt": 1,
+          "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49315816339/job/151745577125",
+          "steps": []
+        }
+      ],
+      "plan": null
+    },
+    {
+      "id": 49304783006,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49304783006",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "ecb50f2ece1d296e33ce2a74905dc3ca36d88e1b",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "failure",
+      "createdAt": "2026-12-14T14:06:47Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 49304763278,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49304763278",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "ecb50f2ece1d296e33ce2a74905dc3ca36d88e1b",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-14T14:06:40Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 49236878879,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/49236878879",
+      "path": ".github/workflows/stress.yml",
+      "event": "schedule",
+      "branch": "main",
+      "sha": "eaf15f6065541b620df4aeade1b4fd755b85e505",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-14T07:38:08Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 48954373842,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/48954373842",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "b603b2e4004c77307a46a1ebc41c2be7ce872fb4",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "failure",
+      "createdAt": "2026-12-12T08:50:05Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 48948881753,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/48948881753",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "0ecd7446f1467d4e490afbd8f4f7ca18aecc836d",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-12T07:48:20Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 48948881706,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/48948881706",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "0ecd7446f1467d4e490afbd8f4f7ca18aecc836d",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-12T07:48:20Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 47730984822,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/47730984822",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "3c63ad99e06d233a8dbc08dbb1430ad46811d95e",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-07T01:44:36Z",
+      "jobs": [],
+      "plan": null
+    },
+    {
+      "id": 47730981326,
+      "url": "https://github.com/yeeyon/toolscript-mcp/actions/runs/47730981326",
+      "path": ".github/workflows/stress.yml",
+      "event": "workflow_dispatch",
+      "branch": "main",
+      "sha": "3c63ad99e06d233a8dbc08dbb1430ad46811d95e",
+      "repo": "yeeyon/toolscript-mcp",
+      "headRepo": "yeeyon/toolscript-mcp",
+      "status": "completed",
+      "conclusion": "success",
+      "createdAt": "2026-12-07T01:44:33Z",
+      "jobs": [],
+      "plan": null
+    }
+  ]
+}

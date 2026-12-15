@@ -1,0 +1,586 @@
+import { describe, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import {
+  collect,
+  decide,
+  expectedJobs,
+  LIMITS,
+  renderErrors,
+  renderLines,
+  renderMarkdown,
+  canonicalRepo,
+  repoOf,
+  unreadable,
+  UPGRADE_STEP,
+} from '../scripts/release-gate.mjs'
+
+const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+const SCRIPT = path.join(REPO, 'scripts', 'release-gate.mjs')
+const FAKE_GH = pathToFileURL(path.join(REPO, 'tests', 'fixtures', 'release-gate', 'fake-gh.mjs')).href
+const read = (...parts: string[]) => fs.readFileSync(path.join(REPO, ...parts), 'utf8')
+const FIXTURE = JSON.parse(read('tests', 'fixtures', 'release-gate', 'v1.1.4.json'))
+const CANDIDATE: string = FIXTURE.candidate
+const FLAKES = 49315816339
+const BASELINE = 49316774157
+const V112 = '1381adb3028bfacd2ec3406a675ee22727763ffc'
+const V113 = '0ecd7446f1467d4e490afbd8f4f7ca18aecc836d'
+
+const snapshot = (change?: (s: any) => void) => {
+  const s = structuredClone(FIXTURE)
+  change?.(s)
+  return s
+}
+const judge = (change?: (s: any) => void) => decide(snapshot(change))
+const byId = (s: any, id: number) => s.runs.find((r: any) => r.id === id)
+const named = (run: any, name: string) => run.jobs.find((j: any) => j.name === name)
+const later = (run: any, delta: number, createdAt: string) => {
+  const copy = structuredClone(run)
+  copy.id += delta
+  copy.url = copy.url.replace(String(run.id), String(copy.id))
+  copy.createdAt = createdAt
+  return copy
+}
+
+describe('expected jobs', () => {
+  test('the nine jobs of a schedule are pinned: a change of the matrix is a deliberate edit of this test', () => {
+    const { flakes, baseline, base } = expectedJobs(FIXTURE.tags, CANDIDATE)
+    assert.deepEqual(flakes, [
+      'flakes ubuntu-latest node 22.13',
+      'flakes ubuntu-latest node 24',
+      'flakes macos-latest node 22.13',
+      'flakes macos-latest node 24',
+      'flakes windows-latest node 22.13',
+      'flakes windows-latest node 24',
+    ])
+    assert.deepEqual(baseline, [
+      'baseline ubuntu-latest node 24',
+      'baseline macos-latest node 24',
+      'baseline windows-latest node 24',
+    ])
+    assert.equal(base.ref, 'v1.1.3')
+  })
+
+  test('the step that proves the upgrade result is the name in stress.yml, once', () => {
+    const text = read('.github', 'workflows', 'stress.yml')
+    assert.equal(text.split('- name: ' + UPGRADE_STEP + '\n').length - 1, 1)
+  })
+})
+
+describe('passing rows', () => {
+  test('the snapshot of v1.1.4 (v1.1.4 already tagged at the candidate, as in a rerun) passes with base v1.1.3', () => {
+    const d = judge()
+    assert.equal(d.ok, true)
+    assert.deepEqual(d.base, { tag: 'v1.1.3', sha: V113 })
+    assert.equal(d.flakes.run.id, FLAKES)
+    assert.equal(d.baseline.run.id, BASELINE)
+    assert.deepEqual(d.warnings, [])
+    assert.deepEqual(d.problems, [])
+  })
+
+  test('the same snapshot before v1.1.4 is tagged passes with the same base', () => {
+    const d = judge(s => (s.tags = s.tags.filter((t: any) => t.name !== 'v1.1.4')))
+    assert.equal(d.ok, true)
+    assert.equal(d.base.tag, 'v1.1.3')
+  })
+
+  test('one weekly run with all nine jobs passes', () => {
+    const d = judge(s => {
+      const flakes = byId(s, FLAKES)
+      const baseline = byId(s, BASELINE)
+      flakes.event = 'schedule'
+      flakes.jobs.push(...baseline.jobs.filter((j: any) => j.name !== 'plan'))
+      flakes.plan = baseline.plan
+      s.runs = [flakes]
+    })
+    assert.equal(d.ok, true)
+    assert.equal(d.flakes.run.id, d.baseline.run.id)
+  })
+
+  test('a newer partial run beside the green full run never decides and never blocks', () => {
+    const d = judge(s => {
+      const part = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
+      part.jobs = part.jobs.slice(0, 2)
+      s.runs.push(part)
+    })
+    assert.equal(d.ok, true)
+    assert.equal(d.flakes.run.id, FLAKES)
+  })
+
+  test('a red full run and then a fresh green full run at the same commit pass, with a warning that links the red run', () => {
+    const d = judge(s => {
+      const red = later(byId(s, FLAKES), -1000, '2026-12-14T10:00:00Z')
+      named(red, 'flakes macos-latest node 24').conclusion = 'failure'
+      s.runs.push(red)
+    })
+    assert.equal(d.ok, true)
+    assert.equal(d.warnings.length, 1)
+    assert.match(d.warnings[0], /runs\/49315815339 was red \(failed\)/)
+  })
+
+  test('a run that is still in progress at the candidate is a warning', () => {
+    const d = judge(s => {
+      const running = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
+      running.status = 'in_progress'
+      running.conclusion = null
+      s.runs.push(running)
+    })
+    assert.equal(d.ok, true)
+    assert.match(d.warnings[0], /still in_progress/)
+  })
+
+  test('a newer red full run beats an older green one', () => {
+    const d = judge(s => {
+      const red = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
+      named(red, 'flakes macos-latest node 24').conclusion = 'failure'
+      s.runs.push(red)
+    })
+    assert.equal(d.ok, false)
+    assert.equal(d.flakes.code, 'failed')
+  })
+})
+
+describe('refusals: one change to the passing fixture, one reason code', () => {
+  const rows: [string, 'flakes' | 'baseline', (s: any) => void][] = [
+    ['missing', 'flakes', s => (s.runs = s.runs.filter((r: any) => r.id === BASELINE))],
+    ['stale', 'flakes', s => (byId(s, FLAKES).sha = 'e'.repeat(40))],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).path = '.github/workflows/stress2.yml')],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).branch = 'stress/x')],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).event = 'push')],
+    ['untrusted', 'flakes', s => (byId(s, FLAKES).headRepo = 'someone/toolscript-mcp')],
+    ['partial', 'flakes', s => byId(s, FLAKES).jobs.splice(1, 1)],
+    ['partial', 'baseline', s => byId(s, BASELINE).jobs.splice(1, 1)],
+    ['skipped', 'flakes', s => (named(byId(s, FLAKES), 'flakes ubuntu-latest node 24').conclusion = 'skipped')],
+    ['cancelled', 'flakes', s => (named(byId(s, FLAKES), 'flakes ubuntu-latest node 24').conclusion = 'cancelled')],
+    ['failed', 'flakes', s => (named(byId(s, FLAKES), 'flakes ubuntu-latest node 24').conclusion = 'failure')],
+    [
+      'failed',
+      'flakes',
+      s => {
+        const run = byId(s, FLAKES)
+        const job = named(run, 'flakes ubuntu-latest node 24')
+        run.jobs.push({ ...job, conclusion: 'failure' })
+        job.attempt = 2
+      },
+    ],
+    ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan = null)],
+    ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan.v = 2)],
+    ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan.head = 'd'.repeat(40))],
+    ['no-base-proof', 'baseline', s => (named(byId(s, BASELINE), 'plan').attempt = 2)],
+    ['wrong-base', 'baseline', s => (byId(s, BASELINE).plan.baseline.sha = V112)],
+    ['self-comparison', 'baseline', s => (byId(s, BASELINE).plan.baseline.sha = CANDIDATE)],
+    ['no-upgrade-result', 'baseline', s => (named(byId(s, BASELINE), 'baseline ubuntu-latest node 24').steps = [])],
+    [
+      'no-upgrade-result',
+      'baseline',
+      s => (named(byId(s, BASELINE), 'baseline ubuntu-latest node 24').steps[0].conclusion = 'skipped'),
+    ],
+  ]
+  for (const [row, [code, profile, change]] of rows.entries()) {
+    test(code + ' (' + profile + ', row ' + (row + 1) + ')', () => {
+      const d = judge(change)
+      assert.equal(d.ok, false)
+      assert.equal(d[profile].ok, false)
+      assert.equal(d[profile].code, code)
+      assert.ok(d[profile].reason.length > 0)
+      const other = profile === 'flakes' ? 'baseline' : 'flakes'
+      assert.equal(d[other].ok, true, 'the other profile is not touched by the change')
+      assert.ok(renderErrors(d).some((line: string) => line.startsWith('::error::')))
+      assert.match(renderLines(d).join('\n'), /release gate: REFUSED/)
+    })
+  }
+
+  test('wrong-base names the dispatch with the base to use, in the printed lines and in the step summary', () => {
+    const d = judge(s => (byId(s, BASELINE).plan.baseline.sha = V112))
+    assert.match(d.baseline.fix, /-f profile=baseline -f base=v1.1.3$/)
+    assert.match(d.baseline.reason, /1381adb/)
+    const md = renderMarkdown(d)
+    assert.match(md, /wrong-base - the baseline compared with 1381adb/)
+    assert.match(md, /\| fix baseline \| gh workflow run stress.yml --ref main -f profile=baseline -f base=v1.1.3 \|/)
+  })
+
+  test('version: the version of package.json is not above the previous release', () => {
+    const d = judge(s => (s.version = '1.1.3'))
+    assert.equal(d.ok, false)
+    assert.equal(d.problems[0].code, 'version')
+    assert.equal(d.flakes.ok, true)
+  })
+
+  test('version: v<version> at another commit is a refusal, not a base', () => {
+    const d = judge(s => s.tags.push({ name: 'v1.1.4', sha: 'c'.repeat(40) }))
+    assert.equal(d.ok, false)
+    assert.equal(d.problems[0].code, 'version')
+  })
+
+  test('no-base: no release tag at another commit than the candidate', () => {
+    const d = judge(s => (s.tags = [{ name: 'v1.1.4', sha: CANDIDATE }]))
+    assert.equal(d.ok, false)
+    assert.equal(d.problems[0].code, 'no-base')
+    assert.equal(d.flakes.code, 'no-base')
+    assert.equal(d.base, null)
+    assert.equal(renderErrors(d).length, 1)
+  })
+
+  test('unreadable: a snapshot that does not read is never a pass', () => {
+    for (const change of [
+      (s: any) => (s.runs = 'none'),
+      (s: any) => (s.candidate = 'main'),
+      (s: any) => delete s.runs[0].jobs[0].name,
+      (s: any) => (s.runs[0].jobs[0].attempt = 0),
+    ]) {
+      const d = judge(change)
+      assert.equal(d.ok, false)
+      assert.equal(d.problems[0].code, 'unreadable')
+    }
+    assert.equal(decide(null).ok, false)
+    assert.equal(unreadable('boom').flakes.code, 'unreadable')
+  })
+
+  test('an unreadable decision prints its reason once', () => {
+    const d = unreadable('x')
+    assert.equal(renderErrors(d).length, 1)
+    assert.equal(renderLines(d).filter((l: string) => l.includes(' - x')).length, 1)
+    assert.equal(renderMarkdown(d).split('| x |').length - 1, 1)
+  })
+})
+
+describe('untrusted text in a snapshot never reaches the output as a workflow command', () => {
+  const evil = 'https://github.com/yeeyon/toolscript-mcp/actions/runs/1\n::warning::injected'
+
+  test('a run url or a job url that is not a run of this repository is unreadable', () => {
+    for (const change of [
+      (s: any) => (byId(s, FLAKES).url = evil),
+      (s: any) => (byId(s, FLAKES).url = 'https://github.com/other/repo/actions/runs/1'),
+      (s: any) => (byId(s, FLAKES).jobs[1].url = evil),
+      (s: any) => (byId(s, FLAKES).jobs[1].url = 'https://x.example/actions/runs/1/job/2'),
+    ]) {
+      const d = judge(change)
+      assert.equal(d.problems[0].code, 'unreadable')
+      const text = [...renderLines(d), ...renderErrors(d), renderMarkdown(d)].join('\n')
+      assert.ok(!text.split('\n').some(line => line.startsWith('::warning::')))
+    }
+  })
+
+  test('a version with a line break is printed as plain text', () => {
+    const d = judge(s => (s.version = '1.1.4\n::error::injected'))
+    const lines = [...renderLines(d), ...renderErrors(d), ...renderMarkdown(d).split('\n')]
+    assert.ok(!lines.some(line => line.startsWith('::error::injected')))
+  })
+})
+
+describe('repoOf', () => {
+  test('reads owner/name from a github.com remote', () => {
+    assert.equal(repoOf('https://github.com/yeeyon/toolscript-mcp.git'), 'yeeyon/toolscript-mcp')
+    assert.equal(repoOf('https://github.com/yeeyon/toolscript-mcp'), 'yeeyon/toolscript-mcp')
+    assert.equal(repoOf('git@github.com:yeeyon/toolscript-mcp.git'), 'yeeyon/toolscript-mcp')
+    assert.equal(repoOf('https://dev.azure.com/x/y/_git/z'), null)
+    assert.equal(repoOf(null), null)
+  })
+})
+
+describe('canonicalRepo', () => {
+  test('takes the spelling of GitHub for a remote URL that differs in case', async () => {
+    const asked: string[] = []
+    const get = async (route: string) => {
+      asked.push(route)
+      return { full_name: 'yeeyon/toolscript-mcp' }
+    }
+    assert.equal(
+      await canonicalRepo(get, repoOf('https://github.com/Yeeyon/Toolscript-MCP.git')),
+      'yeeyon/toolscript-mcp',
+    )
+    assert.deepEqual(asked, ['repos/Yeeyon/Toolscript-MCP'])
+  })
+
+  test('an answer without a usable name is null, an error throws', async () => {
+    assert.equal(await canonicalRepo(async () => ({}), 'a/b'), null)
+    assert.equal(await canonicalRepo(async () => ({ full_name: 'x\n::error::y' }), 'a/b'), null)
+    await assert.rejects(
+      canonicalRepo(async () => {
+        throw new Error('HTTP 404')
+      }, 'a/b'),
+      /404/,
+    )
+  })
+})
+
+describe('collect', () => {
+  const sha = CANDIDATE
+  const raw = (id: number, created: string, other: string = sha, extra: object = {}) => ({
+    id,
+    html_url: 'https://github.com/yeeyon/toolscript-mcp/actions/runs/' + id,
+    path: '.github/workflows/stress.yml',
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    head_sha: other,
+    status: 'completed',
+    conclusion: 'success',
+    created_at: created,
+    repository: { full_name: 'yeeyon/toolscript-mcp', owner: { login: 'owner-login' } },
+    head_repository: { full_name: 'yeeyon/toolscript-mcp' },
+    actor: { login: 'actor-login', email: 'actor@example.com' },
+    head_commit: { author: { email: 'author@example.com' } },
+    ...extra,
+  })
+  const rawJob = (job: any) => ({
+    name: job.name,
+    conclusion: job.conclusion,
+    run_attempt: job.attempt,
+    html_url: job.url,
+    runner_name: 'runner-secret-name',
+    check_run_url: 'https://api.github.com/token-url',
+    steps: [
+      { name: 'Set up job', conclusion: 'success' },
+      ...job.steps,
+      { name: 'Post checkout', conclusion: 'success' },
+    ],
+  })
+  const serve = (atCandidate?: any[]) => {
+    const routes: string[] = []
+    const downloads: number[] = []
+    const jobsOf = (id: number) => (byId(FIXTURE, id)?.jobs ?? []).map(rawJob)
+    const get = async (route: string) => {
+      routes.push(route)
+      if (route.includes('/workflows/stress.yml/runs?head_sha='))
+        return {
+          total_count: 2,
+          workflow_runs: atCandidate ?? [raw(BASELINE, '2026-12-14T15:04:07Z'), raw(FLAKES, '2026-12-14T14:59:42Z')],
+        }
+      if (route.includes('/workflows/stress.yml/runs?branch=main'))
+        return {
+          total_count: 3,
+          workflow_runs: [
+            raw(BASELINE, '2026-12-14T15:04:07Z'),
+            raw(49000000000, '2026-12-01T00:00:00Z', 'a'.repeat(40)),
+          ],
+        }
+      const m = /runs\/(\d+)\/jobs/.exec(route)
+      if (m) return { total_count: jobsOf(Number(m[1])).length, jobs: jobsOf(Number(m[1])) }
+      throw new Error('unexpected route ' + route)
+    }
+    const download = async (id: number) => {
+      downloads.push(id)
+      return JSON.stringify(byId(FIXTURE, BASELINE).plan)
+    }
+    return { get, download, routes, downloads }
+  }
+  const input = { repo: 'yeeyon/toolscript-mcp', candidate: sha, version: '1.1.4', tags: FIXTURE.tags }
+
+  test('builds a snapshot that decide passes, from GET routes of the repository only', async () => {
+    const { get, download, routes, downloads } = serve()
+    const s = await collect(get, download, input)
+    assert.equal(decide(s).ok, true)
+    assert.ok(routes.length <= 10)
+    assert.ok(routes.every(r => r.startsWith('repos/yeeyon/toolscript-mcp/actions/')))
+    assert.deepEqual(downloads, [BASELINE])
+    assert.equal(s.runs.length, 3)
+    assert.deepEqual(byId(s, 49000000000).jobs, [])
+  })
+
+  test('keeps only the fields of the snapshot: no actor, login, email, runner name or token URL', async () => {
+    const { get, download } = serve()
+    const text = JSON.stringify(await collect(get, download, input))
+    for (const leak of ['actor', 'login', 'email', 'example.com', 'runner', 'token-url', 'Set up job', 'Post checkout'])
+      assert.ok(!text.includes(leak), leak)
+  })
+
+  test('twenty newer stress/** push runs at the candidate do not use up the reads of a run that can count', async () => {
+    const pushes = Array.from({ length: 20 }, (_, i) =>
+      raw(50000000000 + i, '2026-12-14T17:00:' + String(i).padStart(2, '0') + 'Z', sha, {
+        event: 'push',
+        head_branch: 'stress/x',
+      }),
+    )
+    const { get, download } = serve([
+      ...pushes,
+      raw(BASELINE, '2026-12-14T15:04:07Z'),
+      raw(FLAKES, '2026-12-14T14:59:42Z'),
+    ])
+    const s = await collect(get, download, input)
+    assert.ok(byId(s, FLAKES).jobs.length > 0)
+    assert.ok(byId(s, BASELINE).jobs.length > 0)
+    assert.equal(decide(s).ok, true)
+  })
+
+  test('an API error or a plan that cannot be downloaded throws: the gate fails closed', async () => {
+    const { get, download } = serve()
+    await assert.rejects(
+      collect(
+        async () => {
+          throw new Error('HTTP 500')
+        },
+        download,
+        input,
+      ),
+      /HTTP 500/,
+    )
+    await assert.rejects(
+      collect(
+        get,
+        async () => {
+          throw new Error('no network')
+        },
+        input,
+      ),
+      /no network/,
+    )
+  })
+
+  test('a run with more jobs than the pages hold throws', async () => {
+    const { get, download } = serve()
+    const big = async (route: string) =>
+      route.includes('/jobs?') ? { total_count: LIMITS.jobPages * LIMITS.jobsPerPage + 1, jobs: [] } : get(route)
+    await assert.rejects(collect(big, download, input), /more than/)
+  })
+
+  test('a plan.json over the cap or not JSON is no plan', async () => {
+    const { get } = serve()
+    for (const text of ['x'.repeat(LIMITS.planBytes + 1), '{nope', '[]', null]) {
+      const s = await collect(get, async () => text, input)
+      assert.equal(byId(s, BASELINE).plan, null)
+    }
+  })
+
+  test('more runs of the commit than the read cap give a note', async () => {
+    const get = async (route: string) =>
+      route.includes('head_sha=')
+        ? { total_count: 250, workflow_runs: [] }
+        : { total_count: 0, workflow_runs: [], jobs: [] }
+    const s = await collect(get, async () => null, input)
+    assert.match(s.notes[0], /newest 100 of 250/)
+  })
+})
+
+describe('the command', () => {
+  const env = () => {
+    const e: NodeJS.ProcessEnv = { ...process.env, GITHUB_STEP_SUMMARY: '', GITHUB_REPOSITORY: 'yeeyon/toolscript-mcp' }
+    delete e.GITHUB_SHA
+    return e
+  }
+  const run = (args: string[]) =>
+    spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', windowsHide: true, env: env() })
+  const withFakeGh = (mode: string, args: string[]) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-test-'))
+    const log = path.join(dir, 'gh.log')
+    try {
+      const r = spawnSync(process.execPath, ['--import', FAKE_GH, SCRIPT, ...args], {
+        encoding: 'utf8',
+        windowsHide: true,
+        env: { ...env(), FAKE_GH: mode, FAKE_GH_LOG: log },
+      })
+      const calls = fs.existsSync(log)
+        ? fs
+            .readFileSync(log, 'utf8')
+            .trim()
+            .split('\n')
+            .map(l => JSON.parse(l))
+        : []
+      return { r, calls }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  }
+  const head = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).stdout.trim()
+
+  test('decide --input prints the decision and exits 0 for a pass', () => {
+    const r = run(['decide', '--input', path.join(REPO, 'tests', 'fixtures', 'release-gate', 'v1.1.4.json')])
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /base: v1.1.3 0ecd744/)
+    assert.match(r.stdout, /release gate: PASS/)
+  })
+
+  test('a refusal exits 1 with a ::error:: line for each reason and the dispatch that fixes it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-test-'))
+    try {
+      const file = path.join(dir, 'snapshot.json')
+      fs.writeFileSync(file, JSON.stringify(snapshot(s => (byId(s, BASELINE).plan.baseline.sha = V112))))
+      const r = run(['decide', '--input', file])
+      assert.equal(r.status, 1)
+      assert.match(r.stdout, /::error::release gate baseline wrong-base/)
+      assert.match(
+        r.stdout,
+        /::error::to fix baseline, run on main: gh workflow run stress.yml --ref main -f profile=baseline -f base=v1.1.3/,
+      )
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('decide with no --input is a usage error', () => {
+    assert.equal(run(['decide']).status, 2)
+  })
+
+  test('decide on a file that is not JSON, or is missing, is unreadable and exits 1', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-test-'))
+    try {
+      const file = path.join(dir, 'snapshot.json')
+      fs.writeFileSync(file, '{nope')
+      for (const input of [file, path.join(dir, 'missing.json')]) {
+        const r = run(['decide', '--input', input])
+        assert.equal(r.status, 1)
+        assert.match(r.stdout, /::error::release gate unreadable: the snapshot file does not read/)
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('an API error exits 1 as unreadable, with one ::error:: line, and a short --candidate resolves to the full commit', () => {
+    const { r, calls } = withFakeGh('down', ['--candidate', head().slice(0, 8)])
+    assert.equal(r.status, 1, r.stderr)
+    const errors = r.stdout.split('\n').filter(l => l.startsWith('::error::'))
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /^::error::release gate unreadable: could not read the GitHub API/)
+    assert.equal(calls.length, 1, 'a 401 is not retried')
+    assert.ok(calls[0].join(' ').includes('head_sha=' + head() + '&'))
+  })
+
+  test('one 5xx answer is retried once, and the run then reaches a decision', () => {
+    const { r, calls } = withFakeGh('flaky', ['--candidate', head()])
+    assert.equal(r.status, 1, r.stderr)
+    assert.doesNotMatch(r.stdout, /unreadable/)
+    assert.match(r.stdout, /release gate: REFUSED/)
+    assert.deepEqual(calls[0], calls[1], 'the first call is made again')
+    assert.ok(calls.length > 2)
+  })
+
+  test('a --candidate that is not a commit of this checkout is a usage error', () => {
+    assert.equal(run(['--candidate', 'no-such-ref-at-all']).status, 2)
+    assert.equal(run(['--candidate', '--help']).status, 2)
+  })
+})
+
+describe('release.yml', () => {
+  const text = read('.github', 'workflows', 'release.yml')
+  const block = (name: string) => {
+    const start = text.indexOf('\n  ' + name + ':\n')
+    assert.ok(start >= 0, name)
+    const next = text.slice(start + 1).search(/\n  [a-z]+:\n/)
+    return next < 0 ? text.slice(start) : text.slice(start, start + 1 + next)
+  }
+
+  test('publish needs the gate', () => {
+    assert.match(block('publish'), /needs: \[test, build, gate\]/)
+  })
+
+  test('the gate job reads only: no id-token, no write, no install, no persisted credentials', () => {
+    const gate = block('gate')
+    assert.match(gate, /permissions:\n {6}actions: read\n {6}contents: read\n/)
+    assert.doesNotMatch(gate, /id-token|write|npm ci|npm install/)
+    assert.match(gate, /fetch-depth: 0/)
+    assert.match(gate, /persist-credentials: false/)
+    assert.match(gate, /timeout-minutes: 5/)
+    assert.match(gate, /github.ref != 'refs\/heads\/main'/)
+    assert.match(gate, /node scripts\/release-gate.mjs/)
+  })
+
+  test('nothing skips the gate: no input, no variable, no label, no condition on the jobs', () => {
+    assert.doesNotMatch(text, /inputs:|vars\.|labels|continue-on-error/)
+    assert.doesNotMatch(block('gate'), /\n {4}if:/)
+    assert.doesNotMatch(block('publish'), /\n {4}if:/)
+  })
+})
