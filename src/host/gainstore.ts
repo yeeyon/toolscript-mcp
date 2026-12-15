@@ -1,0 +1,71 @@
+// The saved `gain` history (issue #359): `~/.toolscript-mcp/learned/gain.json`, which holds the days of the runs that
+// left the run log. It is written only when the run log rotates (`foldRunLog` in runlog.ts) and by `gain --reset`,
+// always under the lock of `takeLock`. It is read as untrusted text (`parseGain`).
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { dayOfParts, emptyStore, parseGain, storeText, type GainStore } from '../core/gain.ts'
+import { gainFile, gainLockName } from '../core/paths.ts'
+import { errorText } from '../core/protocol.ts'
+import { writeConfig } from './configfile.ts'
+import { dropLock, takeLock } from './oauthlock.ts'
+import { readText, retried } from './shapes.ts'
+
+/** The one local day function: the local year, month and date of a time, as `YYYY-MM-DD`. No locale, no zone table. */
+export const localDay = (time: Date): string => dayOfParts(time.getFullYear(), time.getMonth() + 1, time.getDate())
+
+/** How long a rotation or a reset waits for the lock, and when a lock counts as stale. */
+export const GAIN_LOCK_WAIT_MS = 2000
+export const GAIN_LOCK_STALE_MS = 10_000
+
+export type Loaded =
+  | { readonly kind: 'ok'; readonly store: GainStore }
+  /** The file is not a store: it counts as empty and the next write replaces it. */
+  | { readonly kind: 'broken' }
+  /** The file is from a newer version: it is read and replaced by no one. */
+  | { readonly kind: 'newer' }
+  /** The file exists and cannot be read: its content is unknown, so nothing replaces it. */
+  | { readonly kind: 'unreadable'; readonly reason: string }
+
+/** Reads `gain.json`. A missing file is an empty store. */
+export const loadStore = async (home: string): Promise<Loaded> => {
+  try {
+    const text = await readText(gainFile(home), 2 * 1024 * 1024)
+    return text === undefined ? { kind: 'ok', store: emptyStore() } : parseGain(text)
+  } catch (err) {
+    return { kind: 'unreadable', reason: errorText(err) }
+  }
+}
+
+/** Writes the store: a 0600 temp file and a rename, in a 0700 folder. The caller holds the lock. */
+export const writeStore = async (home: string, store: GainStore): Promise<void> => {
+  await fs.promises.mkdir(path.dirname(gainFile(home)), { recursive: true, mode: 0o700 })
+  await retried(() => writeConfig(gainFile(home), storeText(store), true, true))
+}
+
+/** Sets the store back to zero: no rows, `resetAt` now, `folded` kept. The run log is not touched. */
+export const resetStore = async (
+  home: string,
+  now: Date,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly text: string }> => {
+  const held = await takeLock(gainLockName(home), Date.now() + GAIN_LOCK_WAIT_MS, GAIN_LOCK_STALE_MS)
+  if (held === 'busy')
+    return { ok: false, text: 'another toolscript-mcp process holds the gain history. Try again in a moment.' }
+  try {
+    const loaded = await loadStore(home)
+    if (loaded.kind === 'newer')
+      return {
+        ok: false,
+        text: 'the saved gain history is from a newer version of toolscript-mcp, so it was not changed.',
+      }
+    if (loaded.kind === 'unreadable')
+      return { ok: false, text: `the saved gain history cannot be read (${loaded.reason}), so it was not changed.` }
+    const folded = loaded.kind === 'ok' ? loaded.store.folded : null
+    await writeStore(home, { version: 1, folded, resetAt: now.toISOString(), rows: [] })
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, text: `cannot write the gain history: ${errorText(err)}` }
+  } finally {
+    if (held !== 'none') await dropLock(held)
+  }
+}

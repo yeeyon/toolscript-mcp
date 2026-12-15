@@ -3,8 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { formatBytes, formatCount, formatTokens, gainLines, gainReport } from '../src/core/gain.ts'
+import { formatBytes, formatCount, formatTokens, gainLines, gainReport, gainWindow } from '../src/core/gain.ts'
 import { runGain } from '../src/host/gain.ts'
+import { localDay } from '../src/host/gainstore.ts'
 
 test('formatBytes uses decimal units and moves up when the rounding reaches 1000', () => {
   assert.equal(formatBytes(0), '0 B')
@@ -94,7 +95,7 @@ test('gain prints the saving first, and exact numbers with --json', async () => 
     text.text,
     [
       'Estimated tokens saved: 987.5K (98.8% less result text)',
-      'Measured 2 text-only runs. Skipped 2 log entries.',
+      `Measured 2 text-only runs in the last 90 days (since ${gainWindow(localDay(new Date()), 90).since}, local time). Skipped 2 log entries.`,
       'Tool results: 4.0 MB. Returned to the model: 50.0 KB.',
     ].join('\n'),
   )
@@ -108,6 +109,11 @@ test('gain prints the saving first, and exact numbers with --json', async () => 
     bytesPerToken: 4,
     tokensSaved: 987_500,
     reductionPercent: 98.8,
+    days: 90,
+    since: gainWindow(localDay(new Date()), 90).since,
+    until: localDay(new Date()),
+    view: 'total',
+    dayZone: 'local',
   })
 })
 

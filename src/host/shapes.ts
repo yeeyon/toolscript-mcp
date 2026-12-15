@@ -128,7 +128,7 @@ export const removeOrphans = async (home: string): Promise<void> => {
   const folder = shapesFolder(home)
   const names = await fs.promises.readdir(folder).catch(() => [])
   for (const name of names) {
-    if (!/^(shapes|tools)\.json\..+\.tmp$/.test(name)) continue
+    if (!/^(shapes|tools|gain)\.json\..+\.tmp$/.test(name)) continue
     const file = `${folder}/${name}`
     const info = await fs.promises.lstat(file).catch(() => undefined)
     if (info?.isFile() === true && Date.now() - info.mtimeMs > ORPHAN_AGE_MS)

@@ -1,0 +1,295 @@
+// The gain history on disk: a temp HOME only, never the real one. The log rotates at a small size that a test gives to
+// `appendRunLog` as an option.
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { parseGain, shiftDay } from '../src/core/gain.ts'
+import { gainFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
+import { runGain, type GainIo } from '../src/host/gain.ts'
+import { localDay } from '../src/host/gainstore.ts'
+import { dropLock, takeLock } from '../src/host/oauthlock.ts'
+import { appendRunLog } from '../src/host/runlog.ts'
+
+const MAX = 1200
+
+const withHome = async (body: (home: string) => Promise<void>): Promise<void> => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-gain-fs-'))
+  try {
+    await body(home)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
+/** A measured run line: a distinct id and byte counts, so a count of twice or none shows in the exact sums. */
+const measured = (n: number, at = Date.now()): string =>
+  `${JSON.stringify({
+    time: new Date(at).toISOString(),
+    id: `run-${n}`,
+    ms: 1,
+    ending: 'done',
+    chars: 1,
+    calls: [{ tool: 'mcp__github__list_issues', decision: 'allow', ms: 1, ok: true }],
+    gain: { downstreamBytes: 1000 + n, returnedBytes: 10 + (n % 7) },
+  })}\n`
+
+const expected = (ns: number[]) => ({
+  measured: ns.length,
+  downstreamBytes: ns.reduce((s, n) => s + 1000 + n, 0),
+  returnedBytes: ns.reduce((s, n) => s + 10 + (n % 7), 0),
+})
+
+const gain = async (home: string, args: string[] = ['--json'], io: Partial<GainIo> = {}) => {
+  const printed: string[] = []
+  const code = await runGain(args, { home, env: {}, print: t => printed.push(t), ...io })
+  return { code, text: printed.join('\n') }
+}
+
+const totals = async (home: string) => {
+  const r = await gain(home)
+  assert.equal(r.code, 0, r.text)
+  const j = JSON.parse(r.text)
+  return { measured: j.measured, downstreamBytes: j.downstreamBytes, returnedBytes: j.returnedBytes }
+}
+
+const append = async (home: string, n: number, errors: string[] = [], options = {}) =>
+  appendRunLog(home, measured(n), e => errors.push(e), { maxBytes: MAX, ...options })
+
+const folded = (home: string) => {
+  const parsed = parseGain(fs.readFileSync(gainFile(home), 'utf8'))
+  assert.equal(parsed.kind, 'ok')
+  return parsed.kind === 'ok' ? parsed.store : undefined
+}
+
+test('the score equals the sum of every measured line across 3 rotations and more', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const all: number[] = []
+    for (let n = 0; n < 60; n++) {
+      await append(home, n, errors)
+      all.push(n)
+      if (n % 7 === 0) assert.deepEqual(await totals(home), expected(all), `after ${n}`)
+    }
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+    // Both log files together cannot hold every line: the history holds the ones that left.
+    const inLogs = [oldRunLogFile(home), runLogFile(home)]
+      .map(f => fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).length)
+      .reduce((a, b) => a + b, 0)
+    assert.ok(inLogs < 60)
+    const store = folded(home)!
+    assert.ok(store.rows.length > 0)
+    assert.match(store.folded ?? '', /^run-\d+$/)
+    const text = fs.readFileSync(gainFile(home), 'utf8')
+    for (const word of ['mcp__', 'list_issues', home, 'calls', 'chars'])
+      assert.ok(!text.includes(word), `the file holds ${word}`)
+    assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['folded', 'resetAt', 'rows', 'version'])
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(gainFile(home)).mode & 0o777, 0o600)
+      assert.equal(fs.statSync(path.dirname(gainFile(home))).mode & 0o777, 0o700)
+    }
+  })
+})
+
+test('a rename that fails once after the fold counts no run twice and loses none', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const ok: number[] = []
+    let failed = 0
+    const rename = async (from: string, to: string) => {
+      // Fail the first rename that follows a fold, once.
+      if (failed === 0 && fs.existsSync(gainFile(home))) {
+        failed++
+        throw Object.assign(new Error('injected'), { code: 'EIO' })
+      }
+      await fs.promises.rename(from, to)
+    }
+    for (let n = 0; n < 50; n++) {
+      const before = errors.length
+      await append(home, n, errors, { rename })
+      if (errors.length === before) ok.push(n)
+    }
+    assert.equal(failed, 1)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0]!, /cannot write the run log: injected/)
+    assert.deepEqual(await totals(home), expected(ok))
+  })
+})
+
+test('a lock held by another holder rotates nothing, loses nothing and the next run folds', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const all: number[] = []
+    // Fill the log to the edge, so that the next line rotates it.
+    for (let n = 0; ; n++) {
+      const size = fs.statSync(runLogFile(home), { throwIfNoEntry: false })?.size ?? 0
+      if (n > 3 && size + Buffer.byteLength(measured(100)) > MAX) break
+      await append(home, n, errors)
+      all.push(n)
+    }
+    const held = await takeLock(gainLockName(home), Date.now() + 1000, 60_000)
+    assert.ok(typeof held === 'object')
+    const sizeBefore = fs.statSync(runLogFile(home)).size
+    const started = Date.now()
+    await append(home, 100, errors)
+    all.push(100)
+    assert.ok(Date.now() - started >= 1500, 'it waits for the lock')
+    assert.ok(Date.now() - started < 6000, 'it waits only to the deadline')
+    assert.ok(fs.statSync(runLogFile(home)).size > sizeBefore, 'the line is appended')
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+    if (typeof held === 'object') await dropLock(held)
+    for (let n = 101; n < 120; n++) {
+      await append(home, n, errors)
+      all.push(n)
+    }
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+  })
+})
+
+test('an unreadable gain.json and a broken one never fail a run', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    fs.mkdirSync(gainFile(home), { recursive: true })
+    const all: number[] = []
+    for (let n = 0; n < 30; n++) {
+      await append(home, n, errors)
+      all.push(n)
+    }
+    assert.ok(
+      errors.some(e => /gain history cannot be read/.test(e)),
+      errors.join('\n'),
+    )
+    assert.ok(
+      errors.every(e => !/cannot write the run log/.test(e)),
+      errors.join('\n'),
+    )
+    // The runs that left the logs without a fold are not counted: the logs hold the rest.
+    const r = await gain(home, [])
+    assert.equal(r.code, 0)
+    assert.match(r.text, /The saved history \(learned\/gain\.json\) cannot be read/)
+    fs.rmSync(gainFile(home), { recursive: true })
+
+    fs.writeFileSync(gainFile(home), '{ this is not json')
+    const broken = await gain(home, [])
+    assert.match(broken.text, /is not a gain history, so it was not counted/)
+    const errors2: string[] = []
+    for (let n = 100; n < 130; n++) await append(home, n, errors2)
+    assert.deepEqual(errors2, [])
+    assert.equal(folded(home)!.rows.length > 0, true)
+    assert.doesNotMatch((await gain(home, [])).text, /not a gain history/)
+  })
+})
+
+test('a gain.json of a newer version is never replaced', async () => {
+  await withHome(async home => {
+    fs.mkdirSync(path.dirname(gainFile(home)), { recursive: true })
+    const future = JSON.stringify({ version: 2, rows: ['keep me'] })
+    fs.writeFileSync(gainFile(home), future)
+    const errors: string[] = []
+    for (let n = 0; n < 30; n++) await append(home, n, errors)
+    assert.ok(errors.some(e => /newer version/.test(e)))
+    assert.equal(fs.readFileSync(gainFile(home), 'utf8'), future)
+    assert.match((await gain(home, [])).text, /from a newer version of toolscript-mcp, so it was not counted/)
+    const reset = await gain(home, ['--reset', '--yes'])
+    assert.equal(reset.code, 1)
+    assert.equal(fs.readFileSync(gainFile(home), 'utf8'), future)
+  })
+})
+
+test('the history keeps the days of TOOLSCRIPT_GAIN_DAYS and a fold cuts the day in local time', async () => {
+  await withHome(async home => {
+    const noon = (ago: number) => {
+      const t = new Date()
+      return new Date(t.getFullYear(), t.getMonth(), t.getDate() - ago, 12).getTime()
+    }
+    const errors: string[] = []
+    const env = { TOOLSCRIPT_GAIN_DAYS: '3' }
+    // The first file holds runs of 6, 3, 2 and 1 day ago, and goes to runs.1.jsonl. The second rotation folds it.
+    for (const [i, ago] of [6, 3, 2, 1].entries())
+      await appendRunLog(home, measured(i, noon(ago)), e => errors.push(e), { maxBytes: 100_000, env })
+    fs.renameSync(runLogFile(home), oldRunLogFile(home))
+    await appendRunLog(home, measured(10, noon(0)), e => errors.push(e), { maxBytes: 100, env })
+    await appendRunLog(home, measured(11, noon(0)), e => errors.push(e), { maxBytes: 100, env })
+    assert.deepEqual(errors, [])
+    const store = folded(home)!
+    const today = localDay(new Date())
+    // 3 days keep today and 2 before, and one more day for a reader in a zone ahead: the row 6 days ago is gone.
+    assert.deepEqual(
+      store.rows.map(r => r.day),
+      [shiftDay(today, -3), shiftDay(today, -2), shiftDay(today, -1)],
+    )
+    assert.ok(store.rows.every(r => r.runs === 1 && r.servers?.join() === 'github'))
+  })
+})
+
+test('reset: the marker, the run log kept, and the new runs counted', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const base = Date.now() - 3600_000
+    const before: number[] = []
+    for (let n = 0; n < 25; n++) {
+      await appendRunLog(home, measured(n, base + n * 1000), e => errors.push(e), { maxBytes: MAX })
+      before.push(n)
+    }
+    assert.deepEqual(await totals(home), expected(before))
+    const logs = [oldRunLogFile(home), runLogFile(home)].map(f => fs.readFileSync(f))
+
+    // No terminal and no --yes: nothing changes and the exit is 2.
+    const none = await gain(home, ['--reset'])
+    assert.equal(none.code, 2)
+    assert.match(none.text, /--yes/)
+    assert.deepEqual(await totals(home), expected(before))
+    // A terminal that answers no, or something else than y or yes.
+    for (const answer of ['n', '', 'maybe']) {
+      const no = await gain(home, ['--reset'], { ask: async () => answer })
+      assert.equal(no.code, 0)
+      assert.equal(no.text, 'Nothing was changed.')
+    }
+    assert.deepEqual(await totals(home), expected(before))
+    // A view flag or --yes alone is a usage error.
+    assert.equal((await gain(home, ['--reset', '--json'])).code, 2)
+    assert.equal((await gain(home, ['--yes'])).code, 2)
+
+    const yes = await gain(home, ['--reset'], { ask: async () => ' YES ' })
+    assert.equal(yes.code, 0)
+    assert.equal(yes.text, 'Reset: the gain count starts now. The run log was not changed.')
+    assert.deepEqual(await totals(home), expected([]))
+    assert.deepEqual(
+      [oldRunLogFile(home), runLogFile(home)].map(f => fs.readFileSync(f)),
+      logs,
+    )
+    const marker = folded(home)!
+    assert.equal(marker.rows.length, 0)
+    assert.ok(marker.resetAt !== null)
+
+    // New runs after the reset count, across a rotation, and the old ones never come back.
+    const after: number[] = []
+    const t0 = Date.now() + 1000
+    for (let n = 100; n < 140; n++) {
+      await appendRunLog(home, measured(n, t0 + n), e => errors.push(e), { maxBytes: MAX })
+      after.push(n)
+    }
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(after))
+    assert.match((await gain(home, [])).text, /Counted since the reset at 20\d\d-/)
+
+    const again = await gain(home, ['--reset', '--yes'], { now: () => new Date(t0 + 60_000) })
+    assert.equal(again.code, 0)
+    assert.deepEqual(await totals(home), expected([]))
+  })
+})
+
+test('a reset with no history yet writes the marker only', async () => {
+  await withHome(async home => {
+    const r = await gain(home, ['--reset', '--yes'])
+    assert.equal(r.code, 0)
+    assert.equal(fs.existsSync(runLogFile(home)), false)
+    const store = folded(home)!
+    assert.deepEqual([store.folded, store.rows.length], [null, 0])
+  })
+})

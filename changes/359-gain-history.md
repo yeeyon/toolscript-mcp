@@ -1,0 +1,1 @@
+- `toolscript-mcp gain` keeps its score by local calendar days for 90 days (`TOOLSCRIPT_GAIN_DAYS`, 1 to 730), so it no longer drops when the run log rotates. The run that rotates the log first adds the days of the overwritten file to `~/.toolscript-mcp/learned/gain.json`, which holds counts only. `gain --reset [--yes]` sets the count back to zero and never touches the run log.

@@ -57,8 +57,11 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
       runs++
       const saved = Math.ceil(downstream / 4) - Math.ceil(returned / 4)
       const summary = report()
-      assert.ok(
-        summary.includes(`Measured ${runs} text-only run${runs === 1 ? '' : 's'}. Skipped 0 log entries.`),
+      assert.match(
+        summary,
+        new RegExp(
+          `Measured ${runs} text-only run${runs === 1 ? '' : 's'} in the last 90 days \\(since \\d{4}-\\d\\d-\\d\\d, local time\\)\\. Skipped 0 log entries\\.`,
+        ),
         summary,
       )
       const json = JSON.parse(report('--json'))
@@ -82,7 +85,10 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
         JSON.stringify({ ...old, gain: { downstreamBytes: -4, returnedBytes: 8 } }),
       ].join('\n'),
     )
-    assert.match(report(), /Measured 2 text-only runs. Skipped 3 log entries/)
+    assert.match(
+      report(),
+      /Measured 2 text-only runs in the last 90 days \(since [\d-]+, local time\)\. Skipped 3 log entries/,
+    )
   } finally {
     await Promise.all(clients.map(c => c.close()))
     fs.rmSync(home, { recursive: true, force: true })

@@ -83,6 +83,17 @@ export const shapesFile = (home: string): string => `${shapesFolder(home)}/shape
 export const toolsFile = (home: string): string => `${shapesFolder(home)}/tools.json`
 
 /**
+ * The saved `gain` history under HOME (issue #359): the days of the runs that left the run log.
+ */
+export const gainFile = (home: string): string => `${shapesFolder(home)}/gain.json`
+
+/**
+ * The name that `takeLock` takes for the lock of the gain history: the lock file is `gain.lock` beside the run log, so a
+ * rotation of a log with no old file makes no `learned` folder. A fold and `gain --reset` take it.
+ */
+export const gainLockName = (home: string): string => appPath(home, 'gain')
+
+/**
  * The folder of the shared-server broker under HOME (issue #63): its key file, its log and, outside Windows, its
  * socket. The key file is alone in it with them, so a guard on the folder covers nothing else.
  */
