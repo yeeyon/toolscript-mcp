@@ -75,6 +75,13 @@ jobs:
         run: node tests/modern-approval.e2e.mjs
       - if: matrix.shard == 'e2e-a'
         run: node tests/mcp-tasks.e2e.mjs
+      - name: Answer and cancel the form through Codex
+        if: matrix.shard == 'e2e-a' && matrix.os == 'ubuntu-latest' && matrix.node == '24'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/codex-client" --ignore-scripts --no-audit --no-fund @openai/codex@0.176.0
+          codex_cli="$RUNNER_TEMP/codex-client/node_modules/.bin/codex"
+          python3 bench/task-input-codex.py --codex "$codex_cli" --color blue
+          printf '\n' | python3 bench/task-input-codex.py --codex "$codex_cli"
       - if: matrix.shard == 'e2e-a'
         run: node tests/skills-serve.e2e.mjs
       # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
