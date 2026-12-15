@@ -2,7 +2,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { HANDOVER_HOPS, followChain, handoverName, isHandoverName } from '../src/core/handover.ts'
+import { HANDOVER_HOPS, followChain, handoverName, isHandoverName, isTempName } from '../src/core/handover.ts'
 
 const DIGEST = 'a'.repeat(64)
 
@@ -43,7 +43,19 @@ test('followChain stops at tokens with no refresh token, at a file that names it
   assert.equal(chain.length, HANDOVER_HOPS + 1)
 })
 
-test('followChain ends in a loop of files', async () => {
+test('followChain ends at a refresh token that is already in the chain', async () => {
   const chain = await followChain({ refresh_token: 'a' }, files({ a: 'b', b: 'a' }))
-  assert.ok(chain.length <= HANDOVER_HOPS + 1)
+  assert.deepEqual(
+    chain.map(t => t.refresh_token),
+    ['a', 'b'],
+  )
+})
+
+test('isTempName takes the temp files of one store file and of its handover files only', () => {
+  const base = 's-0123456789abcdef.json'
+  const id = '0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f'
+  assert.equal(isTempName(base, `${base}.${id}.tmp`), true)
+  assert.equal(isTempName(base, `${base}.${'a'.repeat(16)}.next.${id}.tmp`), true)
+  for (const name of [base, `${base}.lock`, `${base}.${id}`, `${base}.x.tmp`, `t-0123456789abcdef.json.${id}.tmp`])
+    assert.equal(isTempName(base, name), false, name)
 })

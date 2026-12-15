@@ -4,16 +4,16 @@
 
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import type { ServerKey } from '../src/core/config.ts'
-import { handoverName } from '../src/core/handover.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
 import { servers, startFake, type Fake } from './fake-oauth.ts'
+import { handoverChain } from './oauth-chain.ts'
 
 export const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-oauth-lock-test-'))
 export const CHILD = path.join(import.meta.dirname, 'oauth-child.ts')
@@ -126,17 +126,9 @@ export const setup = async (count = 1) => {
   for (const f of fakes) f.change.reuseDetection = true
   const files = keys.map((key, i) => storeFile(home, key, fakes[i]?.url ?? ''))
   const dir = path.dirname(files[0] ?? '')
-  // The store tokens of store `i`, and the names of the handover files that follow them (the chain that counts).
   const chain = (i: number) => {
-    const file = files[i] ?? ''
-    const names: string[] = []
-    let tokens = (JSON.parse(fs.readFileSync(file, 'utf8')) as { tokens: { refresh_token: string } }).tokens
-    for (;;) {
-      const name = handoverName(path.basename(file), createHash('sha256').update(tokens.refresh_token).digest('hex'))
-      if (!fs.existsSync(path.join(dir, name))) return { names, tokens }
-      names.push(name)
-      tokens = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as typeof tokens
-    }
+    const { names, tokens } = handoverChain(files[i] ?? '')
+    return { names, tokens: tokens as { refresh_token: string } }
   }
   return {
     home,

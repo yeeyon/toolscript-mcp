@@ -12,6 +12,15 @@ export const HANDOVER_HOPS = 8
 
 const TAIL = /^\.[0-9a-f]{16}\.next$/
 
+const TEMP = /^\.(?:[0-9a-f]{16}\.next\.)?[0-9a-f-]{36}\.tmp$/
+
+/**
+ * True when `name` is a temp file that a write of the store file `base`, or of one of its handover files, makes before
+ * its rename or link. A writer that died between the write and the removal leaves it, with tokens in it.
+ */
+export const isTempName = (base: string, name: string): boolean =>
+  name.startsWith(base) && TEMP.test(name.slice(base.length))
+
 /** The name of the handover file of the store file `base` (a name, no folder) for the used refresh token with SHA-256 `digest`. */
 export const handoverName = (base: string, digest: string): string => `${base}.${digest.slice(0, 16)}.next`
 
@@ -22,7 +31,7 @@ export const isHandoverName = (base: string, name: string): boolean =>
 /**
  * The tokens that count, as a list from `start` (the tokens of the store): after each step, `next` gives the tokens in
  * the handover file named for that step's refresh token. It stops at the first step with no file, with no refresh
- * token or with the refresh token of the step before (a file that names its own token), and at HANDOVER_HOPS.
+ * token or with a refresh token that is already in the chain (a loop of files), and at HANDOVER_HOPS.
  */
 export const followChain = async <T extends { readonly refresh_token?: string | undefined }>(
   start: T,
@@ -33,7 +42,7 @@ export const followChain = async <T extends { readonly refresh_token?: string | 
     const last = chain[chain.length - 1] as T
     if (last.refresh_token === undefined) break
     const following = await next(last.refresh_token)
-    if (following === undefined || following.refresh_token === last.refresh_token) break
+    if (following === undefined || chain.some(step => step.refresh_token === following.refresh_token)) break
     chain.push(following)
   }
   return chain

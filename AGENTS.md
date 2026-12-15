@@ -92,7 +92,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     (`<store file>.<16 hex of SHA-256 of the used refresh token>.next`, 0600, exclusive, under the lock). Every reader that
     decides on tokens (`current`, `renew`, `rotated`, the save condition) takes the end of the chain from the store
     through those files (`chainOf`, `counting`; `readHandover` reads a file as untrusted), and the next save that works
-    (`fold` of `updateStore`: a refresh or a login) removes them (`sweepHandovers`).
+    (`fold` of `updateStore`: a refresh or a login) removes them (`sweepHandovers`, which also removes old temp files of that store's writes and keeps the file named for the token the
+    store now holds). `regularfile.ts` is `readRegular`, the capped no-link UTF-8 reader of untrusted files, shared by the hint
+    proposals and the handover files.
   - `sigv4.ts`: the AWS SigV4 signing of an HTTP entry with `"sigv4"` (issue #135), with `node:crypto`. The credentials
     come from `aws configure export-credentials --profile <name>` and stay in memory until 5 minutes before they expire.
   - `oauthlock.ts`: the lock file of one OAuth refresh (`<store>.lock`), taken in `renew` of `oauth.ts`: the create

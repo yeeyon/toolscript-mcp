@@ -33,8 +33,9 @@ import {
 import { oauthFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { silentReason } from '../core/lock.ts'
-import { HANDOVER_MAX_BYTES, followChain, handoverName, isHandoverName } from '../core/handover.ts'
+import { HANDOVER_MAX_BYTES, followChain, handoverName, isHandoverName, isTempName } from '../core/handover.ts'
 import { writeConfig } from './configfile.ts'
+import { readRegular } from './regularfile.ts'
 import { dropLock, takeLock, type LockFs } from './oauthlock.ts'
 
 // All three are OAuthErrors: the SDK passes on an OAuthError from a refresh, and starts a login after any other error.
@@ -171,17 +172,12 @@ const handoverPath = (file: string, refresh: string): string =>
  * of it, a read that fails and a file that is not there are all the same: no handover.
  */
 const readHandover = async (file: string, refresh: string): Promise<OAuthTokens | undefined> => {
-  const name = handoverPath(file, refresh)
-  try {
-    const info = await fs.promises.lstat(name)
-    if (!info.isFile() || info.size > HANDOVER_MAX_BYTES) return undefined
-    const json = parseJson(await fs.promises.readFile(name, 'utf8'))
-    if (!json.ok) return undefined
-    const tokens = OAuthTokensSchema.safeParse(json.value).data
-    return tokens && { ...tokens, ...stampOf(json.value) }
-  } catch {
-    return undefined
-  }
+  const read = readRegular(handoverPath(file, refresh), HANDOVER_MAX_BYTES)
+  if (!read.ok) return undefined
+  const json = parseJson(read.text)
+  if (!json.ok) return undefined
+  const tokens = OAuthTokensSchema.safeParse(json.value).data
+  return tokens && { ...tokens, ...stampOf(json.value) }
 }
 
 /** The tokens of the store and then each handover after them: the last one counts. */
@@ -209,15 +205,36 @@ const writeHandover = async (file: string, used: string, tokens: OAuthTokens): P
   }
 }
 
-/** Removes the handover files of `file`, after the store took tokens that are newer than all of them. A file that Windows refuses stays for the next save. */
-const sweepHandovers = async (file: string): Promise<void> => {
+/** A temp file of a store write that is older than this belongs to a writer that died: a live write takes milliseconds. */
+const ORPHAN_AGE_MS = 10_000
+
+/**
+ * Removes the handover files of `file`, and the old temp files of its writes, after the store took tokens that are
+ * newer than all of them. The handover file named for `holds`, the refresh token that the store now holds, stays: a
+ * refresh in another process can have written it just now, while a login (which takes no lock) saved. A file that
+ * Windows refuses stays for the next save. Only files of this store file are touched.
+ */
+export const sweepHandovers = async (file: string, holds: string | undefined): Promise<void> => {
   const dir = path.dirname(file)
   const base = path.basename(file)
+  const keep = holds === undefined ? undefined : path.basename(handoverPath(file, holds))
   const names = await fs.promises.readdir(dir).catch(() => [] as string[])
+  const remove = async (name: string, orphan: boolean) => {
+    const target = path.join(dir, name)
+    if (orphan) {
+      const info = await fs.promises.lstat(target).catch(() => undefined)
+      if (info?.isFile() !== true || Date.now() - info.mtimeMs < ORPHAN_AGE_MS) return
+    }
+    await fs.promises.rm(target, { force: true }).catch(() => {})
+  }
   await Promise.all(
-    names
-      .filter(name => isHandoverName(base, name))
-      .map(name => fs.promises.rm(path.join(dir, name), { force: true }).catch(() => {})),
+    names.flatMap(name =>
+      isHandoverName(base, name) && name !== keep
+        ? [remove(name, false)]
+        : isTempName(base, name)
+          ? [remove(name, true)]
+          : [],
+    ),
   )
 }
 
@@ -262,7 +279,7 @@ const updateStore = async (
     await fs.promises.writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600, flag: 'wx' })
     await renameOver(temp, file)
     // The store now holds tokens that are newer than every handover file, so none counts any more.
-    if (fold) await sweepHandovers(file)
+    if (fold) await sweepHandovers(file, next.tokens?.refresh_token)
   } finally {
     await fs.promises.rm(temp, { force: true })
   }

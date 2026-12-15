@@ -100,7 +100,11 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
       why(),
     )
     assert.equal(requests(fake) - before, 0, 'c: no refresh request')
-    // d. The store is free again: the next refresh saves the newest tokens and removes the handover files.
+    // d. The store is free again: the next refresh saves the newest tokens and removes the handover files. This is the one
+    // save of the test that is not refused by the injection, so a real program that blocks the store at that moment
+    // fails d, as it did in the original CI run. The messages say so: d is the only step with that exposure.
+    const exposed =
+      ' (step d makes the one save that the test does not refuse: a real program that held the store open then fails it, not the handover)'
     for (const c of children) c.block(false)
     before = requests(fake)
     ;({ lines } = await round(s, children))
@@ -109,12 +113,12 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
       pongs,
       why(),
     )
-    assert.equal(requests(fake) - before, 1, 'd: one refresh request')
-    assert.equal(s.fileRefresh(), fake.seen.lastRefresh, 'd: the store file holds the newest token')
+    assert.equal(requests(fake) - before, 1, `d: one refresh request${exposed}`)
+    assert.equal(s.fileRefresh(), fake.seen.lastRefresh, `d: the store file holds the newest token${exposed}`)
     assert.deepEqual(
       readdirNames(s),
       s.files.map(f => path.basename(f)),
-      'd: no handover, lock, claim or temp file',
+      `d: no handover, lock, claim or temp file${exposed}`,
     )
     // e. The fake saw each refresh token in at most one request, and revoked nothing.
     const sent = fake.seen.tokens.filter(f => f.get('grant_type') === 'refresh_token').map(f => f.get('refresh_token'))

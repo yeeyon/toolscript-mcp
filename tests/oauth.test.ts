@@ -15,6 +15,7 @@ import { newKept } from '../src/core/protocol.ts'
 import { connectAll, type ConnectOptions, type Downstream } from '../src/host/downstream.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
+import { liveHandovers } from './oauth-chain.ts'
 import { servers, startFake, STATIC_ID, STATIC_SECRET, type Fake } from './fake-oauth.ts'
 import { runCode, type RunContext } from '../src/host/run.ts'
 
@@ -29,12 +30,15 @@ after(async () => {
 
 /** The store folders of the test that runs: `setup` adds one, and the hook below checks it at the end of each test. */
 const stores: string[] = []
-/** Every name in a store folder that is not a store file: a lock, a claim or a temp file. A folder that is not made has none. */
-const leftovers = (storeDir: string): string[] =>
-  fs.existsSync(storeDir)
-    ? // A handover file waits for a save that works, so it is not left over (tests/oauth-lock.test.ts checks its chain).
-      fs.readdirSync(storeDir).filter(name => !name.endsWith('.json') && !name.endsWith('.next'))
-    : []
+/**
+ * Every name in a store folder that is not a store file: a lock, a claim, a temp file, or a handover file that no chain
+ * from a store file reaches. The handover files of a live chain wait for a save that works. A folder that is not made has none.
+ */
+const leftovers = (storeDir: string): string[] => {
+  if (!fs.existsSync(storeDir)) return []
+  const live = liveHandovers(storeDir)
+  return fs.readdirSync(storeDir).filter(name => !name.endsWith('.json') && !live.has(name))
+}
 afterEach(() => {
   const left = stores.splice(0).flatMap(leftovers)
   assert.deepEqual(left, [], 'a lock, claim or temp file stayed in the store folder')
@@ -1048,6 +1052,35 @@ describe('the running server', () => {
     assert.equal(await s.ping(s.connect()), PONG, 'a new link uses the tokens of the login')
   })
 
+  test('the next save removes an old temp file of a writer that died, and only of this store', async () => {
+    const fake = await startFake()
+    const s = setup(fake)
+    assert.equal(await s.login(), 0, s.lines.join('\n'))
+    const downstream = s.connect()
+    assert.equal(await s.ping(downstream), PONG)
+    const storeDir = path.join(s.home, '.toolscript-mcp', 'oauth')
+    const [store = ''] = fs.readdirSync(storeDir).filter(name => name.endsWith('.json'))
+    const id = '0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f'
+    const plant = (name: string, ageMs: number) => {
+      const file = path.join(storeDir, name)
+      fs.writeFileSync(file, '{"tokens":{}}')
+      const then = new Date(Date.now() - ageMs)
+      fs.utimesSync(file, then, then)
+      return file
+    }
+    const old = plant(`${store}.${id}.tmp`, 60_000)
+    const oldHandover = plant(`${store}.${'a'.repeat(16)}.next.${id}.tmp`, 60_000)
+    const young = plant(`${store}.${id.replace(/0/g, '1')}.tmp`, 0)
+    const other = plant(`other-0123456789abcdef.json.${id}.tmp`, 60_000)
+    fake.expire()
+    assert.equal(await s.ping(downstream), PONG)
+    assert.deepEqual(
+      [old, oldHandover, young, other].map(f => fs.existsSync(f)),
+      [false, false, true, true],
+    )
+    for (const f of [young, other]) fs.rmSync(f)
+  })
+
   test('a login after a blocked save wins: the handover file is never applied and the login save removes it', async () => {
     const fake = await startFake()
     const s = setup(fake)
@@ -1058,7 +1091,7 @@ describe('the running server', () => {
     const storeDir = path.join(s.home, '.toolscript-mcp', 'oauth')
     const handovers = () => fs.readdirSync(storeDir).filter(name => name.endsWith('.next'))
     assert.equal(handovers().length, 1, 'the blocked save left a handover file')
-    assert.equal(await s.ping(s.connect()), PONG, 'a new link takes the tokens of the handover file')
+    assert.equal(await s.ping(s.connect()), PONG, 'a new link connects while the store holds the used token')
     assert.equal(await s.login(), 0, s.lines.join('\n'))
     const login = JSON.parse(s.storeText()).tokens.refresh_token
     assert.deepEqual(handovers(), [], 'the save of the login removed the handover file')
