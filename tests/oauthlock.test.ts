@@ -3,10 +3,11 @@
 
 import { after, describe, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { handoverName } from '../src/core/handover.ts'
 import { lockStale, lockText, parseLock, silentReason } from '../src/core/lock.ts'
 import { oauthProvider } from '../src/host/oauth.ts'
 import { takeLock, type LockFs } from '../src/host/oauthlock.ts'
@@ -175,7 +176,7 @@ describe('one refresh in one process', () => {
       undefined,
       2000,
     )
-    assert.match(((await h.refresh()) as Error).message, /did not answer in 2 s\./)
+    assert.match(((await h.refresh()) as Error).message, /did not answer in \d(\.\d)? s\./)
     assert.equal(fs.existsSync(h.lock), false)
   })
 
@@ -205,6 +206,110 @@ describe('one refresh in one process', () => {
       assert.equal(fs.existsSync(h.lock), false)
     } finally {
       mock.timers.reset()
+    }
+  })
+
+  test('a slow take of a free lock is not a busy holder: the request keeps half of the time, and the reason names it', async () => {
+    // The clock is a frozen Date that the make of the lock moves by 2 s of a 3 s refresh time, as a loaded machine would,
+    // so the proof is by order and no runner speed matters. No other process held the lock, so the wait is no wait, and the
+    // request has the floor of half the time (1.5 s), not the 1 s that is left.
+    mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    try {
+      const slow = {
+        ...(failing({}) as object),
+        open: (...args: Parameters<LockFs['open']>) => (mock.timers.tick(2000), fs.promises.open(...args)),
+      } as LockFs
+      const h = harness(
+        signal =>
+          new Promise<Response>((_, reject) => {
+            const alive = setInterval(() => {}, 50)
+            signal?.addEventListener('abort', () => (clearInterval(alive), reject(new Error('aborted'))))
+          }),
+        slow,
+        3000,
+      )
+      const message = ((await h.refresh()) as Error).message
+      assert.match(message, /the token endpoint did not answer in 1\.5 s\./, message)
+      assert.doesNotMatch(message, /another toolscript-mcp process/)
+      assert.equal(h.sent(), 1)
+      assert.equal(fs.existsSync(h.lock), false)
+    } finally {
+      mock.timers.reset()
+    }
+  })
+
+  test('a read of the chain while a save folds it never stops at a used up token', async () => {
+    // By order: the store is read, then a save of another process renames the store and removes the handover file, then
+    // the read follows the chain. Without a second read of the store the chain ends at r0, which is used up.
+    const h = harness(ok)
+    const tokens = (n: number) => ({ access_token: `fake-access-${n}`, refresh_token: `r${n}`, token_type: 'Bearer' })
+    const client = { info: { client_id: 'fake-client' }, redirectUrl: 'http://127.0.0.1:1/callback' }
+    fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(0) }))
+    const next = path.join(h.dir, handoverName(path.basename(h.file), createHash('sha256').update('r0').digest('hex')))
+    fs.writeFileSync(next, JSON.stringify(tokens(1)))
+    const real = fs.promises.readFile.bind(fs.promises)
+    let folded = false
+    mock.method(fs.promises, 'readFile', async (...args: Parameters<typeof real>) => {
+      const text = await real(...args)
+      if (!folded && args[0] === h.file) {
+        folded = true
+        fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(2) }))
+        fs.rmSync(next)
+      }
+      return text
+    })
+    try {
+      // The call failed with the access token of an older refresh, so the tokens of the chain end are newer than it.
+      const out = (await h.refresh()) as Record<string, string>
+      assert.equal(out.refresh_token, 'r2', JSON.stringify(out))
+      assert.equal(h.sent(), 0)
+    } finally {
+      mock.restoreAll()
+    }
+  })
+
+  test('a store that changes on every read of the chain fails closed: no token goes out', async () => {
+    const h = harness(ok)
+    const tokens = (n: number) => ({ access_token: `fake-access-${n}`, refresh_token: `r${n}`, token_type: 'Bearer' })
+    const client = { info: { client_id: 'fake-client' }, redirectUrl: 'http://127.0.0.1:1/callback' }
+    fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(0) }))
+    const real = fs.promises.readFile.bind(fs.promises)
+    let n = 0
+    mock.method(fs.promises, 'readFile', async (...args: Parameters<typeof real>) => {
+      const text = await real(...args)
+      if (args[0] === h.file) fs.writeFileSync(h.file, JSON.stringify({ client, tokens: tokens(++n) }))
+      return text
+    })
+    try {
+      const out = await h.refresh()
+      assert.match((out as Error).message, /the token store changed during 5 reads/)
+      assert.equal(h.sent(), 0)
+    } finally {
+      mock.restoreAll()
+    }
+  })
+
+  test('a stall between the take of the lock and the send that nears the age of the lock refuses, a shorter one sends', async () => {
+    // The clock is a frozen Date that the make of the lock moves. The lock goes stale at 3 s + 1 s + 10 s = 14 s from its
+    // mtime, and the request must end 1 s before that. The floor of the request is half of 3 s.
+    for (const [stall, sends] of [
+      [12_000, 0],
+      [11_000, 1],
+    ] as const) {
+      mock.timers.enable({ apis: ['Date'], now: Date.now() })
+      try {
+        const slow = {
+          ...(failing({}) as object),
+          open: (...args: Parameters<LockFs['open']>) => (mock.timers.tick(stall), fs.promises.open(...args)),
+        } as LockFs
+        const h = harness(ok, slow, 3000)
+        const out = await h.refresh()
+        if (sends === 0) assert.match((out as Error).message, /too slow/, String((out as Error).message))
+        assert.equal(h.sent(), sends, String(stall))
+        assert.equal(fs.existsSync(h.lock), false)
+      } finally {
+        mock.timers.reset()
+      }
     }
   })
 

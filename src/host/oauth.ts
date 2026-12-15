@@ -195,9 +195,22 @@ const chainOf = (file: string, tokens: OAuthTokens): Promise<OAuthTokens[]> =>
 const counting = async (file: string, stored: OAuthTokens | undefined): Promise<OAuthTokens | undefined> =>
   stored && (await chainOf(file, stored)).at(-1)
 
-/** The tokens that count in the store file `file`. */
-const readCounting = async (file: string): Promise<OAuthTokens | undefined> =>
-  counting(file, (await readStore(file)).tokens)
+/**
+ * The tokens that count in the store file `file`. A save that folds the chain renames the store first and then removes
+ * the handover files, so a read that follows the chain of the old store tokens can find the files gone and stop at a used
+ * up token. The store is read again after the chain: tokens that changed meanwhile start the read over.
+ */
+const readCounting = async (file: string): Promise<OAuthTokens | undefined> => {
+  for (let tries = 1; ; tries++) {
+    const stored = (await readStore(file)).tokens
+    const end = await counting(file, stored)
+    const after = (await readStore(file)).tokens
+    if (after?.refresh_token === stored?.refresh_token && after?.access_token === stored?.access_token) return end
+    // A store that still changes after the last try has no end that is safe to send: fail closed.
+    if (tries >= READ_TRIES) throw new Error(`the token store changed during ${READ_TRIES} reads`)
+  }
+}
+const READ_TRIES = 5
 
 /**
  * Keeps the tokens that a refresh got when the store would not take them, in a new file beside it: creating a file is
@@ -447,8 +460,11 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
         ),
       )
     const waitStart = Date.now()
-    const lock = await takeLock(file, deadline, timeoutMs + RENAME_WAIT_MS + LOCK_MARGIN_MS, lockFs)
-    const waited = Date.now() - waitStart
+    const staleAfter = timeoutMs + RENAME_WAIT_MS + LOCK_MARGIN_MS
+    const lock = await takeLock(file, deadline, staleAfter, lockFs)
+    // Only a wait behind another holder counts as a wait: a slow take of a free lock is the load of this machine.
+    const contended = typeof lock === 'object' && lock.contended
+    const waited = contended ? Date.now() - waitStart : 0
     if (lock === 'busy') throw busy()
     try {
       // The process that held the lock before this one saved the tokens that this refresh needs.
@@ -457,9 +473,22 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       // A holder that kept the lock for half of the time and saved nothing met a slow or silent endpoint. Each process
       // counts its time from its own start, so waiters that each sent with the rest would fail one after another.
       const left = deadline - Date.now()
-      if (left < timeoutMs / 2) throw busy()
+      if (contended && left < timeoutMs / 2) throw busy()
       if (await chainFull()) throw new RefreshFailed(refreshReason(CHAIN_FULL))
-      return await exchange(send, sent, now, left, timeoutMs, waited)
+      // A stall between the take and the send can push the end of the request past the age at which a peer takes the lock
+      // over and sends the same unsaved refresh token. waitStart is a lower bound of the mtime of the lock.
+      if (
+        typeof lock === 'object' &&
+        Date.now() + Math.max(left, timeoutMs / 2) > waitStart + staleAfter - RENAME_WAIT_MS
+      )
+        throw new RefreshFailed(
+          refreshReason(
+            'this machine was too slow to start the refresh before its lock could be taken over; try again',
+          ),
+        )
+      // Every start keeps at least half of the time for the request: a refresh token that the endpoint rotated must not
+      // be dropped by an abort that this machine's own slowness brought near.
+      return await exchange(send, sent, now, Math.max(left, timeoutMs / 2), timeoutMs, waited)
     } finally {
       if (typeof lock === 'object') await dropLock(lock, lockFs)
     }

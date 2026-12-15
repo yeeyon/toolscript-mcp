@@ -29,12 +29,12 @@ export const WAIT_NAMED_MS = 500
 const seconds = (ms: number): number => Math.round(ms / 100) / 10
 
 /**
- * Why a request that got no answer ended. The lock wait took `waitedMs` of the refresh time (`totalMs`), so the request
- * had `hadMs`. With no wait, the text gives the whole time.
+ * Why a request that got no answer ended. The request had `hadMs` of the refresh time (`totalMs`): the lock wait, named
+ * only from WAIT_NAMED_MS, and the slowness of this machine took the rest. The text gives the time that it had.
  */
 export const silentReason = (totalMs: number, hadMs: number, waitedMs: number): string =>
   waitedMs < WAIT_NAMED_MS
-    ? `the token endpoint did not answer in ${totalMs / 1000} s`
+    ? `the token endpoint did not answer in ${seconds(hadMs)} s`
     : `the token endpoint did not answer in ${seconds(hadMs)} s, after ${seconds(waitedMs)} s of waiting for another toolscript-mcp process`
 
 /**

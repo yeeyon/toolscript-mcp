@@ -11,7 +11,8 @@ import { LOCK_MAX_BYTES, lockStale, lockText, parseLock, type LockContent } from
 export type LockFs = Pick<typeof fs.promises, 'open' | 'readFile' | 'stat' | 'unlink' | 'mkdir'>
 
 /** The lock of this process: the file and the id that it holds. */
-export type Held = { readonly file: string; readonly id: string }
+/** `contended` is true when another holder was seen before this process got the lock. */
+export type Held = { readonly file: string; readonly id: string; readonly contended: boolean }
 
 const POLL_MIN_MS = 50
 const POLL_SPAN_MS = 100
@@ -155,9 +156,11 @@ export const takeLock = async (
 ): Promise<Held | 'busy' | 'none'> => {
   const lock = `${file}.lock`
   const content: LockContent = { pid: process.pid, id: randomUUID(), at: Date.now() }
+  let contended = false
   for (;;) {
     const made = await make(lock, content, io)
-    if (made === 'made') return { file: lock, id: content.id }
+    if (made === 'made') return { file: lock, id: content.id, contended }
+    if (made === 'held') contended = true
     if (made !== 'held') {
       if (!warned.has(lock)) {
         warned.add(lock)
