@@ -820,8 +820,9 @@ describe('a lazy server', () => {
   })
 
   // Proof by order: the `asleep` state, read after the searches, is the deterministic proof that a search scheduled
-  // nothing, and the trace is the record. Every launch is recorded at the spawn boundary (`onLaunch`), the trace holds the launches and the
-  // states in the order they happened, and a count is read only after an awaited event. No clock decides a verdict.
+  // nothing, and the trace is the record. Every launch is recorded at the spawn boundary (`onLaunch`), the trace
+  // holds the launches and the states in the order they happened, and a count is read only after an awaited event.
+  // No clock decides a verdict.
   test('a search never starts it again: after a crash it is asleep with its last list, after a failed wake it stays failed', async () => {
     const crash = rig({ warm: true, mode: '--exit-on-call' })
     await crash.downstream.settled
@@ -898,6 +899,7 @@ describe('a lazy server', () => {
     noLaunchSince(control, from)
     const woken = control.downstream.client(KEY)
     await control.launched(1)
+    await control.downstream.retry()
     control.trace.push('search')
     assert.deepEqual(control.trace, ['launch', 'search'], 'the injected launch came before the search ended')
     assert.throws(() => noLaunchSince(control, from), /a search launched nothing/)
