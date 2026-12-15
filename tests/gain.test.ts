@@ -139,5 +139,8 @@ test('gain with no measured run, and with a bad flag', async () => {
   assert.equal(JSON.parse(json.text).reductionPercent, null)
   const bad = await withLog([], ['--nope'])
   assert.equal(bad.code, 2)
-  assert.match(bad.text, /usage: toolscript-mcp gain \[--json\]/)
+  assert.match(
+    bad.text,
+    /usage: toolscript-mcp gain \[--daily \| --weekly \| --monthly \| --graph\] \[--server <key>\] \[--json\]/,
+  )
 })

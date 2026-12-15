@@ -557,6 +557,17 @@ const summaryData = (runs: readonly ReadRun[], by: RunsGroup) => {
   }
 }
 
+/** Pads a table to its columns: the first column left, the others right (the last one unpadded with `lastLeft`). */
+export const tableLines = (table: readonly (readonly string[])[], lastLeft: boolean): string[] => {
+  // A long name in an untrusted log must not add unbounded padding to every other row.
+  const widths = table[0]!.map((_, i) => table.reduce((width, row) => Math.min(64, Math.max(width, row[i]!.length)), 0))
+  return table.map(row =>
+    row
+      .map((s, i) => (i === 0 ? s.padEnd(widths[i]!) : i === row.length - 1 && lastLeft ? s : s.padStart(widths[i]!)))
+      .join('  '),
+  )
+}
+
 const summaryLines = (summary: ReturnType<typeof summaryData>): string[] => {
   const { by, groups, withFunctions, withoutFunctions, partialRuns: partial, slowest } = summary
   const table = [[by === 'day' ? 'day (UTC)' : by, 'calls', 'ok', 'failed', 'p50 ms', 'p95 ms', 'failures']]
@@ -566,11 +577,7 @@ const summaryLines = (summary: ReturnType<typeof summaryData>): string[] => {
       .join(', ')
     table.push([name, calls, ok, failed, p50Ms ?? '-', p95Ms ?? '-', reasons || '-'].map(String))
   }
-  // A long name in an untrusted log must not add unbounded padding to every other row.
-  const widths = table[0]!.map((_, i) => table.reduce((width, row) => Math.min(64, Math.max(width, row[i]!.length)), 0))
-  const lines = table.map(row =>
-    row.map((s, i) => (i === 0 ? s.padEnd(widths[i]!) : i === row.length - 1 ? s : s.padStart(widths[i]!))).join('  '),
-  )
+  const lines = tableLines(table, true)
   const sample = ({ p50Ms, runs }: typeof withFunctions) => `${p50Ms ?? '-'} (${runs} ${runs === 1 ? 'run' : 'runs'})`
   lines.push(`run p50 ms with saved functions ${sample(withFunctions)}, without ${sample(withoutFunctions)}`)
   if (partial)

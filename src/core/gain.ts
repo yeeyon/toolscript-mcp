@@ -126,6 +126,9 @@ const SERVERS_PER_RUN = 8
 const KEY_MAX = 64
 const MAX_INT = Number.MAX_SAFE_INTEGER
 
+/** True for a server key that `gain.json` may hold and `--server` may name: the key rule of the config, at most 64 characters. */
+export const isGainServerKey = (key: string): boolean => key.length <= KEY_MAX && serverKey(key) !== undefined
+
 /** The days of `TOOLSCRIPT_GAIN_DAYS`, and a line that says so when the value is not a whole number from 1 to 730. */
 export const gainDays = (value: string | undefined): { days: number; note?: string } => {
   if (value === undefined || value === '') return { days: DEFAULT_GAIN_DAYS }
