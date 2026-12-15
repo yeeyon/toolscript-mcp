@@ -76,7 +76,7 @@ jobs:
       base: ${{ steps.plan.outputs.base }}
       base_ref: ${{ steps.plan.outputs.base_ref }}
     steps:
-      # The whole history with its tags: the schedule compares with the newest v* tag.
+      # The whole history with its tags: the default base is the newest v* tag, and any explicit ref must resolve.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -183,6 +183,7 @@ jobs:
           persist-credentials: false
       # The base is a commit that the plan resolved once, and the head is the commit of this run: a moved tag cannot change either.
       - name: Prove the base and head checkouts
+        id: proof
         shell: bash
         run: |
           base="$(git -C base rev-parse HEAD)"
@@ -206,7 +207,7 @@ jobs:
       - run: node head/scripts/stress.mjs baseline --base base --head head --deadline 40 --out stress-out
       # The upgrade test (R1): both builds on one HOME. It runs also when a measurement failed, and its failure fails the job.
       - name: Upgrade test, base and head on one HOME
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.proof.outcome == 'success' }}
         timeout-minutes: 5
         run: node head/tests/upgrade.e2e.mjs --base base --head head
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

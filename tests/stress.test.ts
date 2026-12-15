@@ -27,6 +27,7 @@ import {
   parseJunit,
   planOf,
   planJson,
+  selfComparison,
   planOutputs,
   resolvePlan,
   profileOf,
@@ -946,6 +947,20 @@ describe('the plan of a run', () => {
     assert.equal(none.base, null)
   })
 
+  test('an explicit base that is the head gives a warning line, a default or another commit gives none', () => {
+    const self = resolvePlan(
+      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'main' } }),
+      () => HEAD,
+    )
+    assert.match(selfComparison(self, HEAD)!, /^::warning::base main is the head commit d{40}: .*itself$/)
+    const other = resolvePlan(
+      planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'main' } }),
+      () => A,
+    )
+    assert.equal(selfComparison(other, HEAD), null)
+    assert.equal(selfComparison(planOf({ event: 'workflow_dispatch', inputs: { profile: 'flakes' } }), HEAD), null)
+  })
+
   test('plan.json says what ran: version, event, head, profiles and the base as a commit', () => {
     const tags = [tag('v1.0.4', B)]
     const sched = resolvePlan(planOf({ event: 'schedule', tags, head: HEAD }), () => null)
@@ -1056,6 +1071,101 @@ describe('the plan of a run', () => {
       planOutputs(planOf({ event: 'workflow_dispatch', inputs: { profile: 'baseline', base: 'main' } })).split('\n')[1],
       'has_stress=false',
     )
+  })
+})
+
+describe('the plan command in a git repository', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stress-plan-'))
+  after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const git = (...args: string[]) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', windowsHide: true })
+    assert.equal(r.status, 0, args.join(' ') + ': ' + r.stderr)
+    return r.stdout.trim()
+  }
+  fs.mkdirSync(path.join(dir, 'scripts'))
+  fs.copyFileSync(
+    path.join(import.meta.dirname, '..', 'scripts', 'stress.mjs'),
+    path.join(dir, 'scripts', 'stress.mjs'),
+  )
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.email', 't@example.invalid')
+  git('config', 'user.name', 't')
+  git('config', 'commit.gpgsign', 'false')
+  git('config', 'tag.gpgsign', 'false')
+  const commit = (name: string) => {
+    fs.writeFileSync(path.join(dir, name), name)
+    git('add', '-A')
+    git('commit', '-q', '-m', name)
+    return git('rev-parse', 'HEAD')
+  }
+  const c1 = commit('one')
+  git('tag', 'v1.0.1')
+  const c2 = commit('two')
+  git('tag', '-a', 'v1.0.2', '-m', 'annotated')
+  const c3 = commit('three')
+  git('tag', 'v1.0.3')
+  git('tag', 'v1.1.0-beta.1')
+  git('branch', 'side', c1)
+  git('update-ref', 'refs/remotes/origin/feature', c2)
+
+  const plan = (env: Record<string, string>) => {
+    const out = path.join(dir, 'plan-out', 'plan.json')
+    const r = spawnSync(process.execPath, ['scripts/stress.mjs', 'plan', '--plan-json', out], {
+      cwd: dir,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: {
+        PATH: process.env.PATH ?? '',
+        SystemRoot: process.env.SystemRoot ?? '',
+        EVENT_NAME: 'workflow_dispatch',
+        INPUT_PROFILE: 'baseline',
+        ...env,
+      },
+    })
+    const lines = Object.fromEntries(
+      r.stdout
+        .split('\n')
+        .filter(l => /^[a-z_]+=/.test(l))
+        .map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+    )
+    return { r, lines, json: fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : null }
+  }
+
+  test('an empty base is the newest stable tag not at the head, as the commit (an annotated tag is peeled)', () => {
+    const got = plan({ GITHUB_SHA: c3 })
+    assert.equal(got.r.status, 0, got.r.stderr)
+    assert.equal(got.lines.base, c2)
+    assert.equal(got.lines.base_ref, 'v1.0.2')
+    assert.notEqual(got.lines.base, git('rev-parse', 'v1.0.2'), 'the tag object is not the commit')
+    assert.deepEqual(got.json, {
+      v: 1,
+      event: 'workflow_dispatch',
+      head: c3,
+      profiles: ['baseline'],
+      baseline: { ref: 'v1.0.2', sha: c2, explicit: false },
+    })
+  })
+
+  test('the head comes from GITHUB_SHA, and with none from HEAD', () => {
+    assert.equal(plan({ GITHUB_SHA: c2 }).lines.base_ref, 'v1.0.3')
+    assert.equal(plan({}).lines.base_ref, 'v1.0.2')
+  })
+
+  test('an explicit ref is kept: a local branch, an origin/ branch by its short name, and the head with a warning', () => {
+    assert.equal(plan({ GITHUB_SHA: c3, INPUT_BASE: 'side' }).lines.base, c1)
+    const remote = plan({ GITHUB_SHA: c3, INPUT_BASE: 'feature' })
+    assert.equal(remote.lines.base, c2)
+    assert.equal(remote.json.baseline.explicit, true)
+    const self = plan({ GITHUB_SHA: c3, INPUT_BASE: 'main' })
+    assert.equal(self.lines.base, c3)
+    assert.match(self.r.stdout, /^::warning::base main is the head commit /m)
+    assert.equal(plan({ GITHUB_SHA: c3 }).r.stdout.includes('::warning::'), false)
+  })
+
+  test('a ref that does not resolve fails with its name and writes no plan', () => {
+    const got = plan({ GITHUB_SHA: c3, INPUT_BASE: 'nope' })
+    assert.notEqual(got.r.status, 0)
+    assert.match(got.r.stderr, /base nope does not resolve to a commit/)
   })
 })
 

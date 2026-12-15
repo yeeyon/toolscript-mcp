@@ -1153,6 +1153,16 @@ export const resolvePlan = (plan, commitOf) => {
   return { ...plan, base: { ...plan.base, sha } }
 }
 
+/** The workflow warning for an explicit base that is the head itself (allowed for a diagnostic, never a release comparison), or null. */
+export const selfComparison = (plan, head) =>
+  plan.base?.sha && plan.base.sha === head
+    ? '::warning::base ' +
+      plan.base.ref +
+      ' is the head commit ' +
+      head +
+      ': this baseline compares the commit with itself'
+    : null
+
 /** The plan.json of the artifact stress-plan: what a later reader needs to know about the base without reading a log. */
 export const planJson = (plan, { event, head }) => ({
   v: 1,
@@ -1276,6 +1286,8 @@ const main = async () => {
       fs.mkdirSync(path.dirname(path.resolve(values['plan-json'])), { recursive: true })
       fs.writeFileSync(values['plan-json'], JSON.stringify(planJson(plan, { event, head })) + '\n')
     }
+    const warning = selfComparison(plan, head)
+    if (warning) console.log(warning)
     const text = planOutputs(plan)
     console.log(text)
     if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, text + '\n')
