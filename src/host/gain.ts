@@ -9,7 +9,6 @@ import {
   gainRows,
   formatCount,
   gainWindow,
-  lastRunId,
   mergeRows,
   resetMs,
   RESET_TEXT,
@@ -21,7 +20,7 @@ import { oldRunLogFile, runLogFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { type CheckIo } from './diagnose.ts'
 import { localDay, loadStore, resetStore, type Loaded } from './gainstore.ts'
-import { entriesOf, readLog } from './runlog.ts'
+import { entriesOf, readLog, unfolded } from './runlog.ts'
 
 export const GAIN_USAGE = 'usage: toolscript-mcp gain [--json] [--reset [--yes]] [--help]'
 
@@ -77,14 +76,12 @@ const snapshot = async (home: string, read: ReadLog) => {
 export const readGainRows = async (home: string, now: Date, days: number, read: ReadLog = readLog) => {
   const { loaded, oldText, newText } = await snapshot(home, read)
   const store: GainStore = loaded.kind === 'ok' ? loaded.store : emptyStore()
-  const oldEntries = entriesOf(oldText)
   const newEntries = entriesOf(newText)
-  // The file that the last fold took is in the rows already.
-  const last = lastRunId(oldEntries)
-  const folded = last !== undefined && last === store.folded
+  // The part of the old file that the last fold took is in the rows already.
+  const { fresh: oldEntries } = unfolded(store, Buffer.from(oldText, 'utf8'))
   // A run of the current file that a rotation moved to the old name between the two reads shows in both: ids are UUIDs.
   const seen = new Set(newEntries.flatMap(e => (e === 'unreadable' ? [] : [e.id])))
-  const fresh = folded ? [] : oldEntries.filter(e => e === 'unreadable' || !seen.has(e.id))
+  const fresh = oldEntries.filter(e => e === 'unreadable' || !seen.has(e.id))
   const live = gainRows([...fresh, ...newEntries], {
     dayOf: localDay,
     now,

@@ -7,6 +7,7 @@ import path from 'node:path'
 import {
   MAX_FOLD_BYTES,
   emptyStore,
+  firstRunId,
   type GainStore,
   gainDays,
   gainRows,
@@ -18,21 +19,52 @@ import {
 import { gainLockName, oldRunLogFile, runLogFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { MAX_LOG_BYTES, parseRunLine, rotates, type LogEntry } from '../core/runlog.ts'
-import { GAIN_LOCK_STALE_MS, GAIN_LOCK_WAIT_MS, localDay, loadStore, lockBlocked, writeStore } from './gainstore.ts'
+import {
+  GAIN_LOCK_STALE_MS,
+  GAIN_LOCK_WAIT_MS,
+  LOCK_LOST,
+  localDay,
+  loadStore,
+  lockBlocked,
+  lockGuard,
+  writeStore,
+} from './gainstore.ts'
 import { dropLock, holdsLock, takeLock, type Held } from './oauthlock.ts'
 
 const sizeOf = async (file: string): Promise<number> => (await fs.promises.stat(file).catch(() => undefined))?.size ?? 0
 
 /** The text of a run log file, empty when it does not exist. */
-export const readLog = async (file: string): Promise<string> => {
+export const readLog = async (file: string): Promise<string> => (await readLogBytes(file)).toString('utf8')
+
+/** The bytes of a run log file, none when it does not exist. */
+export const readLogBytes = async (file: string): Promise<Buffer> => {
   try {
-    return await fs.promises.readFile(file, 'utf8')
+    return await fs.promises.readFile(file)
   } catch (err) {
     // POSIX gives ENOTDIR when a file is where the folder of the log goes, Windows ENOENT. No folder holds no log.
     const code = (err as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return ''
+    if (code === 'ENOENT' || code === 'ENOTDIR') return Buffer.alloc(0)
     throw err
   }
+}
+
+/**
+ * The entries of an old log file that the history does not hold yet. The checkpoint of the store names the file by its
+ * first run and says how many bytes were folded: of the same file only the bytes after them are new, so a fold whose
+ * rename failed, and a line that came into the file after it, never fold the first part again. A store from before the
+ * checkpoint knows the file by its last run only.
+ */
+export const unfolded = (store: GainStore, bytes: Buffer): { all: LogEntry[]; fresh: LogEntry[] } => {
+  const all = entriesOf(bytes.toString('utf8'))
+  if (
+    store.foldedFirst !== null &&
+    store.foldedBytes !== null &&
+    firstRunId(all) === store.foldedFirst &&
+    store.foldedBytes <= bytes.length
+  )
+    return { all, fresh: entriesOf(bytes.subarray(store.foldedBytes).toString('utf8')) }
+  if (store.foldedFirst === null && store.folded !== null && lastRunId(all) === store.folded) return { all, fresh: [] }
+  return { all, fresh: all }
 }
 
 /** The lines of a run log text as entries. */
@@ -87,29 +119,39 @@ const foldRunLog = async (
       }
       store = loaded.kind === 'ok' ? loaded.store : emptyStore()
     }
-    const entries = entriesOf(await readLog(old))
-    const last = lastRunId(entries)
+    const bytes = await readLogBytes(old)
+    const { all, fresh: entries } = unfolded(store, bytes)
+    const last = lastRunId(all)
+    const first = firstRunId(all)
     // A file with no run that `gain.json` can name by its id cannot be told from a folded one: it is not folded.
-    if (last === undefined) {
-      if (entries.some(e => e !== 'unreadable'))
+    if (last === undefined || first === undefined) {
+      if (all.some(e => e !== 'unreadable'))
         log('the old run log has no run id that the gain history can hold: its runs leave the gain count')
       return
     }
-    if (again === undefined && last === store.folded) return
+    if (entries.length === 0) return
     const now = (options.now ?? (() => new Date()))()
     const { days } = gainDays((options.env ?? process.env).TOOLSCRIPT_GAIN_DAYS)
     const { rows } = gainRows(entries, { dayOf: localDay, now, after: resetMs(store) })
     if (rows.length === 0) return
     // A lock that another process took over (it looked stale) is no longer ours: that process folds this file.
     if (!(await holdsLock(held))) return
-    await (options.write ?? writeStore)(home, {
-      version: 1,
-      folded: last,
-      resetAt: store.resetAt,
-      rows: pruneRows(mergeRows(store.rows, rows), localDay(now), days),
-    })
-    return { size: info.size, base: store }
+    await (options.write ?? writeStore)(
+      home,
+      {
+        version: 1,
+        folded: last,
+        foldedFirst: first,
+        foldedBytes: bytes.length,
+        resetAt: store.resetAt,
+        rows: pruneRows(mergeRows(store.rows, rows), localDay(now), days),
+      },
+      lockGuard(held),
+    )
+    return { size: bytes.length, base: store }
   } catch (err) {
+    // A write that found the lock gone: the lock check of `rotate` says so, and the file stays for its new holder.
+    if ((err as NodeJS.ErrnoException).code === LOCK_LOST) return undefined
     log(`cannot fold the run log into the gain history: ${errorText(err)}`)
     return undefined
   }

@@ -147,15 +147,28 @@ export type GainRow = {
   readonly returnedBytes: number
 }
 
-/** The content of `gain.json`. `folded` is the id of the last run of the run log file that was folded last. */
+/**
+ * The content of `gain.json`. `folded` is the id of the last run of the run log file that was folded last. With
+ * `foldedFirst` (its first run) and `foldedBytes` (the bytes that were read) it is a checkpoint: a later fold of the same
+ * file takes only the bytes after it. A file from before the checkpoint has both as null.
+ */
 export type GainStore = {
   readonly version: 1
   readonly folded: string | null
+  readonly foldedFirst: string | null
+  readonly foldedBytes: number | null
   readonly resetAt: string | null
   readonly rows: readonly GainRow[]
 }
 
-export const emptyStore = (): GainStore => ({ version: 1, folded: null, resetAt: null, rows: [] })
+export const emptyStore = (): GainStore => ({
+  version: 1,
+  folded: null,
+  foldedFirst: null,
+  foldedBytes: null,
+  resetAt: null,
+  rows: [],
+})
 
 const pad = (n: number, width: number): string => String(n).padStart(width, '0')
 
@@ -320,6 +333,12 @@ export const lastRunId = (entries: readonly LogEntry[]): string | undefined => {
   return undefined
 }
 
+/** The id of the first readable run with an id that `gain.json` can hold. */
+export const firstRunId = (entries: readonly LogEntry[]): string | undefined => {
+  for (const entry of entries) if (entry !== 'unreadable' && isRunId(entry.id)) return entry.id
+  return undefined
+}
+
 /** The milliseconds of the reset time of a store, or undefined. */
 export const resetMs = (store: GainStore): number | undefined =>
   store.resetAt === null ? undefined : Date.parse(store.resetAt)
@@ -363,6 +382,12 @@ export const parseGain = (text: string): ParsedGain => {
   if (v.version !== 1 || !Array.isArray(v.rows)) return { kind: 'broken' }
   const { folded, resetAt } = v
   if (folded !== null && !isRunId(folded)) return { kind: 'broken' }
+  // The checkpoint is optional: a file from before it has neither field.
+  const foldedFirst = v.foldedFirst ?? null
+  const foldedBytes = v.foldedBytes ?? null
+  if (foldedFirst !== null && !isRunId(foldedFirst)) return { kind: 'broken' }
+  if (foldedBytes !== null && !count(foldedBytes)) return { kind: 'broken' }
+  if ((foldedFirst === null) !== (foldedBytes === null)) return { kind: 'broken' }
   if (resetAt !== null && (typeof resetAt !== 'string' || Number.isNaN(Date.parse(resetAt)))) return { kind: 'broken' }
   const seen = new Set<string>()
   const perDay = new Map<string, number>()
@@ -381,6 +406,8 @@ export const parseGain = (text: string): ParsedGain => {
     store: {
       version: 1,
       folded,
+      foldedFirst,
+      foldedBytes,
       resetAt: resetAt === null ? null : new Date(Date.parse(resetAt as string)).toISOString(),
       rows: mergeRows(rows),
     },
@@ -391,7 +418,14 @@ export const parseGain = (text: string): ParsedGain => {
 export const storeText = (store: GainStore): string => {
   let rows = mergeRows(store.rows)
   for (;;) {
-    const text = JSON.stringify({ version: 1, folded: store.folded, resetAt: store.resetAt, rows })
+    const text = JSON.stringify({
+      version: 1,
+      folded: store.folded,
+      foldedFirst: store.foldedFirst,
+      foldedBytes: store.foldedBytes,
+      resetAt: store.resetAt,
+      rows,
+    })
     if (utf8Length(text) <= MAX_GAIN_BYTES || rows.length === 0) return text
     const oldest = rows[0]!.day
     rows = rows.filter(r => r.day !== oldest)

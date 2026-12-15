@@ -8,7 +8,7 @@ import { dayOfParts, emptyStore, parseGain, resetMs, storeText, type GainStore }
 import { gainFile, gainLockFile, gainLockName } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { blockedRetry, writeConfig } from './configfile.ts'
-import { dropLock, holdsLock, takeLock, type LockFs } from './oauthlock.ts'
+import { dropLock, holdsLock, takeLock, type Held, type LockFs } from './oauthlock.ts'
 import { readText } from './shapes.ts'
 
 /** The one local day function: the local year, month and date of a time, as `YYYY-MM-DD`. No locale, no zone table. */
@@ -43,6 +43,20 @@ export const loadStore = async (home: string): Promise<Loaded> => {
  */
 export const STORE_WRITE_RETRIES = 4
 export const STORE_WRITE_WAIT_MS = 250
+
+/** The code of the error that a guarded write throws when the lock is no longer this process's. */
+export const LOCK_LOST = 'ELOCKLOST'
+
+/**
+ * A writer for `writeStore` that checks the lock before each try, also the tries of a blocked write: a process that
+ * stalled past the stale age and lost its lock to another one must not write what it read before.
+ */
+export const lockGuard =
+  (held: Held): typeof writeConfig =>
+  async (...args) => {
+    if (!(await holdsLock(held))) throw Object.assign(new Error('the lock was taken over'), { code: LOCK_LOST })
+    return writeConfig(...args)
+  }
 
 /** Writes the store: a 0600 temp file and a rename, in a 0700 folder. The caller holds the lock. */
 export const writeStore = async (
@@ -99,16 +113,22 @@ export const resetStore = async (
     await afterRead?.()
     // A lock that another process took over (it looked stale) is no longer ours: what was read may be out of date. The
     // check also runs before each try of a blocked write.
-    const lost = Object.assign(new Error('lost'), { code: 'ELOCKLOST' })
-    const guarded: typeof writeConfig = async (...args) => {
-      if (!(await holdsLock(held))) throw lost
-      return writeConfig(...args)
-    }
     const at = new Date(Math.max(now().getTime(), before ?? 0))
-    await writeStore(home, { version: 1, folded, resetAt: at.toISOString(), rows: [] }, guarded)
+    await writeStore(
+      home,
+      {
+        version: 1,
+        folded,
+        foldedFirst: loaded.kind === 'ok' ? loaded.store.foldedFirst : null,
+        foldedBytes: loaded.kind === 'ok' ? loaded.store.foldedBytes : null,
+        resetAt: at.toISOString(),
+        rows: [],
+      },
+      lockGuard(held),
+    )
     return { ok: true }
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ELOCKLOST')
+    if ((err as NodeJS.ErrnoException).code === LOCK_LOST)
       return {
         ok: false,
         text: 'the gain history lock was taken over by another process, so the history was not changed. Run gain --reset again.',

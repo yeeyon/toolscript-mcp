@@ -235,7 +235,24 @@ test('parseGain: a prototype key at the top, a big text, a newer version and bro
 test('storeText round-trips and drops the oldest days above the cap', () => {
   const rows = [row('2026-12-13', ['a']), row('2026-12-14', null)]
   const parsed = parseGain(storeText({ ...emptyStore(), folded: 'x1', rows }))
-  assert.deepEqual(parsed, { kind: 'ok', store: { version: 1, folded: 'x1', resetAt: null, rows } })
+  assert.deepEqual(parsed, {
+    kind: 'ok',
+    store: { version: 1, folded: 'x1', foldedFirst: null, foldedBytes: null, resetAt: null, rows },
+  })
+  const checkpoint = parseGain(storeText({ ...emptyStore(), folded: 'x9', foldedFirst: 'x1', foldedBytes: 1234, rows }))
+  assert.deepEqual(checkpoint.kind === 'ok' && [checkpoint.store.foldedFirst, checkpoint.store.foldedBytes], [
+    'x1',
+    1234,
+  ])
+  // A file from before the checkpoint has neither field; one field alone, or a bad one, is not a store.
+  assert.equal(parseGain('{"version":1,"folded":"x1","resetAt":null,"rows":[]}').kind, 'ok')
+  for (const extra of [
+    '"foldedFirst":"x1"',
+    '"foldedBytes":5',
+    '"foldedFirst":"a/b","foldedBytes":5',
+    '"foldedFirst":"x1","foldedBytes":-1',
+  ])
+    assert.equal(parseGain(`{"version":1,"folded":"x1","resetAt":null,${extra},"rows":[]}`).kind, 'broken', extra)
   const many: GainRow[] = []
   let day = '2026-01-01'
   for (let d = 0; d < 400; d++) {

@@ -8,6 +8,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { MAX_FOLD_BYTES, emptyStore, parseGain, shiftDay } from '../src/core/gain.ts'
 import { lockText } from '../src/core/lock.ts'
+import { writeConfig } from '../src/host/configfile.ts'
 import { gainFile, gainLockFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
 import { readGainRows, runGain, type GainIo } from '../src/host/gain.ts'
 import { STORE_WRITE_RETRIES, localDay, resetStore, writeStore } from '../src/host/gainstore.ts'
@@ -87,7 +88,14 @@ test('the score equals the sum of every measured line across 3 rotations and mor
     const text = fs.readFileSync(gainFile(home), 'utf8')
     for (const word of ['mcp__', 'list_issues', home, 'calls', 'chars'])
       assert.ok(!text.includes(word), `the file holds ${word}`)
-    assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['folded', 'resetAt', 'rows', 'version'])
+    assert.deepEqual(Object.keys(JSON.parse(text)).sort(), [
+      'folded',
+      'foldedBytes',
+      'foldedFirst',
+      'resetAt',
+      'rows',
+      'version',
+    ])
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(gainFile(home)).mode & 0o777, 0o600)
       assert.equal(fs.statSync(path.dirname(gainFile(home))).mode & 0o777, 0o700)
@@ -348,6 +356,65 @@ test('a line that a host writes after another host overwrote the file it opened 
     assert.ok(rotated)
     assert.deepEqual(errors, [])
     assert.deepEqual(await totals(home), expected([0]))
+  })
+})
+
+/** An old log with the runs 0 to 2 and a current log with 3 and 4, so that the next line rotates (maxBytes 300). */
+const twoLogs = (home: string): void => {
+  fs.mkdirSync(path.dirname(runLogFile(home)), { recursive: true })
+  fs.writeFileSync(oldRunLogFile(home), [0, 1, 2].map(n => measured(n)).join(''))
+  fs.writeFileSync(runLogFile(home), [3, 4].map(n => measured(n)).join(''))
+}
+
+test('a fold whose rename failed, and a line that came into the old log after it, fold only the new part', async () => {
+  await withHome(async home => {
+    twoLogs(home)
+    const errors: string[] = []
+    let failed = 0
+    const failOnce = async (from: string, to: string) => {
+      if (failed++ === 0) throw Object.assign(new Error('injected'), { code: 'EIO' })
+      await fs.promises.rename(from, to)
+    }
+    await append(home, 5, errors, { maxBytes: 300, rename: failOnce })
+    assert.equal(errors.length, 1)
+    assert.deepEqual(await totals(home), expected([0, 1, 2, 3, 4]))
+    const checkpoint = folded(home)!
+    assert.equal(checkpoint.foldedFirst, 'run-0')
+    assert.equal(checkpoint.foldedBytes, fs.statSync(oldRunLogFile(home)).size)
+    // The late line: a host that had the file open before the last rotation wrote it.
+    fs.appendFileSync(oldRunLogFile(home), measured(6))
+    await append(home, 7, errors, { maxBytes: 300 })
+    assert.equal(errors.length, 1)
+    assert.deepEqual(await totals(home), expected([0, 1, 2, 3, 4, 6, 7]))
+    assert.equal(folded(home)!.foldedFirst, 'run-0')
+  })
+})
+
+test('a fold whose lock was taken over and whose history was reset during a blocked write writes nothing', async () => {
+  await withHome(async home => {
+    twoLogs(home)
+    const errors: string[] = []
+    const oldBefore = fs.readFileSync(oldRunLogFile(home), 'utf8')
+    const reset = JSON.stringify({ version: 1, folded: null, resetAt: new Date().toISOString(), rows: [] })
+    let tries = 0
+    const write: typeof writeStore = (h, store, put = writeConfig) =>
+      writeStore(h, store, async (...args) => {
+        tries++
+        // The first try is blocked. While it waits, another host takes the lock over and resets the history.
+        if (tries === 1) throw Object.assign(new Error('blocked'), { code: 'EBUSY' })
+        fs.writeFileSync(gainLockFile(h), lockText({ pid: process.pid, id: 'another-host', at: Date.now() }))
+        fs.writeFileSync(gainFile(h), reset)
+        return put(...args)
+      })
+    await append(home, 5, errors, { maxBytes: 300, write })
+    assert.equal(tries, 2)
+    assert.equal(fs.readFileSync(gainFile(home), 'utf8'), reset)
+    assert.equal(fs.readFileSync(oldRunLogFile(home), 'utf8'), oldBefore, 'the log was not rotated')
+    assert.ok(
+      errors.some(e => /lock was taken over/.test(e)),
+      errors.join('\n'),
+    )
+    assert.ok(errors.every(e => !/cannot fold/.test(e)))
   })
 })
 
