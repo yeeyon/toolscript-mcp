@@ -1081,6 +1081,48 @@ describe('the running server', () => {
     for (const f of [young, other]) fs.rmSync(f)
   })
 
+  test(
+    'a chain that the store takes after 8 blocked refreshes leaves no stale memory: the next refresh saves',
+    { timeout: 60_000 },
+    async () => {
+      const fake = await startFake()
+      const s = setup(fake)
+      assert.equal(await s.login(), 0, s.lines.join('\n'))
+      const downstream = s.connect()
+      assert.equal(await s.ping(downstream), PONG)
+      const rename = fs.promises.rename
+      let blocked = true
+      mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+        if (blocked && to.endsWith('.json'))
+          throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+        return rename(from, to)
+      })
+      mock.method(console, 'error', () => {})
+      try {
+        for (let i = 0; i < 8; i++) {
+          fake.expire()
+          assert.equal(await s.ping(downstream), PONG, `blocked refresh ${i + 1}`)
+        }
+        blocked = false
+        fake.expire()
+        assert.equal(await s.ping(downstream), PONG, 'the refresh after the store is writable')
+      } finally {
+        mock.restoreAll()
+      }
+      assert.equal(
+        JSON.parse(s.storeText()).tokens.refresh_token,
+        fake.seen.lastRefresh,
+        'the store holds the newest token',
+      )
+      assert.equal(await s.ping(s.connect()), PONG, 'a new link uses the saved tokens')
+      const sent = fake.seen.tokens
+        .filter(f => f.get('grant_type') === 'refresh_token')
+        .map(f => f.get('refresh_token'))
+      assert.equal(sent.length, 9)
+      assert.equal(new Set(sent).size, sent.length, 'a refresh token was sent twice')
+    },
+  )
+
   test('a login after a blocked save wins: the handover file is never applied and the login save removes it', async () => {
     const fake = await startFake()
     const s = setup(fake)

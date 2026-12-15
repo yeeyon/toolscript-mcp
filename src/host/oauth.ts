@@ -417,6 +417,13 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
         s => (s.tokens?.refresh_token === stored.refresh_token ? { ...s, tokens: tail } : undefined),
         true,
       )
+      // The store holds the end of the chain now. The memory of this process was made against the old store token, which
+      // the save predicate of the next refresh would not find in the emptied chain.
+      const kept = unsaved.get(file)
+      if (kept !== undefined && (await readStore(file)).tokens?.refresh_token === tail.refresh_token) {
+        if (kept.tokens.refresh_token === tail.refresh_token) unsaved.delete(file)
+        else unsaved.set(file, { ...kept, storeHad: tail.refresh_token ?? kept.storeHad })
+      }
       return false
     } catch {
       return true
