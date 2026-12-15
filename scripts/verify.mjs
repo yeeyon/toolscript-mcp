@@ -14,8 +14,8 @@ const TASKS_TEST = path.join(ROOT, 'tests', 'mcp-tasks.e2e.mjs')
 const REPORTER = pathToFileURL(path.join(ROOT, 'tests', 'verify-reporter.mjs')).href
 const USAGE = 'usage: npm run verify -- tasks [--real-time] [--out <dir>]'
 const SLOW = 'the runner was too slow for this case; rerun the job'
-// Bounds for a hang of the whole child, not budgets of a case. They end before the 15 minute timeout of a CI job, so a
-// hang still leaves a trace. The fast run takes 45 to 90 s and the real-time run about 100 s.
+// Bounds for a hang of the whole child, not budgets of a case. They end before the timeout of the CI job that runs them
+// (15 minutes for e2e-a, 10 for tasks real time), so a hang still leaves a trace. The fast run takes 45 to 90 s and the real-time run about 100 s.
 const HANG_MS = { fast: 5 * 60_000, 'real-time': 6 * 60_000 }
 
 const shown = file => {

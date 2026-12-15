@@ -176,3 +176,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sh scripts/format.sh --check .
+
+  # The real 90 s cutoff of MCP Tasks (issue #356): the 88 s and 94 s jobs on the real clock, about 100 s. It runs only on a
+  # manual run of this file and on release.yml, whose workflow_dispatch is the event that a called workflow sees, so a pull
+  # request or a push to main never waits for it. publish of release.yml needs the test job that calls this file, so a red
+  # run here stops the release. It is not one of the six required checks and the gate job does not list it.
+  tasks-real-time:
+    name: tasks real time
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run build
+      - run: npm run verify -- tasks --real-time
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-tasks-real-time
+          path: verify-out/real-time/tasks.jsonl
+          retention-days: 14
