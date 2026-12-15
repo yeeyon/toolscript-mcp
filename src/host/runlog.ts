@@ -81,6 +81,8 @@ export type RunLogOptions = {
   readonly write?: typeof writeStore
   /** Runs between the open of the log and the write of a line: a test rotates the log there. */
   readonly afterOpen?: () => Promise<void>
+  /** Runs between the write of a line and the check that the file still has a name. */
+  readonly afterWrite?: () => Promise<void>
   readonly now?: () => Date
   readonly env?: NodeJS.ProcessEnv
 }
@@ -217,21 +219,84 @@ const rotate = async (
   }
 }
 
-/**
- * Appends one line. A rotation by another process that overwrote the file between the open and the write leaves the line
- * in a file that has no name any more (`nlink` 0): the line is written again to the new log, a few times at most.
- */
-const appendLine = async (file: string, line: string, options: RunLogOptions): Promise<void> => {
-  for (let tries = 0; tries < 3; tries++) {
-    const handle = await fs.promises.open(file, 'a', 0o600)
-    try {
-      await options.afterOpen?.()
-      await handle.appendFile(line)
-      if ((await handle.stat()).nlink > 0) return
-    } finally {
-      await handle.close()
-    }
+/** Where a line went that was written into a file that has no name any more: that file's first run and the end of the line. */
+type Lost = { readonly first: string | undefined; readonly end: number }
+
+/** Reads the nameless file through the open handle (a POSIX file stays readable) and finds the line in it. */
+const locate = async (handle: fs.promises.FileHandle, size: number, line: string): Promise<Lost> => {
+  if (size > MAX_FOLD_BYTES) return { first: undefined, end: -1 }
+  const buffer = Buffer.alloc(size)
+  let read = 0
+  while (read < size) {
+    const { bytesRead } = await handle.read(buffer, read, size - read, read)
+    if (bytesRead === 0) break
+    read += bytesRead
   }
+  const bytes = buffer.subarray(0, read)
+  const at = bytes.lastIndexOf(Buffer.from(line))
+  return { first: firstRunId(entriesOf(bytes.toString('utf8'))), end: at < 0 ? -1 : at + Buffer.byteLength(line) }
+}
+
+/**
+ * Writes the line of a lost file again, unless the history holds it. The history holds it when its checkpoint names that
+ * file by its first run and its bytes reach the end of the line: a rotation folded the file after the line came into it.
+ * Under the lock no rotation can take the log away. Without the lock nothing is written: a rare lost run is better than
+ * one that counts twice.
+ */
+const replay = async (home: string, line: string, lost: Lost, log: (line: string) => void): Promise<void> => {
+  const held = (await lockBlocked(home))
+    ? 'none'
+    : await takeLock(
+        gainLockName(home),
+        Date.now() + GAIN_LOCK_WAIT_MS,
+        GAIN_LOCK_STALE_MS,
+        undefined,
+        'A run line of a replaced log file is not written again.',
+      )
+  if (held === 'busy' || held === 'none') {
+    log(
+      'a run line went into a log file that was replaced, and the gain history lock was not available: it is not written again',
+    )
+    return
+  }
+  try {
+    const loaded = await loadStore(home)
+    const store = loaded.kind === 'ok' ? loaded.store : undefined
+    const folded =
+      store !== undefined &&
+      lost.first !== undefined &&
+      lost.end >= 0 &&
+      store.foldedFirst === lost.first &&
+      store.foldedBytes !== null &&
+      store.foldedBytes >= lost.end
+    if (!folded) await fs.promises.appendFile(runLogFile(home), line, { mode: 0o600 })
+  } finally {
+    await dropLock(held)
+  }
+}
+
+/**
+ * Appends one line. A rotation by another process that replaced the file between the open and the write leaves the line
+ * in a file that has no name any more (`nlink` 0). Then `replay` writes it again, or not when it was folded already.
+ */
+const appendLine = async (
+  home: string,
+  line: string,
+  log: (line: string) => void,
+  options: RunLogOptions,
+): Promise<void> => {
+  const handle = await fs.promises.open(runLogFile(home), 'a+', 0o600)
+  let lost: Lost | undefined
+  try {
+    await options.afterOpen?.()
+    await handle.appendFile(line)
+    await options.afterWrite?.()
+    const info = await handle.stat()
+    if (info.nlink === 0) lost = await locate(handle, info.size, line)
+  } finally {
+    await handle.close()
+  }
+  if (lost !== undefined) await replay(home, line, lost, log)
 }
 
 // One write at a time per file in this process, so the size check, the rename
@@ -252,7 +317,7 @@ export const appendRunLog = async (
       // Another process may rotate between the size check and the rename: a missing file means it did.
       if (rotates(await sizeOf(file), add, options.maxBytes)) await rotate(home, add, log, options)
       // Only the person reads it: tool names show what the programs did.
-      await appendLine(file, line, options)
+      await appendLine(home, line, log, options)
     } catch (err) {
       log(`cannot write the run log: ${errorText(err)}`)
     }

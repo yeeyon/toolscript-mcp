@@ -6,14 +6,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { MAX_FOLD_BYTES, emptyStore, parseGain, shiftDay } from '../src/core/gain.ts'
+import { MAX_FOLD_BYTES, emptyStore, gainRows, parseGain, shiftDay } from '../src/core/gain.ts'
 import { lockText } from '../src/core/lock.ts'
 import { writeConfig } from '../src/host/configfile.ts'
 import { gainFile, gainLockFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
 import { readGainRows, runGain, type GainIo } from '../src/host/gain.ts'
 import { STORE_WRITE_RETRIES, localDay, resetStore, writeStore } from '../src/host/gainstore.ts'
 import { dropLock, takeLock, type LockFs } from '../src/host/oauthlock.ts'
-import { appendRunLog, readLog } from '../src/host/runlog.ts'
+import { appendRunLog, entriesOf, readLog } from '../src/host/runlog.ts'
 
 const MAX = 1200
 
@@ -415,6 +415,35 @@ test('a fold whose lock was taken over and whose history was reset during a bloc
       errors.join('\n'),
     )
     assert.ok(errors.every(e => !/cannot fold/.test(e)))
+  })
+})
+
+test('a line that a rotation folded and then replaced before the writer looked is not written again', async t => {
+  if (process.platform === 'win32') return t.skip('a file that is open cannot be replaced on Windows')
+  await withHome(async home => {
+    fs.mkdirSync(path.dirname(runLogFile(home)), { recursive: true })
+    fs.writeFileSync(runLogFile(home), measured(0))
+    const errors: string[] = []
+    // Host B rotated: the file that host A has open is runs.1.jsonl now.
+    const afterOpen = async () => fs.renameSync(runLogFile(home), oldRunLogFile(home))
+    // After A wrote, a later rotation folds that file (with the line of A), then replaces it with a new one.
+    const afterWrite = async () => {
+      const bytes = fs.readFileSync(oldRunLogFile(home))
+      const { rows } = gainRows(entriesOf(bytes.toString('utf8')), { dayOf: localDay, now: new Date() })
+      await writeStore(home, {
+        version: 1,
+        folded: 'run-1',
+        foldedFirst: 'run-0',
+        foldedBytes: bytes.length,
+        resetAt: null,
+        rows,
+      })
+      fs.writeFileSync(runLogFile(home), measured(2))
+      fs.renameSync(runLogFile(home), oldRunLogFile(home))
+    }
+    await append(home, 1, errors, { afterOpen, afterWrite })
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected([0, 1, 2]))
   })
 })
 
