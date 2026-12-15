@@ -51,6 +51,12 @@ export type GainReport = GainTotals & {
   reductionPercent: number | null
 }
 
+/** The saving as a percent with one decimal: the magnitude is rounded, the sign is kept, and it is never -0. */
+const percentOf = (downstream: number, returned: number): number => {
+  const magnitude = Math.round((1000 * Math.abs(downstream - returned)) / downstream) / 10
+  return returned > downstream && magnitude > 0 ? -magnitude : magnitude
+}
+
 export const gainReport = (totals: GainTotals): GainReport => {
   const { downstreamBytes, returnedBytes } = totals
   return {
@@ -58,8 +64,7 @@ export const gainReport = (totals: GainTotals): GainReport => {
     ...totals,
     bytesPerToken: BYTES_PER_TOKEN,
     tokensSaved: Math.ceil(downstreamBytes / BYTES_PER_TOKEN) - Math.ceil(returnedBytes / BYTES_PER_TOKEN),
-    reductionPercent:
-      downstreamBytes === 0 ? null : Math.round((1000 * (downstreamBytes - returnedBytes)) / downstreamBytes) / 10,
+    reductionPercent: downstreamBytes === 0 ? null : percentOf(downstreamBytes, returnedBytes),
   }
 }
 
@@ -67,13 +72,13 @@ const runsText = (n: number): string => `${formatCount(n)} text-only run${n === 
 
 /** The text for a person: the saving first, then the coverage and the sizes. */
 export const gainLines = (r: GainReport): string[] => {
-  const coverage = `Measured ${runsText(r.measured)}. Skipped ${formatCount(r.skipped)} log entries.`
+  const coverage = `Measured ${runsText(r.measured)}. Skipped ${formatCount(r.skipped)} log ${r.skipped === 1 ? 'entry' : 'entries'}.`
   if (r.measured === 0) {
     return [coverage, 'Run a program that calls a text tool with the run log on to get an estimate.']
   }
   const p = r.reductionPercent
-  const detail =
-    p === null ? '' : p >= 0 ? ` (${p.toFixed(1)}% less result text)` : ` (${Math.abs(p).toFixed(1)}% more result text)`
+  const more = r.returnedBytes > r.downstreamBytes
+  const detail = p === null ? '' : ` (${Math.abs(p).toFixed(1)}% ${more ? 'more' : 'less'} result text)`
   return [
     `Estimated tokens saved: ${formatTokens(r.tokensSaved)}${detail}`,
     coverage,

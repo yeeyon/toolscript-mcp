@@ -48,6 +48,19 @@ test('the report of the sample in issue 358', () => {
   ])
 })
 
+test('the percent rounds the magnitude and agrees with the sign of the saving', () => {
+  const line = (downstreamBytes: number, returnedBytes: number) =>
+    gainLines(gainReport({ measured: 1, skipped: 0, downstreamBytes, returnedBytes }))[0]
+  assert.equal(line(2000, 2001), 'Estimated tokens saved: -1 (0.1% more result text)')
+  assert.equal(
+    gainReport({ measured: 1, skipped: 0, downstreamBytes: 2000, returnedBytes: 2001 }).reductionPercent,
+    -0.1,
+  )
+  assert.equal(line(2000, 3), 'Estimated tokens saved: 499 (99.9% less result text)')
+  assert.equal(line(16, 21), 'Estimated tokens saved: -2 (31.3% more result text)')
+  assert.equal(gainReport({ measured: 1, skipped: 0, downstreamBytes: 16, returnedBytes: 21 }).reductionPercent, -31.3)
+})
+
 test('a run that returned more than it read, and a log with no bytes', () => {
   const more = gainLines(gainReport({ measured: 1, skipped: 0, downstreamBytes: 400, returnedBytes: 800 }))
   assert.equal(more[0], 'Estimated tokens saved: -100 (100.0% more result text)')
@@ -113,7 +126,7 @@ test('gain prints the saving first, and exact numbers with --json', async () => 
 
 test('gain with no measured run, and with a bad flag', async () => {
   const none = await withLog([run()], [])
-  assert.match(none.text, /^Measured 0 text-only runs\. Skipped 1 log entries\.\nRun a program/)
+  assert.match(none.text, /^Measured 0 text-only runs\. Skipped 1 log entry\.\nRun a program/)
   const json = await withLog([], ['--json'])
   assert.equal(JSON.parse(json.text).reductionPercent, null)
   const bad = await withLog([], ['--nope'])
