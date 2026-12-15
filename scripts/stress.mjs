@@ -215,6 +215,7 @@ const once = (entry, n, seed, out) =>
           entry.target.replaceAll('\\', '/'),
         ]
     const started = performance.now()
+    const at = entry.now()
     const child = spawn(process.execPath, args, {
       cwd: entry.cwd ?? ROOT,
       env: { ...cleanEnv(), STRESS_RUN: String(n), STRESS_SEED: String(seed) },
@@ -229,7 +230,7 @@ const once = (entry, n, seed, out) =>
     child.stderr.on('data', d => (errs.push(d), errs.length > 64 && errs.splice(0, errs.length - 32)))
     child.on('error', () => {})
     const own = entry.timeout ?? 600
-    const left = entry.deadline === undefined ? Infinity : Math.max(1, (entry.deadline - started) / 1000)
+    const left = entry.deadline === undefined ? Infinity : Math.max(1, (entry.deadline - at) / 1000)
     const timer = setTimeout(() => ((timedOut = true), void endTree(child)), Math.min(own, left) * 1000)
     child.on('close', code => {
       clearTimeout(timer)
@@ -281,15 +282,18 @@ const once = (entry, n, seed, out) =>
 /**
  * Repeats `entry` ({ target, label, count, box (minutes), pattern, kind, args, timeout }) until count repeats or the box ran out.
  */
-export const runTarget = async (entry, { out = 'stress-out', seedBase = 0, deadline } = {}) => {
+export const runTarget = async (
+  entry,
+  { out = 'stress-out', seedBase = 0, deadline, now = () => performance.now() } = {},
+) => {
   const label = entry.label ?? entry.target + (entry.pattern === undefined ? '' : ' / ' + entry.pattern)
-  const full = { ...entry, label, deadline }
+  const full = { ...entry, label, deadline, now }
   const planned = entry.count ?? 1
   const began = performance.now()
   const runs = []
   let stopped
   for (let n = 1; n <= planned; n++) {
-    if (deadline !== undefined && n > 1 && performance.now() >= deadline) {
+    if (deadline !== undefined && n > 1 && now() >= deadline) {
       stopped = 'deadline'
       break
     }

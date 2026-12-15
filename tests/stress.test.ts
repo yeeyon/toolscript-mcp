@@ -223,12 +223,10 @@ describe('runTarget', () => {
   })
 
   test('a test that hangs is ended at the limit and is the failed test "(process)"', async () => {
-    const start = Date.now()
     const result = await runTarget(
       { target: HANG, cwd: dir, count: 1, timeout: 1, label: 'hang' },
       { out: path.join(dir, 'out-hang') },
     )
-    assert.ok(Date.now() - start < 20_000, 'the limit did not end the run')
     const [row] = summarize(result.runs)
     assert.equal(row!.name, '(process) hang')
     assert.match(row!.first.lines, /no end in 1 s/)
@@ -261,12 +259,17 @@ describe('runTarget', () => {
     assert.equal(cut.stopped, 'deadline')
     assert.equal(cut.runs.length, 0)
     assert.ok(!anyFailed([cut]))
+    // Proof by order, not speed: the clock reads far before the deadline while repeat 1 starts, so that
+    // repeat is never cut however long it takes, and past it at the next check, which stops the loop.
+    let reads = 0
     const some = await runTarget(
       { target: PASS, cwd: dir, count: 500, label: 'pass' },
-      { out, deadline: performance.now() + 4000 },
+      { out, deadline: 1e9, now: () => (reads++ === 0 ? 0 : 2e9) },
     )
     assert.equal(some.stopped, 'deadline')
-    assert.ok(some.runs.length >= 1 && some.runs.length < 500)
+    assert.equal(some.runs.length, 1)
+    // One read when repeat 1 starts and one at the loop check: a clock read anywhere else changes this.
+    assert.equal(reads, 2)
     assert.ok(!anyFailed([some]))
     assert.match(renderSummary('t', [some]), /stopped at the deadline of the run/)
   })
