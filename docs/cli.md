@@ -485,14 +485,30 @@ The output is `ok` or `failed` with the seconds, the calls for each tool, the re
 
 ## gain
 
-Run `toolscript-mcp gain` to estimate how much tool result text your programs keep out of context.
+Run `toolscript-mcp gain [--json]` to estimate how much tool result text your programs keep out of context.
 The command reads the current and previous run logs across projects under your account.
-It prints how many runs it measured and how many log entries it skipped.
+It prints the estimated tokens saved first.
+Then it prints how many runs it measured and how many log entries it skipped.
+The last line gives the size of the tool results and of the text returned to the model.
+With no measured run it prints only the coverage line and a hint.
+The hint says to run a program that calls a text tool, with the run log on.
+This is a full report:
+
+```
+Estimated tokens saved: 11.5M (96.9% less result text)
+Measured 768 text-only runs. Skipped 8,909 log entries.
+Tool results: 47.4 MB. Returned to the model: 1.5 MB.
+```
+
+Sizes use decimal units (1 KB is 1,000 bytes) with one decimal. Sizes and token counts below 1,000 are exact. A token count uses K, M and B (billion).
+With `--json` the command prints one JSON object on stderr with the exact numbers.
+It has `version` (1), `measured`, `skipped`, `downstreamBytes`, `returnedBytes`, `bytesPerToken` (4) and `tokensSaved`.
+It also has `reductionPercent`, with one decimal, or `null` when the tool results had no bytes.
 
 The baseline counts the UTF-8 bytes in the text blocks of every downstream reply.
 A structured copy of the same result adds no bytes.
 The returned count includes the full text of the final reply, with the footer and any notes.
-The command divides each byte total by four and rounds up before it subtracts.
+The command divides each byte total by four (about four UTF-8 bytes per token) and rounds up before it subtracts.
 A negative value means the returned text took more space.
 
 The estimate covers successful programs with at least one nested call and only text replies.
