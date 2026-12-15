@@ -20,7 +20,7 @@ enforces; the others rely on discipline.
 - Parse the config only in `parseConfig` (`src/core/config.ts`). The host trusts a `Config`. Each error names the
   key it is about. `[test: server.test.ts]`
 - stdout carries only MCP JSON-RPC. Log to stderr with `console.error`.
-  `[test: code.check.mjs fails on a stdout write in src/host; tsc fails on console in src/core; server.e2e.mjs reads every stdout line]`
+  `[test: code.check.mjs fails on a stdout write in src/host at any depth; tsc fails on console in src/core; server.e2e.mjs reads every stdout line]`
 - Only `src/host/sdk/` imports `@modelcontextprotocol/sdk`, and no other `@modelcontextprotocol/` package. The rest of
   `src/host` uses that folder. `src/core`, `broker.ts` and `brokermain.ts` never import it. The folder holds no state, no
   branch on a protocol version and at most 200 lines. The tests, `bench/walks.mjs` and every other folder take the SDK only through `tests/sdk.mjs`, which imports the package itself (never `src/host/sdk/`), re-exports under the SDK's own names and holds no logic. Nothing in `src/`, `runtime/` or `demo/` imports from `tests/`. `[test: code.check.mjs scans src/, runtime/, tests/, bench/, demo/, scripts/ and plugin/ for every import form]`

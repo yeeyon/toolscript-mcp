@@ -6,10 +6,13 @@
 // .toolscript-mcp, so the loaders and the hint-file guard name the same
 // folders. Only src/core/tools.ts types out the full id of a tool of this
 // server. Only src/core/hints.ts types out the `bundled:` prefix of a hint
-// ref. No file in src/host writes to stdout, which carries only MCP JSON-RPC.
-// The .mjs tests are not scanned. Only scripts/format.sh names a Prettier
-// version, so the hook and CI format alike. Only src/host/sdk/ and tests/sdk.* name the MCP SDK, only the `sdk` package,
-// the broker and src/core never import that folder, and no shipped folder imports from tests/ (see sdkProblems).
+// ref. No file under src/host, at any depth, writes to stdout, which
+// carries only MCP JSON-RPC; the one exception is the exact `--version` block
+// of src/host/main.ts (VERSION_BLOCK). The .mjs tests are not scanned. Only
+// scripts/format.sh names a Prettier version, so the hook and CI format
+// alike. Only src/host/sdk/ and tests/sdk.* name the MCP SDK, only the `sdk`
+// package, the broker and src/core never import that folder, and no shipped
+// folder imports from tests/ (see sdkProblems).
 //
 //   node tests/code.check.mjs
 
@@ -22,13 +25,6 @@ import { fileURLToPath } from 'node:url'
 import { runChecks } from './check.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
-const filesIn = (dir, pattern) =>
-  fs
-    .readdirSync(path.join(ROOT, dir))
-    .filter(f => pattern.test(f))
-    .sort()
-    .map(f => `${dir}/${f}`)
-const FILES = [...filesIn('src/core', /\.ts$/), ...filesIn('src/host', /\.ts$/), ...filesIn('tests', /\.ts$/)]
 
 const inHooks = rel => rel.startsWith('src/core/')
 
@@ -55,8 +51,9 @@ const RULES = [
     // console method writes to stdout. In src/core, tsc already fails on
     // console and process (no Node types), and RUN_DESCRIPTION names the
     // sandbox's console.log.
-    // writeSync(1, ...) is the same stream by file descriptor.
-    pattern: /\bprocess\.stdout\b|\bwriteSync\(\s*1\b|\bconsole\.(?!(error|warn|trace|assert)\b)\w+/,
+    // writeSync(1, ...), fs.write*(1, ...) and { fd: 1 } are the same stream by file descriptor.
+    pattern:
+      /\bprocess\.stdout\b|\bfs\.write\w*\(\s*1\b|\bwriteSync\(\s*1\b|\bfd:\s*1\b|\bconsole\.(?!(error|warn|trace|assert)\b)\w+/,
     message: 'writes to stdout, which carries only MCP JSON-RPC: log with console.error',
     applies: rel => rel.startsWith('src/host/'),
     stdout: true,
@@ -68,18 +65,31 @@ const RULES = [
   },
 ]
 
-const STDOUT_OK = '// stdout-ok: --version'
+// The one write to stdout in src/host: the `--version` answer of src/host/main.ts, which exits before any MCP
+// transport exists. It is exempt only as this exact block of three lines (a
+// line may be indented, nothing else may differ), never by a comment, and
+// main.ts must hold the block exactly once.
+const VERSION_FILE = 'src/host/main.ts'
+const VERSION_BLOCK = [
+  "if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-v')) {",
+  'fs.writeSync(1, `${version}\\n`)',
+  'process.exit(0)',
+]
+// The indexes (0-based) of the write line of each copy of the block.
+const versionWrites = lines =>
+  lines.flatMap((_, i) => (VERSION_BLOCK.every((b, k) => lines[i + k]?.trim() === b) ? [i + 1] : []))
 
 // The problems of one file, as "file:line: message". Comments are skipped.
 const codeProblems = (rel, text) => {
   const rules = RULES.filter(r => r.applies(rel))
-  return text.split('\n').flatMap((raw, i) => {
+  const lines = text.split('\n')
+  const exempt = new Set(rel === VERSION_FILE ? versionWrites(lines) : [])
+  return lines.flatMap((raw, i) => {
     const code = raw.replace(/\/\*.*?\*\//g, '')
     const line = /^\s*\/?\*/.test(code) ? '' : code.replace(/(^|\s)\/\/.*$/, '')
-    // The one exemption: the `--version` answer of src/host/main.ts, which exits before any MCP transport exists.
-    // The marker skips the stdout rule on that line only.
-    const exempt = rel === 'src/host/main.ts' && raw.includes(STDOUT_OK)
-    return rules.filter(r => !(exempt && r.stdout) && r.pattern.test(line)).map(r => `${rel}:${i + 1}: ${r.message}`)
+    return rules
+      .filter(r => !(exempt.has(i) && r.stdout) && r.pattern.test(line))
+      .map(r => `${rel}:${i + 1}: ${r.message}`)
   })
 }
 
@@ -124,6 +134,36 @@ const sourcesIn = (root, dir) =>
         return entry.isFile() && SDK_SOURCE.test(entry.name) ? [rel] : []
       })
     : []
+
+// Every file that the rules read, at any depth: all of SDK_SOURCE in src/core and src/host, .ts in tests (the .mjs tests are
+// not scanned).
+const SCANNED = ['src/core', 'src/host', 'tests']
+const filesUnder = root =>
+  SCANNED.flatMap(dir => sourcesIn(root, dir).filter(rel => !rel.startsWith('tests/') || rel.endsWith('.ts'))).sort()
+// A link is not followed by sourcesIn, so a link there would hide a file from every rule.
+const listDir = (root, dir) => fs.readdirSync(path.join(root, dir), { withFileTypes: true })
+const linksUnder = (root, dir, list = listDir) =>
+  fs.existsSync(path.join(root, dir))
+    ? list(root, dir).flatMap(entry => {
+        const rel = `${dir}/${entry.name}`
+        if (entry.isSymbolicLink()) return [rel]
+        return entry.isDirectory() && entry.name !== 'node_modules' ? linksUnder(root, rel, list) : []
+      })
+    : []
+const treeProblems = root => {
+  const files = filesUnder(root)
+  const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+  const copies = files.includes(VERSION_FILE) ? versionWrites(read(VERSION_FILE).split('\n')).length : 1
+  return [
+    ...files.flatMap(rel => codeProblems(rel, read(rel))),
+    ...(copies === 1
+      ? []
+      : [`${VERSION_FILE}:1: holds the --version block ${copies} times: it must hold it exactly once`]),
+    ...SCANNED.flatMap(dir => linksUnder(root, dir)).map(
+      rel => `${rel}:1: is a link, which the check does not follow: keep a real file here`,
+    ),
+  ]
+}
 
 const PACKAGE = /@modelcontextprotocol\/([\w.-]*)(\/[\w-]+(?:[./][\w-]+)*)?/g
 // The packages that each place may name. The first SDK (`sdk`) is gone from src/, runtime/ and demo/ since PR 7.
@@ -242,20 +282,36 @@ const tests = {
       "// console.log('debug')",
     ]
     assert.deepEqual(flagged('src/host/x.ts', code), [1, 2, 3, 4])
-    const sync = ['fs.writeSync(1, v) // stdout-ok: --version', 'fs.writeSync(2, v)', 'fs.writeSync( 1, v)']
+    const control = ["console.error('x')", 'fs.writeSync(2, v)', 'fs.writeSync(10, v)', 'run({ fd: 10 })']
+    const writes = [
+      "fs.writeFileSync(1, 'x')",
+      "fs.write(1, 'x', cb)",
+      'spawn(cmd, { stdio: [0, 1, 2], fd: 1 })',
+      'fs.writeSync(1, v)',
+    ]
+    for (const rel of ['src/host/x.ts', 'src/host/sdk/x.ts', 'src/host/workspace/x.ts', 'src/host/a/b/x.ts']) {
+      assert.deepEqual(flagged(rel, code), [1, 2, 3, 4], rel)
+      assert.deepEqual(flagged(rel, writes), [1, 2, 3, 4], `${rel}: fd forms`)
+      assert.deepEqual(flagged(rel, control), [], `${rel}: stderr and other descriptors pass`)
+      assert.deepEqual(flagged(rel, VERSION_BLOCK), [2], `${rel}: the version block is exempt only in main.ts`)
+    }
+    const indented = ['  ' + VERSION_BLOCK[0], '    ' + VERSION_BLOCK[1] + '  ', '  ' + VERSION_BLOCK[2]]
     assert.deepEqual(
-      flagged('src/host/main.ts', sync),
-      [3],
-      'the marker exempts only main.ts, and only fd 1 is flagged',
+      flagged('src/host/main.ts', indented),
+      [],
+      'the exact block is exempt in main.ts, whatever the indent',
     )
-    assert.deepEqual(flagged('src/host/x.ts', sync), [1, 3], 'the marker exempts no other file')
-    assert.deepEqual(
-      flagged('src/host/main.ts', ["fs.writeSync(1, 'mcp__toolscript__run_code') // stdout-ok: --version"]),
-      [1],
-      'the marker skips only the stdout rule: the tool id rule still fires',
-    )
-    const main = fs.readFileSync(path.join(ROOT, 'src/host/main.ts'), 'utf8')
-    assert.equal(main.split(STDOUT_OK).length - 1, 1, 'main.ts holds exactly one marker')
+    const [guard, write, exit] = VERSION_BLOCK
+    for (const [name, bad] of Object.entries({
+      'a comment on the write': [guard, write + ' // stdout-ok: --version', exit],
+      'extra code on the write': [guard, write + '; fs.writeSync(1, v)', exit],
+      'a marker only': ['fs.writeSync(1, v) // stdout-ok: --version'],
+      'no guard': ['helper()', write, exit],
+      'no exit': [guard, write, 'return'],
+      'another guard': ["if (process.argv[2] === '--help') {", write, exit],
+    })) {
+      assert.ok(flagged('src/host/main.ts', bad).length > 0, `${name} authorizes nothing`)
+    }
     assert.deepEqual(flagged('src/core/x.ts', code), [], 'tsc rejects console and process in src/core')
     assert.deepEqual(flagged('tests/x.test.ts', code), [], 'tests print their results')
   },
@@ -500,8 +556,79 @@ const tests = {
       fs.rmSync(root, { recursive: true, force: true })
     }
   },
+  'the walk reaches every folder under src/core, src/host and tests': () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stdout-walk-'))
+    const put = (rel, text) => {
+      fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
+      fs.writeFileSync(path.join(root, rel), text)
+    }
+    const block = VERSION_BLOCK.map(line => '  ' + line).join('\n') + '\n}\n'
+    try {
+      const ok = "console.error('ok')\n"
+      const planted = {
+        'src/host/x.ts': "console.log('x')\n",
+        'src/host/sdk/x.ts': "console.log('x')\n",
+        'src/host/workspace/x.ts': "console.log('x')\n",
+        'src/host/a/b/x.ts': "console.log('x')\n",
+        'src/host/a/x.mts': "console.log('x')\n",
+        'src/core/a/b/x.ts': 'const t = Date.now()\n',
+        'tests/a/b/x.test.ts': "const id = 'mcp__toolscript__run_code'\n",
+      }
+      for (const rel of Object.keys(planted)) put(rel, ok)
+      put('tests/a/x.mjs', "console.log('an .mjs test is not scanned')\n")
+      put(VERSION_FILE, block)
+      assert.deepEqual(treeProblems(root), [], 'a clean tree, the .mjs control and one version block pass')
+      for (const [rel, text] of Object.entries(planted)) {
+        put(rel, text)
+        assert.deepEqual(
+          treeProblems(root).map(p => p.split(':')[0]),
+          [rel],
+          `planted problem at ${rel}`,
+        )
+        put(rel, ok)
+      }
+      put(VERSION_FILE, '')
+      assert.deepEqual(treeProblems(root), [
+        `${VERSION_FILE}:1: holds the --version block 0 times: it must hold it exactly once`,
+      ])
+      put(VERSION_FILE, block + block)
+      assert.deepEqual(treeProblems(root), [
+        `${VERSION_FILE}:1: holds the --version block 2 times: it must hold it exactly once`,
+      ])
+      put(VERSION_FILE, block)
+      // Creating a link needs rights on Windows, so the decision is also tested on fake directory entries.
+      const entry = (name, kind) => ({
+        name,
+        isSymbolicLink: () => kind === 'link',
+        isDirectory: () => kind === 'dir',
+      })
+      put('src/host/d/ok.ts', ok)
+      const fake = (_root, dir) =>
+        dir === 'src/host'
+          ? [entry('d', 'dir'), entry('real.ts', 'file')]
+          : dir === 'src/host/d'
+            ? [entry('l.ts', 'link')]
+            : []
+      assert.deepEqual(linksUnder(root, 'src/host', fake), ['src/host/d/l.ts'], 'a link in a subfolder is reported')
+      let linked = true
+      try {
+        fs.symlinkSync(path.join(root, 'src/host/a/b/x.ts'), path.join(root, 'src/host/a/b/link.ts'))
+      } catch (error) {
+        if (error.code !== 'EPERM') throw error
+        linked = false
+      }
+      if (linked)
+        assert.deepEqual(
+          treeProblems(root).map(p => p.split(':')[0]),
+          ['src/host/a/b/link.ts'],
+          'a link is reported',
+        )
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
   'the hooks and tests follow the rules': () => {
-    const problems = FILES.flatMap(rel => codeProblems(rel, fs.readFileSync(path.join(ROOT, rel), 'utf8')))
+    const problems = treeProblems(ROOT)
     assert.deepEqual(problems, [], `${problems.join('\n')}\n\nThe rules are in CODING_STANDARDS.md.`)
   },
 }

@@ -215,6 +215,7 @@ const once = (entry, n, seed, out) =>
           entry.target.replaceAll('\\', '/'),
         ]
     const started = performance.now()
+    const at = entry.now()
     const child = spawn(process.execPath, args, {
       cwd: entry.cwd ?? ROOT,
       env: { ...cleanEnv(), STRESS_RUN: String(n), STRESS_SEED: String(seed) },
@@ -229,7 +230,7 @@ const once = (entry, n, seed, out) =>
     child.stderr.on('data', d => (errs.push(d), errs.length > 64 && errs.splice(0, errs.length - 32)))
     child.on('error', () => {})
     const own = entry.timeout ?? 600
-    const left = entry.deadline === undefined ? Infinity : Math.max(1, (entry.deadline - started) / 1000)
+    const left = entry.deadline === undefined ? Infinity : Math.max(1, (entry.deadline - at) / 1000)
     const timer = setTimeout(() => ((timedOut = true), void endTree(child)), Math.min(own, left) * 1000)
     child.on('close', code => {
       clearTimeout(timer)
@@ -281,15 +282,18 @@ const once = (entry, n, seed, out) =>
 /**
  * Repeats `entry` ({ target, label, count, box (minutes), pattern, kind, args, timeout }) until count repeats or the box ran out.
  */
-export const runTarget = async (entry, { out = 'stress-out', seedBase = 0, deadline } = {}) => {
+export const runTarget = async (
+  entry,
+  { out = 'stress-out', seedBase = 0, deadline, now = () => performance.now() } = {},
+) => {
   const label = entry.label ?? entry.target + (entry.pattern === undefined ? '' : ' / ' + entry.pattern)
-  const full = { ...entry, label, deadline }
+  const full = { ...entry, label, deadline, now }
   const planned = entry.count ?? 1
   const began = performance.now()
   const runs = []
   let stopped
   for (let n = 1; n <= planned; n++) {
-    if (deadline !== undefined && n > 1 && performance.now() >= deadline) {
+    if (deadline !== undefined && n > 1 && now() >= deadline) {
       stopped = 'deadline'
       break
     }
@@ -870,7 +874,12 @@ export const judgeHashes = (base, head, differs = []) => {
     if (row.na) return { ...row, ok: false }
     const entry = listed.get(metric)
     // Apply a pinned change only to its exact base. Once the release becomes the base, require equality again.
-    if (!entry || (entry.fromSha256 !== undefined && b !== entry.fromSha256)) return { ...row, ok: b === h }
+    if (
+      !entry ||
+      (metric === BROKER_METRIC &&
+        (entry.fromSha256 === undefined || entry.toSha256 === undefined || b !== entry.fromSha256))
+    )
+      return { ...row, ok: b === h }
     if (entry.toSha256 !== undefined && h !== entry.toSha256)
       return { ...row, ok: false, note: 'expected ' + entry.toSha256.slice(0, 12) }
     if (b === h) return { ...row, ok: false, stale: true }
@@ -885,13 +894,16 @@ export const BYTE_METRICS = ['tools/list bytes', 'instructions bytes', 'search_t
 export const parseDiffers = config => {
   const list = config?.baseline?.differs ?? []
   if (!Array.isArray(list)) throw new Error('baseline.differs must be a list')
+  const seen = new Set()
   for (const d of list) {
+    if (seen.has(d?.row)) throw new Error('baseline.differs names a row twice: ' + d.row)
+    seen.add(d?.row)
     if (!HASH_METRICS.includes(d?.row) && !BYTE_METRICS.includes(d?.row))
       throw new Error('baseline.differs names no row: ' + JSON.stringify(d?.row))
     if (typeof d.reason !== 'string' || d.reason.trim() === '')
       throw new Error('baseline.differs needs a reason: ' + d.row)
     if (!Number.isInteger(d.pr) || d.pr < 1) throw new Error('baseline.differs needs a PR number: ' + d.row)
-    if (d.fromSha256 !== undefined || d.toSha256 !== undefined) {
+    if (d.row === BROKER_METRIC || d.fromSha256 !== undefined || d.toSha256 !== undefined) {
       const valid = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
       if (d.row !== BROKER_METRIC || !valid(d.fromSha256) || !valid(d.toSha256) || d.fromSha256 === d.toSha256)
         throw new Error('baseline.differs needs two distinct broker hashes: ' + d.row)
