@@ -63,9 +63,8 @@ export const readSnapshot = raw => {
   need(Array.isArray(raw.runs), 'runs')
   const notes = raw.notes ?? []
   need(Array.isArray(notes) && notes.every(isText), 'notes')
-  const runBase = 'https://github\\.com/' + raw.repo.replace(/\./g, '\\.') + '/actions/runs/\\d+'
-  const runUrl = new RegExp('^' + runBase + '$')
-  const jobUrl = new RegExp('^' + runBase + '/job/\\d+$')
+  const prefix = 'https://github.com/' + raw.repo + '/actions/runs/'
+  const restOf = url => (url.startsWith(prefix) ? url.slice(prefix.length) : '')
   const tags = raw.tags.map(tag => {
     need(tag !== null && typeof tag === 'object' && isText(tag.name) && isText(tag.sha) && SHA.test(tag.sha), 'tag')
     return { name: tag.name, sha: tag.sha }
@@ -74,13 +73,13 @@ export const readSnapshot = raw => {
     need(run !== null && typeof run === 'object' && Number.isSafeInteger(run.id), 'run id')
     for (const key of ['url', 'path', 'event', 'branch', 'sha', 'repo', 'headRepo', 'status'])
       need(isText(run[key]), 'run ' + key)
-    need(runUrl.test(run.url), 'run url')
+    need(/^\d+$/.test(restOf(run.url)), 'run url')
     need(isResult(run.conclusion), 'run conclusion')
     need(isText(run.createdAt) && !Number.isNaN(Date.parse(run.createdAt)), 'run createdAt')
     need(Array.isArray(run.jobs), 'run jobs')
     const jobs = run.jobs.map(job => {
       need(job !== null && typeof job === 'object' && isText(job.name) && isText(job.url), 'job')
-      need(jobUrl.test(job.url), 'job url')
+      need(/^\d+\/job\/\d+$/.test(restOf(job.url)), 'job url')
       need(isResult(job.conclusion) && Number.isInteger(job.attempt) && job.attempt >= 1, 'job result')
       need(Array.isArray(job.steps), 'job steps')
       const steps = job.steps.map(step => {
@@ -311,7 +310,7 @@ export const decide = snapshot => {
 }
 
 const judgedBy = (d, name) => !d.problems.some(p => p.code === d[name].code)
-const cell = text => String(text).replace(/\|/g, '\\|').replace(/\s+/g, ' ')
+const cell = text => String(text).replace(/\|/g, '?').replace(/\s+/g, ' ')
 
 /** The printed decision: always the candidate, the base and one line for each profile. */
 export const renderLines = d => {
@@ -493,8 +492,16 @@ export const repoOf = url => {
   return m ? m[1] + '/' + m[2] : null
 }
 
+const ghGet = route => JSON.parse(gh(['api', '--method', 'GET', route]))
+
+/** The name of a repository as GitHub spells it (a remote URL can differ in case), or null. get(route) gives parsed JSON. */
+export const canonicalRepo = async (get, name) => {
+  const full = (await get('repos/' + name))?.full_name
+  return typeof full === 'string' && REPO.test(full) ? full : null
+}
+
 const wire = repo => {
-  const get = route => JSON.parse(gh(['api', '--method', 'GET', route]))
+  const get = ghGet
   const download = id => {
     const listed = get('repos/' + repo + '/actions/runs/' + id + '/artifacts?name=' + PLAN_ARTIFACT)
     if (!(listed?.artifacts ?? []).some(a => a?.name === PLAN_ARTIFACT && a?.expired === false)) return null
@@ -552,7 +559,17 @@ const main = async () => {
     emit(decide(raw))
   }
   const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
-  const repo = process.env.GITHUB_REPOSITORY || repoOf(git(['remote', 'get-url', 'origin'], root))
+  let repo = process.env.GITHUB_REPOSITORY
+  if (!repo) {
+    const guess = repoOf(git(['remote', 'get-url', 'origin'], root))
+    try {
+      repo = guess && (await canonicalRepo(ghGet, guess))
+    } catch (err) {
+      emit(
+        unreadable('could not read the repository name from GitHub: ' + safe(err instanceof Error ? err.message : err)),
+      )
+    }
+  }
   const head = git(['rev-parse', 'HEAD'], root)
   const wanted = values.candidate ?? head
   if (typeof wanted === 'string' && !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(wanted))

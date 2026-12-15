@@ -13,6 +13,7 @@ import {
   renderErrors,
   renderLines,
   renderMarkdown,
+  canonicalRepo,
   repoOf,
   unreadable,
   UPGRADE_STEP,
@@ -278,6 +279,32 @@ describe('repoOf', () => {
     assert.equal(repoOf('git@github.com:yeeyon/toolscript-mcp.git'), 'yeeyon/toolscript-mcp')
     assert.equal(repoOf('https://dev.azure.com/x/y/_git/z'), null)
     assert.equal(repoOf(null), null)
+  })
+})
+
+describe('canonicalRepo', () => {
+  test('takes the spelling of GitHub for a remote URL that differs in case', async () => {
+    const asked: string[] = []
+    const get = async (route: string) => {
+      asked.push(route)
+      return { full_name: 'yeeyon/toolscript-mcp' }
+    }
+    assert.equal(
+      await canonicalRepo(get, repoOf('https://github.com/Yeeyon/Toolscript-MCP.git')),
+      'yeeyon/toolscript-mcp',
+    )
+    assert.deepEqual(asked, ['repos/Yeeyon/Toolscript-MCP'])
+  })
+
+  test('an answer without a usable name is null, an error throws', async () => {
+    assert.equal(await canonicalRepo(async () => ({}), 'a/b'), null)
+    assert.equal(await canonicalRepo(async () => ({ full_name: 'x\n::error::y' }), 'a/b'), null)
+    await assert.rejects(
+      canonicalRepo(async () => {
+        throw new Error('HTTP 404')
+      }, 'a/b'),
+      /404/,
+    )
   })
 })
 
