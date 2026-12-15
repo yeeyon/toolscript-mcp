@@ -256,7 +256,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
 - `npm test`, `npm run typecheck`, `npm run build`, `npm run check`.
 - `node tests/runner.integration.mjs` runs the real sandbox on Linux, macOS and Windows.
 - `node tests/server.e2e.mjs` runs the built server over stdio. Run `npm run build` first.
-- `npm run verify -- tasks` runs the MCP Tasks cases of `tests/mcp-tasks.e2e.mjs` (about 45 s) and writes the trace `verify-out/fast/tasks.jsonl`; `npm run verify -- tasks --real-time` runs the real 90 s cutoff case (about 100 s, `verify-out/real-time/tasks.jsonl`). Run `npm run build` first. CI runs the first in `e2e-a`; plain `node tests/mcp-tasks.e2e.mjs` still works and writes no trace.
+- `npm run verify -- tasks` runs the MCP Tasks cases of `tests/mcp-tasks.e2e.mjs` (about 45 s) and writes the trace `verify-out/fast/tasks.jsonl`; `npm run verify -- tasks --real-time` runs the real 90 s cutoff case (about 100 s, `verify-out/real-time/tasks.jsonl`). Run `npm run build` first. CI runs the first in `e2e-a` and the second in the job `tasks real time` of `test.yml`, only on a manual run of `test.yml` and on `release.yml` (so `publish` waits for it); plain `node tests/mcp-tasks.e2e.mjs` still works and writes no trace.
 - `node tests/bridge.e2e.mjs` runs one program through the real `claude mcp serve` bridge (Grep, Read, Edit, a shell test run)
   and the missing-binary case. It needs `claude` on PATH, else it prints one line and exits 0. It is not in `npm test`.
 - `node tests/workspace.e2e.mjs` runs the built server with the built-in Workspace and no Claude. Run `npm run build` first.
