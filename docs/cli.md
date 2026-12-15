@@ -500,7 +500,7 @@ Measured 768 text-only runs. Skipped 8,909 log entries.
 Tool results: 47.4 MB. Returned to the model: 1.5 MB.
 ```
 
-Sizes use decimal units (1 KB is 1,000 bytes) with one decimal, and tokens use K, M and B. Sizes and token counts below 1,000 are exact. A token count uses K, M and B (billion).
+Sizes use decimal units (1 KB is 1,000 bytes) with one decimal. Sizes and token counts below 1,000 are exact. A token count uses K, M and B (billion).
 With `--json` the command prints one JSON object on stderr with the exact numbers.
 It has `version` (1), `measured`, `skipped`, `downstreamBytes`, `returnedBytes`, `bytesPerToken` (4) and `tokensSaved`.
 It also has `reductionPercent`, with one decimal, or `null` when the tool results had no bytes.
