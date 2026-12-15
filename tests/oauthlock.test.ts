@@ -208,6 +208,34 @@ describe('one refresh in one process', () => {
     }
   })
 
+  test('a slow take of a free lock is not a busy holder: the request still gets its time and the plain reason', async () => {
+    // The clock is a frozen Date that the make of the lock moves by 2 s of a 3 s refresh time, as a loaded machine would,
+    // so the proof is by order and no runner speed matters. No other process held the lock, so the wait is no wait.
+    mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    try {
+      const slow = {
+        ...(failing({}) as object),
+        open: (...args: Parameters<LockFs['open']>) => (mock.timers.tick(2000), fs.promises.open(...args)),
+      } as LockFs
+      const h = harness(
+        signal =>
+          new Promise<Response>((_, reject) => {
+            const alive = setInterval(() => {}, 50)
+            signal?.addEventListener('abort', () => (clearInterval(alive), reject(new Error('aborted'))))
+          }),
+        slow,
+        3000,
+      )
+      const message = ((await h.refresh()) as Error).message
+      assert.match(message, /the token endpoint did not answer in 3 s\./, message)
+      assert.doesNotMatch(message, /another toolscript-mcp process/)
+      assert.equal(h.sent(), 1)
+      assert.equal(fs.existsSync(h.lock), false)
+    } finally {
+      mock.timers.reset()
+    }
+  })
+
   test('the lock is removed when the save of the tokens fails, and the tokens work in memory', async () => {
     const lines: string[] = []
     mock.method(console, 'error', (line: string) => void lines.push(line))

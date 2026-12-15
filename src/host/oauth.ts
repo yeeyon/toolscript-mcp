@@ -448,7 +448,9 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       )
     const waitStart = Date.now()
     const lock = await takeLock(file, deadline, timeoutMs + RENAME_WAIT_MS + LOCK_MARGIN_MS, lockFs)
-    const waited = Date.now() - waitStart
+    // Only a wait behind another holder counts as a wait: a slow take of a free lock is the load of this machine.
+    const contended = typeof lock === 'object' && lock.contended === true
+    const waited = contended ? Date.now() - waitStart : 0
     if (lock === 'busy') throw busy()
     try {
       // The process that held the lock before this one saved the tokens that this refresh needs.
@@ -457,7 +459,7 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       // A holder that kept the lock for half of the time and saved nothing met a slow or silent endpoint. Each process
       // counts its time from its own start, so waiters that each sent with the rest would fail one after another.
       const left = deadline - Date.now()
-      if (left < timeoutMs / 2) throw busy()
+      if (contended && left < timeoutMs / 2) throw busy()
       if (await chainFull()) throw new RefreshFailed(refreshReason(CHAIN_FULL))
       return await exchange(send, sent, now, left, timeoutMs, waited)
     } finally {
@@ -478,7 +480,7 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
     // other tokens before the answer comes.
     const storeHad = unsaved.get(file)?.storeHad ?? sent
     // Every call and link of the server waits for this refresh, so a token endpoint that never answers must not hold it.
-    const signal = AbortSignal.timeout(left)
+    const signal = AbortSignal.timeout(Math.max(0, left))
     const silent = () => new RefreshFailed(refreshReason(silentReason(timeoutMs, left, waited)))
     let response: Response
     try {
