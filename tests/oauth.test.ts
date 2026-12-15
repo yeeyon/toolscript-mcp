@@ -15,6 +15,7 @@ import { newKept } from '../src/core/protocol.ts'
 import { connectAll, type ConnectOptions, type Downstream } from '../src/host/downstream.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
+import { liveHandovers } from './oauth-chain.ts'
 import { servers, startFake, STATIC_ID, STATIC_SECRET, type Fake } from './fake-oauth.ts'
 import { runCode, type RunContext } from '../src/host/run.ts'
 
@@ -29,9 +30,15 @@ after(async () => {
 
 /** The store folders of the test that runs: `setup` adds one, and the hook below checks it at the end of each test. */
 const stores: string[] = []
-/** Every name in a store folder that is not a store file: a lock, a claim or a temp file. A folder that is not made has none. */
-const leftovers = (storeDir: string): string[] =>
-  fs.existsSync(storeDir) ? fs.readdirSync(storeDir).filter(name => !name.endsWith('.json')) : []
+/**
+ * Every name in a store folder that is not a store file: a lock, a claim, a temp file, or a handover file that no chain
+ * from a store file reaches. The handover files of a live chain wait for a save that works. A folder that is not made has none.
+ */
+const leftovers = (storeDir: string): string[] => {
+  if (!fs.existsSync(storeDir)) return []
+  const live = liveHandovers(storeDir)
+  return fs.readdirSync(storeDir).filter(name => !name.endsWith('.json') && !live.has(name))
+}
 afterEach(() => {
   const left = stores.splice(0).flatMap(leftovers)
   assert.deepEqual(left, [], 'a lock, claim or temp file stayed in the store folder')
@@ -1043,6 +1050,97 @@ describe('the running server', () => {
     assert.equal(await s.login(), 0, s.lines.join('\n'))
     assert.equal(await s.ping(downstream), PONG)
     assert.equal(await s.ping(s.connect()), PONG, 'a new link uses the tokens of the login')
+  })
+
+  test('the next save removes an old temp file of a writer that died, and only of this store', async () => {
+    const fake = await startFake()
+    const s = setup(fake)
+    assert.equal(await s.login(), 0, s.lines.join('\n'))
+    const downstream = s.connect()
+    assert.equal(await s.ping(downstream), PONG)
+    const storeDir = path.join(s.home, '.toolscript-mcp', 'oauth')
+    const [store = ''] = fs.readdirSync(storeDir).filter(name => name.endsWith('.json'))
+    const id = '0f0f0f0f-0f0f-0f0f-0f0f-0f0f0f0f0f0f'
+    const plant = (name: string, ageMs: number) => {
+      const file = path.join(storeDir, name)
+      fs.writeFileSync(file, '{"tokens":{}}')
+      const then = new Date(Date.now() - ageMs)
+      fs.utimesSync(file, then, then)
+      return file
+    }
+    const old = plant(`${store}.${id}.tmp`, 60_000)
+    const oldHandover = plant(`${store}.${'a'.repeat(16)}.next.${id}.tmp`, 60_000)
+    const young = plant(`${store}.${id.replace(/0/g, '1')}.tmp`, 0)
+    const other = plant(`other-0123456789abcdef.json.${id}.tmp`, 60_000)
+    fake.expire()
+    assert.equal(await s.ping(downstream), PONG)
+    assert.deepEqual(
+      [old, oldHandover, young, other].map(f => fs.existsSync(f)),
+      [false, false, true, true],
+    )
+    for (const f of [young, other]) fs.rmSync(f)
+  })
+
+  test(
+    'a chain that the store takes after 8 blocked refreshes leaves no stale memory: the next refresh saves',
+    { timeout: 60_000 },
+    async () => {
+      const fake = await startFake()
+      const s = setup(fake)
+      assert.equal(await s.login(), 0, s.lines.join('\n'))
+      const downstream = s.connect()
+      assert.equal(await s.ping(downstream), PONG)
+      const rename = fs.promises.rename
+      let blocked = true
+      mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+        if (blocked && to.endsWith('.json'))
+          throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+        return rename(from, to)
+      })
+      mock.method(console, 'error', () => {})
+      try {
+        for (let i = 0; i < 8; i++) {
+          fake.expire()
+          assert.equal(await s.ping(downstream), PONG, `blocked refresh ${i + 1}`)
+        }
+        blocked = false
+        fake.expire()
+        assert.equal(await s.ping(downstream), PONG, 'the refresh after the store is writable')
+      } finally {
+        mock.restoreAll()
+      }
+      assert.equal(
+        JSON.parse(s.storeText()).tokens.refresh_token,
+        fake.seen.lastRefresh,
+        'the store holds the newest token',
+      )
+      assert.equal(await s.ping(s.connect()), PONG, 'a new link uses the saved tokens')
+      const sent = fake.seen.tokens
+        .filter(f => f.get('grant_type') === 'refresh_token')
+        .map(f => f.get('refresh_token'))
+      assert.equal(sent.length, 9)
+      assert.equal(new Set(sent).size, sent.length, 'a refresh token was sent twice')
+    },
+  )
+
+  test('a login after a blocked save wins: the handover file is never applied and the login save removes it', async () => {
+    const fake = await startFake()
+    const s = setup(fake)
+    assert.equal(await s.login(), 0, s.lines.join('\n'))
+    const downstream = s.connect()
+    assert.equal(await s.ping(downstream), PONG)
+    await refreshUnsaved(fake, s, downstream)
+    const storeDir = path.join(s.home, '.toolscript-mcp', 'oauth')
+    const handovers = () => fs.readdirSync(storeDir).filter(name => name.endsWith('.next'))
+    assert.equal(handovers().length, 1, 'the blocked save left a handover file')
+    assert.equal(await s.ping(s.connect()), PONG, 'a new link connects while the store holds the used token')
+    assert.equal(await s.login(), 0, s.lines.join('\n'))
+    const login = JSON.parse(s.storeText()).tokens.refresh_token
+    assert.deepEqual(handovers(), [], 'the save of the login removed the handover file')
+    fake.expire()
+    assert.equal(await s.ping(downstream), PONG)
+    const refreshes = fake.seen.tokens.filter(form => form.get('grant_type') === 'refresh_token')
+    assert.equal(refreshes.at(-1)?.get('refresh_token'), login, 'the refresh sent the refresh token of the login')
   })
 
   test('refreshed tokens that the store never took do not replace the grant of a later login', async () => {

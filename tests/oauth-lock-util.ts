@@ -13,6 +13,7 @@ import type { ServerKey } from '../src/core/config.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
 import { servers, startFake, type Fake } from './fake-oauth.ts'
+import { handoverChain } from './oauth-chain.ts'
 
 export const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-oauth-lock-test-'))
 export const CHILD = path.join(import.meta.dirname, 'oauth-child.ts')
@@ -80,6 +81,8 @@ export const startChild = (home: string, configFile: string, refreshMs: number |
     },
     /** The refresh timeout of the next rounds, in ms. */
     refreshTime: (ms: number) => void proc.stdin.write(`refresh ${ms}\n`),
+    /** Makes each rename onto a store file of this process fail with EPERM, or not. */
+    block: (on = true) => void proc.stdin.write(on ? 'block\n' : 'unblock\n'),
     ended: () => ended,
     lines: () => lines,
     stderr: () => err,
@@ -123,17 +126,31 @@ export const setup = async (count = 1) => {
   for (const f of fakes) f.change.reuseDetection = true
   const files = keys.map((key, i) => storeFile(home, key, fakes[i]?.url ?? ''))
   const dir = path.dirname(files[0] ?? '')
+  const chain = (i: number) => {
+    const { names, tokens } = handoverChain(files[i] ?? '')
+    return { names, tokens: tokens as { refresh_token: string } }
+  }
   return {
     home,
     configFile,
     keys,
     fakes,
     files,
-    /** The files in the store folder that are not store files: locks, claims, temp files. */
-    leftovers: () => fs.readdirSync(dir).filter(name => !name.endsWith('.json')),
-    storedRefresh: (i = 0) =>
+    /**
+     * The files in the store folder that are not store files: locks, claims, temp files, and handover files that no
+     * chain from the store reaches. The handover files of the live chain wait for a save that works, and are not left over.
+     */
+    leftovers: () => {
+      const live = new Set(files.flatMap((_, i) => chain(i).names))
+      return fs.readdirSync(dir).filter(name => !name.endsWith('.json') && !live.has(name))
+    },
+    /** The refresh token that counts for store `i`: the end of the handover chain after the tokens of the store file. */
+    storedRefresh: (i = 0) => chain(i).tokens.refresh_token,
+    /** The refresh token that the store file itself holds, whatever the handover files say. */
+    fileRefresh: (i = 0) =>
       (JSON.parse(fs.readFileSync(files[i] ?? '', 'utf8')) as { tokens: { refresh_token: string } }).tokens
         .refresh_token,
+    handovers: () => fs.readdirSync(dir).filter(name => name.endsWith('.next')),
   }
 }
 export type Setup = Awaited<ReturnType<typeof setup>>
