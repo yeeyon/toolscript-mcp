@@ -7,6 +7,27 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { Client, StdioClientTransport } from './sdk.mjs'
 
+test('an invalid TOOLSCRIPT_GAIN_DAYS is said once at the start of the host', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-gain-days-'))
+  try {
+    const main = process.env.TOOLSCRIPT_E2E_MAIN || path.resolve(import.meta.dirname, '../dist/host/main.js')
+    const config = path.join(home, 'config.json')
+    fs.writeFileSync(config, JSON.stringify({ mcpServers: {} }))
+    const start = days =>
+      spawnSync(process.execPath, [main, '--config', config], {
+        env: { ...process.env, HOME: home, USERPROFILE: home, TOOLSCRIPT_GAIN_DAYS: days },
+        input: '',
+        encoding: 'utf8',
+        timeout: 15000,
+      }).stderr
+    const note = /TOOLSCRIPT_GAIN_DAYS is not a whole number from 1 to 730: using 90\./g
+    assert.equal((start('0').match(note) ?? []).length, 1)
+    assert.equal((start('45').match(note) ?? []).length, 0)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('gain matches the bytes received by an independent direct MCP client', async t => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-gain-'))
   const main = process.env.TOOLSCRIPT_E2E_MAIN || path.resolve(import.meta.dirname, '../dist/host/main.js')
@@ -87,7 +108,7 @@ test('gain matches the bytes received by an independent direct MCP client', asyn
     )
     assert.match(
       report(),
-      /Measured 2 text-only runs in the last 90 days \(since [\d-]+, local time\)\. Skipped 3 log entries/,
+      /Measured 2 text-only runs in the last 90 days \(since [\d-]+, local time\)\. Skipped 2 log entries/,
     )
   } finally {
     await Promise.all(clients.map(c => c.close()))

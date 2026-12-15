@@ -18,7 +18,7 @@ import { gainLockName, oldRunLogFile, runLogFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { MAX_LOG_BYTES, parseRunLine, rotates, type LogEntry } from '../core/runlog.ts'
 import { GAIN_LOCK_STALE_MS, GAIN_LOCK_WAIT_MS, localDay, loadStore, writeStore } from './gainstore.ts'
-import { dropLock, takeLock } from './oauthlock.ts'
+import { dropLock, holdsLock, takeLock, type Held } from './oauthlock.ts'
 
 const sizeOf = async (file: string): Promise<number> => (await fs.promises.stat(file).catch(() => undefined))?.size ?? 0
 
@@ -41,22 +41,26 @@ export const entriesOf = (text: string): LogEntry[] =>
     .filter(line => line.trim() !== '')
     .map(parseRunLine)
 
-/** What a test may change: the size at which the log rotates, the rename, the clock and the environment. */
+/** What a test may change: the size at which the log rotates, the rename, the write of the history, the clock and the environment. */
 export type RunLogOptions = {
   readonly maxBytes?: number
   readonly rename?: (from: string, to: string) => Promise<void>
+  readonly write?: typeof writeStore
   readonly now?: () => Date
   readonly env?: NodeJS.ProcessEnv
 }
-
-let daysNoted = false
 
 /**
  * Adds the runs of `runs.1.jsonl`, the file that the next rename overwrites, to the gain history. The caller holds the
  * lock. A history that is newer or unreadable, a file over MAX_FOLD_BYTES or a failed write logs one line and folds
  * nothing: the run log keeps its older promise of a cap. A file whose last run is `folded` is in the history already.
  */
-const foldRunLog = async (home: string, log: (line: string) => void, options: RunLogOptions): Promise<void> => {
+const foldRunLog = async (
+  home: string,
+  held: Held,
+  log: (line: string) => void,
+  options: RunLogOptions,
+): Promise<void> => {
   try {
     const old = oldRunLogFile(home)
     const info = await fs.promises.stat(old).catch(() => undefined)
@@ -77,23 +81,29 @@ const foldRunLog = async (home: string, log: (line: string) => void, options: Ru
     const store = loaded.kind === 'ok' ? loaded.store : emptyStore()
     const entries = entriesOf(await readLog(old))
     const last = lastRunId(entries)
-    if (last === undefined || last === store.folded) return
+    // A file with no run that `gain.json` can name by its id still folds: `folded` then stays as it was.
+    if (last !== undefined && last === store.folded) return
     const now = (options.now ?? (() => new Date()))()
-    const { days, note } = gainDays((options.env ?? process.env).TOOLSCRIPT_GAIN_DAYS)
-    if (note !== undefined && !daysNoted) {
-      daysNoted = true
-      log(note)
-    }
+    const { days } = gainDays((options.env ?? process.env).TOOLSCRIPT_GAIN_DAYS)
     const { rows } = gainRows(entries, { dayOf: localDay, now, after: resetMs(store) })
-    await writeStore(home, {
+    if (rows.length === 0) return
+    // A lock that another process took over (it looked stale) is no longer ours: that process folds this file.
+    if (!(await holdsLock(held))) return
+    await (options.write ?? writeStore)(home, {
       version: 1,
-      folded: last,
+      folded: last ?? store.folded,
       resetAt: store.resetAt,
       rows: pruneRows(mergeRows(store.rows, rows), localDay(now), days),
     })
   } catch (err) {
     log(`cannot fold the run log into the gain history: ${errorText(err)}`)
   }
+}
+
+/** True when `gain.lock` exists and is not a regular file. */
+const lockBlocked = async (home: string): Promise<boolean> => {
+  const found = await fs.promises.lstat(`${gainLockName(home)}.lock`).catch(() => undefined)
+  return found !== undefined && !found.isFile()
 }
 
 /**
@@ -109,19 +119,30 @@ const rotate = async (
 ): Promise<void> => {
   const file = runLogFile(home)
   const max = options.maxBytes ?? MAX_LOG_BYTES
-  const held = await takeLock(
-    gainLockName(home),
-    Date.now() + GAIN_LOCK_WAIT_MS,
-    GAIN_LOCK_STALE_MS,
-    undefined,
-    'The run log rotates without a gain history fold.',
-  )
+  // The lock name is outside the guarded folders: a folder or a link that a nested call put there is no lock.
+  const blocked = await lockBlocked(home)
+  if (blocked) log('the gain history lock path is not a regular file: the run log rotates without a gain history fold')
+  const held = blocked
+    ? 'none'
+    : await takeLock(
+        gainLockName(home),
+        Date.now() + GAIN_LOCK_WAIT_MS,
+        GAIN_LOCK_STALE_MS,
+        undefined,
+        'The run log rotates without a gain history fold.',
+      )
   if (held === 'busy') return
   try {
     // Another process may have rotated while this one waited for the lock.
     if (held !== 'none') {
       if (!rotates(await sizeOf(file), add, max)) return
-      await foldRunLog(home, log, options)
+      await foldRunLog(home, held, log, options)
+      // The rename overwrites `runs.1.jsonl`: with a lock that another process took over, that file may be one that it
+      // has not folded yet. The line is appended and the next run tries again.
+      if (!(await holdsLock(held))) {
+        log('the gain history lock was taken over: the run log is not rotated this time')
+        return
+      }
     }
     await (options.rename ?? fs.promises.rename)(file, oldRunLogFile(home)).catch(err => {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err

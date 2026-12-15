@@ -102,8 +102,9 @@ export const gainLines = (r: GainReport, window?: GainWindow): string[] => {
 }
 
 /** The JSON of `gain --json`: the report, the window and the view. */
-export const gainJson = (r: GainReport, window: GainWindow) => ({
+export const gainJson = (r: GainReport, window: GainWindow, unreadable = 0) => ({
   ...r,
+  unreadable,
   days: window.days,
   since: window.since,
   until: window.until,
@@ -241,7 +242,7 @@ export const windowRows = (rows: readonly GainRow[], window: GainWindow): GainRo
   return rows.filter(r => r.day >= window.since && r.day <= last)
 }
 
-export const totalsOf = (rows: readonly GainRow[], unreadable = 0): GainTotals =>
+export const totalsOf = (rows: readonly GainRow[]): GainTotals =>
   rows.reduce<GainTotals>(
     (t, r) => ({
       measured: sum(t.measured, r.runs),
@@ -249,7 +250,7 @@ export const totalsOf = (rows: readonly GainRow[], unreadable = 0): GainTotals =
       downstreamBytes: sum(t.downstreamBytes, r.downstreamBytes),
       returnedBytes: sum(t.returnedBytes, r.returnedBytes),
     }),
-    { measured: 0, skipped: unreadable, downstreamBytes: 0, returnedBytes: 0 },
+    { measured: 0, skipped: 0, downstreamBytes: 0, returnedBytes: 0 },
   )
 
 /** The sorted server keys that a run called, or null: a key outside the rule, none, or more than SERVERS_PER_RUN. */
@@ -302,11 +303,19 @@ export const gainRows = (
   return { rows: flatten(days), unreadable }
 }
 
-/** The id of the last readable run. */
+const RUN_ID = /^[A-Za-z0-9-]{1,64}$/
+
+/** True for an id that `gain.json` may hold as `folded`: what `parseGain` accepts. */
+export const isRunId = (v: unknown): v is string => typeof v === 'string' && RUN_ID.test(v)
+
+/**
+ * The id of the last readable run with an id that `gain.json` can hold. The fold and the reader both name a log file
+ * by it, so an odd id (a hand-made line) never makes the history read as broken.
+ */
 export const lastRunId = (entries: readonly LogEntry[]): string | undefined => {
   for (let i = entries.length - 1; i >= 0; i--) {
     const entry = entries[i]!
-    if (entry !== 'unreadable') return entry.id
+    if (entry !== 'unreadable' && isRunId(entry.id)) return entry.id
   }
   return undefined
 }
@@ -314,8 +323,6 @@ export const lastRunId = (entries: readonly LogEntry[]): string | undefined => {
 /** The milliseconds of the reset time of a store, or undefined. */
 export const resetMs = (store: GainStore): number | undefined =>
   store.resetAt === null ? undefined : Date.parse(store.resetAt)
-
-const RUN_ID = /^[A-Za-z0-9-]{1,64}$/
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 const count = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
@@ -355,7 +362,7 @@ export const parseGain = (text: string): ParsedGain => {
   if (typeof v.version === 'number' && Number.isInteger(v.version) && v.version > 1) return { kind: 'newer' }
   if (v.version !== 1 || !Array.isArray(v.rows)) return { kind: 'broken' }
   const { folded, resetAt } = v
-  if (folded !== null && (typeof folded !== 'string' || !RUN_ID.test(folded))) return { kind: 'broken' }
+  if (folded !== null && !isRunId(folded)) return { kind: 'broken' }
   if (resetAt !== null && (typeof resetAt !== 'string' || Number.isNaN(Date.parse(resetAt)))) return { kind: 'broken' }
   const seen = new Set<string>()
   const perDay = new Map<string, number>()

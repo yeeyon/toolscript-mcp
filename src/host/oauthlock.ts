@@ -171,6 +171,10 @@ export const takeLock = async (
   }
 }
 
+/** True while the lock file still holds this process's id: false after another process took over a lock that looked stale. */
+export const holdsLock = async (held: Held, io: LockFs = fs.promises): Promise<boolean> =>
+  parseLock(await io.readFile(held.file, 'utf8').catch(() => ''))?.id === held.id
+
 /** Removes the lock when it still holds this process's id: another process took over a lock that looked stale. */
 export const dropLock = async (held: Held, io: LockFs = fs.promises): Promise<void> => {
   const start = Date.now()

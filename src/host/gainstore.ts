@@ -7,9 +7,9 @@ import path from 'node:path'
 import { dayOfParts, emptyStore, parseGain, storeText, type GainStore } from '../core/gain.ts'
 import { gainFile, gainLockName } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
-import { writeConfig } from './configfile.ts'
+import { blockedRetry, writeConfig } from './configfile.ts'
 import { dropLock, takeLock } from './oauthlock.ts'
-import { readText, retried } from './shapes.ts'
+import { readText } from './shapes.ts'
 
 /** The one local day function: the local year, month and date of a time, as `YYYY-MM-DD`. No locale, no zone table. */
 export const localDay = (time: Date): string => dayOfParts(time.getFullYear(), time.getMonth() + 1, time.getDate())
@@ -37,10 +37,21 @@ export const loadStore = async (home: string): Promise<Loaded> => {
   }
 }
 
+/**
+ * A write that another process blocks (on Windows, a scanner that holds `gain.json` open) is tried again 4 times, 250 ms
+ * apart: one second at most, so the fold never holds the lock near its stale age (GAIN_LOCK_STALE_MS).
+ */
+export const STORE_WRITE_RETRIES = 4
+export const STORE_WRITE_WAIT_MS = 250
+
 /** Writes the store: a 0600 temp file and a rename, in a 0700 folder. The caller holds the lock. */
 export const writeStore = async (home: string, store: GainStore): Promise<void> => {
   await fs.promises.mkdir(path.dirname(gainFile(home)), { recursive: true, mode: 0o700 })
-  await retried(() => writeConfig(gainFile(home), storeText(store), true, true))
+  await blockedRetry(
+    () => writeConfig(gainFile(home), storeText(store), true),
+    STORE_WRITE_RETRIES,
+    STORE_WRITE_WAIT_MS,
+  )
 }
 
 /** Sets the store back to zero: no rows, `resetAt` now, `folded` kept. The run log is not touched. */

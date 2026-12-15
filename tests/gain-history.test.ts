@@ -170,6 +170,20 @@ test('gainRows: the reset time and future lines count nowhere', () => {
   assert.equal(lastRunId(['unreadable']), undefined)
 })
 
+test('lastRunId returns only an id that gain.json can hold', () => {
+  const entries = [
+    line('2026-12-14T10:00:00Z', [], undefined, 'good-1'),
+    line('2026-12-14T10:01:00Z', [], undefined, 'odd_id/2'),
+  ]
+  assert.equal(lastRunId(entries), 'good-1')
+  assert.equal(lastRunId([entries[1]!]), undefined)
+  assert.equal(lastRunId([line('2026-12-14T10:00:00Z', [], undefined, 'x'.repeat(65))]), undefined)
+  assert.equal(
+    lastRunId([line('2026-12-14T10:00:00Z', [], undefined, '3f2a9c1e-0d4b-4c7a-9e11-0123456789ab')]),
+    '3f2a9c1e-0d4b-4c7a-9e11-0123456789ab',
+  )
+})
+
 test('gainRows: a time that does not parse is unreadable', () => {
   const bad = line('not a time', ['mcp__a__t'], { d: 1, r: 1 })
   assert.equal(gainRows([bad], { dayOf: utcDay, now: NOW }).unreadable, 1)

@@ -6,12 +6,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { parseGain, shiftDay } from '../src/core/gain.ts'
+import { MAX_FOLD_BYTES, parseGain, shiftDay } from '../src/core/gain.ts'
+import { lockText } from '../src/core/lock.ts'
 import { gainFile, gainLockName, oldRunLogFile, runLogFile } from '../src/core/paths.ts'
-import { runGain, type GainIo } from '../src/host/gain.ts'
-import { localDay } from '../src/host/gainstore.ts'
+import { readGainRows, runGain, type GainIo } from '../src/host/gain.ts'
+import { STORE_WRITE_RETRIES, STORE_WRITE_WAIT_MS, localDay, writeStore } from '../src/host/gainstore.ts'
 import { dropLock, takeLock } from '../src/host/oauthlock.ts'
-import { appendRunLog } from '../src/host/runlog.ts'
+import { appendRunLog, readLog } from '../src/host/runlog.ts'
 
 const MAX = 1200
 
@@ -291,5 +292,142 @@ test('a reset with no history yet writes the marker only', async () => {
     assert.equal(fs.existsSync(runLogFile(home)), false)
     const store = folded(home)!
     assert.deepEqual([store.folded, store.rows.length], [null, 0])
+  })
+})
+
+test('the retry of a blocked write of the history is bounded to about one second', () => {
+  assert.ok(STORE_WRITE_RETRIES * STORE_WRITE_WAIT_MS <= 1000)
+})
+
+test('a lock that another process took over during the fold stops the rotation: nothing is counted twice or lost', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const all: number[] = []
+    const lockFile = `${gainLockName(home)}.lock`
+    let taken = false
+    // A slow write: the history is written, then another host takes the lock over (it looked stale to it).
+    const write: typeof writeStore = async (h, store) => {
+      await writeStore(h, store)
+      if (!taken) {
+        taken = true
+        fs.writeFileSync(lockFile, lockText({ pid: process.pid, id: 'another-host', at: Date.now() }))
+      }
+    }
+    let renamed = 0
+    const rename = async (from: string, to: string) => {
+      renamed++
+      await fs.promises.rename(from, to)
+    }
+    let renamesAtTakeover = -1
+    for (let n = 0; n < 60; n++) {
+      await append(home, n, errors, { write, rename })
+      all.push(n)
+      if (taken && renamesAtTakeover < 0) {
+        // The rotation that lost its lock made no rename. The other host is done: its lock goes.
+        renamesAtTakeover = renamed
+        fs.rmSync(lockFile)
+      }
+    }
+    assert.ok(
+      errors.some(e => /lock was taken over/.test(e)),
+      errors.join('\n'),
+    )
+    assert.equal(errors.filter(e => /cannot write the run log/.test(e)).length, 0)
+    assert.ok(taken && renamesAtTakeover >= 0, 'the takeover happened')
+    assert.deepEqual(await totals(home), expected(all))
+  })
+})
+test('a gain.lock that is not a regular file rotates the log without a fold and without waiting', async () => {
+  await withHome(async home => {
+    fs.mkdirSync(`${gainLockName(home)}.lock`, { recursive: true })
+    const errors: string[] = []
+    let slowest = 0
+    for (let n = 0; n < 30; n++) {
+      const started = Date.now()
+      await append(home, n, errors)
+      slowest = Math.max(slowest, Date.now() - started)
+    }
+    assert.ok(slowest < 1500, `an append took ${slowest} ms`)
+    assert.ok(errors.some(e => /lock path is not a regular file/.test(e)))
+    assert.equal(errors.filter(e => /cannot write the run log/.test(e)).length, 0)
+    assert.ok(fs.existsSync(oldRunLogFile(home)), 'the log rotated')
+    assert.equal(fs.existsSync(gainFile(home)), false)
+    assert.ok(fs.statSync(runLogFile(home)).size <= MAX)
+  })
+})
+
+test('an old log over the fold size rotates without a fold and says so', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    for (let n = 0; n < 6; n++) await append(home, n, errors)
+    assert.ok(fs.existsSync(oldRunLogFile(home)))
+    fs.truncateSync(oldRunLogFile(home), MAX_FOLD_BYTES + 1)
+    // The first rotation after the file grew: it folds nothing, and only that one.
+    for (let n = 6; n < 30 && !errors.some(e => /too large to fold/.test(e)); n++) await append(home, n, errors)
+    assert.ok(
+      errors.some(e => /too large to fold/.test(e)),
+      errors.join('\n'),
+    )
+    assert.equal(fs.existsSync(gainFile(home)), false)
+    assert.ok(fs.statSync(oldRunLogFile(home)).size <= MAX, 'the rotation replaced the big file')
+  })
+})
+
+test('a run id that gain.json cannot hold never makes the history unreadable', async () => {
+  await withHome(async home => {
+    const errors: string[] = []
+    const odd = (n: number) => measured(n).replace(`"id":"run-${n}"`, `"id":"odd_id/${n}"`)
+    const all: number[] = []
+    for (let n = 0; n < 40; n++) {
+      await appendRunLog(home, odd(n), e => errors.push(e), { maxBytes: MAX })
+      all.push(n)
+    }
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+    const parsed = parseGain(fs.readFileSync(gainFile(home), 'utf8'))
+    assert.equal(parsed.kind, 'ok')
+    assert.equal(parsed.kind === 'ok' && parsed.store.folded, null)
+  })
+})
+
+test('a rotation between the two log reads counts each run once', async () => {
+  await withHome(async home => {
+    fs.mkdirSync(path.dirname(runLogFile(home)), { recursive: true })
+    fs.writeFileSync(runLogFile(home), [0, 1, 2].map(n => measured(n)).join(''))
+    // The rotation lands after the current log was read and before the old one is: the file shows under both names.
+    const read = async (file: string) => {
+      const text = await readLog(file)
+      if (file === runLogFile(home)) fs.renameSync(runLogFile(home), oldRunLogFile(home))
+      return text
+    }
+    const r = await readGainRows(home, new Date(), 90, read)
+    assert.equal(
+      r.rows.reduce((s, x) => s + x.runs, 0),
+      3,
+    )
+    assert.equal(
+      r.rows.reduce((s, x) => s + x.downstreamBytes, 0),
+      expected([0, 1, 2]).downstreamBytes,
+    )
+  })
+})
+
+test('lines that are not runs stay out of the skipped count, at every rotation', async () => {
+  await withHome(async home => {
+    fs.mkdirSync(path.dirname(runLogFile(home)), { recursive: true })
+    fs.writeFileSync(runLogFile(home), 'bad line\n')
+    const errors: string[] = []
+    const all: number[] = []
+    for (let n = 0; n < 40; n++) {
+      await append(home, n, errors)
+      all.push(n)
+      const j = JSON.parse((await gain(home)).text)
+      assert.equal(j.skipped, 0, `after ${n}`)
+      assert.ok(j.unreadable <= 1)
+    }
+    assert.deepEqual(errors, [])
+    assert.deepEqual(await totals(home), expected(all))
+    const text = (await gain(home, [])).text
+    assert.doesNotMatch(text, /Skipped [1-9]/)
   })
 })

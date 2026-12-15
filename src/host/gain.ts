@@ -7,6 +7,7 @@ import {
   gainLines,
   gainReport,
   gainRows,
+  formatCount,
   gainWindow,
   lastRunId,
   mergeRows,
@@ -45,16 +46,25 @@ export const terminalAsk = (): GainIo['ask'] =>
         })
     : undefined
 
+/** How a log file is read: a test gives its own, to put a rotation between two reads. */
+export type ReadLog = (file: string) => Promise<string>
+
 const same = (a: Loaded, b: Loaded): boolean =>
   a.kind === 'ok' && b.kind === 'ok'
     ? a.store.folded === b.store.folded && a.store.resetAt === b.store.resetAt
     : a.kind === b.kind
 
-/** The store and the logs, read again (at most 3 times) when a fold or a reset happened in between. No lock. */
-const snapshot = async (home: string) => {
+/**
+ * The store and the logs, read again (at most 3 times) when a fold or a reset happened in between. No lock. The current
+ * log is read first, then the old one, one after the other: a rotation that lands between the two reads moves the
+ * current file to the old name, so its runs show twice (`readGainRows` drops the copy) and never none. The other way
+ * round would miss the file.
+ */
+const snapshot = async (home: string, read: ReadLog) => {
   for (let attempt = 1; ; attempt++) {
     const before = await loadStore(home)
-    const [oldText, newText] = await Promise.all([readLog(oldRunLogFile(home)), readLog(runLogFile(home))])
+    const newText = await read(runLogFile(home))
+    const oldText = await read(oldRunLogFile(home))
     const after = await loadStore(home)
     if (same(before, after) || attempt >= 3) return { loaded: before, oldText, newText }
   }
@@ -64,14 +74,18 @@ const snapshot = async (home: string) => {
  * The rows of the window: the saved history, plus the runs of the logs that it does not hold yet. The live runs are cut
  * into days here, in the zone of this process. A saved row keeps the day that its folding process gave it.
  */
-export const readGainRows = async (home: string, now: Date, days: number) => {
-  const { loaded, oldText, newText } = await snapshot(home)
+export const readGainRows = async (home: string, now: Date, days: number, read: ReadLog = readLog) => {
+  const { loaded, oldText, newText } = await snapshot(home, read)
   const store: GainStore = loaded.kind === 'ok' ? loaded.store : emptyStore()
   const oldEntries = entriesOf(oldText)
+  const newEntries = entriesOf(newText)
   // The file that the last fold took is in the rows already.
   const last = lastRunId(oldEntries)
   const folded = last !== undefined && last === store.folded
-  const live = gainRows([...(folded ? [] : oldEntries), ...entriesOf(newText)], {
+  // A run of the current file that a rotation moved to the old name between the two reads shows in both: ids are UUIDs.
+  const seen = new Set(newEntries.flatMap(e => (e === 'unreadable' ? [] : [e.id])))
+  const fresh = folded ? [] : oldEntries.filter(e => e === 'unreadable' || !seen.has(e.id))
+  const live = gainRows([...fresh, ...newEntries], {
     dayOf: localDay,
     now,
     after: resetMs(store),
@@ -138,13 +152,17 @@ export const runGain = async (args: readonly string[], io: GainIo): Promise<numb
   try {
     const { days, note } = gainDays((io.env ?? {}).TOOLSCRIPT_GAIN_DAYS)
     const { loaded, store, window, rows, unreadable } = await readGainRows(io.home, now, days)
-    const report = gainReport(totalsOf(rows, unreadable))
+    const report = gainReport(totalsOf(rows))
     if (json) {
-      io.print(JSON.stringify(gainJson(report, window)))
+      io.print(JSON.stringify(gainJson(report, window, unreadable)))
       return 0
     }
     const notes = [
       ...(note === undefined ? [] : [note]),
+      // Lines of the two log files that are not runs have no day: they are outside the window and its skipped count.
+      ...(unreadable === 0
+        ? []
+        : [`${formatCount(unreadable)} log ${unreadable === 1 ? 'line is' : 'lines are'} not a run and not counted.`]),
       ...(store.resetAt === null ? [] : [`Counted since the reset at ${store.resetAt}.`]),
       ...(loaded.kind === 'broken'
         ? [

@@ -534,7 +534,10 @@ A clock that was set back after a reset makes `gain` skip the lines dated before
 - The run log keeps its raw lines as before. `gain --reset` and `TOOLSCRIPT_GAIN_DAYS` do not delete them.
 - A history that is unreadable, from a newer version, or a run log file over 16 MiB is not folded. The host logs one line and rotates the log as before, and the runs of that file leave the score.
 - A history that is not JSON counts as empty and `gain` says so. The next fold replaces it.
-- The fold reads and parses at most 5 MiB of log once for each 5 MiB of log, in the run that rotates it. When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
+- The fold reads and parses the old log file once at each rotation, in the run that rotates it: about 0.3 s for 5 MiB. A file over 16 MiB is not folded (one stderr line).
+- A lock file `~/.toolscript-mcp/gain.lock` that is not a regular file means no fold: the log rotates, with one stderr line.
+- If another process takes the lock over during a fold, the log is not rotated that time, with one stderr line. No run is counted twice.
+- A line of the two log files that is not a run has no day, so it is not in the window. `gain` says how many there are on one line, and `--json` has `unreadable`. They are not in `skipped`, which counts only runs without byte counts. When another process holds the lock for 2 seconds, the run appends its line and the log passes its size by a few lines. The next run tries again.
 
 ### The numbers
 
@@ -542,7 +545,7 @@ Sizes use decimal units (1 KB is 1,000 bytes) with one decimal. Sizes and token 
 With `--json` the command prints one JSON object on stderr with the exact numbers.
 It has `version` (1), `measured`, `skipped`, `downstreamBytes`, `returnedBytes`, `bytesPerToken` (4) and `tokensSaved`.
 It also has `reductionPercent`, with one decimal, or `null` when the tool results had no bytes.
-The window is in `days`, `since` and `until` (local dates), `view` (`total`) and `dayZone` (`local`).
+The window is in `days`, `since` and `until` (local dates), `view` (`total`) and `dayZone` (`local`). `unreadable` counts the log lines that are not runs.
 
 The baseline counts the UTF-8 bytes in the text blocks of every downstream reply.
 A structured copy of the same result adds no bytes.

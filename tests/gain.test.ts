@@ -108,15 +108,17 @@ test('gain prints the saving first, and exact numbers with --json', async () => 
     text.text,
     [
       'Estimated tokens saved: 987.5K (98.8% less result text)',
-      `Measured 2 text-only runs in the last 90 days (since ${gainWindow(localDay(new Date()), 90).since}, local time). Skipped 2 log entries.`,
+      `Measured 2 text-only runs in the last 90 days (since ${gainWindow(localDay(new Date()), 90).since}, local time). Skipped 1 log entry.`,
       'Tool results: 4.0 MB. Returned to the model: 50.0 KB.',
+      '1 log line is not a run and not counted.',
     ].join('\n'),
   )
   const json = await withLog(lines, ['--json'])
   assert.deepEqual(JSON.parse(json.text), {
     version: 1,
+    unreadable: 1,
     measured: 2,
-    skipped: 2,
+    skipped: 1,
     downstreamBytes: 4_000_000,
     returnedBytes: 50_000,
     bytesPerToken: 4,
