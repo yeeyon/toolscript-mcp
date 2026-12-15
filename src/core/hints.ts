@@ -613,31 +613,39 @@ export const appendItems = (text: string, items: readonly string[]): string => {
 }
 
 /** The hints of a hint file's body, in file order: what `--replace <n>` of `hints approve` counts (the first is 1). */
-export const fileItems = (text: string): string[] => hintItems(splitFile(text).body)
+export const fileItems = (text: string): string[] => itemSpans(text).spans.map(s => s.text)
 
 /**
- * The hints of a file by position: for each, the first and last line of its text in `lines` (which keep their line ends), and
- * `stray` when a line after its first is neither blank nor indented (a heading or prose that `hintItems` folds into it). The
- * same units and order as `fileItems`.
+ * The hints of a file by position: for each, its text (as `hintItems` gives it), the first and last line of it in `lines` (which
+ * keep their line ends), and `stray` when a line after its first is neither blank nor indented (a heading or prose that
+ * `hintItems` folds into it), or when it starts inside the closing line of the front matter. The head is found by the rule of
+ * `splitFile`, so the numbers are those of `fileItems`, the hash and the may-conflict list.
  */
 export const itemSpans = (
   text: string,
-): { lines: string[]; spans: { start: number; end: number; stray: boolean }[] } => {
+): { lines: string[]; spans: { start: number; end: number; stray: boolean; text: string }[] } => {
   const lines = text.split(/(?<=\n)/)
-  const bare = (l: string): string => l.replace(/\r?\n$/, '')
-  let from = 0
-  if (bare(lines[0] ?? '').replace(/^\uFEFF/, '') === '---') {
-    const close = lines.findIndex((l, i) => i > 0 && bare(l) === '---')
-    if (close > 0) from = close + 1
-  }
-  const spans: { start: number; end: number; stray: boolean }[] = []
-  for (let k = from; k < lines.length; k++) {
-    const line = bare(lines[k]!)
+  const bom = text.startsWith('\uFEFF') ? 1 : 0
+  const head = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text.slice(bom))
+  const headEnd = head === null ? 0 : bom + head[0].length
+  const spans: { start: number; end: number; stray: boolean; text: string }[] = []
+  let pos = 0
+  for (let k = 0; k < lines.length; k++) {
+    const full = lines[k]!
+    const lineStart = pos
+    pos += full.length
+    if (pos <= headEnd) continue
+    const partial = lineStart < headEnd
+    const line = full
+      .slice(partial ? headEnd - lineStart : 0)
+      .replace(/^\uFEFF/, '')
+      .replace(/\r?\n$/, '')
     if (line.trim() === '') continue
     const last = spans[spans.length - 1]
-    if (last === undefined || /^\s*[-*]\s+/.test(line)) spans.push({ start: k, end: k, stray: false })
+    if (last === undefined || /^\s*[-*]\s+/.test(line)) spans.push({ start: k, end: k, stray: partial, text: line })
     else {
       last.end = k
+      last.text += `\n${line}`
       if (!/^\s/.test(line)) last.stray = true
     }
   }

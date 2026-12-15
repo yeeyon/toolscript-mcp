@@ -273,12 +273,14 @@ describe('--replace and the may-conflict list of an approval (issue #350)', () =
   const fix = () => proposal({ text: 'transitionJiraIssue takes `transition: {id}`.', tools: ['transitionJiraIssue'] })
 
   test('the bullets that name a tool of the proposal are listed by number; a longer name, a heading and a proposal with no tools are not', () => {
-    assert.deepEqual(conflictBullets(fix(), OLD), [{ n: 2, text: 'transitionJiraIssue takes `transitionId`.' }])
+    assert.deepEqual(conflictBullets(fix(), OLD), [
+      { n: 2, text: 'transitionJiraIssue takes `transitionId`.', item: '- transitionJiraIssue takes `transitionId`.' },
+    ])
     assert.deepEqual(conflictBullets(proposal(), OLD), [])
     const longer = '---\nservers: ["atlassian"]\n---\n- transitionJiraIssueFast takes x.\n'
     assert.deepEqual(conflictBullets(fix(), longer), [])
     assert.deepEqual(conflictBullets(proposal({ tools: ['a.b'] }), '- axb\n- see a.b here\n'), [
-      { n: 2, text: 'see a.b here' },
+      { n: 2, text: 'see a.b here', item: '- see a.b here' },
     ])
   })
 
@@ -294,6 +296,31 @@ describe('--replace and the may-conflict list of an approval (issue #350)', () =
     const sections = '# Jira\n\n- (getJiraIssue) old\n\n## Other section\nprose under it\n\n- (searchJira) keep me\n'
     const refused = planApprove(fix(), 'atlassian.md', { kind: 'file', text: sections }, 1, 2)
     assert.equal(refused.ok, false)
+  })
+
+  test('one numbering for the plan and the list: a front matter closed by "--- " and an unclosed one', () => {
+    const spaced = '---\nservers: ["atlassian"]\n--- \n- (x) a\n- (x) b\n'
+    const p = proposal({ text: 'new', tools: ['x'] })
+    assert.deepEqual(
+      conflictBullets(p, spaced).map(c => c.n),
+      [1, 2],
+    )
+    const plan = planApprove(p, 'atlassian.md', { kind: 'file', text: spaced }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(plan.text, '---\nservers: ["atlassian"]\n--- \n- (x) a\n- (x) new\n')
+    const open = '---\nservers: ["atlassian"]\n- (x) a\n- (x) b\n'
+    const listed = conflictBullets(p, open)
+    assert.equal(listed.length, 2)
+    const target = listed[1]!
+    const plan2 = planApprove(p, 'atlassian.md', { kind: 'file', text: open }, 1, target.n)
+    assert.ok(plan2.ok)
+    assert.ok(plan2.text.endsWith('- (x) a\n- (x) new\n'), plan2.text)
+  })
+
+  test('a conflict keeps the item itself, so a starred bullet hashes the same in both places', () => {
+    const [c] = conflictBullets(proposal({ tools: ['x'] }), '- * (x) starred\n')
+    assert.equal(c?.item, '- * (x) starred')
+    assert.equal(c?.text, '* (x) starred')
   })
 
   test('equal bullets are told apart by position: only bullet n changes', () => {

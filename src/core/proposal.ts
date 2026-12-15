@@ -230,7 +230,7 @@ export const utf8Length = (text: string): number => {
 const BULLET = /^\s*[-*]\s+/
 
 /** A bullet of the target file that a proposal may contradict: its number (the first hint is 1) and its text on one line. */
-export type Conflict = { readonly n: number; readonly text: string }
+export type Conflict = { readonly n: number; readonly text: string; readonly item: string }
 
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
@@ -246,7 +246,7 @@ export const conflictBullets = (proposal: Pick<Proposal, 'tools'>, fileText: str
   const out: Conflict[] = []
   fileItems(fileText).forEach((item, i) => {
     const key = hintKey(item)
-    if (BULLET.test(item) && names.some(re => re.test(key))) out.push({ n: i + 1, text: key })
+    if (BULLET.test(item) && names.some(re => re.test(key))) out.push({ n: i + 1, text: key, item })
   })
   return out
 }

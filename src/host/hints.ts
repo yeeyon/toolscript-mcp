@@ -245,7 +245,7 @@ const approve = async (
     const conflicts = existing.kind === 'file' && replace === undefined ? conflictBullets(proposal, existing.text) : []
     const what = plan.created
       ? `${target}: a new file`
-      : replace !== undefined
+      : replace !== undefined && plan.changed
         ? `${target}: hint ${replace.n} replaced`
         : plan.changed
           ? `${target}: one more hint`
@@ -267,18 +267,18 @@ const approve = async (
         lines: [
           'hints approve, a dry run: nothing is written',
           ...proposalLines(proposal),
-          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'}${replace === undefined ? '' : `, replaces hint ${replace.n}`})`,
+          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'}${replace === undefined || !plan.changed ? '' : `, replaces hint ${replace.n}`})`,
           ...(others.length > 0
             ? [`These files reach ${proposal.server} too: ${others.join(', ')}. The first one is used.`]
             : []),
-          ...(replace !== undefined && existing.kind === 'file'
+          ...(replace !== undefined && plan.changed && existing.kind === 'file'
             ? [`replaces hint ${replace.n}: ${shownBullet(hintKey(fileItems(existing.text)[replace.n - 1] ?? ''))}`]
             : []),
           ...(conflicts.length > 0
             ? [
                 `These hints of ${target} name a tool of the proposal, so they may conflict with it. To put the new hint in place of one, run the command below with the --replace shown beside it:`,
                 ...conflicts.map(
-                  c => `  ${c.n}. may conflict: ${shownBullet(c.text)} (--replace ${c.n}:${itemHash(c.text)})`,
+                  c => `  ${c.n}. may conflict: ${shownBullet(c.text)} (--replace ${c.n}:${itemHash(c.item)})`,
                 ),
               ]
             : []),
