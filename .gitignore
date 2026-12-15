@@ -1,6 +1,7 @@
 .DS_Store
 node_modules/
 dist/
+verify-out/
 .audit/
 .claude/worktrees/
 .claude/settings.local.json
