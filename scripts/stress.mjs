@@ -215,6 +215,7 @@ const once = (entry, n, seed, out) =>
           entry.target.replaceAll('\\', '/'),
         ]
     const started = performance.now()
+    const at = entry.now()
     const child = spawn(process.execPath, args, {
       cwd: entry.cwd ?? ROOT,
       env: { ...cleanEnv(), STRESS_RUN: String(n), STRESS_SEED: String(seed) },
@@ -229,10 +230,7 @@ const once = (entry, n, seed, out) =>
     child.stderr.on('data', d => (errs.push(d), errs.length > 64 && errs.splice(0, errs.length - 32)))
     child.on('error', () => {})
     const own = entry.timeout ?? 600
-    const left =
-      entry.deadline === undefined
-        ? Infinity
-        : Math.max(1, (entry.deadline - (entry.now ?? performance.now.bind(performance))()) / 1000)
+    const left = entry.deadline === undefined ? Infinity : Math.max(1, (entry.deadline - at) / 1000)
     const timer = setTimeout(() => ((timedOut = true), void endTree(child)), Math.min(own, left) * 1000)
     child.on('close', code => {
       clearTimeout(timer)
