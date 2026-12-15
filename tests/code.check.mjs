@@ -9,9 +9,10 @@
 // ref. No file under src/host, at any depth, writes to stdout, which
 // carries only MCP JSON-RPC; the one exception is the exact `--version` block
 // of src/host/main.ts (VERSION_BLOCK). The .mjs tests are not scanned. Only
-// scripts/format.sh names a Prettier
-// version, so the hook and CI format alike. Only src/host/sdk/ and tests/sdk.* name the MCP SDK, only the `sdk` package,
-// the broker and src/core never import that folder, and no shipped folder imports from tests/ (see sdkProblems).
+// scripts/format.sh names a Prettier version, so the hook and CI format
+// alike. Only src/host/sdk/ and tests/sdk.* name the MCP SDK, only the `sdk`
+// package, the broker and src/core never import that folder, and no shipped
+// folder imports from tests/ (see sdkProblems).
 //
 //   node tests/code.check.mjs
 
@@ -65,8 +66,9 @@ const RULES = [
 ]
 
 // The one write to stdout in src/host: the `--version` answer of src/host/main.ts, which exits before any MCP
-// transport exists. It is exempt only as this exact block of three lines (a line may be indented, nothing else may differ),
-// never by a comment, and main.ts must hold the block exactly once.
+// transport exists. It is exempt only as this exact block of three lines (a
+// line may be indented, nothing else may differ), never by a comment, and
+// main.ts must hold the block exactly once.
 const VERSION_FILE = 'src/host/main.ts'
 const VERSION_BLOCK = [
   "if (process.argv.length === 3 && (process.argv[2] === '--version' || process.argv[2] === '-v')) {",
@@ -608,16 +610,19 @@ const tests = {
             ? [entry('l.ts', 'link')]
             : []
       assert.deepEqual(linksUnder(root, 'src/host', fake), ['src/host/d/l.ts'], 'a link in a subfolder is reported')
+      let linked = true
       try {
         fs.symlinkSync(path.join(root, 'src/host/a/b/x.ts'), path.join(root, 'src/host/a/b/link.ts'))
+      } catch (error) {
+        if (error.code !== 'EPERM') throw error
+        linked = false
+      }
+      if (linked)
         assert.deepEqual(
           treeProblems(root).map(p => p.split(':')[0]),
           ['src/host/a/b/link.ts'],
           'a link is reported',
         )
-      } catch (error) {
-        if (error.code !== 'EPERM') throw error
-      }
     } finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
