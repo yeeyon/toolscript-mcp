@@ -108,6 +108,7 @@ import {
   type Written,
   type WrittenFile,
 } from '../core/protocol.ts'
+import { failedCallHints, reachedFailure, type SkillHintFile } from '../core/skills.ts'
 import {
   callDecision,
   changesText,
@@ -199,6 +200,11 @@ export type RunContext = {
    * untrusted run: what it asks for, only the person can do.
    */
   readonly policyNote: string
+  /**
+   * The hint files, read only after a run with a call that reached its server and failed (issue #367): `failedCallHints` puts the
+   * hints of that server after the footer. Absent in `functions try`, which shows no hint.
+   */
+  readonly hintFiles?: () => readonly SkillHintFile[]
   /** Asks the person to approve the tools for one run. `libs`: the saved functions that the program uses, with their code. */
   readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
   /** True when the client can show an approval prompt. */
@@ -833,7 +839,7 @@ const execute = async (
     args: Record<string, unknown>,
     // The signal of a call that the host makes after the sandbox ended (the reader of a background command).
     after?: AbortSignal,
-  ): Promise<Reply & { code?: CallError; cls?: CallClass; untrusted?: true }> => {
+  ): Promise<Reply & { code?: CallError; cls?: CallClass; untrusted?: true; local?: true }> => {
     const target = isCallable(tool, SERVER_NAME) ? splitToolName(tool) : undefined
     if (target === undefined) {
       decided.set(id, 'invalid')
@@ -1027,7 +1033,9 @@ const execute = async (
         () => undefined,
         (err: unknown) => `could not write an attachment of ${tool}: ${errorText(err)}`,
       )
-      return unwritten === undefined ? { ...reply, ...fromServer } : { ok: false, error: unwritten, code: 'failed' }
+      return unwritten === undefined
+        ? { ...reply, ...fromServer }
+        : { ok: false, error: unwritten, code: 'failed', local: true }
     } catch (err) {
       // An abort at the end of the run is also a RequestTimeout to the SDK. The SDK's own timer puts the limit in
       // `data`. A server can send the same code for its own error (mcp-remote does, for a failed login): its text stays.
@@ -1186,6 +1194,7 @@ const execute = async (
     return { reader, path: outputPath, run }
   }
 
+  const unreached = new Set<number>()
   const answerCall = async (
     id: number,
     tool: string,
@@ -1194,7 +1203,9 @@ const execute = async (
   ): Promise<void> => {
     if (ended) return
     const began = performance.now()
-    const { code: failure, cls, untrusted: fromTool, ...r } = await callTool(id, tool, args)
+    const { code: failure, cls, untrusted: fromTool, local, ...r } = await callTool(id, tool, args)
+    // A failure to write an attachment is of this machine, not of the server: no hint helps with it.
+    if (local === true) unreached.add(id)
     if (closed) return
     if (fromTool === true) untrusted = true
     noteReceipt(tool, r)
@@ -1426,6 +1437,17 @@ const execute = async (
   ]
     .filter(n => n !== '')
     .join('\n\n')
+  // The hint files are read only for a failed call that reached its server; a reader that throws costs the run no hint.
+  const hints = (() => {
+    const logged = [...audits].filter(([id]) => !unreached.has(id)).map(([, call]) => call)
+    if (ctx.hintFiles === undefined || !logged.some(reachedFailure)) return ''
+    try {
+      return failedCallHints(ctx.hintFiles(), logged, catalogOf(downstream.states()))
+    } catch (err) {
+      ctx.log(`cannot read the hint files: ${errorText(err)}`)
+      return ''
+    }
+  })()
   const text = formatOutcome(
     outcome,
     calls.length,
@@ -1445,6 +1467,7 @@ const execute = async (
     shown.note,
     notes,
     changesText(changes, failedChanges),
+    hints,
   )
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
   ctx.log(`run_code: ${calls.length} calls, ${seconds} s, ${outcome?.t ?? (ending?.kind || 'no ending')}`)
