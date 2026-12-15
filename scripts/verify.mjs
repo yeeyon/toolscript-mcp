@@ -73,14 +73,14 @@ export async function runVerify({ mode, outDir, meta, table = CASES, testFile = 
   fs.rmSync(file, { force: true })
   const scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-verify-')))
   const onSignal = { child: null }
-  const stop = signal => {
+  // process.exit skips the finally block, so a signal ends the group and removes the temp folder itself.
+  const stop = code => () => {
     if (onSignal.child) endTree(onSignal.child)
-    process.exit(signal === 'SIGINT' ? 130 : 143)
+    fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
+    process.exit(code)
   }
-  const onInt = () => stop('SIGINT')
-  const onTerm = () => stop('SIGTERM')
-  process.once('SIGINT', onInt)
-  process.once('SIGTERM', onTerm)
+  const handlers = { SIGINT: stop(130), SIGTERM: stop(143), SIGHUP: stop(129) }
+  for (const [signal, handler] of Object.entries(handlers)) process.once(signal, handler)
   try {
     const trace = path.join(scratch, 'scenarios.jsonl')
     const eventsFile = path.join(scratch, 'events.jsonl')
@@ -163,8 +163,7 @@ export async function runVerify({ mode, outDir, meta, table = CASES, testFile = 
     lines.push(`tasks ${mode}: ${ok ? 'ok' : 'red'} ${passed}/${required.length} (${shown(file)})`)
     return { code: ok ? 0 : 1, words: judged.words, lines }
   } finally {
-    process.off('SIGINT', onInt)
-    process.off('SIGTERM', onTerm)
+    for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler)
     fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5 })
   }
 }

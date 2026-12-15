@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { watchTask, waitForTask, watchFailures, commandStatusReader } from '../demo/command-watch.mjs'
 import { createClient, streamTransport, within } from './modern-client.mjs'
-import { invalidTiming, titleOf, trace } from './verify-trace.mjs'
+import { cutoffVerdict, invalidTiming, titleOf, trace } from './verify-trace.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const MAIN = path.join(ROOT, 'dist', 'host', 'main.js')
@@ -448,16 +448,6 @@ const clock = () => {
   }
 }
 const samplingOf = host => host.client.messages.filter(m => m.method === 'sampling/createMessage').length
-// True when the job was still running at a read that began at or after 90 s from the send of the call, by the order of
-// the fixture records. The host counts its 90 s from the receipt, which is never earlier than the send, so a read in this
-// window is one that the host took for a read after its cutoff, also when the job started late.
-const runningAtCutoff = (records, sent) => {
-  for (const r of records) {
-    if (r.event === 'exit') return false
-    if (r.event === 'read' && r.at >= sent + 90_000) return true
-  }
-  return false
-}
 
 test(
   titleOf('inline-88'),
@@ -474,7 +464,10 @@ test(
       )
       clk.mark('tools/call', first.resultType)
       const received = Date.now() - startAt(host)
-      if (first.resultType !== expected && (expected === 'complete') === runningAtCutoff(host.records(), clk.sent)) {
+      if (
+        cutoffVerdict({ expected, resultType: first.resultType, records: host.records(), sent: clk.sent }) ===
+        'invalid-timing'
+      ) {
         invalidTiming(id, { elapsedMs: clk.elapsedMs(), steps: clk.steps, starts: count(host.events(), 'start') })
         assert.fail('the runner was too slow for this case; rerun the job')
       }

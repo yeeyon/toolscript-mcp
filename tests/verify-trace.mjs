@@ -188,7 +188,7 @@ export function readTrace(text, ids = ALL_IDS, kinds = ['scenario']) {
 // Every string that a valid line can hold is a fixed word, an id of the table or fixed-length hex, so a leak cannot pass
 // `lineOf`. This is the second check, on the lines as read back. A path is found as a part of a value. The user name is
 // found only as a whole value that is not a fixed word: a user named `ed`, `fail` or `dad` must not turn every run red.
-const VOCABULARY = new Set([
+export const VOCABULARY = new Set([
   ...ALL_IDS,
   ...REASONS,
   ...METHODS,
@@ -213,6 +213,25 @@ export function leaks(lines, { paths = [], name = '' } = {}) {
     return v !== null && typeof v === 'object' && Object.values(v).some(walk)
   }
   return lines.some(walk)
+}
+
+// True when the job was still running at a read that began at or after 90 s from the send of the call, by the order of
+// the fixture records. The host counts its 90 s from the receipt, which is never earlier than the send, so a read in this
+// window is one that the host took for a read after its cutoff, also when the job started late.
+export function runningAtCutoff(records, sent) {
+  for (const r of records) {
+    if (r.event === 'exit') return false
+    if (r.event === 'read' && r.at >= sent + 90_000) return true
+  }
+  return false
+}
+
+// What the first answer of a real-time case means: 'ok' when it is the expected type, 'invalid-timing' when the runner was
+// too slow to make the case meaningful (an 88 s job promoted while still running at the cutoff, or a 94 s job answered
+// inline with no read in the window), else 'failed', a real bug.
+export function cutoffVerdict({ expected, resultType, records, sent }) {
+  if (resultType === expected) return 'ok'
+  return (expected === 'complete') === runningAtCutoff(records, sent) ? 'invalid-timing' : 'failed'
 }
 
 // events: { type: 'test:pass' | 'test:fail', name, nesting, skip, todo }. Returns a word for each required case.

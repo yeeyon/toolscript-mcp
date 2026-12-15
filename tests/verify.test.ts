@@ -4,13 +4,26 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { CASES, invalidTiming, judge, leaks, lineOf, readTrace, trace, TRACE_ENV } from './verify-trace.mjs'
+import {
+  CASES,
+  cutoffVerdict,
+  invalidTiming,
+  judge,
+  leaks,
+  lineOf,
+  readTrace,
+  runningAtCutoff,
+  trace,
+  TRACE_ENV,
+  VOCABULARY,
+} from './verify-trace.mjs'
 import { cli, runVerify } from '../scripts/verify.mjs'
 import { CONTROL } from './fixtures/verify-control-cases.mjs'
 
 const CONTROL_FILE = path.join(import.meta.dirname, 'fixtures', 'verify-control.mjs')
 const META = { commit: 'a'.repeat(40), dirty: false, bundle: 'b'.repeat(64), runner: 'c'.repeat(64) }
 const quiet = { write: () => true }
+const USER = os.userInfo().username
 const scenario = (extra: object = {}) => ({ kind: 'scenario', id: 'answer-once', ok: true, elapsedMs: 5, ...extra })
 
 describe('the writer', () => {
@@ -243,6 +256,42 @@ describe('the judge', () => {
   })
 })
 
+describe('the cutoff decision of the real-time cases', () => {
+  const sent = 1_000_000
+  const start = { event: 'start', at: sent + 3000 }
+  const exit = (at: number) => ({ event: 'exit', at })
+  const read = (at: number) => ({ event: 'read', at })
+  const verdict = (expected: string, resultType: string, records: object[]) =>
+    cutoffVerdict({ expected, resultType, records, sent })
+
+  test('an answer of the expected type is ok', () => {
+    assert.equal(verdict('complete', 'complete', []), 'ok')
+    assert.equal(verdict('task', 'task', []), 'ok')
+  })
+
+  test('an 88 s job promoted while it still ran at the window is invalid-timing', () => {
+    assert.equal(verdict('complete', 'task', [start, read(sent + 90_000)]), 'invalid-timing')
+  })
+
+  test('an 88 s job promoted with no read in the window is a real failure', () => {
+    assert.equal(verdict('complete', 'task', [start, read(sent + 89_999)]), 'failed')
+  })
+
+  test('a 94 s job answered inline after a read in the window is a real failure', () => {
+    assert.equal(verdict('task', 'complete', [start, read(sent + 91_000)]), 'failed')
+  })
+
+  test('a 94 s job answered inline with no read in the window is invalid-timing', () => {
+    assert.equal(verdict('task', 'complete', [start, read(sent + 89_000), exit(sent + 90_500)]), 'invalid-timing')
+  })
+
+  test('an exit record before the read in the window means the job was not running', () => {
+    assert.equal(runningAtCutoff([start, exit(sent + 89_000), read(sent + 90_500)], sent), false)
+    assert.equal(runningAtCutoff([start, read(sent + 90_500), exit(sent + 91_000)], sent), true)
+    assert.equal(verdict('complete', 'task', [start, exit(sent + 89_000), read(sent + 90_500)]), 'failed')
+  })
+})
+
 describe('the failing control, through the real path', () => {
   test('a skipped case, a case with no trace and a missing title turn the run red', async () => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
@@ -286,34 +335,41 @@ describe('the failing control, through the real path', () => {
     }
   })
 
-  test('a trace line that holds the user name turns the run red and no scenario line is written', async () => {
-    const name = os.userInfo().username
-    const table = [{ id: name, mode: 'fast', title: 'control case named after the user' }]
-    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
-    try {
-      const result = await runVerify({
-        mode: 'fast',
-        outDir: out,
-        meta: META,
-        table,
-        testFile: path.join(import.meta.dirname, 'fixtures', 'verify-control-leak.mjs'),
-        stderr: quiet as never,
-      })
-      assert.equal(result.code, 1)
-      assert.ok(result.lines.some(l => l.startsWith('bad-trace: a trace line holds')))
-      const text = fs.readFileSync(path.join(out, 'fast', 'tasks.jsonl'), 'utf8')
-      assert.deepEqual(
-        text
-          .trim()
-          .split('\n')
-          .map(l => JSON.parse(l).kind),
-        ['run', 'verdict'],
-      )
-      assert.equal(JSON.parse(text.trim().split('\n')[1]).badTrace, 1)
-    } finally {
-      fs.rmSync(out, { recursive: true, force: true })
-    }
-  })
+  const clash = VOCABULARY.has(USER)
+    ? `the user name ${USER} is a fixed word of the trace, which no check may flag`
+    : false
+  test(
+    'a trace line that holds the user name turns the run red and no scenario line is written',
+    { skip: clash },
+    async () => {
+      const name = USER
+      const table = [{ id: name, mode: 'fast', title: 'control case named after the user' }]
+      const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
+      try {
+        const result = await runVerify({
+          mode: 'fast',
+          outDir: out,
+          meta: META,
+          table,
+          testFile: path.join(import.meta.dirname, 'fixtures', 'verify-control-leak.mjs'),
+          stderr: quiet as never,
+        })
+        assert.equal(result.code, 1)
+        assert.ok(result.lines.some(l => l.startsWith('bad-trace: a trace line holds')))
+        const text = fs.readFileSync(path.join(out, 'fast', 'tasks.jsonl'), 'utf8')
+        assert.deepEqual(
+          text
+            .trim()
+            .split('\n')
+            .map(l => JSON.parse(l).kind),
+          ['run', 'verdict'],
+        )
+        assert.equal(JSON.parse(text.trim().split('\n')[1]).badTrace, 1)
+      } finally {
+        fs.rmSync(out, { recursive: true, force: true })
+      }
+    },
+  )
 
   test('a stale trace file is removed at the start of a run', async () => {
     const out = fs.mkdtempSync(path.join(os.tmpdir(), 'verify-control-'))
@@ -381,10 +437,13 @@ describe('the command line', () => {
     try {
       fs.mkdirSync(path.join(root, 'dist', 'host'), { recursive: true })
       fs.writeFileSync(path.join(root, 'dist', 'host', 'main.js'), '')
+      // A temp folder inside a git work tree must not make rev-parse find a commit and start a real run.
+      process.env.GIT_CEILING_DIRECTORIES = path.dirname(root)
       const result = await run(['tasks'], root)
       assert.equal(result.code, 1)
       assert.match(result.err[0], /no git commit/)
     } finally {
+      delete process.env.GIT_CEILING_DIRECTORIES
       fs.rmSync(root, { recursive: true, force: true })
     }
   })
