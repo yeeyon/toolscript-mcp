@@ -1,6 +1,7 @@
 // One toolscript-mcp process of tests/oauth-lock.test.ts. It runs the real connect and a tool call of
 // src/host/downstream.ts for each server of the config, over the store in HOME. The parent drives it on stdin:
-// `go` runs one round, `refresh <ms>` sets the refresh timeout of the next rounds, `exit` ends it. It answers on
+// `go` runs one round, `refresh <ms>` sets the refresh timeout of the next rounds, `block` and `unblock` make a rename onto
+// a store file (`*.json`) fail with EPERM or not (a program that holds the store open, on Windows), `exit` ends it. It answers on
 // stdout, one JSON line each: `ready`, then for each round one `{ key, text, at }` line for each server and `end`.
 // Arguments: the home folder, the config file and the refresh timeout in ms.
 
@@ -13,6 +14,14 @@ const [home = '', configFile = '', firstRefreshMs = ''] = process.argv.slice(2)
 let refreshMs = firstRefreshMs
 const parsed = parseConfig(fs.readFileSync(configFile, 'utf8'), {}, process.execPath, process.platform)
 if (!parsed.ok) throw new Error('bad config')
+// The test injection of a blocked store lives here, never in src/.
+let blocked = false
+const rename = fs.promises.rename.bind(fs.promises)
+fs.promises.rename = async (from, to) => {
+  if (blocked && String(to).endsWith('.json'))
+    throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+  return rename(from, to)
+}
 const say = (value: unknown) => void process.stdout.write(`${JSON.stringify(value)}\n`)
 
 const round = async () => {
@@ -46,6 +55,7 @@ const round = async () => {
 say({ ready: true })
 for await (const line of readline.createInterface({ input: process.stdin })) {
   if (line.startsWith('refresh ')) refreshMs = line.slice('refresh '.length)
+  if (line === 'block' || line === 'unblock') blocked = line === 'block'
   if (line === 'go') await round()
   if (line === 'exit') process.exit(0)
 }

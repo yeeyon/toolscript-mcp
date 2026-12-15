@@ -216,6 +216,12 @@ test('staleStoreKeys never names a lock file or a claim file of a refresh as a s
   assert.deepEqual(staleStoreKeys(['gone-0123456789abcdef.json', lock, claim], new Set()), ['gone'])
 })
 
+test('staleStoreKeys never names a handover file of a refresh as a store', () => {
+  const store = 'gone-0123456789abcdef.json'
+  assert.deepEqual(staleStoreKeys([`${store}.${'0f'.repeat(8)}.next`], new Set()), [])
+  assert.deepEqual(staleStoreKeys([store, `${store}.${'0f'.repeat(8)}.next`], new Set()), ['gone'])
+})
+
 test('staleStoreKeys names each store file that no server uses, once, by its key', () => {
   const files = ['gone-0123456789abcdef.json', 'gone-fedcba9876543210.json', 'used-0123456789abcdef.json', 'x.tmp']
   assert.deepEqual(staleStoreKeys(files, new Set(['used-0123456789abcdef.json'])), ['gone'])

@@ -2,14 +2,31 @@
 
 import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { REFRESH_TIMEOUT_MS } from '../src/host/oauth.ts'
-import { PONG, cleanup, until, setup, group, round, requests, revocations, stop, type Fake } from './oauth-lock-util.ts'
+import {
+  PONG,
+  cleanup,
+  until,
+  setup,
+  group,
+  round,
+  requests,
+  revocations,
+  stop,
+  type Fake,
+  type Setup,
+} from './oauth-lock-util.ts'
 
 after(cleanup)
 
 // The races of a takeover are proven in tests/oauthlock.test.ts with no process. Here a round is the plain contention
 // of N live processes, so a few rounds show it.
 const ROUNDS = 4
+
+/** Every name in the store folder. */
+const readdirNames = (s: Setup): string[] => fs.readdirSync(path.dirname(s.files[0] ?? '')).sort()
 
 describe('processes that share one store', { timeout: 180_000 }, () => {
   for (const n of [2, 6]) {
@@ -33,6 +50,78 @@ describe('processes that share one store', { timeout: 180_000 }, () => {
       await stop(children)
     })
   }
+
+  test('6 processes, the store refuses every rename: the tokens go on in handover files, and no used refresh token is sent twice', async () => {
+    const s = await setup()
+    const [fake] = s.fakes as [Fake]
+    let children = await group(s, 6)
+    for (const c of children) c.block()
+    const pongs = Array(6).fill(PONG)
+    const why = () => children.map(c => c.stderr()).join('')
+    // The proof is by order: each round ends only when all 6 processes have their answer, and each assert reads what the
+    // fake recorded. No wait and no time bound is asserted.
+    // a. Round 1, store blocked in all 6.
+    const used = s.fileRefresh()
+    let before = requests(fake)
+    let { lines } = await round(s, children)
+    assert.deepEqual(
+      lines.map(l => l.text),
+      pongs,
+      why(),
+    )
+    assert.equal(requests(fake) - before, 1, 'a: one refresh request')
+    assert.equal(revocations(s), 0, 'a: no revocation')
+    assert.equal(s.fileRefresh(), used, 'a: the store file still holds the used token')
+    assert.equal(s.storedRefresh(), fake.seen.lastRefresh, 'a: the resolver gives the token that the fake issued last')
+    assert.deepEqual(s.leftovers(), [], 'a: only the handover chain is beside the store')
+    // b. Round 2, still blocked: the chain has two files.
+    before = requests(fake)
+    ;({ lines } = await round(s, children))
+    assert.deepEqual(
+      lines.map(l => l.text),
+      pongs,
+      why(),
+    )
+    assert.equal(requests(fake) - before, 1, 'b: one refresh request')
+    assert.equal(revocations(s), 0, 'b: no revocation')
+    assert.equal(s.fileRefresh(), used, 'b: the store file still holds the used token')
+    assert.equal(s.storedRefresh(), fake.seen.lastRefresh, 'b: the resolver follows the chain')
+    assert.equal(s.handovers().length, 2, 'b: a handover file for each used token')
+    // c. All 6 stop, 6 new ones start with the store still blocked: the tokens outlive the holder.
+    await stop(children)
+    before = requests(fake)
+    children = await group(s, 6)
+    for (const c of children) c.block()
+    for (const c of children) c.go()
+    await Promise.all(children.map(c => c.ended()))
+    assert.deepEqual(
+      children.flatMap(c => c.lines().map(l => l.text)),
+      pongs,
+      why(),
+    )
+    assert.equal(requests(fake) - before, 0, 'c: no refresh request')
+    // d. The store is free again: the next refresh saves the newest tokens and removes the handover files.
+    for (const c of children) c.block(false)
+    before = requests(fake)
+    ;({ lines } = await round(s, children))
+    assert.deepEqual(
+      lines.map(l => l.text),
+      pongs,
+      why(),
+    )
+    assert.equal(requests(fake) - before, 1, 'd: one refresh request')
+    assert.equal(s.fileRefresh(), fake.seen.lastRefresh, 'd: the store file holds the newest token')
+    assert.deepEqual(
+      readdirNames(s),
+      s.files.map(f => path.basename(f)),
+      'd: no handover, lock, claim or temp file',
+    )
+    // e. The fake saw each refresh token in at most one request, and revoked nothing.
+    const sent = fake.seen.tokens.filter(f => f.get('grant_type') === 'refresh_token').map(f => f.get('refresh_token'))
+    assert.equal(new Set(sent).size, sent.length, 'e: a refresh token was sent twice')
+    assert.equal(revocations(s), 0, 'e: no revocation')
+    await stop(children)
+  })
 
   test('a call with a working token sends no refresh and makes no lock file', async () => {
     const s = await setup()

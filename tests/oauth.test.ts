@@ -31,7 +31,10 @@ after(async () => {
 const stores: string[] = []
 /** Every name in a store folder that is not a store file: a lock, a claim or a temp file. A folder that is not made has none. */
 const leftovers = (storeDir: string): string[] =>
-  fs.existsSync(storeDir) ? fs.readdirSync(storeDir).filter(name => !name.endsWith('.json')) : []
+  fs.existsSync(storeDir)
+    ? // A handover file waits for a save that works, so it is not left over (tests/oauth-lock.test.ts checks its chain).
+      fs.readdirSync(storeDir).filter(name => !name.endsWith('.json') && !name.endsWith('.next'))
+    : []
 afterEach(() => {
   const left = stores.splice(0).flatMap(leftovers)
   assert.deepEqual(left, [], 'a lock, claim or temp file stayed in the store folder')
@@ -1043,6 +1046,26 @@ describe('the running server', () => {
     assert.equal(await s.login(), 0, s.lines.join('\n'))
     assert.equal(await s.ping(downstream), PONG)
     assert.equal(await s.ping(s.connect()), PONG, 'a new link uses the tokens of the login')
+  })
+
+  test('a login after a blocked save wins: the handover file is never applied and the login save removes it', async () => {
+    const fake = await startFake()
+    const s = setup(fake)
+    assert.equal(await s.login(), 0, s.lines.join('\n'))
+    const downstream = s.connect()
+    assert.equal(await s.ping(downstream), PONG)
+    await refreshUnsaved(fake, s, downstream)
+    const storeDir = path.join(s.home, '.toolscript-mcp', 'oauth')
+    const handovers = () => fs.readdirSync(storeDir).filter(name => name.endsWith('.next'))
+    assert.equal(handovers().length, 1, 'the blocked save left a handover file')
+    assert.equal(await s.ping(s.connect()), PONG, 'a new link takes the tokens of the handover file')
+    assert.equal(await s.login(), 0, s.lines.join('\n'))
+    const login = JSON.parse(s.storeText()).tokens.refresh_token
+    assert.deepEqual(handovers(), [], 'the save of the login removed the handover file')
+    fake.expire()
+    assert.equal(await s.ping(downstream), PONG)
+    const refreshes = fake.seen.tokens.filter(form => form.get('grant_type') === 'refresh_token')
+    assert.equal(refreshes.at(-1)?.get('refresh_token'), login, 'the refresh sent the refresh token of the login')
   })
 
   test('refreshed tokens that the store never took do not replace the grant of a later login', async () => {

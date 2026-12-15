@@ -4,12 +4,13 @@
 
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import type { ServerKey } from '../src/core/config.ts'
+import { handoverName } from '../src/core/handover.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
 import { servers, startFake, type Fake } from './fake-oauth.ts'
@@ -80,6 +81,8 @@ export const startChild = (home: string, configFile: string, refreshMs: number |
     },
     /** The refresh timeout of the next rounds, in ms. */
     refreshTime: (ms: number) => void proc.stdin.write(`refresh ${ms}\n`),
+    /** Makes each rename onto a store file of this process fail with EPERM, or not. */
+    block: (on = true) => void proc.stdin.write(on ? 'block\n' : 'unblock\n'),
     ended: () => ended,
     lines: () => lines,
     stderr: () => err,
@@ -123,17 +126,39 @@ export const setup = async (count = 1) => {
   for (const f of fakes) f.change.reuseDetection = true
   const files = keys.map((key, i) => storeFile(home, key, fakes[i]?.url ?? ''))
   const dir = path.dirname(files[0] ?? '')
+  // The store tokens of store `i`, and the names of the handover files that follow them (the chain that counts).
+  const chain = (i: number) => {
+    const file = files[i] ?? ''
+    const names: string[] = []
+    let tokens = (JSON.parse(fs.readFileSync(file, 'utf8')) as { tokens: { refresh_token: string } }).tokens
+    for (;;) {
+      const name = handoverName(path.basename(file), createHash('sha256').update(tokens.refresh_token).digest('hex'))
+      if (!fs.existsSync(path.join(dir, name))) return { names, tokens }
+      names.push(name)
+      tokens = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as typeof tokens
+    }
+  }
   return {
     home,
     configFile,
     keys,
     fakes,
     files,
-    /** The files in the store folder that are not store files: locks, claims, temp files. */
-    leftovers: () => fs.readdirSync(dir).filter(name => !name.endsWith('.json')),
-    storedRefresh: (i = 0) =>
+    /**
+     * The files in the store folder that are not store files: locks, claims, temp files, and handover files that no
+     * chain from the store reaches. The handover files of the live chain wait for a save that works, and are not left over.
+     */
+    leftovers: () => {
+      const live = new Set(files.flatMap((_, i) => chain(i).names))
+      return fs.readdirSync(dir).filter(name => !name.endsWith('.json') && !live.has(name))
+    },
+    /** The refresh token that counts for store `i`: the end of the handover chain after the tokens of the store file. */
+    storedRefresh: (i = 0) => chain(i).tokens.refresh_token,
+    /** The refresh token that the store file itself holds, whatever the handover files say. */
+    fileRefresh: (i = 0) =>
       (JSON.parse(fs.readFileSync(files[i] ?? '', 'utf8')) as { tokens: { refresh_token: string } }).tokens
         .refresh_token,
+    handovers: () => fs.readdirSync(dir).filter(name => name.endsWith('.next')),
   }
 }
 export type Setup = Awaited<ReturnType<typeof setup>>

@@ -33,6 +33,8 @@ import {
 import { oauthFile } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { silentReason } from '../core/lock.ts'
+import { HANDOVER_MAX_BYTES, followChain, handoverName, isHandoverName } from '../core/handover.ts'
+import { writeConfig } from './configfile.ts'
 import { dropLock, takeLock, type LockFs } from './oauthlock.ts'
 
 // All three are OAuthErrors: the SDK passes on an OAuthError from a refresh, and starts a login after any other error.
@@ -160,6 +162,65 @@ export const readStore = async (file: string): Promise<Stored> => {
   }
 }
 
+const handoverPath = (file: string, refresh: string): string =>
+  path.join(path.dirname(file), handoverName(path.basename(file), createHash('sha256').update(refresh).digest('hex')))
+
+/**
+ * The tokens in the handover file of `file` for the used refresh token `refresh`, or undefined. The file is read as
+ * untrusted: a regular file, no link, at most HANDOVER_MAX_BYTES, the token schema of the store. A file that fails any
+ * of it, a read that fails and a file that is not there are all the same: no handover.
+ */
+const readHandover = async (file: string, refresh: string): Promise<OAuthTokens | undefined> => {
+  const name = handoverPath(file, refresh)
+  try {
+    const info = await fs.promises.lstat(name)
+    if (!info.isFile() || info.size > HANDOVER_MAX_BYTES) return undefined
+    const json = parseJson(await fs.promises.readFile(name, 'utf8'))
+    if (!json.ok) return undefined
+    const tokens = OAuthTokensSchema.safeParse(json.value).data
+    return tokens && { ...tokens, ...stampOf(json.value) }
+  } catch {
+    return undefined
+  }
+}
+
+/** The tokens of the store and then each handover after them: the last one counts. */
+const chainOf = (file: string, tokens: OAuthTokens): Promise<OAuthTokens[]> =>
+  followChain(tokens, refresh => readHandover(file, refresh))
+
+/** The tokens that count for the tokens `stored` of the store file `file`: the end of their handover chain. */
+const counting = async (file: string, stored: OAuthTokens | undefined): Promise<OAuthTokens | undefined> =>
+  stored && (await chainOf(file, stored)).at(-1)
+
+/** The tokens that count in the store file `file`. */
+const readCounting = async (file: string): Promise<OAuthTokens | undefined> =>
+  counting(file, (await readStore(file)).tokens)
+
+/**
+ * Keeps the tokens that a refresh got when the store would not take them, in a new file beside it: creating a file is
+ * not blocked by a program that has the store open. Gives true when the file is there.
+ */
+const writeHandover = async (file: string, used: string, tokens: OAuthTokens): Promise<boolean> => {
+  try {
+    await writeConfig(handoverPath(file, used), JSON.stringify(tokens), false)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Removes the handover files of `file`, after the store took tokens that are newer than all of them. A file that Windows refuses stays for the next save. */
+const sweepHandovers = async (file: string): Promise<void> => {
+  const dir = path.dirname(file)
+  const base = path.basename(file)
+  const names = await fs.promises.readdir(dir).catch(() => [] as string[])
+  await Promise.all(
+    names
+      .filter(name => isHandoverName(base, name))
+      .map(name => fs.promises.rm(path.join(dir, name), { force: true }).catch(() => {})),
+  )
+}
+
 /**
  * Renames `from` over `to`. Windows refuses it while another reader or writer has `to` open, so it tries again for up
  * to RENAME_WAIT_MS.
@@ -185,17 +246,23 @@ const LOCK_MARGIN_MS = 10_000
  * Changes the store: a new 0600 file in a 0700 folder, then a rename, so a reader in another process never sees a
  * part of a file. Windows does not apply the modes. A change that gives undefined leaves the store.
  */
-const updateStore = async (file: string, change: (stored: Stored) => Stored | undefined): Promise<void> => {
+const updateStore = async (
+  file: string,
+  change: (stored: Stored) => Stored | undefined | Promise<Stored | undefined>,
+  fold = false,
+): Promise<void> => {
   const dir = path.dirname(file)
   await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
   // mkdir does not change a folder that exists.
   if (process.platform !== 'win32') await fs.promises.chmod(dir, 0o700)
-  const next = change(await readStore(file))
+  const next = await change(await readStore(file))
   if (next === undefined) return
   const temp = `${file}.${randomUUID()}.tmp`
   try {
     await fs.promises.writeFile(temp, JSON.stringify(next, null, 2), { mode: 0o600, flag: 'wx' })
     await renameOver(temp, file)
+    // The store now holds tokens that are newer than every handover file, so none counts any more.
+    if (fold) await sweepHandovers(file)
   } finally {
     await fs.promises.rm(temp, { force: true })
   }
@@ -207,7 +274,7 @@ const updateStore = async (file: string, change: (stored: Stored) => Stored | un
  */
 const rotated = async (file: string, old: string): Promise<OAuthTokens | undefined> => {
   for (let waited = 0; ; waited += ROTATE_POLL_MS) {
-    const { tokens } = await readStore(file)
+    const tokens = await readCounting(file)
     if (tokens?.refresh_token !== undefined && tokens.refresh_token !== old) return tokens
     if (waited >= ROTATE_WAIT_MS) return undefined
     await new Promise(resolve => setTimeout(resolve, ROTATE_POLL_MS))
@@ -379,15 +446,29 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       try {
         // A login in another process can save during the refresh: its client and tokens stay. The SDK reads the
         // tokens of the next request from the store, not from this answer.
-        await updateStore(file, stored =>
-          stored.tokens?.refresh_token === storeHad ? { ...stored, tokens } : undefined,
+        // The store can hold an older refresh token than `sent`, with the later ones in handover files.
+        await updateStore(
+          file,
+          async stored =>
+            stored.tokens !== undefined &&
+            (await chainOf(file, stored.tokens)).some(step => step.refresh_token === storeHad)
+              ? { ...stored, tokens }
+              : undefined,
+          true,
         )
         unsaved.delete(file)
       } catch (err) {
-        unsaved.set(file, { tokens, storeHad })
         const cause = (err as NodeJS.ErrnoException).code ?? errorText(err)
+        // A rotated refresh token is used up: the next process must get the new one, whatever blocks the store.
+        const handed = tokens.refresh_token !== sent && (await writeHandover(file, sent, tokens))
+        // The memory of this process is the last resort when the store cannot be read at all.
+        unsaved.set(file, { tokens, storeHad })
         console.error(
-          `toolscript-mcp: could not save the refreshed OAuth tokens in ${file} (${cause}). They work until toolscript-mcp stops or the store gets other tokens, as from a login.`,
+          `toolscript-mcp: could not save the refreshed OAuth tokens in ${file} (${cause}). ${
+            handed
+              ? 'The tokens are kept in a file beside it until the store takes them.'
+              : 'They work until toolscript-mcp stops or the store gets other tokens, as from a login.'
+          }`,
         )
       }
       return tokens
@@ -402,13 +483,15 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
     const kept = unsaved.get(file)
     let tokens: OAuthTokens | undefined
     try {
-      tokens = (await readStore(file)).tokens
+      tokens = await readCounting(file)
     } catch (err) {
       // A store that another program holds open still leaves this process the tokens in memory.
       if (kept !== undefined) return kept.tokens
       throw err
     }
-    if (kept !== undefined && tokens?.refresh_token === kept.storeHad) return kept.tokens
+    // The handover chain can end at the tokens in memory: they are the same tokens.
+    if (kept !== undefined && [kept.storeHad, kept.tokens.refresh_token].includes(tokens?.refresh_token))
+      return kept.tokens
     unsaved.delete(file)
     return tokens
   }
@@ -473,7 +556,7 @@ export const oauthProvider = (file: string, oauth: OAuth, mode: LoginMode | Serv
       if (!login) return
       fresh = keepTokens(tokens)
       const client = own && { info: own, redirectUrl }
-      await updateStore(file, stored => ({ ...stored, ...(client && { client }), tokens }))
+      await updateStore(file, stored => ({ ...stored, ...(client && { client }), tokens }), true)
     },
     redirectToAuthorization: url => (login ? login.open(url) : needLogin()),
     saveCodeVerifier: code => {

@@ -16,7 +16,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   holds the parts of the modern era: the discover test, the `_meta` size, the stream stamp and the `requestState` set. The legacy effects are
   those of 1.0.5, kept in `tests/fixtures/mux-1.0.5.ts` and compared by `tests/mux-diff.test.ts`), `share.ts` (the class of a stdio server when sharing is on and the
   text of its share key), `broker.ts` (the wire of the broker: limits, endpoint name, the mutual
-  proof of the key, the entry, `PATH` resolve), `lock.ts` (the content of the OAuth refresh lock file, its parse and
+  proof of the key, the entry, `PATH` resolve), `handover.ts` (the name of an OAuth handover file, `isHandoverName`, the chain rule `followChain` with its caps), `lock.ts` (the content of the OAuth refresh lock file, its parse and
   the stale decision, and the reason text of a silent token endpoint), `spawn.ts` (the reason text of a stdio command that cannot start: the command only, never an argument or a variable), `serial.ts` (the calls of one tool that a program awaited one after another, for the footer
   note on `Promise.all`), `workspace.ts` (the built-in Workspace, issue #144: the tool table with a class for each
   tool, the limits, the check of a path text, globs, exclusions, the refusal of a root, the binding of a session to its
@@ -87,7 +87,12 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode
-    or in the mode of the running server, which never starts a login.
+    or in the mode of the running server, which never starts a login. When the store refuses the save of a rotated refresh
+    token (Windows: another program holds the store open), the holder writes the new tokens to a handover file
+    (`<store file>.<16 hex of SHA-256 of the used refresh token>.next`, 0600, exclusive, under the lock). Every reader that
+    decides on tokens (`current`, `renew`, `rotated`, the save condition) takes the end of the chain from the store
+    through those files (`chainOf`, `counting`; `readHandover` reads a file as untrusted), and the next save that works
+    (`fold` of `updateStore`: a refresh or a login) removes them (`sweepHandovers`).
   - `sigv4.ts`: the AWS SigV4 signing of an HTTP entry with `"sigv4"` (issue #135), with `node:crypto`. The credentials
     come from `aws configure export-credentials --profile <name>` and stay in memory until 5 minutes before they expire.
   - `oauthlock.ts`: the lock file of one OAuth refresh (`<store>.lock`), taken in `renew` of `oauth.ts`: the create

@@ -64,6 +64,7 @@ shows the cause. The next search or call tries the refresh again.
 
 Sessions that share one token store refresh one at a time, so a server that revokes a reused refresh token keeps your login.
 A `.lock` file can show beside the store for a moment. If a session waits up to 20 s for another session, `search_tools` shows the cause. The next call tries again.
+On Windows another program can block the store, for example a virus scanner that holds it open. The refreshed tokens are then in a `.next` file beside the store until the next refresh saves them. Every session uses them, so none asks for a new login. The `.next` file holds tokens like the store does and has the same access rights.
 
 ## AWS SigV4
 
