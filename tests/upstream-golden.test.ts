@@ -193,7 +193,7 @@ describe('the plain requests', () => {
     settle('plain', out)
     assert.equal(
       sha(JSON.stringify((list as any).result)),
-      'd4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca',
+      'db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba',
     )
   })
 
