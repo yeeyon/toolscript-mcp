@@ -661,6 +661,13 @@ const warmUp = async (ctx, home) => {
     const end = Date.now() + LIMIT
     while (cachedEntries(home) < 2 && Date.now() < end) await sleep(200)
     if (cachedEntries(home) < 2) log('warm-up: the tool cache has fewer than 2 entries')
+    // The cache can be ready while csc.exe is still running. Let the first host finish the guard for this
+    // HOME before closing it, so the measured hosts do not start competing compilers on Windows.
+    if (process.env.BENCH_WAIT_GUARD === '1') {
+      const timeout = new Promise(resolve => setTimeout(() => resolve(undefined), GUARD_WAIT_MS).unref())
+      const guard = await Promise.race([s.guardLine, s.exited.then(() => undefined), timeout])
+      log(`warm-up: ${guard?.text ?? 'no child guard response'}`)
+    }
   }
   await closeAll([s])
   ctx.live.delete(s)
