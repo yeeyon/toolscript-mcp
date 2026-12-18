@@ -365,7 +365,7 @@ describe('concurrent onboard runs over a bad checkpoint', () => {
     return home
   }
 
-  test('a second run that reads the bad file while the first holds the lock waits, and both end with one attempt', async () => {
+  test('a second run that reads the bad file while the first holds the lock waits, and both end with one attempt', async t => {
     const home = tempHome()
     try {
       const file = onboardFile(home)
@@ -373,13 +373,26 @@ describe('concurrent onboard runs over a bad checkpoint', () => {
       const a = newCheckpoint(ATTEMPT, '/c.json', T0)
       const b = newCheckpoint(OTHER, '/c.json', T0)
       let second: Promise<Checkpoint> | undefined
-      // The gap: A has read the bad file under its lock and is about to remove it. B starts then. Without the lock B reads the bad
-      // file too and removes it as well, so each makes an attempt.
+      // Hold A until B tries the same lock. Inspect the file at unlock, before either caller can win a new create.
+      const waiting = Promise.withResolvers<void>()
+      const open = fs.promises.open
+      const unlink = fs.promises.unlink
+      const atUnlock: (string | undefined)[] = []
+      t.mock.method(fs.promises, 'unlink', async (name: string) => {
+        if (name === file + '.lock')
+          atUnlock.push(fs.existsSync(file) ? parseCheckpoint(fs.readFileSync(file, 'utf8'))?.attempt : undefined)
+        return unlink(name)
+      })
       const first = await ensureCheckpoint(home, a, async () => {
+        t.mock.method(fs.promises, 'open', (...args: Parameters<typeof open>) => {
+          if (args[0] === file + '.lock' && args[1] === 'wx') waiting.resolve()
+          return open(...args)
+        })
         second = ensureCheckpoint(home, b)
-        await new Promise(resolve => setTimeout(resolve, 300))
+        await Promise.race([waiting.promise, second.then(() => assert.fail('B finished while A held the lock'))])
       })
       const other = await second
+      assert.equal(atUnlock[0], ATTEMPT, 'publish the repaired checkpoint before releasing the lock')
       assert.equal(first.attempt, ATTEMPT)
       assert.equal(other?.attempt, ATTEMPT, 'B must keep the attempt of A, not make a second one')
       assert.equal(parseCheckpoint(fs.readFileSync(file, 'utf8'))?.attempt, ATTEMPT)

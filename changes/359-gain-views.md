@@ -1,1 +1,0 @@
-- `toolscript-mcp gain` has views: `--daily`, `--weekly` (weeks start on Monday) and `--monthly` tables, a `--graph` of the last 30 days as `#` bars, and `--server <key>` for the runs that called one server (a run that called two servers counts for both). `--json` adds `view`, `dayZone` and, for a table view, `buckets`.
