@@ -498,6 +498,7 @@ export const createHost = (
         shapes,
         filesDir,
         policyNote: fresh.note,
+        hintFiles,
         ask: (needed, code, libs) =>
           elicit(
             extra,

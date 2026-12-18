@@ -17,6 +17,7 @@ import {
   type SavedFunction,
 } from './functions.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
+import { splitToolName } from './protocol.ts'
 import { SKILLS_LIST_CHARS, SKILLS_MAX, type SkillCaps } from './skilloptions.ts'
 
 /** A skill entry as plain data: the same for the same input on every OS, with no path, date or home folder in it. */
@@ -268,6 +269,46 @@ export const usageHints = (
     return `${out}${part === '' ? '' : `\n\n${part}`}${cut}`
   }
   return out
+}
+
+/** A nested call of a run, as far as `failedCallHints` reads it: `error` is the code of the run log (`CallError`). */
+export type FailedCallInput = { readonly tool: string; readonly ok: boolean; readonly error?: string }
+
+/**
+ * True for a call that reached its server and failed there: the server answered with an error (`tool-error`), or the exchange
+ * failed after the send (`failed`). A refusal of the policy or the guard, a missing server, a timeout, a cancel and a call that
+ * never finished are not: the hint of a server cannot help with them.
+ */
+export const reachedFailure = (call: FailedCallInput): boolean =>
+  !call.ok && (call.error === 'tool-error' || call.error === 'failed')
+
+/**
+ * The `## Usage hints` section for the servers of the failed calls of a run, or '' when no call reached its server and failed. The
+ * failed tools are the `found` tools and all the tools that the server lists are `offered`, so a file applies by the rules of a
+ * `search_tools` result. A name that no server lists adds nothing. The cap is that of a ranked result (1,200 characters). The text
+ * comes from the hint files only, never from the failed result, so it is trusted text and sits outside the wrapper of untrusted content.
+ */
+export const failedCallHints = (
+  files: readonly SkillHintFile[],
+  calls: readonly FailedCallInput[],
+  catalog: readonly { readonly server: string; readonly tool: string }[],
+): string => {
+  const found = new Map<string, string[]>()
+  for (const call of calls) {
+    if (!reachedFailure(call)) continue
+    const target = splitToolName(call.tool)
+    if (target === undefined || !catalog.some(t => t.server === target.server && t.tool === target.name)) continue
+    const names = found.get(target.server) ?? []
+    if (!names.includes(target.name)) names.push(target.name)
+    found.set(target.server, names)
+  }
+  if (found.size === 0) return ''
+  const servers = [...found].map(([serverKey, names]) => ({
+    serverKey,
+    found: names,
+    offered: catalog.filter(t => t.server === serverKey).map(t => t.tool),
+  }))
+  return usageHints(files, servers, true)
 }
 
 // A saved function as a skill name: camel case to kebab case, then the fold of a stem.
