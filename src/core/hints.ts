@@ -612,6 +612,67 @@ export const appendItems = (text: string, items: readonly string[]): string => {
   return added.length === 0 ? text : `${text.trimEnd()}\n${added.join('\n')}\n`
 }
 
+/** The hints of a hint file's body, in file order: what `--replace <n>` of `hints approve` counts (the first is 1). */
+export const fileItems = (text: string): string[] => itemSpans(text).spans.map(s => s.text)
+
+/**
+ * The hints of a file by position: for each, its text (as `hintItems` gives it), the first and last line of it in `lines` (which
+ * keep their line ends), and `stray` when a line after its first is neither blank nor indented (a heading or prose that
+ * `hintItems` folds into it), or when it starts inside the closing line of the front matter. The head is found by the rule of
+ * `splitFile`, so the numbers are those of `fileItems`, the hash and the may-conflict list.
+ */
+export const itemSpans = (
+  text: string,
+): { lines: string[]; spans: { start: number; end: number; stray: boolean; text: string }[] } => {
+  const lines = text.split(/(?<=\n)/)
+  const bom = text.startsWith('\uFEFF') ? 1 : 0
+  const head = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(text.slice(bom))
+  const headEnd = head === null ? 0 : bom + head[0].length
+  const spans: { start: number; end: number; stray: boolean; text: string }[] = []
+  let pos = 0
+  for (let k = 0; k < lines.length; k++) {
+    const full = lines[k]!
+    const lineStart = pos
+    pos += full.length
+    if (pos <= headEnd) continue
+    const partial = lineStart < headEnd
+    const line = full
+      .slice(partial ? headEnd - lineStart : 0)
+      .replace(/^\uFEFF/, '')
+      .replace(/\r?\n$/, '')
+    if (line.trim() === '') continue
+    const last = spans[spans.length - 1]
+    if (last === undefined || /^\s*[-*]\s+/.test(line)) spans.push({ start: k, end: k, stray: partial, text: line })
+    else {
+      last.end = k
+      last.text += `\n${line}`
+      if (!/^\s/.test(line)) last.stray = true
+    }
+  }
+  return { lines, spans }
+}
+
+/**
+ * A hint file's text with hint `n` (the first is 1) put in place of one bullet: its lines, and the indented lines under it, only.
+ * Every other line stays byte for byte, and the new line has the line end of the one it replaces. `range` when there is no
+ * hint n; `stray` when the hint holds a line that is neither blank nor indented, which a replacement would delete.
+ */
+export const replaceItemAt = (
+  text: string,
+  n: number,
+  replacement: string,
+): { text: string } | { error: 'range' | 'stray' } => {
+  const { lines, spans } = itemSpans(text)
+  const span = spans[n - 1]
+  if (span === undefined) return { error: 'range' }
+  if (span.stray) return { error: 'stray' }
+  const end = lines[span.end]!
+  const term = /\r?\n$/.exec(end)?.[0] ?? ''
+  const bom = span.start === 0 && lines[0]!.startsWith('\uFEFF') ? '\uFEFF' : ''
+  const line = `${bom}- ${oneLine(replacement)}${term}`
+  return { text: [...lines.slice(0, span.start), line, ...lines.slice(span.end + 1)].join('') }
+}
+
 /** A hint file's text without one hint (by key); undefined when no hint is left. */
 export const removeFromFile = (text: string, key: string): string | undefined => {
   const { head, body } = splitFile(text)

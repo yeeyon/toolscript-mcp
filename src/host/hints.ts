@@ -5,12 +5,13 @@
 // of these commands from changing the folder at once. A proposal file is untrusted: `inspectPending` takes it or says why not,
 // and a reason never holds text of the file. It prints to stderr, as `allow` does.
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { launchWords, hintsCommand } from '../core/commands.ts'
-import { hintFileName, parseHint } from '../core/hints.ts'
+import { fileItems, hintFileName, hintKey, parseHint } from '../core/hints.ts'
 import { hintsFolder, hintsLockFile, pendingHintsFolder } from '../core/paths.ts'
 import { errorText } from '../core/protocol.ts'
 import { hintSkillName } from '../core/skills.ts'
@@ -18,6 +19,8 @@ import { readSkillFiles } from './skills.ts'
 import { SERVER_NAME } from '../core/tools.ts'
 import {
   HINT_FILE_BYTES,
+  conflictBullets,
+  holdsBullet,
   PENDING_BYTES,
   PENDING_MAX,
   PENDING_NAME,
@@ -34,7 +37,7 @@ import type { CheckIo } from './diagnose.ts'
 import { listMarkdown, readRegular } from './hintpending.ts'
 
 export const HINTS_USAGE =
-  'usage: toolscript-mcp hints list|approve <file>|discard <file> [--as <name>] [--apply] [--help]'
+  'usage: toolscript-mcp hints list|approve <file>|discard <file> [--as <name>] [--replace <n>:<hash>] [--apply] [--help]'
 
 type Failed = { readonly code: number; readonly text: string }
 
@@ -136,11 +139,12 @@ const commandLines = (
   file: string,
   apply: boolean,
   as?: string,
+  replace?: string,
 ): string[] => {
   const start = launchWords(io.platform, io.launch)
   if (!start.ok) return [...start.lines]
   return subs.flatMap(sub => {
-    const command = hintsCommand(start.run, sub, file, apply, as)
+    const command = hintsCommand(start.run, sub, file, apply, as, replace)
     return command === undefined ? [] : [command]
   })
 }
@@ -200,7 +204,22 @@ const targetOf = (io: CheckIo, proposal: Proposal, as: string | undefined): { na
   return { name: reaching[0] ?? hintFileName(proposal.server, []), others: reaching.slice(1) }
 }
 
-const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): Promise<number> => {
+/** A bullet of the person's file for the terminal: one line, no control character, cut. */
+const shownBullet = (text: string): string => {
+  const line = text.replace(/[\u0000-\u001f\u007f]/g, ' ')
+  return line.length > 160 ? `${line.slice(0, 157)}...` : line
+}
+
+/** The 8 hex characters of the SHA-256 of a hint (its `hintKey`): the dry run prints it, and `--replace` must give it back. */
+const itemHash = (item: string): string => createHash('sha256').update(hintKey(item)).digest('hex').slice(0, 8)
+
+const approve = async (
+  io: CheckIo,
+  file: string,
+  apply: boolean,
+  as?: string,
+  replace?: { n: number; hash: string },
+): Promise<number> => {
   const run = async (): Promise<Out> => {
     const got = takeProposal(io.home, file)
     if (isFailed(got)) return { code: got.code, lines: [got.text] }
@@ -209,13 +228,28 @@ const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): 
     const existing = readTarget(io.home, target)
     if (isFailed(existing)) return { code: existing.code, lines: [existing.text] }
     const hints = listMarkdown(hintsFolder(io.home))
-    const plan = planApprove(proposal, target, existing, hints.kind === 'ok' ? hints.names.length : 0)
+    // The number is the person's choice from a dry run, so a file that changed since then is refused, never guessed at.
+    // A file that holds the new hint already is an approve that runs again: only the proposal goes.
+    if (replace !== undefined && existing.kind === 'file' && !holdsBullet(proposal, existing.text)) {
+      const item = fileItems(existing.text)[replace.n - 1]
+      if (item !== undefined && itemHash(item) !== replace.hash)
+        return {
+          code: 2,
+          lines: [
+            `hints approve did not run: hint ${replace.n} of ${target} changed since the dry run. Nothing was changed. Run the dry run again.`,
+          ],
+        }
+    }
+    const plan = planApprove(proposal, target, existing, hints.kind === 'ok' ? hints.names.length : 0, replace?.n)
     if (!plan.ok) return { code: 2, lines: [`hints approve did not run: ${plan.reason}. Nothing was changed.`] }
+    const conflicts = existing.kind === 'file' && replace === undefined ? conflictBullets(proposal, existing.text) : []
     const what = plan.created
       ? `${target}: a new file`
-      : plan.changed
-        ? `${target}: one more hint`
-        : `${target}: it holds the hint already, so only the proposal goes`
+      : replace !== undefined && plan.changed
+        ? `${target}: hint ${replace.n} replaced`
+        : plan.changed
+          ? `${target}: one more hint`
+          : `${target}: it holds the hint already, so only the proposal goes`
     // `--as` onto an existing file that does not reach the server: the bullet would apply to nothing.
     const misses =
       as !== undefined &&
@@ -233,12 +267,36 @@ const approve = async (io: CheckIo, file: string, apply: boolean, as?: string): 
         lines: [
           'hints approve, a dry run: nothing is written',
           ...proposalLines(proposal),
-          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'})`,
+          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'}${replace === undefined || !plan.changed ? '' : `, replaces hint ${replace.n}`})`,
           ...(others.length > 0
             ? [`These files reach ${proposal.server} too: ${others.join(', ')}. The first one is used.`]
             : []),
+          ...(replace !== undefined && plan.changed && existing.kind === 'file'
+            ? [`replaces hint ${replace.n}: ${shownBullet(hintKey(fileItems(existing.text)[replace.n - 1] ?? ''))}`]
+            : []),
+          ...(conflicts.length > 0
+            ? [
+                `These hints of ${target} name a tool of the proposal, so they may conflict with it. To put the new hint in place of one, run the command below with the --replace shown beside it:`,
+                ...conflicts.map(
+                  c => `  ${c.n}. may conflict: ${shownBullet(c.text)} (--replace ${c.n}:${itemHash(c.item)})`,
+                ),
+              ]
+            : []),
           'use --as <name> for another file',
-          ...(misses ? [missLine] : [loads, 'To do this, run:', ...commandLines(io, ['approve'], file, true, as)]),
+          ...(misses
+            ? [missLine]
+            : [
+                loads,
+                'To do this, run:',
+                ...commandLines(
+                  io,
+                  ['approve'],
+                  file,
+                  true,
+                  as,
+                  replace === undefined ? undefined : `${replace.n}:${replace.hash}`,
+                ),
+              ]),
         ],
       }
     }
@@ -320,7 +378,12 @@ export const runHints = async (args: readonly string[], io: CheckIo): Promise<nu
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { apply: { type: 'boolean' }, as: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: {
+        apply: { type: 'boolean' },
+        as: { type: 'string' },
+        replace: { type: 'string' },
+        help: { type: 'boolean', short: 'h' },
+      },
       allowPositionals: true,
     })
   } catch (err) {
@@ -341,6 +404,18 @@ export const runHints = async (args: readonly string[], io: CheckIo): Promise<nu
       return 2
     }
   }
+  const replaceText = parsed.values.replace
+  let replace: { n: number; hash: string } | undefined
+  if (replaceText !== undefined) {
+    const given = /^([1-9][0-9]{0,3}):([0-9a-f]{8})$/.exec(replaceText)
+    if (sub !== 'approve' || given === null) {
+      io.print(
+        `${sub === 'approve' ? '--replace takes the number and hash of a hint, such as 1:0a1b2c3d, as the dry run prints it' : '--replace goes with approve only'}.\n${HINTS_USAGE}`,
+      )
+      return 2
+    }
+    replace = { n: Number(given[1]), hash: given[2]! }
+  }
   if (sub === 'list' && file === undefined && !apply) return list(io)
   if ((sub !== 'approve' && sub !== 'discard') || file === undefined || rest.length > 0) {
     io.print(HINTS_USAGE)
@@ -353,5 +428,5 @@ export const runHints = async (args: readonly string[], io: CheckIo): Promise<nu
     )
     return 2
   }
-  return sub === 'approve' ? approve(io, file, apply, as) : discard(io, file, apply)
+  return sub === 'approve' ? approve(io, file, apply, as, replace) : discard(io, file, apply)
 }

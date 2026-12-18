@@ -1,0 +1,1 @@
+- `toolscript-mcp hints approve` lists, in the dry run, the bullets of the target file that name a tool of the proposal as `may conflict`, and a new `--replace <n>` (with `--apply`) puts the new bullet in place of bullet n, so a corrected hint no longer lands beside the stale one. The proposal stays add-only; you pick the number.
