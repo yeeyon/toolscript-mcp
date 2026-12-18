@@ -244,6 +244,8 @@ export type HostHooks = {
   readonly proposals?: boolean
   /** The opt-in command owner with start_command and read_command_output. */
   readonly backgroundServer?: string
+  /** In auto mode a command needs a compatible, permitted status reader on the same live server. */
+  readonly backgroundAuto?: boolean
   /** The longest wait for a background command, in ms, from `TOOLSCRIPT_BACKGROUND_WAIT_MS`. Default: the cap. */
   readonly backgroundWaitMs?: number
   /** The threshold from the receipt, in ms, before the host can promote a working command to a task. */
@@ -531,6 +533,7 @@ export const createHost = (
           hooks.backgroundServer !== undefined && {
             background: {
               server: hooks.backgroundServer,
+              auto: hooks.backgroundAuto === true,
               promote: background,
               currentPolicy,
               take: takeFollow,

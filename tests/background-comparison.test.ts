@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import test from 'node:test'
+import { cliVersion, compare, matchesVersion, measure, schedule, usageOf } from '../bench/background-comparison.mjs'
+
+test('the Claude benchmark pins the CLI, alternates the order and previews all eight sessions without login', () => {
+  assert.ok(matchesVersion('2.1.347 (Claude Code)\n'))
+  for (const v of ['2.1.345', '2.1.3470', '2.1.347-preview', '2.1.348']) assert.ok(!matchesVersion(v))
+  const preview = spawnSync(
+    process.execPath,
+    ['bench/background-cutoff.mjs', '--dry-run', '--claude', 'nonexistent', '--reps', '2'],
+    { encoding: 'utf8' },
+  )
+  assert.equal(preview.status, 0, preview.stderr)
+  const plan = JSON.parse(preview.stdout)
+  assert.equal(plan.cliVersion, '2.1.347')
+  assert.equal(plan.runs, 16)
+  assert.equal(plan.sessionsStarted, 0)
+  assert.deepEqual(plan.cells, schedule(1))
+  assert.deepEqual(
+    schedule(2).map(({ arm }: { arm: string }) => arm),
+    ['auto', 'poll', 'auto', 'poll', 'auto', 'poll', 'auto', 'poll'],
+  )
+})
+
+const ordinary = {
+  method: 'tools/call',
+  version: '2026-07-28',
+  clientCapabilities: { extensions: { 'io.modelcontextprotocol/tasks': {} } },
+}
+const handle = { for: 'tools/call', resultType: 'task', taskId: 'a', t: new Date(90_010).toISOString() }
+const get = { method: 'tasks/get', taskId: 'a' }
+const done = { for: 'tasks/get', taskStatus: 'completed', taskId: 'a' }
+const calls = [
+  { event: 'start', at: 10 },
+  { event: 'exit', at: 180_010, exitCode: 23 },
+  { event: 'read', at: 180_015 },
+]
+const log = [ordinary, handle, get, done]
+const sample = { arm: 'auto', seconds: 180, calls, log, sent: 0, answered: 180_020 }
+
+test('a long job needs one verified exit, a real handle and a matching completion before the answer', () => {
+  assert.ok(measure(sample).valid)
+  assert.equal(measure(sample).exitToAnswerMs, 10)
+  assert.equal(measure(sample).wallMs, 180_020)
+  for (const changes of [
+    { calls: [calls[0], ...calls] },
+    { calls: calls.slice(0, 2) },
+    { calls: [calls[0], { ...calls[1], exitCode: 0 }, calls[2]] },
+    { answered: 180_000 },
+    { log: [ordinary] },
+    { log: [ordinary, handle, get] },
+    { log: [ordinary, handle, get, { ...done, taskId: 'b' }] },
+    { log: [ordinary, { ...handle, t: new Date(90_009).toISOString() }, get, done] },
+    { log: [...log, ordinary] },
+    { log: [{ method: 'tools/call' }, handle, get, done] },
+    { log: [...log, handle] },
+    { arm: 'poll' },
+    { seconds: 30 },
+  ])
+    assert.equal(measure({ ...sample, ...changes }).valid, false, JSON.stringify(changes))
+  for (const seconds of [30, 90, 180, 300]) {
+    assert.equal(measure({ ...sample, seconds }).valid, seconds >= 90)
+    assert.equal(measure({ ...sample, seconds, log: [ordinary] }).valid, seconds <= 90)
+    assert.ok(measure({ ...sample, seconds, arm: 'poll', log: [ordinary] }).valid)
+  }
+})
+
+test('token totals include both cache buckets and reject missing usage', () => {
+  const u = { input_tokens: 10, cache_read_input_tokens: 20, cache_creation_input_tokens: 30, output_tokens: 5 }
+  assert.deepEqual(usageOf([u, u]), {
+    input: 20,
+    cacheRead: 40,
+    cacheWrite: 60,
+    output: 10,
+    promptTokens: 120,
+    totalTokens: 130,
+    apiCalls: 2,
+  })
+  for (const entries of [[], [{}], [{ ...u, input_tokens: -1 }], [{ ...u, output_tokens: 0 }]])
+    assert.equal(usageOf(entries), null)
+})
+
+test('a comparison keeps speed and token deltas separate and rejects missing, invalid, duplicate or mixed cells', () => {
+  const rows = [1, 2].flatMap(rep =>
+    schedule(rep).map(({ seconds, arm }: { seconds: number; arm: string }) => ({
+      seconds,
+      arm,
+      rep,
+      model: 'claude-haiku-5-5',
+      version: cliVersion,
+      correct: true,
+      handles: 0,
+      apiCalls: 3,
+      taskGets: 0,
+      promptTokens: 100,
+      output: arm === 'auto' ? 30 : 40,
+      totalTokens: arm === 'auto' ? 130 : 140,
+      wallMs: seconds * 1000 + rep * 100,
+      exitToAnswerMs: rep * 100,
+    })),
+  )
+  const report = compare(rows, 2)
+  assert.deepEqual(report.summary[0].exitToAnswerMs, { median: 150, p95: 200 })
+  assert.equal(report.autoMinusPoll[0].totalTokens, -10)
+  assert.equal(report.autoMinusPoll[0].wallMs, 0)
+  assert.throws(() => compare(rows.slice(1), 2))
+  for (const changes of [{ rep: 2 }, { version: '2.1.345' }, { model: 'other' }, { correct: false }, { wallMs: NaN }])
+    assert.throws(() => compare([{ ...rows[0], ...changes }, ...rows.slice(1)], 2))
+})

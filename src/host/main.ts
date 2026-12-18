@@ -229,6 +229,9 @@ const trustedTaskServer = (name: string | undefined) =>
   )?.[0]
 const inputServer = trustedTaskServer(process.env.TOOLSCRIPT_TASK_ELICIT_SERVER)
 const backgroundServer = trustedTaskServer(process.env.TOOLSCRIPT_BACKGROUND_SERVER)
+// Keep automatic command tracking opt-in until the pinned Claude Code comparison passes.
+// Forms still require explicit consent even when a background owner is configured.
+const taskMode = process.env.TOOLSCRIPT_TASKS
 const { make, stopRuns } = createHost(
   downstream,
   config,
@@ -246,13 +249,14 @@ const { make, stopRuns } = createHost(
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
     attempt: pendingAttempt(os.homedir(), file, loaded.text),
-    ...(process.env.TOOLSCRIPT_TASKS === '1' &&
+    ...((taskMode === '1' || taskMode === 'auto') &&
       backgroundServer !== undefined && {
         backgroundServer,
+        backgroundAuto: taskMode === 'auto',
         backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
         backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
       }),
-    ...(process.env.TOOLSCRIPT_TASKS === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
+    ...(taskMode === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
   },
 )
 let closeServer: () => Promise<void> = async () => {}
