@@ -1,1 +1,0 @@
-- Concurrent onboard runs now replace a damaged checkpoint before the first run releases the lock.

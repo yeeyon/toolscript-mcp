@@ -1,1 +1,0 @@
-- When Windows or another program blocks the OAuth token store during a refresh, the new tokens are kept in a `.next` file beside it. The other sessions keep working with them, nobody has to log in again, and the server no longer sees a used refresh token.
