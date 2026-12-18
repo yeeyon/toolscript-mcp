@@ -19,7 +19,8 @@
 // instructions and the empty `search_tools` result, for the empty, the demo and the bench config, with TOOLSCRIPT_PROTOCOL=legacy
 // and unset), the answer to a `server/discover` probe, and dist/host/broker.js. A row that may differ on purpose is named in
 // `baseline.differs` of tests/stress.json, with a reason and a PR number: it prints `differs (expected: ...)` and passes, and a
-// named row that is in fact equal fails. A "0 on legacy" byte row may be listed too, with an integer `max`: it passes while
+// named row that is in fact equal fails. Broker and tools/list exceptions require the exact reviewed digest pair.
+// For every other base those rows require equality. A "0 on legacy" byte row may be listed too, with an integer `max`: it passes while
 // base < head <= max, and fails over the cap or when it did not grow. tests/upgrade.e2e.mjs runs both builds on one HOME (stress.yml runs it after this).
 //
 // The summary goes to stdout and to $GITHUB_STEP_SUMMARY, a profile writes the block of each target when the target ends, so a job
@@ -832,6 +833,10 @@ export const HASH_MODES = ['legacy', 'unset']
 export const hashMetric = (what, config, mode) => `${what} sha256 (${config} config, protocol ${mode})`
 export const PROBE_METRICS = ['probe server/discover answer sha256 (legacy)', 'probe session after it works (legacy)']
 export const BROKER_METRIC = 'dist/host/broker.js sha256'
+const PINNED_METRICS = new Set([
+  BROKER_METRIC,
+  ...HASH_CONFIGS.flatMap(config => HASH_MODES.map(mode => hashMetric('tools/list', config, mode))),
+])
 /** Every row of the hash part of the baseline, in print order. A row that was not measured fails. */
 export const HASH_METRICS = [
   ...HASH_CONFIGS.flatMap(config => HASH_MODES.flatMap(mode => HASH_WHAT.map(what => hashMetric(what, config, mode)))),
@@ -876,7 +881,7 @@ export const judgeHashes = (base, head, differs = []) => {
     // Apply a pinned change only to its exact base. Once the release becomes the base, require equality again.
     if (
       !entry ||
-      (metric === BROKER_METRIC &&
+      (PINNED_METRICS.has(metric) &&
         (entry.fromSha256 === undefined || entry.toSha256 === undefined || b !== entry.fromSha256))
     )
       return { ...row, ok: b === h }
@@ -903,10 +908,10 @@ export const parseDiffers = config => {
     if (typeof d.reason !== 'string' || d.reason.trim() === '')
       throw new Error('baseline.differs needs a reason: ' + d.row)
     if (!Number.isInteger(d.pr) || d.pr < 1) throw new Error('baseline.differs needs a PR number: ' + d.row)
-    if (d.row === BROKER_METRIC || d.fromSha256 !== undefined || d.toSha256 !== undefined) {
+    if (PINNED_METRICS.has(d.row) || d.fromSha256 !== undefined || d.toSha256 !== undefined) {
       const valid = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
-      if (d.row !== BROKER_METRIC || !valid(d.fromSha256) || !valid(d.toSha256) || d.fromSha256 === d.toSha256)
-        throw new Error('baseline.differs needs two distinct broker hashes: ' + d.row)
+      if (!PINNED_METRICS.has(d.row) || !valid(d.fromSha256) || !valid(d.toSha256) || d.fromSha256 === d.toSha256)
+        throw new Error('baseline.differs needs two distinct broker hashes or tools/list hashes: ' + d.row)
     }
     if (BYTE_METRICS.includes(d.row)) {
       if (!Number.isInteger(d.max) || d.max < 1)
