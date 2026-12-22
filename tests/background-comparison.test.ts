@@ -4,8 +4,8 @@ import test from 'node:test'
 import { cliVersion, compare, matchesVersion, measure, schedule, usageOf } from '../bench/background-comparison.mjs'
 
 test('the Claude benchmark pins the CLI, alternates the order and previews all eight sessions without login', () => {
-  assert.ok(matchesVersion('2.1.347 (Claude Code)\n'))
-  for (const v of ['2.1.345', '2.1.3470', '2.1.347-preview', '2.1.348']) assert.ok(!matchesVersion(v))
+  assert.ok(matchesVersion('2.1.355 (Claude Code)\n'))
+  for (const v of ['2.1.347', '2.1.3550', '2.1.355-preview', '2.1.356']) assert.ok(!matchesVersion(v))
   const preview = spawnSync(
     process.execPath,
     ['bench/background-cutoff.mjs', '--dry-run', '--claude', 'nonexistent', '--reps', '2'],
@@ -13,7 +13,7 @@ test('the Claude benchmark pins the CLI, alternates the order and previews all e
   )
   assert.equal(preview.status, 0, preview.stderr)
   const plan = JSON.parse(preview.stdout)
-  assert.equal(plan.cliVersion, '2.1.347')
+  assert.equal(plan.cliVersion, '2.1.355')
   assert.equal(plan.runs, 16)
   assert.equal(plan.sessionsStarted, 0)
   assert.deepEqual(plan.cells, schedule(1))
@@ -43,6 +43,10 @@ test('a long job needs one verified exit, a real handle and a matching completio
   assert.ok(measure(sample).valid)
   assert.equal(measure(sample).exitToAnswerMs, 10)
   assert.equal(measure(sample).wallMs, 180_020)
+  // A second program that starts nothing counts as a cost and does not drop the run.
+  const extra = measure({ ...sample, log: [...log, ordinary] })
+  assert.ok(extra.valid)
+  assert.equal(extra.toolCalls, 2)
   for (const changes of [
     { calls: [calls[0], ...calls] },
     { calls: calls.slice(0, 2) },
@@ -52,7 +56,6 @@ test('a long job needs one verified exit, a real handle and a matching completio
     { log: [ordinary, handle, get] },
     { log: [ordinary, handle, get, { ...done, taskId: 'b' }] },
     { log: [ordinary, { ...handle, t: new Date(90_009).toISOString() }, get, done] },
-    { log: [...log, ordinary] },
     { log: [{ method: 'tools/call' }, handle, get, done] },
     { log: [...log, handle] },
     { arm: 'poll' },
@@ -92,6 +95,7 @@ test('a comparison keeps speed and token deltas separate and rejects missing, in
       correct: true,
       handles: 0,
       apiCalls: 3,
+      toolCalls: 1,
       taskGets: 0,
       promptTokens: 100,
       output: arm === 'auto' ? 30 : 40,

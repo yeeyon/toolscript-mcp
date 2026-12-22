@@ -1,5 +1,5 @@
 // Pure checks and paired summaries. No CLI, authentication or provider access in this file.
-export const cliVersion = '2.1.347'
+export const cliVersion = '2.1.355'
 export const lengths = [30, 90, 180, 300]
 export const schedule = rep =>
   lengths.flatMap(seconds => (rep % 2 ? ['poll', 'auto'] : ['auto', 'poll']).map(arm => ({ seconds, arm })))
@@ -54,7 +54,9 @@ export function measure({ arm, seconds, sent, answered, calls, log }) {
     taskGets: gets.length,
     toolCalls: tools.length,
     capable,
-    valid: verified && shape && tools.length > 0 && (arm === 'poll' || (capable && tools.length === 1)),
+    // An extra call that starts nothing is a cost of the arm, not an invalid run: `toolCalls` reports it. To drop such runs would
+    // leave only the good sessions of the auto arm.
+    valid: verified && shape && tools.length > 0 && (arm === 'poll' || capable),
   }
 }
 
@@ -89,7 +91,16 @@ export const usageOf = entries => {
   }
 }
 
-const metrics = ['promptTokens', 'output', 'totalTokens', 'apiCalls', 'wallMs', 'exitToAnswerMs', 'taskGets']
+const metrics = [
+  'promptTokens',
+  'output',
+  'totalTokens',
+  'apiCalls',
+  'toolCalls',
+  'wallMs',
+  'exitToAnswerMs',
+  'taskGets',
+]
 function stats(rows, key) {
   const a = rows.map(r => r[key]).sort((x, y) => x - y)
   if (!a.every(count)) throw new Error('Missing benchmark measurement.')

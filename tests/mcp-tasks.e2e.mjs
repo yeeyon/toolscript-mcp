@@ -840,6 +840,12 @@ test(titleOf('refusal-unverified'), async t => {
 test('auto tracks a compatible command once and returns its terminal status on repeated reads', async t => {
   const host = start(t, { mode: 'auto', background: true, fixture: { record: true } })
   assert.deepEqual((await host.request('server/discover')).capabilities.extensions[ID], {})
+  // Only a host that follows commands tells the model not to wait with sleep or recall (issue #377).
+  const described = async h => (await h.request('tools/list')).tools.find(tool => tool.name === 'run_code').description
+  assert.match(await described(host), /Never sleep or recall for a call that moved to the background/)
+  const off = start(t, { mode: '0', background: true })
+  await off.request('server/discover')
+  assert.doesNotMatch(await described(off), /moved to the background/)
   const handle = await run(host, `return ${START}`)
   assert.equal(handle.resultType, 'task')
   const before = await host.request('tasks/get', { taskId: handle.taskId })

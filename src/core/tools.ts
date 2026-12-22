@@ -7,7 +7,7 @@
 import { SAVE_FUNCTION_DESCRIPTION } from './functions.ts'
 import { EDIT_HINT_DESCRIPTION, REMOVE_HINT_DESCRIPTION } from './hints.ts'
 import { PROPOSE_DESCRIPTION } from './proposal.ts'
-import { RUN_DESCRIPTION, SEARCH_DESCRIPTION } from './protocol.ts'
+import { RUN_DESCRIPTION, RUN_DESCRIPTION_FOLLOWING, SEARCH_DESCRIPTION } from './protocol.ts'
 
 /** The tools search_tools returns when the model gives no limit. */
 export const SEARCH_LIMIT = 15
@@ -109,12 +109,12 @@ export const TOOL = Object.fromEntries(TOOL_NAMES.map(name => [name, `mcp__tools
   readonly [N in ToolName]: `mcp__toolscript__${N}`
 }
 
-/** One tool as tools/list shows it. */
-export const registration = (name: ToolName) => {
+/** One tool as tools/list shows it. `following`: the host follows background commands and can turn a run into a task. */
+export const registration = (name: ToolName, following = false) => {
   const { description, properties, required } = TOOLS[name]
   return {
     name,
-    description,
+    description: following && name === 'run_code' ? RUN_DESCRIPTION_FOLLOWING : description,
     inputSchema: { type: 'object', properties, required },
     // A client with tool search (Claude Code) otherwise defers both tools, which costs a search turn per session. add_hint is
     // deferred: it is a name at no context cost, and the footer nudge of a later slice (hintNudge) is what will make the model use it.

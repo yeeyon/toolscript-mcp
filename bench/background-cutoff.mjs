@@ -15,6 +15,12 @@ const { values: args } = parseArgs({
     claude: { type: 'string', default: 'claude' },
     model: { type: 'string', default: 'haiku' },
     'dry-run': { type: 'boolean' },
+    // Runs the cells of a round at the same time: about 6 minutes a round and not 20.
+    parallel: { type: 'boolean' },
+    // One cell for a diagnosis, such as 90:auto. It gives no comparison.
+    only: { type: 'string' },
+    // A folder that keeps the wire log and the transcript of each cell. Keep it private.
+    keep: { type: 'string' },
   },
 })
 const reps = Number(args.reps)
@@ -24,7 +30,9 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const main = path.resolve(here, '../dist/host/main.js')
 
 const tool = 'mcp__toolscript__run_code'
-const cells = schedule(1)
+const wanted = cell => args.only === undefined || args.only === `${cell.seconds}:${cell.arm}`
+const cells = schedule(1).filter(wanted)
+if (cells.length === 0) throw new Error('--only needs a cell such as 90:auto.')
 const start = 'const r = await call("mcp__fixture__start_command", {exitCode: 23});'
 const poll = `for (let n = 0; n < 100; n++) {
   const s = await call("mcp__fixture__read_command_output", {backgroundOutputPath: r.backgroundOutputPath});
@@ -167,6 +175,7 @@ const run = (root, { seconds, arm }, rep) =>
       ],
       { cwd, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
     )
+    if (args.keep !== undefined) child.stdout.pipe(fs.createWriteStream(path.join(dir, 'transcript.jsonl')))
     const usage = new Map()
     const models = new Set()
     let seenVersion = false
@@ -257,7 +266,8 @@ if (args['dry-run']) {
     JSON.stringify({ cliVersion, cells, reps, model: args.model, runs: cells.length * reps, sessionsStarted: 0 }),
   )
 } else {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-cutoff-bench-'))
+  if (args.keep !== undefined) fs.mkdirSync(args.keep, { recursive: true })
+  const root = fs.mkdtempSync(path.join(path.resolve(args.keep ?? os.tmpdir()), 'toolscript-cutoff-bench-'))
   try {
     if (!fs.existsSync(main)) throw new Error('Run npm run build before the benchmark.')
     const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
@@ -267,10 +277,12 @@ if (args['dry-run']) {
     let model
     for (let i = 0; i < reps; i++) {
       // Alternate arm order by round. Each cell uses a fresh Claude session.
-      for (const cell of schedule(i + 1)) {
+      const round = schedule(i + 1).filter(wanted)
+      const together = args.parallel ? await Promise.all(round.map(cell => run(root, cell, i + 1))) : undefined
+      for (const [n, cell] of round.entries()) {
         if (sha(main) !== build.host || sha(path.join(here, '../runtime/runner.mjs')) !== build.runner)
           throw new Error('The ToolScript build changed during the benchmark.')
-        const row = await run(root, cell, i + 1)
+        const row = together?.[n] ?? (await run(root, cell, i + 1))
         rows.push(row)
         console.log(JSON.stringify(row))
         if (!row.correct)
@@ -279,11 +291,11 @@ if (args['dry-run']) {
         if (row.model !== model) throw new Error('The Haiku model changed between cells. The comparison is invalid.')
       }
     }
-    console.log(JSON.stringify({ build, ...compare(rows, reps) }))
+    if (args.only === undefined) console.log(JSON.stringify({ build, ...compare(rows, reps) }))
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1
   } finally {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 })
+    if (args.keep === undefined) fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   }
 }

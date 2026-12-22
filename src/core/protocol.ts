@@ -2088,12 +2088,14 @@ const dedent = (block: string): string => {
   return [lines[0], ...lines.slice(1).map(l => l.slice(Math.min(cut, l.length - l.trimStart().length)))].join('\n')
 }
 
+const SLEEP_LINE = '- await sleep(ms) -> waits, to poll a slow job; the time limit of the run still applies'
+
 export const RUN_DESCRIPTION = `Run a JavaScript program that calls MCP tools, and get back only what it returns. Use it in place of direct MCP tool calls: intermediate data stays out of the context.
 
 The program is the body of an async function. Available:
 - await call("mcp__<server>__<tool>", args) -> the tool result (parsed JSON when the tool returns JSON, else text)
 - await recall(n) -> result #n of an earlier run, with no new call
-- await sleep(ms) -> waits, to poll a slow job; the time limit of the run still applies
+${SLEEP_LINE}
 - await saveFile(name, data) -> writes data to a file and returns its path: text as it is, CSV or JSON lines for an array with a .csv or .jsonl name, else JSON; use it for data too large to return
 - await readFile(path) -> the text of a file from saveFile; readFile(path, "base64") -> the bytes of an attachment file, for a tool argument
 - console.log(...) -> shown after the result
@@ -2117,6 +2119,16 @@ return (await call("mcp__tracker__list_comments", { key: "A-1" })).some(c => c.b
 // a part of a large result
 const log = await call("mcp__ci__get_log", { run: 42 })
 return log.split("\\n").filter(l => /error/i.test(l))`
+
+/**
+ * The description when the host follows background commands. A client moves such a call to the background and brings its result
+ * when the turn ends. A model that waits with sleep and recall holds the turn open, so the result comes late (issue #377).
+ * Claude Code cuts a description at 2,048 characters, so this replaces a line and adds no paragraph.
+ */
+export const RUN_DESCRIPTION_FOLLOWING = RUN_DESCRIPTION.replace(
+  SLEEP_LINE,
+  '- await sleep(ms) -> waits. Never sleep or recall for a call that moved to the background: end your turn, its result comes by itself',
+)
 
 export const SEARCH_DESCRIPTION = `Find the tools of the MCP servers that toolscript connects to, to call them in run_code. Give keywords (for example "jira issue create"); get the matching tool names, their descriptions and argument types, and the servers that failed to connect. An empty query lists the servers, and "Not connected" the ones still down after a reconnect. A server key lists its tools.`
 
