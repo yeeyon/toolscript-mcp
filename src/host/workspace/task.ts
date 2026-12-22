@@ -49,6 +49,11 @@ import {
 const DRAIN_MS = 1000
 /** After the tree was ended, the call waits this long for the streams, then answers with what it has. */
 const KILL_WAIT_MS = 3000
+/**
+ * A background task has no call that ends it, so it also gets this ceiling from its launch: its limit plus this time.
+ * It is over the start that a helper has (`HELPER_START_MS`), so the limit of the task itself fires first.
+ */
+const START_ALLOWANCE_MS = 15_000
 
 export type ResolvedTask = {
   readonly name: string
@@ -377,6 +382,8 @@ export type RunnerOptions = {
    */
   readonly helper?: false | { readonly script?: string; readonly idleMs?: number; readonly perl?: string }
   readonly note?: (line: string) => void
+  /** Test only: replaces `START_ALLOWANCE_MS`. */
+  readonly startAllowanceMs?: number
   /** The clock of the finished runs that `read` keeps. A test moves it. */
   readonly now?: () => number
   /**
@@ -502,6 +509,8 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
         // A cancel or a time limit that ended the helper is no failure of it.
         if (why !== undefined) return answer({ kind: 'stopped' })
         breakHelper(step)
+        // The direct spawn starts the limit of the task at once, so the ceiling of a background task is not needed.
+        if (task.background) clearTimeout(cap)
         seen = []
         channel = false
         streams = false
@@ -680,10 +689,13 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
       live.add(entry)
       if (signal.aborted) return stop('cancel')
       const kind = helperKind()
-      // The time of the task runs from its reported start. This cap keeps `timedOut` ahead of the cancel of the call, and
-      // a background task has no call.
+      // The time of the task runs from its reported start. This cap keeps `timedOut` ahead of the cancel of the call. A
+      // background task has no call, and its cap ends a helper that never reports the start.
       const capped = (): void => {
-        if (!task.background) cap = setTimeout(() => stop('timeout'), Math.max(0, callMs - 1000))
+        const ms = task.background
+          ? task.timeoutMs + (options.startAllowanceMs ?? START_ALLOWANCE_MS)
+          : Math.max(0, callMs - 1000)
+        cap = setTimeout(() => stop('timeout'), ms)
       }
       if (kind === 'job' && host !== undefined) {
         capped()
@@ -731,8 +743,8 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
     return task
   }
 
-  /** The background task that starts or runs, and the calls of `run` that run or wait. */
-  let holder: string | undefined
+  /** The background task that starts (no run yet) or runs, and the calls of `run` that run or wait. */
+  let holder: { readonly name: string; readonly run?: string } | undefined
   const waiters = new Set<{ readonly name: string }>()
   const never = new AbortController().signal
   const runs = new Map<string, Run>()
@@ -757,10 +769,10 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
     background: names(true),
     start: async (name, signal) => {
       const task = find(name, true)
-      const busy = holder ?? waiters.values().next().value?.name
-      if (busy !== undefined) throw new WorkspaceError('busy', busyTask(busy))
+      const busy = holder ?? waiters.values().next().value
+      if (busy !== undefined) throw new WorkspaceError('busy', busyTask(busy.name, holder?.run))
       // The slot is taken before the first wait, so of two starts at once one fails.
-      holder = name
+      holder = { name }
       try {
         closing(signal)
         await task.proveCwd()
@@ -773,6 +785,7 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
       const run: Run = { task: name, began: performance.now(), out: capture(), err: capture(), newest: recent() }
       const id = randomBytes(16).toString('hex')
       runs.set(id, run)
+      holder = { name, run: id }
       const over = (end: { result: TaskResult } | { error: unknown }): void => {
         holder = undefined
         run.end = { at: now(), ...end }
@@ -811,7 +824,7 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
     helperPid: () => host?.pid(),
     run: (name, signal) => {
       const task = find(name, false)
-      if (holder !== undefined) throw new WorkspaceError('busy', busyTask(holder))
+      if (holder !== undefined) throw new WorkspaceError('busy', busyTask(holder.name, holder.run))
       const waiter = { name }
       waiters.add(waiter)
       const previous = tail

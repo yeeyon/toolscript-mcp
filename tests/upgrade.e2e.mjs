@@ -13,8 +13,8 @@
 // Case 8: the rollback read. The head host leaves its files on a HOME, the base host reads that HOME and config (doctor as
 //   on a fresh HOME, tools/list, run_code, search_tools), then the reverse.
 //
-// Case 9: a config with a background task (issue #384). The base build does not know the key `background`: it says so and
-//   runs without Workspace. A base that knows the key passes the case with no check.
+// Case 9: a config with a background task (issue #384). A base with Workspace tasks that does not know the key
+//   `background` names it as an unknown key. For any other base the case is skipped, with a line that says why.
 //
 // Every process has a temp HOME, USERPROFILE and APPDATA, never the real ones. No wait is a fixed sleep: each polls with a
 // deadline. Each case ends its processes in a `finally`, also on failure.
@@ -547,7 +547,9 @@ const rollbackCase = (writer, reader) => async () => {
 // --- case 9: a key that the base does not know ----------------------------------------------------------------------------
 
 const backgroundKeyCase = async () => {
-  if (fs.readFileSync(BASE.main, 'utf8').includes('background: must be true or false')) return
+  const bundle = fs.readFileSync(BASE.main, 'utf8')
+  if (!bundle.includes('must be an object of tasks')) return 'the base has no Workspace tasks'
+  if (bundle.includes('background: must be true or false')) return 'the base knows the key background'
   const config = writeConfig({
     mcpServers: {},
     workspace: { roots: [{ path: tempDir('root'), tasks: { t: { command: process.execPath, background: true } } }] },
@@ -558,8 +560,8 @@ const backgroundKeyCase = async () => {
     windowsHide: true,
     timeout: 120_000,
   })
-  // A base with the Workspace names the key of the task, and one without it names the section.
-  assert.match(r.stderr + r.stdout, /workspace(\.roots\[0\]\.tasks\.t\.background)?: unknown key/)
+  const line = 'workspace.roots[0].tasks.t.background: unknown key (known: command, args, cwd, timeoutSeconds, env)'
+  assert.ok((r.stderr + r.stdout).includes(line), `no line "${line}": ${(r.stderr + r.stdout).slice(0, 800)}`)
 }
 
 // --- the run -------------------------------------------------------------------------------------------------------------
@@ -575,12 +577,16 @@ const cases = [
   ['9 the base refuses a background task', backgroundKeyCase],
 ]
 let failed = 0
+let skipped = 0
 const began = Date.now()
 for (const [name, run] of cases) {
   const t = Date.now()
   try {
-    await run()
-    console.log(`pass  ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`)
+    const why = await run()
+    if (typeof why === 'string') {
+      skipped++
+      console.log(`skip  ${name}: ${why}`)
+    } else console.log(`pass  ${name} (${((Date.now() - t) / 1000).toFixed(1)} s)`)
   } catch (err) {
     failed++
     console.log(
@@ -591,6 +597,6 @@ for (const [name, run] of cases) {
   }
 }
 console.log(
-  `${cases.length - failed} of ${cases.length} cases passed in ${((Date.now() - began) / 1000).toFixed(0)} s (base ${BASE.root}, head ${HEAD.root})`,
+  `${cases.length - failed - skipped} of ${cases.length} cases passed, ${skipped} skipped, in ${((Date.now() - began) / 1000).toFixed(0)} s (base ${BASE.root}, head ${HEAD.root})`,
 )
 process.exit(failed === 0 ? 0 : 1)

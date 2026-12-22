@@ -159,6 +159,43 @@ describe('background tasks: start_task and read_task', () => {
     assert.equal(done.exitCode, 0)
   })
 
+  test('a helper that reports ready and then nothing: the task ends after its limit and the slot is free', async t => {
+    const dir = folder(t)
+    const script = path.join(
+      import.meta.dirname,
+      process.platform === 'win32' ? 'task-job-mute.ps1' : 'task-reap-mute.pl',
+    )
+    const runner = runnerOf(t, [resolved(dir, 'e', ['exit', '0'], { timeoutMs: 500 })], {
+      helper: { script },
+      startAllowanceMs: 500,
+    })
+    const { run } = await runner.start('e', signal())
+    const done = await ended(runner, run)
+    assert.equal(done.timedOut, true)
+    assert.equal(done.exitCode, null)
+    await runner.start('e', signal())
+  })
+
+  test('the busy text names the run, so a lost run can be followed', async t => {
+    const dir = folder(t)
+    let proved!: () => void
+    const proof = new Promise<void>(resolve => (proved = resolve))
+    const runner = runnerOf(t, [
+      resolved(dir, 'g', ['gate', 'g', '0'], { proveCwd: () => proof }),
+      resolved(dir, 'e', ['exit', '0'], { background: false }),
+    ])
+    const starting = runner.start('g', signal())
+    // During the proof there is no run yet.
+    await assert.rejects(runner.start('g', signal()), (e: Error) => !/[0-9a-f]{32}/.test(e.message))
+    proved()
+    const { run } = await starting
+    for (const busy of [() => runner.start('g', signal()), async () => runner.run('e', signal())])
+      await assert.rejects(busy(), (e: Error) => e.message.startsWith('busy: ') && e.message.includes(run))
+    assert.equal(runner.read(run).status, 'working')
+    go(dir, 'g')
+    await ended(runner, run)
+  })
+
   test('a second start_task and a run_task are busy, and no second process starts', async t => {
     const rig = await rigOf(t, [
       long('a', ['gate', 'a', '0']),

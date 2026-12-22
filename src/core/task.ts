@@ -153,8 +153,10 @@ export const taskList = (names: readonly string[]): string => names.join(', ')
 export const unknownTask = (valid: readonly string[]): string => `unknown task. The tasks are: ${taskList(valid)}`
 
 /** Why a task cannot start: a background task of the session, or a task that runs or waits, holds the one slot. */
-export const busyTask = (name: string): string =>
-  `the task ${name} is running, and one task runs at a time. Wait for its end, then call again`
+export const busyTask = (name: string, run?: string): string =>
+  run === undefined
+    ? `the task ${name} is running, and one task runs at a time. Wait for its end, then call again`
+    : `the task ${name} is running with the run ${run}, and one task runs at a time. Follow it with read_task, then call again after its end`
 
 /** Why `read_task` fails: the id is of another session, of a run that ended long ago, or of no run. */
 export const UNKNOWN_RUN =
