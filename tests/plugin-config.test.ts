@@ -530,6 +530,16 @@ describe('the plugin copy of the root rules', () => {
       { command: 'node', cwd: 'a/CON' },
       { command: 'node', timeoutSeconds: 10 },
       { command: 'node', timeoutSeconds: 11 },
+      { command: 'node', background: true },
+      { command: 'node', background: false },
+      { command: 'node', background: 'yes' },
+      { command: 'node', background: 1 },
+      // A background task has its own limit, not the limit of a call.
+      { command: 'node', background: true, timeoutSeconds: 11 },
+      { command: 'node', background: true, timeoutSeconds: 3600 },
+      { command: 'node', background: true, timeoutSeconds: 3601 },
+      { command: 'node', background: true, timeoutSeconds: 0 },
+      { command: 'node', background: false, timeoutSeconds: 11 },
       { command: 'node', env: 'x' },
       { command: 'node', env: ['K'] },
       { command: 'node', env: { K: 5 } },
@@ -568,7 +578,7 @@ describe('the plugin copy of the root rules', () => {
         process.execPath,
         'linux',
       )
-    const all = { command: 'node', args: ['a'], cwd: '.', timeoutSeconds: 5, env: { K: 'v' } }
+    const all = { command: 'node', args: ['a'], cwd: '.', timeoutSeconds: 5, env: { K: 'v' }, background: true }
     assert.deepEqual(Object.keys(all), roots.TASK_KEYS)
     for (const key of roots.TASK_KEYS) {
       const one = parse({ command: 'node', [key]: (all as Record<string, unknown>)[key] })

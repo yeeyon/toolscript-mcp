@@ -9,7 +9,7 @@
 export const ROOTS_MAX = 16
 
 export const TASK_NAME = /^[a-z0-9_-]{1,32}$/
-export const TASK_KEYS = ['command', 'args', 'cwd', 'timeoutSeconds', 'env']
+export const TASK_KEYS = ['command', 'args', 'cwd', 'timeoutSeconds', 'env', 'background']
 export const TASKS_MAX = 32
 
 export const commandProblem = (command, windows) => {
@@ -87,9 +87,13 @@ export const taskProblem = (task, windows, limit) => {
     const problem = cwdProblem(task.cwd, windows)
     if (problem !== undefined) return `cwd ${problem}`
   }
+  if (task.background !== undefined && typeof task.background !== 'boolean') return 'background must be true or false'
   const t = task.timeoutSeconds
-  if (t !== undefined && !(Number.isInteger(t) && t >= 1 && t <= limit))
-    return `timeoutSeconds must be a whole number from 1 to ${limit}, the value of sandbox.callTimeoutSeconds`
+  const most = task.background === true ? 3600 : limit
+  if (t !== undefined && !(Number.isInteger(t) && t >= 1 && t <= most))
+    return task.background === true
+      ? `timeoutSeconds must be a whole number from 1 to ${most}`
+      : `timeoutSeconds must be a whole number from 1 to ${limit}, the value of sandbox.callTimeoutSeconds`
   if (task.env !== undefined) {
     if (typeof task.env !== 'object' || task.env === null || Array.isArray(task.env))
       return 'env must be an object of strings'

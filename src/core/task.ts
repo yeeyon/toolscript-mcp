@@ -15,6 +15,14 @@ export const TASK_LIMITS = {
   envChars: 4096,
   /** The time of a task with no `timeoutSeconds`, before the limit of a call lowers it. */
   defaultSeconds: 60,
+  /** The time of a background task with no `timeoutSeconds`, and the longest one. The call limit does not apply. */
+  backgroundSeconds: 600,
+  backgroundMaxSeconds: 3600,
+  /** `read_task` keeps this many finished runs, each for this long after its end. */
+  keptRuns: 4,
+  keptRunMs: 10 * 60_000,
+  /** The newest characters of the output that `read_task` shows while the task works. */
+  workingChars: 2000,
   /** Each output stream keeps its first bytes and its last bytes. */
   headBytes: 64 * 1024,
   tailBytes: 192 * 1024,
@@ -33,6 +41,8 @@ export type TaskConfig = {
   readonly cwd: readonly string[]
   readonly timeoutSeconds: number
   readonly env: Readonly<Record<string, string>>
+  /** `start_task` starts it, and it lives after that call. Its time is its own, not the call limit. */
+  readonly background?: true
 }
 
 /** Where a command that is an absolute path starts: a drive letter or a share on Windows, `/` elsewhere. */
@@ -141,6 +151,14 @@ export const taskList = (names: readonly string[]): string => names.join(', ')
 
 /** Why `run_task` fails for a name that is not a valid task. The names are the ones in the config, so they are the person's own. */
 export const unknownTask = (valid: readonly string[]): string => `unknown task. The tasks are: ${taskList(valid)}`
+
+/** Why a task cannot start: a background task of the session, or a task that runs or waits, holds the one slot. */
+export const busyTask = (name: string): string =>
+  `the task ${name} is running, and one task runs at a time. Wait for its end, then call again`
+
+/** Why `read_task` fails: the id is of another session, of a run that ended long ago, or of no run. */
+export const UNKNOWN_RUN =
+  'unknown run. Use the run that start_task returned in this session. A finished run is kept for 10 minutes, and only the newest 4'
 
 /** The note in the output of a stream that lost its middle. */
 export const cutNote = (bytes: number): string => `\n… [${bytes} bytes cut] …\n`
