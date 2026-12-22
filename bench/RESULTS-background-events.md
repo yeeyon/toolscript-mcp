@@ -76,6 +76,33 @@ The tokens are the session total of the CLI (`modelUsage`). The output count of 
 `apiCalls` counts distinct assistant message IDs with usage. `taskGets` counts separate MCP requests.
 Review token and timing results at every duration before changing the default. The benchmark never changes settings.
 
+### 2.1.355 live comparison
+
+Windows 11, Haiku 5.5, a Team login, 2026-12-22. Each cell has 5 correct sessions with one start and exit code 23.
+The host build is `e535523f` (SHA-256 of `dist/host/main.js`). No session fell back to the old protocol. Values are medians, with p95 in brackets.
+
+| Job | Total tokens, poll | Total tokens, auto | Change | Model calls | Exit to answer, poll | Exit to answer, auto | Tasks |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| 30 s | 12,371 | 12,268 | -1% | 2, 2 | 1.4 s (2.3) | 2.1 s (2.6) | 0 of 5 |
+| 90 s | 12,387 | 19,111 | +54% | 2, 3 | 1.8 s (2.4) | 3.1 s (4.0) | 5 of 5 |
+| 180 s | 19,447 | 19,110 | -2% | 3, 3 | 1.2 s (1.8) | 3.2 s (3.4) | 5 of 5 |
+| 300 s | 27,145 | 19,020 | -30% | 4, 3 | 1.4 s (1.7) | 3.0 s (4.2) | 5 of 5 |
+
+- Auto costs one model turn after the cutoff and then stays flat. Poll costs one more turn for each 100 seconds.
+- Auto answers 1 to 2 seconds later at every length.
+- A job that ends soon after 90 seconds is the worst case for auto.
+- One of 20 auto sessions made an extra `run_code` call (180 s, 27,296 tokens).
+- The poll arm got its loop in the prompt. A model that must write its own loop was not measured.
+
+The 300 s poll cell is from a second run on the same build. The old prompt told the model to run the loop "again", and 3 of 5 sessions stopped after two loops.
+The new prompt says "as many times as it takes". The other cells are from the first run, with the old prompt.
+
+An earlier build gave the model no advice about a call in the background. The model then waited with `sleep` and `recall`.
+At 90 seconds the answer came 24 seconds after the exit, in 2 of 2 sessions. At 180 seconds, 1 of 1 sessions had no answer after 61 seconds.
+The description of `run_code` now tells a client with Tasks to end its turn.
+
+Keep the default off. Auto is worth its cost for jobs of more than about 3 minutes, or when the person needs the chat during the job.
+
 ### 2.1.347 local compatibility check
 
 The actual CLI ran each arm once with real Node processes and scripted responses from a loopback test server.
