@@ -1383,7 +1383,7 @@ describe('the tool table', () => {
     const following = registration('run_code', true).description
     assert.match(
       following,
-      /\n- await sleep\(ms\) -> waits\. Never sleep or recall for a call that moved to the background: end your turn/,
+      /\n- await sleep\(ms\) -> waits, within the time limit of the run\. Never sleep or recall for a call that moved to the background: end your turn/,
     )
     assert.ok(following.length <= 2048, String(following.length))
     assert.deepEqual(registration('search_tools', true), registration('search_tools'))

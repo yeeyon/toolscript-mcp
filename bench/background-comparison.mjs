@@ -56,30 +56,27 @@ export function measure({ arm, seconds, sent, answered, calls, log }) {
     capable,
     // An extra call that starts nothing is a cost of the arm, not an invalid run: `toolCalls` reports it. To drop such runs would
     // leave only the good sessions of the auto arm.
-    valid: verified && shape && tools.length > 0 && (arm === 'poll' || capable),
+    valid: verified && shape && capable,
   }
 }
 
 const count = n => Number.isSafeInteger(n) && n >= 0
-export const usageOf = entries => {
-  if (
-    !entries.length ||
-    entries.some(
-      u =>
-        !count(u.input_tokens) ||
-        !count(u.output_tokens) ||
-        !count(u.cache_read_input_tokens ?? 0) ||
-        !count(u.cache_creation_input_tokens ?? 0),
-    )
-  )
-    return null
-  const sum = key => entries.reduce((total, u) => total + (u[key] ?? 0), 0)
-  const input = sum('input_tokens')
-  const cacheRead = sum('cache_read_input_tokens')
-  const cacheWrite = sum('cache_creation_input_tokens')
-  const output = sum('output_tokens')
+/**
+ * The tokens of a session, from `modelUsage` of its last result event: the total of the CLI for one model. The usage of an
+ * assistant event is no source: its output count is an early one, 10 to 45 times too low in 2.1.355.
+ */
+export const usageOf = (modelUsage, apiCalls) => {
+  const models = Object.values(modelUsage ?? {})
+  if (models.length !== 1) return null
+  const {
+    inputTokens: input,
+    outputTokens: output,
+    cacheReadInputTokens: cacheRead,
+    cacheCreationInputTokens: cacheWrite,
+  } = models[0]
+  if (![input, output, cacheRead, cacheWrite, apiCalls].every(count)) return null
   const promptTokens = input + cacheRead + cacheWrite
-  if (!promptTokens || !output) return null
+  if (!promptTokens || !output || !apiCalls) return null
   return {
     input,
     cacheRead,
@@ -87,7 +84,7 @@ export const usageOf = entries => {
     output,
     promptTokens,
     totalTokens: promptTokens + output,
-    apiCalls: entries.length,
+    apiCalls,
   }
 }
 

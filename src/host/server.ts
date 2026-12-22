@@ -586,8 +586,11 @@ export const createHost = (
     if (era === 'modern') hooks.skills?.()?.attach(mcp)
     // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
     const proposing = era === 'modern' && hooks.proposals === true
-    const following = era === 'modern' && hooks.backgroundServer !== undefined
-    onListTools(mcp, () => ({ tools: listedFor(proposing).map(name => registration(name, following)) }))
+    // Only a client that takes tasks can have a call moved to the background. Another gets the receipt and must not wait for a result.
+    const follows = modernTasks !== undefined && hooks.backgroundServer !== undefined
+    onListTools(mcp, capabilities => ({
+      tools: listedFor(proposing).map(name => registration(name, follows && supportsTasks(capabilities))),
+    }))
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult | CreateTaskResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)

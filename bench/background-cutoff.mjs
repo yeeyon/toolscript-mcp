@@ -15,7 +15,7 @@ const { values: args } = parseArgs({
     claude: { type: 'string', default: 'claude' },
     model: { type: 'string', default: 'haiku' },
     'dry-run': { type: 'boolean' },
-    // Runs the cells of a round at the same time: about 6 minutes a round and not 20.
+    // Runs the cells of a round at the same time: about 7 minutes a round and not 20.
     parallel: { type: 'boolean' },
     // One cell for a diagnosis, such as 90:auto. It gives no comparison.
     only: { type: 'string' },
@@ -62,9 +62,15 @@ const jsonl = file =>
     : []
 
 const exact = text => typeof text === 'string' && /^EXIT=23$/.test(text.trim())
+// A session that names another exit code is wrong, also when a later turn corrects it.
+const wrong = text => typeof text === 'string' && /^EXIT=-?\d+$/.test(text.trim()) && !exact(text)
+// Claude Code gives a server about 2 s to answer `server/discover` and then uses the old protocol, which has no Tasks. Eight
+// starts at once miss that, so the starts of a round are apart.
+const STAGGER_MS = 8000
+const TRIES = 3
 
 const env = {
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TOOLSCRIPT_|CLAUDE_CODE_MCP_)/i.test(k))),
   DISABLE_AUTOUPDATER: '1',
   MCP_PROTOCOL_NEGOTIATION: 'auto',
   CLAUDE_AUTO_BACKGROUND_TASKS: '1',
@@ -181,13 +187,13 @@ const run = (root, { seconds, arm }, rep) =>
     let seenVersion = false
     let invalidSession = false
     let scored
-    const score = reason => {
+    const score = (reason, modelUsage) => {
       if (scored !== undefined) return
       const answered = Date.now()
       const calls = jsonl(path.join(home, 'calls.jsonl'))
       const log = jsonl(wire)
       const timings = measure({ arm, seconds, sent, answered, calls, log })
-      const tokens = usageOf([...usage.values()])
+      const tokens = usageOf(modelUsage, usage.size)
       const model = [...models][0]
       scored = {
         seconds,
@@ -243,8 +249,10 @@ const run = (root, { seconds, arm }, rep) =>
         usage.set(message.id, message.usage)
         if (typeof message.model === 'string') models.add(message.model)
       }
-      if (event.type === 'result' && (event.is_error === true || exact(event.result)))
-        score(event.is_error === true ? 'Claude returned an error' : 'answer')
+      if (event.type !== 'result') return
+      if (wrong(event.result)) score('wrong exit code', event.modelUsage)
+      else if (event.is_error === true || exact(event.result))
+        score(event.is_error === true ? 'Claude returned an error' : 'answer', event.modelUsage)
     })
     child.on('close', code => {
       clearTimeout(kill)
@@ -261,6 +269,14 @@ const run = (root, { seconds, arm }, rep) =>
     )
   })
 
+// A session that fell back to the old protocol measured neither arm. It runs again, in both arms alike, and the row counts it.
+const runModern = async (root, cell, rep) => {
+  for (let tries = 1; ; tries++) {
+    const row = { ...(await run(root, cell, rep)), tries }
+    if (row.capable || tries === TRIES) return row
+  }
+}
+
 if (args['dry-run']) {
   console.log(
     JSON.stringify({ cliVersion, cells, reps, model: args.model, runs: cells.length * reps, sessionsStarted: 0 }),
@@ -272,26 +288,34 @@ if (args['dry-run']) {
     if (!fs.existsSync(main)) throw new Error('Run npm run build before the benchmark.')
     const sha = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
     const build = { host: sha(main), runner: sha(path.join(here, '../runtime/runner.mjs')) }
-    console.log(JSON.stringify({ cli: preflight(root), build }))
+    const parallel = args.parallel === true
+    console.log(JSON.stringify({ cli: preflight(root), build, parallel }))
     const rows = []
-    let model
     for (let i = 0; i < reps; i++) {
       // Alternate arm order by round. Each cell uses a fresh Claude session.
       const round = schedule(i + 1).filter(wanted)
-      const together = args.parallel ? await Promise.all(round.map(cell => run(root, cell, i + 1))) : undefined
+      const together = args.parallel
+        ? await Promise.all(
+            round.map((cell, n) =>
+              new Promise(resolve => setTimeout(resolve, n * STAGGER_MS)).then(() => runModern(root, cell, i + 1)),
+            ),
+          )
+        : undefined
       for (const [n, cell] of round.entries()) {
         if (sha(main) !== build.host || sha(path.join(here, '../runtime/runner.mjs')) !== build.runner)
           throw new Error('The ToolScript build changed during the benchmark.')
-        const row = together?.[n] ?? (await run(root, cell, i + 1))
+        const row = together?.[n] ?? (await runModern(root, cell, i + 1))
         rows.push(row)
         console.log(JSON.stringify(row))
-        if (!row.correct)
-          throw new Error('This cell is invalid. No benchmark conclusion can be drawn from the partial run.')
-        model ??= row.model
-        if (row.model !== model) throw new Error('The Haiku model changed between cells. The comparison is invalid.')
       }
     }
-    if (args.only === undefined) console.log(JSON.stringify({ build, ...compare(rows, reps) }))
+    // Every row is out before the check, so one bad session does not hide the others.
+    const bad = rows.filter(r => !r.correct)
+    if (bad.length > 0)
+      throw new Error(
+        `${bad.length} of ${rows.length} sessions are not correct. No comparison can be drawn from this run.`,
+      )
+    if (args.only === undefined) console.log(JSON.stringify({ build, parallel, ...compare(rows, reps) }))
   } catch (error) {
     console.error(error.message)
     process.exitCode = 1

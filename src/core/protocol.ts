@@ -2127,7 +2127,7 @@ return log.split("\\n").filter(l => /error/i.test(l))`
  */
 export const RUN_DESCRIPTION_FOLLOWING = RUN_DESCRIPTION.replace(
   SLEEP_LINE,
-  '- await sleep(ms) -> waits. Never sleep or recall for a call that moved to the background: end your turn, its result comes by itself',
+  '- await sleep(ms) -> waits, within the time limit of the run. Never sleep or recall for a call that moved to the background: end your turn, its result comes by itself',
 )
 
 export const SEARCH_DESCRIPTION = `Find the tools of the MCP servers that toolscript connects to, to call them in run_code. Give keywords (for example "jira issue create"); get the matching tool names, their descriptions and argument types, and the servers that failed to connect. An empty query lists the servers, and "Not connected" the ones still down after a reconnect. A server key lists its tools.`

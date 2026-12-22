@@ -70,8 +70,8 @@ test('a long job needs one verified exit, a real handle and a matching completio
 })
 
 test('token totals include both cache buckets and reject missing usage', () => {
-  const u = { input_tokens: 10, cache_read_input_tokens: 20, cache_creation_input_tokens: 30, output_tokens: 5 }
-  assert.deepEqual(usageOf([u, u]), {
+  const u = { inputTokens: 20, cacheReadInputTokens: 40, cacheCreationInputTokens: 60, outputTokens: 10 }
+  assert.deepEqual(usageOf({ haiku: u }, 2), {
     input: 20,
     cacheRead: 40,
     cacheWrite: 60,
@@ -80,8 +80,9 @@ test('token totals include both cache buckets and reject missing usage', () => {
     totalTokens: 130,
     apiCalls: 2,
   })
-  for (const entries of [[], [{}], [{ ...u, input_tokens: -1 }], [{ ...u, output_tokens: 0 }]])
-    assert.equal(usageOf(entries), null)
+  const bad = [undefined, {}, { haiku: {} }, { haiku: { ...u, inputTokens: -1 } }, { haiku: { ...u, outputTokens: 0 } }]
+  for (const usage of [...bad, { haiku: u, other: u }]) assert.equal(usageOf(usage, 2), null)
+  assert.equal(usageOf({ haiku: u }, 0), null)
 })
 
 test('a comparison keeps speed and token deltas separate and rejects missing, invalid, duplicate or mixed cells', () => {

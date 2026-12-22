@@ -130,9 +130,9 @@ export const toToolList = (listed: ListedTools): ListToolsResult => ({
   })),
 })
 
-/** Answers `tools/list`. */
-export const onListTools = (target: Server, handler: () => ListedTools): void =>
-  target.setRequestHandler('tools/list', (): ListToolsResult => toToolList(handler()))
+/** Answers `tools/list`. The handler gets the client capabilities of the request, when it names them. */
+export const onListTools = (target: Server, handler: (capabilities: unknown) => ListedTools): void =>
+  target.setRequestHandler('tools/list', (_, ctx): ListToolsResult => toToolList(handler(requestCapabilities(ctx))))
 
 /** Answers `tools/call`. */
 export const onCallTool = (
