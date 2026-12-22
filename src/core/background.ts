@@ -18,6 +18,18 @@ export const PATH_SHOWN_MAX = 300
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** Auto mode only understands a reader that accepts the receipt path as its sole argument. */
+export const acceptsReceipt = (schema: unknown): boolean => {
+  if (!record(schema) || schema.type !== 'object' || !record(schema.properties)) return false
+  const path = schema.properties.backgroundOutputPath
+  return (
+    record(path) &&
+    path.type === 'string' &&
+    (schema.required === undefined ||
+      (Array.isArray(schema.required) && schema.required.every(key => key === 'backgroundOutputPath')))
+  )
+}
+
 /** The output path of a receipt, or undefined when the value is no receipt or its path is not usable. */
 export const backgroundPath = (value: unknown): string | undefined =>
   record(value) &&

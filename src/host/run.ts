@@ -5,6 +5,7 @@
 import { callClientTool, isInputRequired, protocolOfClient } from './sdk/client.ts'
 import { beginTiming } from './telemetry.ts'
 import {
+  acceptsReceipt,
   backgroundPath,
   backgroundReport,
   hasReceiptKey,
@@ -211,6 +212,7 @@ export type RunContext = {
   readonly canAsk: () => boolean
   /** The opt-in follow of a background command (issue #91): only on a run that a modern client with Tasks made. */
   readonly background?: {
+    readonly auto?: boolean
     readonly server: string
     /** Turns the run into a task. False when no task can be made. */
     readonly promote: () => boolean
@@ -1108,6 +1110,16 @@ const execute = async (
   const noteReceipt = (tool: string, r: Reply): void => {
     const adapter = ctx.background
     if (adapter === undefined || tool !== `mcp__${adapter.server}__start_command` || !r.ok) return
+    if (adapter.auto) {
+      // Never select a server by tool name or use the display-only list of a sleeping server.
+      // Each actual read still goes through callTool with fresh permissions and path checks.
+      const owner = downstream.states().find(s => s.key === adapter.server)
+      if (owner?.status !== 'connected' || untrusted) return
+      const reader = owner.tools.find(t => t.name === 'read_command_output')
+      if (!acceptsReceipt(reader?.inputSchema)) return
+      const name = `mcp__${adapter.server}__read_command_output`
+      if (!checkCall(config.policy, config.guards, approved, name, interactiveTools([owner])).ok) return
+    }
     const path = backgroundPath(r.value)
     if (path === undefined) {
       if (hasReceiptKey(r.value)) notFollowed ??= 'receipt'

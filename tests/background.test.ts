@@ -5,6 +5,7 @@ import {
   PATH_SHOWN_MAX,
   REPORT_MAX,
   TAIL_MAX,
+  acceptsReceipt,
   backgroundPath,
   backgroundReport,
   notFollowedLine,
@@ -380,4 +381,22 @@ test('waitForExit: a read cut off by the host ends as an abort or as the limit, 
   assert.equal(signalled.kind === 'stopped' && signalled.reason, 'signal')
   const bare = await waitForExit(io(reads({ ok: true, value: { status: 'exited', exitCode: null } })))
   assert.equal(bare.kind === 'stopped' && bare.reason, 'shape')
+})
+
+test('auto requires a reader with a string path and no other mandatory argument', () => {
+  const properties = { backgroundOutputPath: { type: 'string' } }
+  const reader = { type: 'object', properties }
+  assert.ok(acceptsReceipt(reader))
+  assert.ok(acceptsReceipt({ ...reader, required: ['backgroundOutputPath'] }))
+  for (const schema of [
+    undefined,
+    null,
+    {},
+    { type: 'array', properties },
+    { type: 'object', properties: {} },
+    { ...reader, properties: { backgroundOutputPath: { type: 'integer' } } },
+    { ...reader, required: ['backgroundOutputPath', 'other'] },
+    { ...reader, required: 'backgroundOutputPath' },
+  ])
+    assert.equal(acceptsReceipt(schema), false)
 })

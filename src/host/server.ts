@@ -244,6 +244,8 @@ export type HostHooks = {
   readonly proposals?: boolean
   /** The opt-in command owner with start_command and read_command_output. */
   readonly backgroundServer?: string
+  /** In auto mode a command needs a compatible, permitted status reader on the same live server. */
+  readonly backgroundAuto?: boolean
   /** The longest wait for a background command, in ms, from `TOOLSCRIPT_BACKGROUND_WAIT_MS`. Default: the cap. */
   readonly backgroundWaitMs?: number
   /** The threshold from the receipt, in ms, before the host can promote a working command to a task. */
@@ -531,6 +533,7 @@ export const createHost = (
           hooks.backgroundServer !== undefined && {
             background: {
               server: hooks.backgroundServer,
+              auto: hooks.backgroundAuto === true,
               promote: background,
               currentPolicy,
               take: takeFollow,
@@ -583,7 +586,11 @@ export const createHost = (
     if (era === 'modern') hooks.skills?.()?.attach(mcp)
     // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
     const proposing = era === 'modern' && hooks.proposals === true
-    onListTools(mcp, () => ({ tools: listedFor(proposing).map(registration) }))
+    // Only a client that takes tasks can have a call moved to the background. Another gets the receipt and must not wait for a result.
+    const follows = modernTasks !== undefined && hooks.backgroundServer !== undefined
+    onListTools(mcp, capabilities => ({
+      tools: listedFor(proposing).map(name => registration(name, follows && supportsTasks(capabilities))),
+    }))
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult | CreateTaskResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)
