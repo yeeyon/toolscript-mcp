@@ -13,6 +13,9 @@
 // Case 8: the rollback read. The head host leaves its files on a HOME, the base host reads that HOME and config (doctor as
 //   on a fresh HOME, tools/list, run_code, search_tools), then the reverse.
 //
+// Case 9: a config with a background task (issue #384). The base build does not know the key `background`: it says so and
+//   runs without Workspace. A base that knows the key passes the case with no check.
+//
 // Every process has a temp HOME, USERPROFILE and APPDATA, never the real ones. No wait is a fixed sleep: each polls with a
 // deadline. Each case ends its processes in a `finally`, also on failure.
 
@@ -541,6 +544,24 @@ const rollbackCase = (writer, reader) => async () => {
   )
 }
 
+// --- case 9: a key that the base does not know ----------------------------------------------------------------------------
+
+const backgroundKeyCase = async () => {
+  if (fs.readFileSync(BASE.main, 'utf8').includes('background: must be true or false')) return
+  const config = writeConfig({
+    mcpServers: {},
+    workspace: { roots: [{ path: tempDir('root'), tasks: { t: { command: process.execPath, background: true } } }] },
+  })
+  const r = spawnSync(process.execPath, [BASE.main, 'doctor', '--config', config], {
+    env: envOf(newHome()),
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000,
+  })
+  // A base with the Workspace names the key of the task, and one without it names the section.
+  assert.match(r.stderr + r.stdout, /workspace(\.roots\[0\]\.tasks\.t\.background)?: unknown key/)
+}
+
 // --- the run -------------------------------------------------------------------------------------------------------------
 
 const cases = [
@@ -551,6 +572,7 @@ const cases = [
   ['7 mixed hosts on one HOME', mixedCase],
   ['8a rollback: head writes, base reads', rollbackCase(HEAD, BASE)],
   ['8b upgrade: base writes, head reads', rollbackCase(BASE, HEAD)],
+  ['9 the base refuses a background task', backgroundKeyCase],
 ]
 let failed = 0
 const began = Date.now()
