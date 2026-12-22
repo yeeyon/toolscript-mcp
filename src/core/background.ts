@@ -18,29 +18,36 @@ export const PATH_SHOWN_MAX = 300
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** Auto mode only understands a reader that accepts the receipt path as its sole argument. */
-export const acceptsReceipt = (schema: unknown): boolean => {
+/**
+ * The two tools of one command owner. `key` names the field of the receipt that `start` returns, and the sole argument of
+ * `read`, which answers with a status.
+ */
+export type Pair = { readonly start: string; readonly read: string; readonly key: string }
+
+/** A configured command server (issue #91). */
+export const COMMAND_PAIR: Pair = { start: 'start_command', read: 'read_command_output', key: 'backgroundOutputPath' }
+/** The background tasks of the built-in Workspace (issue #384). */
+export const TASK_PAIR: Pair = { start: 'start_task', read: 'read_task', key: 'run' }
+
+/** Auto mode only understands a reader that accepts the receipt value as its sole argument. */
+export const acceptsReceipt = (schema: unknown, key: string): boolean => {
   if (!record(schema) || schema.type !== 'object' || !record(schema.properties)) return false
-  const path = schema.properties.backgroundOutputPath
+  const property = schema.properties[key]
   return (
-    record(path) &&
-    path.type === 'string' &&
-    (schema.required === undefined ||
-      (Array.isArray(schema.required) && schema.required.every(key => key === 'backgroundOutputPath')))
+    record(property) &&
+    property.type === 'string' &&
+    (schema.required === undefined || (Array.isArray(schema.required) && schema.required.every(name => name === key)))
   )
 }
 
-/** The output path of a receipt, or undefined when the value is no receipt or its path is not usable. */
-export const backgroundPath = (value: unknown): string | undefined =>
-  record(value) &&
-  typeof value.backgroundOutputPath === 'string' &&
-  value.backgroundOutputPath.length > 0 &&
-  value.backgroundOutputPath.length <= 4096
-    ? value.backgroundOutputPath
-    : undefined
+/** The value of a receipt, or undefined when the reply is no receipt or its value is not usable. */
+export const receiptOf = (value: unknown, key: string): string | undefined => {
+  const found = record(value) ? value[key] : undefined
+  return typeof found === 'string' && found.length > 0 && found.length <= 4096 ? found : undefined
+}
 
 /** True when the value carries the key of a receipt, usable or not. */
-export const hasReceiptKey = (value: unknown): boolean => record(value) && 'backgroundOutputPath' in value
+export const hasReceiptKey = (value: unknown, key: string): boolean => record(value) && key in value
 
 /** The wait that `TOOLSCRIPT_BACKGROUND_WAIT_MS` asks for: at least 1,000 ms and never above the cap. */
 export const waitCap = (env: string | undefined): number => {
@@ -159,11 +166,11 @@ export const tailOf = (output: string, max = TAIL_MAX): string => {
   return kept.join('\n')
 }
 
-const readerLine = (lead: string, reader: string, path: string): string => {
+const readerLine = (lead: string, reader: string, key: string, receipt: string): string => {
   const shownReader = reader.length <= 100 ? reader : 'the output reader'
-  const quoted = JSON.stringify(path)
+  const quoted = JSON.stringify(receipt)
   return quoted.length <= PATH_SHOWN_MAX + 2
-    ? `${lead} ${shownReader}({"backgroundOutputPath": ${quoted}}).`
+    ? `${lead} ${shownReader}({"${key}": ${quoted}}).`
     : `${lead} ${shownReader} with the output path of the receipt (the path is too long to show).`
 }
 
@@ -186,15 +193,17 @@ export const NOT_VERIFIED: Readonly<Record<StopReason | 'stopping', string>> = {
 export type ReportInput = {
   readonly waited: Waited
   readonly reader: string
+  /** The argument of the reader, and its value from the receipt. */
+  readonly key: string
   readonly path: string
   readonly nonce: string
 }
 
 /** The first block of a result for a background command. At most REPORT_MAX characters for any input. */
-export const backgroundReport = ({ waited, reader, path, nonce }: ReportInput): string => {
+export const backgroundReport = ({ waited, reader, key, path, nonce }: ReportInput): string => {
   if (waited.kind === 'exit') {
     const head = `Background command finished: ${waited.code === 0 ? 'PASSED' : 'FAILED'}, exit code ${waited.code}, after ${seconds(waited.ms)} s.`
-    const tail = readerLine('Full output:', reader, path)
+    const tail = readerLine('Full output:', reader, key, path)
     const out = waited.output
     if (typeof out !== 'string') return `${head}\nOutput: not returned.\n${tail}`
     if (out === '') return `${head}\nOutput: empty.\n${tail}`
@@ -204,7 +213,7 @@ export const backgroundReport = ({ waited, reader, path, nonce }: ReportInput): 
     const label = `Output, last ${shown.length} of ${out.length} characters:`
     return `${head}\n${label}\n${untrustedBlock(shown, nonce)}\n${tail}`
   }
-  const line = readerLine('Read its output and its status with', reader, path)
+  const line = readerLine('Read its output and its status with', reader, key, path)
   if (waited.kind === 'limit')
     return `Background command NOT FINISHED after ${seconds(waited.ms)} s: still running.\n${STARTED_ONCE}\n${line}`
   const reason = waited.kind === 'stopped' ? waited.reason : 'stopping'

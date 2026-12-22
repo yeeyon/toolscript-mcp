@@ -219,7 +219,8 @@ const skillsScan = skillsServing({
   skills = found
 })
 // The downstream servers have started: only now does the server wait for the step, at most 2 s.
-const workspaceDown = step !== undefined && (await within<Step | undefined>(step, 2000, undefined))?.ok === false
+const stepped = step === undefined ? undefined : await within<Step | undefined>(step, 2000, undefined)
+const workspaceDown = stepped?.ok === false
 // The state of the process is made one time here. With `auto`, `serveStdio` calls the factory for a probe and again for the
 // connection, so the factory only makes an instance (src/host/server.ts). With `legacy` the server is wired
 // as PR 7 left it: one instance of the legacy era on a stdio transport.
@@ -232,6 +233,13 @@ const backgroundServer = trustedTaskServer(process.env.TOOLSCRIPT_BACKGROUND_SER
 // Keep automatic command tracking opt-in until the pinned Claude Code comparison passes.
 // Forms still require explicit consent even when a background owner is configured.
 const taskMode = process.env.TOOLSCRIPT_TASKS
+// With no command server set, the host follows the background tasks of the Workspace (issue #384). The entry of the
+// session comes from the config alone, so it is known before the client roots, which only narrow the root inside it.
+const workspaceFollow =
+  taskMode === 'auto' &&
+  !process.env.TOOLSCRIPT_BACKGROUND_SERVER &&
+  stepped?.ok === true &&
+  config.workspace?.roots[stepped.index]?.tasks?.some(task => task.background === true) === true
 const { make, stopRuns } = createHost(
   downstream,
   config,
@@ -239,7 +247,14 @@ const { make, stopRuns } = createHost(
   version,
   log,
   workspace?.then(w =>
-    w.ok ? { root: w.bound.root, tasks: w.bound.tasks.names, background: w.bound.tasks.background } : undefined,
+    w.ok
+      ? {
+          root: w.bound.root,
+          tasks: w.bound.tasks.names,
+          background: w.bound.tasks.background,
+          endTask: w.bound.provider.endTask,
+        }
+      : undefined,
   ),
   workspaceDown,
   // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
@@ -258,6 +273,11 @@ const { make, stopRuns } = createHost(
         backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
         backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
       }),
+    ...(workspaceFollow && {
+      workspaceFollow,
+      backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
+      backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
+    }),
     ...(taskMode === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
   },
 )

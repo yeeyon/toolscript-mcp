@@ -185,6 +185,8 @@ A full build or a full test run can take more time than one call. Set `"backgrou
   when each valid task is a background task.
 - A cancel of the call that started it does not end the task. It ends at its own exit, at its time limit, at a shutdown
   and when the server is killed. The rules above about the process tree apply.
+- With `TOOLSCRIPT_TASKS=auto`, a client that supports MCP Tasks can get a task ID for a long task, and then its result.
+  A `tasks/cancel` of that task ID ends the task. See [MCP Tasks](protocol.md#mcp-tasks).
 - The server keeps the newest 4 finished runs in memory, each for 10 minutes. A restart discards them. A run belongs to
   one session: another session gets `bad-input`.
 

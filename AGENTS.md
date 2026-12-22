@@ -67,7 +67,10 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `server.ts`: `createHost` makes the state of the process one time (the kept results, the `saveFile` folder, the learned shapes, the
     policy and the runs in flight) and gives `make(era)`, a factory of `HostServer` instances (a v2 `Server`, built in `sdk/server.ts`),
     each with a handler for each tool in `SERVED`, the approval prompt (elicitation, legacy era only) and the policy read again at each
-    run (a looser one waits for the person or a restart). `main.ts` stops the runs at shutdown. `createServer` is one legacy instance. `Context.hints` is a thunk over `readHintFiles` (home and the package `hints/` folder): `searchResult` calls it only for a result that can show a hint, so the overview and a result with no match read no file.
+    run (a looser one waits for the person or a restart). With `TOOLSCRIPT_TASKS=auto`, a command owner makes a slow command
+    an MCP Task (issues #91 and #384): the configured server (`COMMAND_PAIR`) or, with no
+    `TOOLSCRIPT_BACKGROUND_SERVER`, the Workspace (`TASK_PAIR`, `workspaceFollow` in `main.ts`), whose own untrusted results
+    do not stop the follow and whose `tasks/cancel` ends the task's tree. `main.ts` stops the runs at shutdown. `createServer` is one legacy instance. `Context.hints` is a thunk over `readHintFiles` (home and the package `hints/` folder): `searchResult` calls it only for a result that can show a hint, so the overview and a result with no match read no file.
     `serve.ts` (issue #154, PR 13): with `TOOLSCRIPT_PROTOCOL=auto`, `serveStdio` calls the factory for a `server/discover` probe and
     again for the connection, so the factory only builds an instance (no file, child, log line or timer). A modern instance asks by
     `input_required` (issue #154, P3-1): the approval stage that would push a prompt throws `NeedsInput`, and the `tools/call` handler
@@ -160,7 +163,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     (`clientRoots`), so the provider exists only after the settle. `main.ts` hands `server.ts` and `downstream.ts` the
     bind as a promise. Tests: `tests/workspace-roots-fs.test.ts`, `tests/workspace-ignore-fs.test.ts`. `task.ts`: `resolveTasks` finds each task once at the start (`PATH`
     lookup, the `.exe` rule of Windows, the proof of the folder), and `createTaskRunner` runs one task at a time (`run`
-    for `run_task`; `start` and `read` for a `background` task, issue #384: the runner owns the process, no call limit ends
+    for `run_task`; `start`, `read` and `end` (the tree of one run, only for the host) for a `background` task, issue #384: the runner owns the process, no call limit ends
     it, and 4 finished runs stay for 10 minutes) with
     `node:child_process` (no shell, no `cross-spawn`), the caps, the time limit and the end of the process tree
     (the helper of the OS, with `endTree` of `broker.ts` as the fallback of the direct spawn).
