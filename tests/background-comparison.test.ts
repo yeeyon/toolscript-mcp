@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { cliVersion, compare, matchesVersion, measure, schedule, usageOf } from '../bench/background-comparison.mjs'
+import {
+  cliVersion,
+  compare,
+  matchesVersion,
+  measure,
+  schedule,
+  usageOf,
+  wrongExit,
+} from '../bench/background-comparison.mjs'
 
 test('the Claude benchmark pins the CLI, alternates the order and previews all eight sessions without login', () => {
   assert.ok(matchesVersion('2.1.355 (Claude Code)\n'))
@@ -67,6 +75,15 @@ test('a long job needs one verified exit, a real handle and a matching completio
     assert.equal(measure({ ...sample, seconds, log: [ordinary] }).valid, seconds <= 90)
     assert.ok(measure({ ...sample, seconds, arm: 'poll', log: [ordinary] }).valid)
   }
+})
+
+test('a wrong exit code counts anywhere in a text, and an opening of the old protocol is named', () => {
+  for (const text of ['EXIT=0', 'Verified: EXIT=0', 'EXIT=23 or EXIT=1', 'EXIT=-1', 'EXIT=230'])
+    assert.ok(wrongExit(text), text)
+  for (const text of ['EXIT=23', 'I reply EXIT=<integer> later', '', undefined])
+    assert.ok(!wrongExit(text), String(text))
+  assert.equal(measure(sample).legacy, false)
+  assert.equal(measure({ ...sample, log: [{ method: 'initialize' }, ordinary] }).legacy, true)
 })
 
 test('token totals include both cache buckets and reject missing usage', () => {

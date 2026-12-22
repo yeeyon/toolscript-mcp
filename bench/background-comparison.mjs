@@ -4,6 +4,10 @@ export const lengths = [30, 90, 180, 300]
 export const schedule = rep =>
   lengths.flatMap(seconds => (rep % 2 ? ['poll', 'auto'] : ['auto', 'poll']).map(arm => ({ seconds, arm })))
 
+/** True for a text that names an exit code other than 23. A later correct answer does not clear it. */
+export const wrongExit = text =>
+  typeof text === 'string' && [...text.matchAll(/EXIT=(-?\d+)/g)].some(([, code]) => code !== '23')
+
 export const matchesVersion = stdout => stdout?.trim().split(/\s/)[0] === cliVersion
 
 export function measure({ arm, seconds, sent, answered, calls, log }) {
@@ -54,6 +58,8 @@ export function measure({ arm, seconds, sent, answered, calls, log }) {
     taskGets: gets.length,
     toolCalls: tools.length,
     capable,
+    // The client gave up on the new protocol and opened the old one.
+    legacy: log.some(r => r.method === 'initialize'),
     // An extra call that starts nothing is a cost of the arm, not an invalid run: `toolCalls` reports it. To drop such runs would
     // leave only the good sessions of the auto arm.
     valid: verified && shape && capable,

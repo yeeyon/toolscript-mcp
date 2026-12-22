@@ -7,7 +7,7 @@ import readline from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { createHash } from 'node:crypto'
-import { cliVersion, matchesVersion, schedule, measure, usageOf, compare } from './background-comparison.mjs'
+import { cliVersion, matchesVersion, schedule, measure, usageOf, wrongExit, compare } from './background-comparison.mjs'
 
 const { values: args } = parseArgs({
   options: {
@@ -62,8 +62,6 @@ const jsonl = file =>
     : []
 
 const exact = text => typeof text === 'string' && /^EXIT=23$/.test(text.trim())
-// A session that names another exit code is wrong, also when a later turn corrects it.
-const wrong = text => typeof text === 'string' && /^EXIT=-?\d+$/.test(text.trim()) && !exact(text)
 // Claude Code gives a server about 2 s to answer `server/discover` and then uses the old protocol, which has no Tasks. Eight
 // starts at once miss that, so the starts of a round are apart.
 const STAGGER_MS = 8000
@@ -250,7 +248,7 @@ const run = (root, { seconds, arm }, rep) =>
         if (typeof message.model === 'string') models.add(message.model)
       }
       if (event.type !== 'result') return
-      if (wrong(event.result)) score('wrong exit code', event.modelUsage)
+      if (wrongExit(event.result)) score('wrong exit code', event.modelUsage)
       else if (event.is_error === true || exact(event.result))
         score(event.is_error === true ? 'Claude returned an error' : 'answer', event.modelUsage)
     })
@@ -269,11 +267,13 @@ const run = (root, { seconds, arm }, rep) =>
     )
   })
 
-// A session that fell back to the old protocol measured neither arm. It runs again, in both arms alike, and the row counts it.
+// A session that fell back to the old protocol measured neither arm. It runs again, in both arms alike, and the
+// dropped row is printed. No other failure runs again.
 const runModern = async (root, cell, rep) => {
   for (let tries = 1; ; tries++) {
     const row = { ...(await run(root, cell, rep)), tries }
-    if (row.capable || tries === TRIES) return row
+    if (!row.legacy || tries === TRIES) return row
+    console.log(JSON.stringify({ dropped: 'old protocol', ...row }))
   }
 }
 
@@ -295,26 +295,28 @@ if (args['dry-run']) {
       // Alternate arm order by round. Each cell uses a fresh Claude session.
       const round = schedule(i + 1).filter(wanted)
       const together = args.parallel
-        ? await Promise.all(
+        ? await Promise.allSettled(
             round.map((cell, n) =>
               new Promise(resolve => setTimeout(resolve, n * STAGGER_MS)).then(() => runModern(root, cell, i + 1)),
             ),
           )
         : undefined
+      const failed = together?.find(r => r.status === 'rejected')
+      if (failed) throw failed.reason
       for (const [n, cell] of round.entries()) {
         if (sha(main) !== build.host || sha(path.join(here, '../runtime/runner.mjs')) !== build.runner)
           throw new Error('The ToolScript build changed during the benchmark.')
-        const row = together?.[n] ?? (await runModern(root, cell, i + 1))
+        const row = together?.[n].value ?? (await runModern(root, cell, i + 1))
         rows.push(row)
         console.log(JSON.stringify(row))
       }
+      // The rows of the round are out before the check, so one bad session does not hide the others. No later round starts.
+      const bad = rows.filter(r => !r.correct)
+      if (bad.length > 0)
+        throw new Error(
+          `${bad.length} of ${rows.length} sessions are not correct. No comparison can be drawn from this run.`,
+        )
     }
-    // Every row is out before the check, so one bad session does not hide the others.
-    const bad = rows.filter(r => !r.correct)
-    if (bad.length > 0)
-      throw new Error(
-        `${bad.length} of ${rows.length} sessions are not correct. No comparison can be drawn from this run.`,
-      )
     if (args.only === undefined) console.log(JSON.stringify({ build, parallel, ...compare(rows, reps) }))
   } catch (error) {
     console.error(error.message)

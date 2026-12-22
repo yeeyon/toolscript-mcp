@@ -35,7 +35,7 @@ The local stdio test returned the 88 s job inline at 88.527 s. It returned a han
 
 ## Compare with Claude Code
 
-Use Claude Code **2.1.347** and an existing Claude subscription sign-in that permits a local test server.
+Use Claude Code **2.1.355** and an existing Claude subscription sign-in that permits a local test server.
 The live test uses subscription quota. Keep API keys, custom endpoints and raw transcripts out of this test.
 Use `--claude <path>` for a separate installation of the pinned CLI.
 
@@ -44,12 +44,18 @@ npm ci
 npm run build
 node bench/background-cutoff.mjs --dry-run
 node bench/background-cutoff.mjs --reps 1
+node bench/background-cutoff.mjs --reps 5 --parallel
+node bench/background-cutoff.mjs --only 90:auto --keep verify-out/one-cell
 ```
 
 The dry run starts no sessions. A round runs eight fresh sessions in series, about 20 minutes of fixture time.
 Use `--reps 10` for ten samples per cell (80 sessions, at least 200 minutes). Arm order reverses each round.
+`--parallel` runs the eight cells of a round together, about 7 minutes a round. The starts are 8 seconds apart.
+Claude Code gives a server about 2 seconds for its first answer. After that, it uses the old protocol, which has no Tasks.
+The runner prints such a session as `dropped` and runs it again, in both arms alike.
+`--only` runs one cell for a diagnosis. `--keep` keeps the wire log and the transcript of each cell. Keep them private.
 Each session starts in an empty directory with a fresh ToolScript home. Restricted mode and the explicit MCP list isolate the fixture.
-Safe mode disables the explicit server in 2.1.347.
+Safe mode disabled the explicit server in 2.1.347.
 
 Both arms use the same build, Haiku model and jobs of 30, 90, 180 and 300 seconds.
 The poll arm sets `TOOLSCRIPT_TASKS=0` and polls inside ToolScript in blocks of up to 100 reads.
@@ -60,11 +66,13 @@ Every job must start once, exit once with code 23, and get a status read after e
 The auto arm must return inline at 30 seconds and complete a matching task at 180 and 300 seconds.
 At 90 seconds the final read can find an exit or a command still at work. The report counts promotions separately.
 The runner rejects early task handles, missing provider usage, mixed models, version changes and partial comparisons.
+It also rejects a session that names another exit code first. An extra call that starts nothing is a cost, in `toolCalls`.
 
 Save stdout as JSON Lines. The first line identifies the CLI and the build. Each session has one row.
 The last line gives medians, nearest-rank p95 and median differences (`autoMinusPoll`, negative means less).
 `wallMs` starts before CLI launch. `exitToAnswerMs` starts at the process owner's exit record. Both end at the verified answer.
 Prompt tokens include fresh input, cache reads and cache writes. Total tokens also include output.
+The tokens are the session total of the CLI (`modelUsage`). The output count of an assistant event is 10 to 45 times too low.
 `apiCalls` counts distinct assistant message IDs with usage. `taskGets` counts separate MCP requests.
 Review token and timing results at every duration before changing the default. The benchmark never changes settings.
 

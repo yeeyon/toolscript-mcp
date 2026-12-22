@@ -87,7 +87,9 @@ ToolScript never selects a server by its tool names alone.
 For forms or the original command tracking mode, set `TOOLSCRIPT_TASKS=1` and the applicable server keys below.
 To turn off both features, set `TOOLSCRIPT_TASKS=0` or remove the variable.
 
-A client without Tasks gets the usual synchronous call. The host keeps up to 32 task records for ten minutes each.
+A client without Tasks gets the usual synchronous call.
+Claude Code gives a server about 2 seconds for its first answer. After a slower start, that session uses the old protocol and has no Tasks.
+If Tasks are missing, use the installed command and not `npx`, then reconnect the server. The host keeps up to 32 task records for ten minutes each.
 A host restart ends the tasks. Use `tasks/get` to read a task and `tasks/cancel` to cancel it.
 
 ### Pause for a form
