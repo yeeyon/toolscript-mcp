@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.5
+
+Track estimated token savings over time and use server hints to recover from failed calls.
+
+- **Token savings.** [`toolscript-mcp gain`](docs/cli.md#gain) shows estimated tokens saved first.
+  Use `--daily`, `--weekly`, `--monthly` or `--graph` for trends, and `--server <key>` to filter by server.
+  Use `--json` for exact counts. The history stores counts for 90 local calendar days by default and survives log rotation.
+  Set `TOOLSCRIPT_GAIN_DAYS` from 1 to 730. Use `gain --reset` to clear the counts and keep the run log.
+- **Hints.** When a call reaches a server and fails, `run_code` shows its usage hints after the result.
+  The [approval preview](docs/cli.md#hints-list-approve-and-discard) lists possible conflicts.
+  Copy the printed `--replace <n>:<hash>` option to replace the selected bullet with `--apply`.
+- **Tool results.** The `run_code` description distinguishes inline text in `text` from binary file paths in `file`.
+- **OAuth.** If the token store is busy, other sessions can use refreshed tokens from the handover file.
+  A slow refresh reports lock contention only when another process held the lock.
+- **Setup.** Concurrent `onboard` runs now replace a damaged checkpoint before the first run releases the lock.
+- **Compatibility.** MCP Tasks stays experimental and off by default.
+
 ## 1.1.4
 
 Follow a call while it runs, then use the run log to find slow tools and failures.

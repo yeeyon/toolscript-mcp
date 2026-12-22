@@ -396,16 +396,19 @@ for (const [label, base, limit] of [
       output = seen
       const pids = [...seen.matchAll(/host pid (\d+)/g)].map(m => Number(m[1]))
       assert.equal(pids.length, 2)
+      // Capture the tree before any guard assertion. A failed guard leaves the fake servers ignoring EOF.
+      const table = await readTable()
+      tree = treeOf(table, pids)
       // A child is guarded only once the guard is ready (docs/sharing.md): the bench waits for it, so the kill tests the guard.
-      if (guardCase)
+      if (guardCase) {
+        assert.match(seen, /^warm-up: child guard: on\b/m, seen)
         assert.match(
           seen,
           /^ {2}guard: on$/m,
           `the child guard of each host is on before the kill:
 ${seen}`,
         )
-      const table = await readTable()
-      tree = treeOf(table, pids)
+      }
       // The lazy servers are awake: below each host, one copy of each key, and bench4 has its wrapper above its node.
       for (const pid of pids) {
         const own = treeOf(table, [pid])

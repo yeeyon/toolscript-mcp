@@ -321,15 +321,17 @@ describe('where an approved hint goes (the rule of 2026-12-02)', () => {
     const home = newHome()
     const name = putPending(home, atlassian())
     const dry = await cli(home, 'approve', name, '--as', 'team-notes')
-    assert.match(dry.text, /goes to team-notes\.md \(skill team-notes-hints, new file\)/)
+    assert.match(dry.text, /goes to team-notes\.md \(skill team-notes-hints, new file\)/, dry.text)
     assert.ok(dry.text.includes(`hints approve "${name}" --as team-notes --apply`), dry.text)
-    assert.equal((await cli(home, 'approve', name, '--as', 'team-notes', '--apply')).code, 0)
+    const first = await cli(home, 'approve', name, '--as', 'team-notes', '--apply')
+    assert.equal(first.code, 0, first.text)
     assert.equal(
       fs.readFileSync(path.join(hintsFolder(home), 'team-notes.md'), 'utf8'),
       '---\nservers: ["atlassian"]\n---\n- Use cloudId from getAccessibleAtlassianResources.\n',
     )
     const second = putPending(home, atlassian({ text: 'Another fact.' }), 'zzz123def456')
-    assert.equal((await cli(home, 'approve', second, '--as', 'team-notes', '--apply')).code, 0)
+    const next = await cli(home, 'approve', second, '--as', 'team-notes', '--apply')
+    assert.equal(next.code, 0, next.text)
     assert.match(fs.readFileSync(path.join(hintsFolder(home), 'team-notes.md'), 'utf8'), /\n- Another fact\.\n$/)
   })
 
@@ -820,6 +822,121 @@ describe('discard (item 17)', () => {
     assert.equal((await cli(home, 'discard', 'x--abc.md', '--apply')).code, 2)
     assert.ok(fs.existsSync(path.join(dir, 'x--abc.md')))
     assert.equal((await cli(home, 'discard', 'y--abc.md', '--apply')).code, 2)
+  })
+})
+
+describe('hints approve --replace (issue #350)', () => {
+  const OLD =
+    '---\nservers: ["notes"]\n---\n- transitionJiraIssue takes `transitionId`, not `transition`.\n- other fact.\n'
+  const fix = f({ text: 'transitionJiraIssue takes `transition: {id}`.', tools: ['transitionJiraIssue'] })
+
+  test('the dry run lists the same-tool bullet as may conflict and writes nothing; --apply --replace 1 leaves only the new bullet', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const before = snapshot(home)
+    const dry = await cli(home, 'approve', file)
+    assert.equal(dry.code, 0)
+    assert.match(dry.text, /1\. may conflict: transitionJiraIssue takes/)
+    assert.doesNotMatch(dry.text, /2\. may conflict/)
+    assert.deepEqual(snapshot(home), before)
+    const given = /--replace (1:[0-9a-f]{8})\)/.exec(dry.text)?.[1]
+    assert.ok(given)
+    const dryReplace = await cli(home, 'approve', file, '--replace', given)
+    assert.match(dryReplace.text, /replaces hint 1: transitionJiraIssue takes/)
+    assert.ok(dryReplace.text.includes(`--replace ${given} --apply`))
+    assert.deepEqual(snapshot(home), before)
+    const done = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(done.code, 0, done.text)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
+      '---\nservers: ["notes"]\n---\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n- other fact.\n',
+    )
+    assert.deepEqual(fs.readdirSync(pendingHintsFolder(home)), [])
+  })
+
+  test('a bad number changes nothing and keeps the proposal: out of range, text, zero, or without approve', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const before = snapshot(home)
+    for (const n of ['9', '0', 'x', '-1', '1.5', '1', '1:', '1:abc', '9:00000000', '1:00000000']) {
+      const r = await cli(home, 'approve', file, '--replace', n, '--apply')
+      assert.equal(r.code, 2, n)
+    }
+    assert.equal((await cli(home, 'discard', file, '--replace', '1')).code, 2)
+    assert.deepEqual(snapshot(home), before)
+  })
+})
+
+describe('hints approve --replace: the file changed, a second run, other sections (issue #350)', () => {
+  const OLD = '---\nservers: ["notes"]\n---\n# Jira\n\n- (transitionJiraIssue) old\n\n- (getJiraIssue) keep\n'
+  const fix = f({ text: 'new', tools: ['transitionJiraIssue'] })
+  const hashOf = async (home: string, file: string): Promise<string> => {
+    const dry = await cli(home, 'approve', file)
+    const given = /--replace (\d+:[0-9a-f]{8})\)/.exec(dry.text)?.[1]
+    assert.ok(given, dry.text)
+    return given
+  }
+
+  test('a file that changed since the dry run is exit 2 with nothing written, also when only a line above moved the number', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    const changed = OLD.replace('# Jira\n', '# Jira\n- added by hand\n')
+    putHint(home, 'notes.md', changed)
+    const before = snapshot(home)
+    const r = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(r.code, 2)
+    assert.match(r.text, /changed since the dry run/)
+    assert.deepEqual(snapshot(home), before)
+  })
+
+  test('every other line stays byte for byte: headings, blank lines and CRLF', async () => {
+    const home = newHome()
+    const crlf = OLD.replace(/\n/g, '\r\n')
+    putHint(home, 'notes.md', crlf)
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    assert.equal((await cli(home, 'approve', file, '--replace', given, '--apply')).code, 0)
+    assert.equal(
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
+      crlf.replace('- (transitionJiraIssue) old', '- (transitionJiraIssue) new'),
+    )
+  })
+
+  test('a starred bullet is replaced: the hash of the dry run is the one that --apply checks', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', '---\nservers: ["notes"]\n---\n- * (transitionJiraIssue) starred\n')
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    const done = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(done.code, 0, done.text)
+    assert.match(
+      fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'),
+      /\n- \(transitionJiraIssue\) new\n$/,
+    )
+  })
+
+  test('a second run after the proposal stayed removes only the proposal and keeps the new hint', async () => {
+    const home = newHome()
+    putHint(home, 'notes.md', OLD)
+    const file = putPending(home, fix)
+    const given = await hashOf(home, file)
+    const done = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(done.code, 0)
+    const after = fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8')
+    putPending(home, fix)
+    const dryAgain = await cli(home, 'approve', file, '--replace', given)
+    assert.match(dryAgain.text, /it holds the hint already/)
+    assert.doesNotMatch(dryAgain.text, /replaces hint/)
+    const again = await cli(home, 'approve', file, '--replace', given, '--apply')
+    assert.equal(again.code, 0, again.text)
+    assert.match(again.text, /it holds the hint already, so only the proposal goes/)
+    assert.doesNotMatch(again.text, /replaced/)
+    assert.equal(fs.readFileSync(path.join(hintsFolder(home), 'notes.md'), 'utf8'), after)
+    assert.deepEqual(fs.readdirSync(pendingHintsFolder(home)), [])
   })
 })
 

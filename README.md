@@ -7,14 +7,11 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.4** — Clients can request [progress updates](docs/protocol.md#progress-during-a-run) while tools run.
-Use `toolscript-mcp runs --by tool` to find slow calls and failures in the [run log](docs/configuration.md#run-log).
-Add `--json` for a [machine-readable report](docs/cli.md#json-run-summary).
+**New in 1.1.5** — See estimated token savings by day, week, month or server with [`toolscript-mcp gain`](docs/cli.md#gain).
+Use `gain --graph` for the last 30 days. The history covers 90 days by default.
 
-Search by server key without waiting for other servers. Search tool descriptions in their original language.
-For English-only tools, add [local search aliases](docs/configuration.md#local-search-aliases).
-[Setup verification](docs/cli.md#onboard) now checks the selected config and registration again.
-Copy the number for `recall(n)` from the current session. Each session now starts at a random number.
+After a failed call, `run_code` shows any usage hints for that server.
+Use [`hints approve`](docs/cli.md#hints-list-approve-and-discard) to check for conflicts before you replace an old hint.
 
 [MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
 Both features are experimental and off by default.

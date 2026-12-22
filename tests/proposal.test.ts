@@ -16,6 +16,7 @@ import {
   inspectPending,
   pendingLine,
   pendingText,
+  conflictBullets,
   planApprove,
   proposed,
   shownFlags,
@@ -265,6 +266,101 @@ const proposal = (over: Partial<Fields> = {}): Proposal => {
   assert.ok(r.ok)
   return r.proposal
 }
+
+describe('--replace and the may-conflict list of an approval (issue #350)', () => {
+  const OLD =
+    '---\nservers: ["atlassian"]\n---\n# a heading\n- transitionJiraIssue takes `transitionId`.\n- getJiraIssue needs cloudId.\n'
+  const fix = () => proposal({ text: 'transitionJiraIssue takes `transition: {id}`.', tools: ['transitionJiraIssue'] })
+
+  test('the bullets that name a tool of the proposal are listed by number; a longer name, a heading and a proposal with no tools are not', () => {
+    assert.deepEqual(conflictBullets(fix(), OLD), [
+      { n: 2, text: 'transitionJiraIssue takes `transitionId`.', item: '- transitionJiraIssue takes `transitionId`.' },
+    ])
+    assert.deepEqual(conflictBullets(proposal(), OLD), [])
+    const longer = '---\nservers: ["atlassian"]\n---\n- transitionJiraIssueFast takes x.\n'
+    assert.deepEqual(conflictBullets(fix(), longer), [])
+    assert.deepEqual(conflictBullets(proposal({ tools: ['a.b'] }), '- axb\n- see a.b here\n'), [
+      { n: 2, text: 'see a.b here', item: '- see a.b here' },
+    ])
+  })
+
+  test('--replace keeps headings, blank lines and CRLF, and a hint with a heading under it is refused', () => {
+    const body = '---\nservers: ["atlassian"]\n---\n# Jira\n\n- (getJiraIssue) old\n\n- (searchJira) keep me\n'
+    const crlf = body.replace(/\n/g, '\r\n')
+    const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: crlf }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(
+      plan.text,
+      crlf.replace('- (getJiraIssue) old', '- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.'),
+    )
+    const sections = '# Jira\n\n- (getJiraIssue) old\n\n## Other section\nprose under it\n\n- (searchJira) keep me\n'
+    const refused = planApprove(fix(), 'atlassian.md', { kind: 'file', text: sections }, 1, 2)
+    assert.equal(refused.ok, false)
+  })
+
+  test('one numbering for the plan and the list: a front matter closed by "--- " and an unclosed one', () => {
+    const spaced = '---\nservers: ["atlassian"]\n--- \n- (x) a\n- (x) b\n'
+    const p = proposal({ text: 'new', tools: ['x'] })
+    assert.deepEqual(
+      conflictBullets(p, spaced).map(c => c.n),
+      [1, 2],
+    )
+    const plan = planApprove(p, 'atlassian.md', { kind: 'file', text: spaced }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(plan.text, '---\nservers: ["atlassian"]\n--- \n- (x) a\n- (x) new\n')
+    const open = '---\nservers: ["atlassian"]\n- (x) a\n- (x) b\n'
+    const listed = conflictBullets(p, open)
+    assert.equal(listed.length, 2)
+    const target = listed[1]!
+    const plan2 = planApprove(p, 'atlassian.md', { kind: 'file', text: open }, 1, target.n)
+    assert.ok(plan2.ok)
+    assert.ok(plan2.text.endsWith('- (x) a\n- (x) new\n'), plan2.text)
+  })
+
+  test('a conflict keeps the item itself, so a starred bullet hashes the same in both places', () => {
+    const [c] = conflictBullets(proposal({ tools: ['x'] }), '- * (x) starred\n')
+    assert.equal(c?.item, '- * (x) starred')
+    assert.equal(c?.text, '* (x) starred')
+  })
+
+  test('equal bullets are told apart by position: only bullet n changes', () => {
+    const twice = '- same\n- middle\n- same\n'
+    const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: twice }, 1, 3)
+    assert.ok(plan.ok)
+    assert.equal(plan.text, '- same\n- middle\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n')
+  })
+
+  test('--replace when the file holds the new bullet already changes nothing', () => {
+    const first = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
+    assert.ok(first.ok)
+    const again = planApprove(fix(), 'atlassian.md', { kind: 'file', text: first.text }, 1, 2)
+    assert.ok(again.ok)
+    assert.equal(again.changed, false)
+    assert.equal(again.text, first.text)
+  })
+
+  test('--replace n puts the new bullet in place of bullet n and leaves every other line', () => {
+    const plan = planApprove(fix(), 'atlassian.md', { kind: 'file', text: OLD }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(plan.changed, true)
+    assert.equal(
+      plan.text,
+      '---\nservers: ["atlassian"]\n---\n# a heading\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n- getJiraIssue needs cloudId.\n',
+    )
+  })
+
+  test('--replace refuses a number out of range, a heading, a missing file and a link', () => {
+    const why = (n: number, existing: Parameters<typeof planApprove>[2] = { kind: 'file', text: OLD }) => {
+      const plan = planApprove(fix(), 'atlassian.md', existing, 1, n)
+      assert.equal(plan.ok, false)
+      return plan.ok ? '' : plan.reason
+    }
+    assert.match(why(4), /has 3 hints, so there is no hint 4/)
+    assert.match(why(1), /hint 1 of atlassian.md is not a bullet/)
+    assert.match(why(1, { kind: 'missing' }), /needs an existing file/)
+    assert.match(why(1, { kind: 'other' }), /link or a folder/)
+  })
+})
 
 describe('the plan of an approval (items 14, 15, 16)', () => {
   test('a new file is the frontmatter and one bullet, with no why, flags, kind or seen line', () => {

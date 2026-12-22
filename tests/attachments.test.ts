@@ -1,5 +1,4 @@
-// Non-text blocks of a tool result: the program gets a reference to a file,
-// never the base64 data, and a returned image reference shows as an image.
+// Non-text blocks become attachments. Text resources stay inline, and a returned image reference shows as an image.
 
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -106,6 +105,21 @@ describe('attachments', () => {
         value: { b: 2 },
         attachments: [{ type: 'image', mimeType: 'image/png', bytes: 14, file: '/files/a1.png' }],
       },
+    })
+  })
+
+  test('a text resource wraps a mixed result and stays inline alongside the structured value', () => {
+    const resource = { uri: 'file:///readme.md', mimeType: 'text/markdown', text: '# Example' }
+    const content = [
+      { type: 'text', text: 'File contents' },
+      { type: 'resource', resource },
+    ]
+    const structuredContent = { content }
+    const r = mcpReply({ content, isError: false, structuredContent }, () => assert.fail('no file expected'))
+
+    assert.deepEqual(r, {
+      reply: { ok: true, value: { value: structuredContent, attachments: [{ type: 'resource', ...resource }] } },
+      files: [],
     })
   })
 

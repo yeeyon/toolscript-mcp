@@ -156,14 +156,14 @@ export const markedReady = (written: Checkpoint | undefined, cp: Checkpoint): bo
 
 /**
  * The checkpoint of the attempt: `fresh` when this call made it, else the one that another onboard made first. The create is
- * exclusive, so one attempt wins. A file that is not a checkpoint is removed only under a lock file and only after it is
- * read again under that lock: a check and a remove with no lock between them removes the good file that a concurrent onboard
- * made in the gap, and then both make an attempt. `beforeRemove` runs under the lock, between that read and the remove, for tests.
+ * exclusive, so one attempt wins. Replace a bad checkpoint by rename under the lock. Removing it first would let a
+ * concurrent exclusive create win while the lock holder is still repairing it. Recheck under the lock in case another
+ * run already repaired or reset it. Tests can start a second run at `beforeReplace`.
  */
 export const ensureCheckpoint = async (
   home: string,
   fresh: Checkpoint,
-  beforeRemove: () => Promise<void> = async () => {},
+  beforeReplace: () => Promise<void> = async () => {},
 ): Promise<Checkpoint> => {
   for (let round = 0; round < 5; round++) {
     try {
@@ -175,11 +175,14 @@ export const ensureCheckpoint = async (
     const seen = await readCheckpoint(home)
     if (seen.cp !== undefined) return seen.cp
     if (seen.bad === undefined) continue
-    await withLock(home, async () => {
-      if ((await readCheckpoint(home)).bad === undefined) return
-      await beforeRemove()
-      await fs.promises.rm(onboardFile(home), { force: true })
+    const repaired = await withLock(home, async () => {
+      const current = await readCheckpoint(home)
+      if (current.bad === undefined) return current.cp
+      await beforeReplace()
+      await writeCheckpoint(home, fresh, true)
+      return fresh
     })
+    if (repaired !== undefined) return repaired
   }
   throw new Error('the checkpoint keeps changing under onboard')
 }
