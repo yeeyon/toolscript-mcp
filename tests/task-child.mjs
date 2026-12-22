@@ -11,6 +11,8 @@
 //                   exits. Then it writes `ready` in dir and sleeps (stay), or exits 0 (exit). The grandchild's parent is gone.
 //                   A third argument `apple` makes the grandchild /bin/sleep: the default is a `node` process that sleeps.
 //   live <dir>      starts a detached `node` child, writes top.pid, grand.pid and ready, and stays: its parent is alive
+//   gate <name> <code> [fill]  appends its pid to <name>.starts, writes <name>.ready, prints `fill` x characters and
+//                   `waiting`, waits for <name>.go (60 s at most), prints `done` and exits with code
 //   nap             sleeps 120 s, then ends by itself
 //   sleep           sleeps for ever
 
@@ -55,6 +57,17 @@ else if (mode === 'exit') {
   // 'a' then two-byte characters: the 64 KiB head ends in the middle of one, and so does the tail start.
   const body = `a${'é'.repeat(Number(rest[0]))}b`
   process.stdout.write(body)
+} else if (mode === 'gate') {
+  const [name, code, fill = '0'] = rest
+  fs.appendFileSync(`${name}.starts`, `${process.pid}\n`)
+  process.stdout.write(`${'x'.repeat(Number(fill))}waiting\n`, () => fs.writeFileSync(`${name}.ready`, '1'))
+  const end = Date.now() + 60_000
+  const timer = setInterval(() => {
+    if (!fs.existsSync(`${name}.go`) && Date.now() < end) return
+    clearInterval(timer)
+    process.stdout.write('done\n')
+    process.exitCode = Number(code)
+  }, 20)
 } else if (mode === 'stamp') {
   fs.appendFileSync(rest[0], `start ${Date.now()}\n`)
   setTimeout(() => fs.appendFileSync(rest[0], `end ${Date.now()}\n`), Number(rest[1]))

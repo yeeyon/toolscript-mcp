@@ -4272,6 +4272,30 @@ describe('workspace', () => {
       )
     })
 
+    test('start_task asks by its exact name, and its task outlives the run that started it', async t => {
+      const START = 'mcp__workspace__start_task'
+      const long = (): TaskConfig => ({ ...taskOf('gate', 'gate', 'gate', '0'), background: true })
+      const begin = `return await call("${START}", { task: "gate" })`
+      const refused = await rig(t, { policy: rules(['mcp__workspace__*', 'allow']), canAsk: false }, [long()])
+      if (refused === undefined) return
+      assert.match((await refused.run(begin)).text, /this MCP client cannot ask the person/)
+      const r = await rig(t, { policy: [] }, [long()])
+      if (r === undefined) return
+      const started = await r.run(`const s = ${begin.slice(7)}\nreturn "RUN=" + s.run`)
+      assert.equal(started.isError, false, started.text)
+      assert.deepEqual(r.asked, [[START]])
+      const run = /RUN=([0-9a-f]{32})/.exec(started.text)![1]!
+      const read = `const s = await call("mcp__workspace__read_task", { run: "${run}" })\nreturn s.status + " " + s.exitCode`
+      // The run is over and the gate is shut: the task still works, and reading it asks nothing.
+      assert.match((await r.run(read)).text, /working null/)
+      assert.deepEqual(r.asked, [[START]])
+      fs.writeFileSync(path.join(r.root, 'gate.go'), '')
+      const deadline = Date.now() + 15_000
+      let out = await r.run(read)
+      while (out.text.includes('working') && Date.now() < deadline) out = await r.run(read)
+      assert.match(out.text, /exited 0/)
+    })
+
     test('a task that runs too long is ended at its time limit and the program gets timedOut', async t => {
       // `sleep` has nothing to do before the limit, so no start of a child can race it. The end of a tree is
       // tests/workspace-task.test.ts.

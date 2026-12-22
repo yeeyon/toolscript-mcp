@@ -27,6 +27,7 @@ import {
   lowered,
   queueWaitMs,
   parseSearchInput,
+  parseReadTaskInput,
   parseTaskInput,
   parseWriteInput,
   folderParts,
@@ -998,6 +999,8 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   const runner = options.tasks !== undefined && options.tasks.names.length > 0 ? options.tasks : undefined
+  const foreground = runner?.foreground.length ? runner : undefined
+  const background = runner?.background.length ? runner : undefined
 
   const run: Partial<Record<WorkspaceToolName, (args: unknown, signal: AbortSignal) => Promise<unknown>>> = {
     // Bad input and a bad path answer at once and take no slot.
@@ -1025,19 +1028,26 @@ export const createProvider = (options: ProviderOptions): Provider => {
     edit: (args, signal) => edit(parseEditInput(args), signal),
     write: (args, signal) => write(parseWriteInput(args), signal),
     // Only a root entry with a valid task has the tool: a session whose entry has none runs no task.
-    ...(runner !== undefined && { run_task: (args, signal) => runner.run(parseTaskInput(args).task, signal) }),
+    ...(foreground !== undefined && {
+      run_task: (args, signal) => foreground.run(parseTaskInput(args).task, signal),
+    }),
+    ...(background !== undefined && {
+      start_task: (args, signal) => background.start(parseTaskInput(args).task, signal),
+      read_task: async args => background.read(parseReadTaskInput(args).run),
+    }),
   }
 
-  /** The tool as `tools/list` shows it. `run_task` names the tasks, and says what a task is. */
+  /** The tool as `tools/list` shows it. `run_task` and `start_task` name their tasks, and say what a task is. */
   const described = (name: WorkspaceToolName) => {
     const { description, inputSchema, outputSchema, class: toolClass } = WORKSPACE_TOOLS[name]
+    const tasks = (name === 'start_task' ? runner?.background : runner?.foreground) ?? []
     if (toolClass === 'exec')
       return {
         name,
-        description: `${description} Tasks: ${runner?.names.join(', ') ?? ''}.`,
+        description: `${description} Tasks: ${tasks.join(', ')}.`,
         inputSchema: {
           ...inputSchema,
-          properties: { task: { type: 'string', enum: runner?.names ?? [], description: 'The name of the task.' } },
+          properties: { task: { type: 'string', enum: tasks, description: 'The name of the task.' } },
         },
         outputSchema,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },

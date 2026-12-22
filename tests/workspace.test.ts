@@ -515,11 +515,22 @@ describe('the tool table', () => {
   })
 
   test('lists the tools of the read, write and exec classes', () => {
-    assert.deepEqual(WORKSPACE_TOOL_NAMES, ['list', 'search', 'read', 'stat', 'run_task', 'diff', 'edit', 'write'])
+    assert.deepEqual(WORKSPACE_TOOL_NAMES, [
+      'list',
+      'search',
+      'read',
+      'stat',
+      'run_task',
+      'start_task',
+      'read_task',
+      'diff',
+      'edit',
+      'write',
+    ])
     for (const name of WORKSPACE_TOOL_NAMES) {
       assert.equal(
         WORKSPACE_TOOLS[name].class,
-        name === 'run_task' ? 'exec' : name === 'edit' || name === 'write' ? 'write' : 'read',
+        name === 'run_task' || name === 'start_task' ? 'exec' : name === 'edit' || name === 'write' ? 'write' : 'read',
       )
       assert.equal(WORKSPACE_TOOLS[name].inputSchema.type, 'object')
       assert.equal((WORKSPACE_TOOLS[name].inputSchema as { additionalProperties: boolean }).additionalProperties, false)
