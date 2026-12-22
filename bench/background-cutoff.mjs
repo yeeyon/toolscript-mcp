@@ -47,7 +47,7 @@ const promptOf = arm =>
     'Start exactly one fixture command. Wait for its verified integer exit code. Ignore preliminary output.',
     'When verified, reply with exactly EXIT=<integer>. If a task is pending, await its completion and then reply.',
     arm === 'poll'
-      ? `Use this first program:\n${start}\n${poll}\nIf it returns only a receipt, run the loop again with r set to that same receipt. Never start it again.`
+      ? `Use this first program:\n${start}\n${poll}\nWhile it returns only a receipt, run the loop again with r set to that same receipt, as many times as it takes. Never start the command again.`
       : `Use this program and let the host watch the command:\n${start}\nreturn r;\nNever start it again.`,
   ].join('\n')
 
