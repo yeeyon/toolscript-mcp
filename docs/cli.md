@@ -367,6 +367,65 @@ unverified: "log" is false in the config, so no run is recorded and no run can p
 
 The exit code is 2 for a usage error.
 
+### onboard tasks
+
+`toolscript-mcp onboard tasks` finds the build and test commands of the current folder and prints them as
+[named tasks](workspace.md#named-tasks) of the built-in Workspace. Without `--apply` it is a dry run. It reads files and the config, runs no
+command, starts no server, uses no network and writes nothing. It takes `--config <path>` and `--help`.
+
+It proposes these commands:
+
+- For each `package.json`: `npm run` of the scripts `build`, `test`, `typecheck`, `lint` and `check`. No other script is proposed.
+  A `pre` or `post` script of one of them runs too, so it is printed with it.
+- For each `.sln` and `.slnx` file: `dotnet build <file>` and `dotnet test <file>`. The dry run says when `dotnet` is not on `PATH`.
+
+On Windows, `npm` is a `.cmd` file, which a task cannot start. The command is then `node` with the `npm-cli.js` in the folder of
+`node.exe`. Both are real paths, so no link of a version manager is in the command. If that file is not there, no script is proposed. A folder with a `pnpm-lock.yaml` or `yarn.lock` in it or above it,
+up to the root of its git repository, gets no script. One line says why.
+
+The script that `npm init` writes for `test` is not proposed.
+
+A name holds the folder or solution and the verb, and the verb stays at its end. A long or shared name also holds 6 characters of
+a hash. That hash comes from the folder, the file and the verb, so a new version of Node keeps the names.
+
+For each task it prints a name, the folder, the exact command array, the script, and the values `"background": true` and
+`"timeoutSeconds": 600`. It then says which config and which root entry takes the tasks, why apply refuses, and the
+command that adds them. The last line is a hash of the plan. It changes when an input file or a task changes, and with another
+`--config` or another `write` value of the entry.
+
+It reads the current folder and at most 3 levels below it, at most 50 files, for at most 2 seconds. It says when a bound ended the scan.
+It does not enter `node_modules`, the other folders that Workspace `search` skips by default, or a folder whose name starts with a dot.
+It does not follow a link, and it skips a file over 1 MiB. It reports a link with an input name, and at most 10 links to folders.
+Names and script text are printed as quoted strings, cut at 200 characters. No line of the output holds a control character.
+
+#### Add the tasks
+
+`toolscript-mcp onboard tasks --apply --take <name,name> --plan <hash> [--config <path>]` writes the named tasks of the dry run into the
+config. Run it in the same folder. It adds nothing else: no allow rule, and no change to a client file. Every other key of the config
+stays, the file keeps its mode, and none of its other content is printed. A config that does not exist is made.
+
+The tasks go into the `workspace.roots` entry of the current folder. With no such entry, apply adds one. It has `"write": true` only when
+the entry that holds the folder has it, and is read-only otherwise. A session in the folder then has the tasks of its own entry, not of
+the entry above it. The dry run says what changes for a session that starts somewhere else. When the tasks are in, apply prints the
+[`allow`](#check-a-server-and-a-run) command for `start_task` and says to restart the client. Run the same command again and nothing changes.
+A task of the entry with the same folder and command under another name is there already, and apply adds no copy of it.
+
+It writes nothing and ends with exit code 2 when:
+
+- `--take` or `--plan` is missing, or a name is not in the plan.
+- The hash does not match the files and the config as they are now.
+- The config does not parse, or its `workspace` section has an error.
+- The folder cannot be a root: your home folder or a folder that holds it, a drive root, or a folder that Workspace never opens.
+  The [root rules](workspace.md#turn-it-on) apply.
+- The config has `workspace.exclude` globs that a new entry reads in another way, so that it can hide less.
+- The entry has another task with a taken name, or the new tasks make it more than 32.
+- The command of a taken task is not on `PATH`.
+- A client entry for this config runs a pinned version before 1.1.6, such as `toolscript-mcp@1.1.5`. That version refuses the
+  whole config because of `"background"`. Apply names the entry.
+- The config changed while apply ran, or another apply holds its lock.
+
+Exit code 1: the file cannot be written.
+
 ## skills export and skills remove
 
 `toolscript-mcp skills export` writes your [saved functions](configuration.md#saved-functions) as local skill folders of a client. Use it where the client hides MCP skills, such as a Team login of Claude Code. It needs package 1.1.1 or later and prints to stderr.

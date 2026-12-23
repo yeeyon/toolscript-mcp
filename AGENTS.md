@@ -131,6 +131,13 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
   - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is replaced atomically, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. A configured checkpoint stores hashes of the config text and launch entry. Verification rechecks both. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
+  - `onboardtasks.ts`: `toolscript-mcp onboard tasks` (issue #384), a dry run that reads `package.json`, `.sln` and `.slnx`
+    files below the current folder and prints them as proposed Workspace tasks with a plan hash. The dry run writes nothing and
+    starts nothing. `--apply --take <names> --plan <hash>` writes the taken tasks into `workspace.roots` through `writeConfig`
+    (mode kept), under the lock `<config>.lock` and after a compare of the file. The root rules are `bindStep` on the config
+    as it would be. The pure parts (the choice, the names, the reasons, the lines, the text of the hash, the entry, the pins
+    of an old version) are in `src/core/onboardtasks.ts`; a candidate passes `taskProblem` of `config.ts`. Tests:
+    `tests/onboard-tasks.test.ts`, `tests/onboard-apply.test.ts` and cases 8 to 10 of `tests/onboard.e2e.mjs`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
