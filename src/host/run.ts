@@ -365,19 +365,19 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     // and the model then starts the command again or re-reads the log. The result is an error only when no exit was verified.
     // The exit is the command's result whatever the program did after the receipt: a program that ended badly while it waited
     // gets a note and its own text, and the task is no error. Only an exit that was not verified is.
-    const verified = shown.kind === 'exit'
+    // A task that its own time limit ended is a verified end too: it failed, as a command with a non-zero exit code did.
+    const verified = shown.kind === 'exit' || shown.kind === 'timedOut'
     const note = verified && result.isError ? programNote(ending === 'timeout') : ''
     result = { ...result, text: [report, note, result.text].filter(t => t !== '').join('\n\n'), isError: !verified }
     if (followed?.refusal !== undefined) calls = [...calls, followed.refusal]
     background = {
-      outcome:
-        shown.kind === 'exit'
-          ? 'exit'
-          : shown.kind === 'limit'
-            ? 'limit'
-            : shown.kind === 'aborted' && ctx.background?.why() !== undefined
-              ? ctx.background.why()!
-              : 'stopped',
+      outcome: verified
+        ? 'exit'
+        : shown.kind === 'limit'
+          ? 'limit'
+          : shown.kind === 'aborted' && ctx.background?.why() !== undefined
+            ? ctx.background.why()!
+            : 'stopped',
       waitMs: shown.ms,
       reads: shown.reads,
     }
@@ -1220,6 +1220,7 @@ const execute = async (
           signal: ctx.signal,
           capMs: adapter.capMs,
           since: at,
+          ownLimit: adapter.builtIn,
           promotion: { afterMs: adapter.promoteAfterMs, promote: adapter.promote },
         })
         return { waited, reader, path: outputPath, ...(refusal !== undefined && { refusal }) }

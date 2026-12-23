@@ -43,6 +43,8 @@ const start = (
     restart,
     // The arguments of the child of the one background task `build` of a Workspace on the folder `project`.
     workspace,
+    // The time limit of that task.
+    taskSeconds = 600,
   } = {},
 ) => {
   const home = restart ?? fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
@@ -83,7 +85,7 @@ const start = (
                     command: process.execPath,
                     args: [TASK_CHILD, ...workspace],
                     background: true,
-                    timeoutSeconds: 600,
+                    timeoutSeconds: taskSeconds,
                   },
                 },
               },
@@ -958,9 +960,39 @@ test(titleOf('workspace-follow'), async t => {
 
 test('a Workspace task that exits before the cutoff answers inline', async t => {
   const host = await workspaceHost(t, { workspace: ['exit', '23'], promoteMs: null })
+  // The first task of a host also starts the job helper of Windows, which takes seconds. So one task runs and ends before the
+  // timed call. A client without Tasks gets its receipt at once, and each read answers at once, so neither waits for the
+  // helper. The loop needs no deadline of its own: the Workspace ends each background task.
+  const receipt = textOf(await wsRun(host, START_TASK, { [CAP]: { roots: {} } }))
+  const [, first] = /"run":\s*"([0-9a-f]{32})"/.exec(receipt)
+  const status = `return (await call("mcp__workspace__read_task", {run: "${first}"})).status`
+  for (;;) {
+    const read = await wsRun(host, status)
+    assert.notEqual(read.isError, true, textOf(read))
+    if (/exited/.test(textOf(read))) break
+    await delay(100)
+  }
   const result = await wsRun(host, START_TASK)
   assert.equal(result.resultType, 'complete')
   assert.match(textOf(result), /^Background command finished: FAILED, exit code 23,/)
+})
+
+test('a followed Workspace task that reaches its own time limit reports the limit as a failure', async t => {
+  const host = await workspaceHost(t, { workspace: ['sleep'], taskSeconds: 1 })
+  const handle = await wsRun(host, START_TASK)
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  // No count of polls: the limit of the task ends it.
+  let terminal = await host.request('tasks/get', { taskId: handle.taskId })
+  while (terminal.status === 'working') {
+    await delay(100)
+    terminal = await host.request('tasks/get', { taskId: handle.taskId })
+  }
+  assert.equal(terminal.status, 'completed')
+  assert.match(
+    textOf(terminal.result),
+    /^Background command finished: FAILED, the task reached its own time limit after \d+ s\./,
+  )
+  assert.notEqual(terminal.result.isError, true)
 })
 
 test('a client without Tasks, a legacy connection and a host without the opt-in get the receipt only', async t => {

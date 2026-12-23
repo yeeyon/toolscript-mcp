@@ -83,6 +83,14 @@ export type Waited =
       readonly ms: number
       readonly reads: number
     }
+  // A task of the own owner that its own time limit ended. `runMs`: the time that it ran.
+  | {
+      readonly kind: 'timedOut'
+      readonly runMs: number
+      readonly output: unknown
+      readonly ms: number
+      readonly reads: number
+    }
   | { readonly kind: 'limit'; readonly ms: number; readonly reads: number }
   | { readonly kind: 'aborted'; readonly ms: number; readonly reads: number }
   | { readonly kind: 'stopped'; readonly reason: StopReason; readonly ms: number; readonly reads: number }
@@ -99,6 +107,8 @@ export type WaitIo<S extends Stop = Stop> = {
   readonly capMs: number
   /** The clock of `now` at the receipt. The cap and the reported time run from here. */
   readonly since: number
+  /** True when the owner is the built-in Workspace: its status says `timedOut` when the limit of the task ended it. */
+  readonly ownLimit?: boolean
   /** Promote only on a working status from a read that began at or after the cutoff. */
   readonly promotion?: { readonly afterMs: number; readonly promote: () => boolean }
 }
@@ -124,6 +134,11 @@ export const waitForExit = async <S extends Stop>(io: WaitIo<S>): Promise<Waited
     const v = status.value
     if (record(v) && v.status === 'exited' && typeof v.exitCode === 'number' && Number.isSafeInteger(v.exitCode))
       return { kind: 'exit', code: v.exitCode, output: v.output, ms: ms(), reads }
+    // Before the signal case: the limit ends a task by a signal, and the model must read the limit, not the signal.
+    if (io.ownLimit === true && record(v) && v.status === 'exited' && v.timedOut === true) {
+      const runMs = typeof v.ms === 'number' && Number.isFinite(v.ms) ? v.ms : ms()
+      return { kind: 'timedOut', runMs, output: v.output, ms: ms(), reads }
+    }
     // An owner that reports a signal and no exit code did not verify an exit.
     if (
       record(v) &&
@@ -201,8 +216,11 @@ export type ReportInput = {
 
 /** The first block of a result for a background command. At most REPORT_MAX characters for any input. */
 export const backgroundReport = ({ waited, reader, key, path, nonce }: ReportInput): string => {
-  if (waited.kind === 'exit') {
-    const head = `Background command finished: ${waited.code === 0 ? 'PASSED' : 'FAILED'}, exit code ${waited.code}, after ${seconds(waited.ms)} s.`
+  if (waited.kind === 'exit' || waited.kind === 'timedOut') {
+    const head =
+      waited.kind === 'exit'
+        ? `Background command finished: ${waited.code === 0 ? 'PASSED' : 'FAILED'}, exit code ${waited.code}, after ${seconds(waited.ms)} s.`
+        : `Background command finished: FAILED, the task reached its own time limit after ${seconds(waited.runMs)} s.`
     const tail = readerLine('Full output:', reader, key, path)
     const out = waited.output
     if (typeof out !== 'string') return `${head}\nOutput: not returned.\n${tail}`

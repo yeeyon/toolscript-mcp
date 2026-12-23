@@ -402,6 +402,35 @@ test('waitForExit: a read cut off by the host ends as an abort or as the limit, 
   assert.equal(bare.kind === 'stopped' && bare.reason, 'shape')
 })
 
+test('waitForExit: a Workspace task that reached its own time limit is a failure that says so, not a signal', async () => {
+  const value = { status: 'exited', exitCode: null, signal: 'SIGKILL', timedOut: true, ms: 2_400, output: 'half done' }
+  const io = (ownLimit: boolean) => ({
+    read: reads({ ok: true, value }).read,
+    sleep: clock().sleep,
+    now: () => 0,
+    signal: new AbortController().signal,
+    capMs: 1000,
+    since: 0,
+    ownLimit,
+  })
+  const waited = await waitForExit(io(true))
+  assert.equal(waited.kind, 'timedOut')
+  const text = backgroundReport({
+    waited,
+    reader: 'mcp__workspace__read_task',
+    key: TASK_PAIR.key,
+    path: 'ab',
+    nonce: NONCE,
+  })
+  assert.match(text, /^Background command finished: FAILED, the task reached its own time limit after 2 s\./)
+  assert.match(text, /half done/)
+  assert.match(text, /read_task\(\{"run": "ab"\}\)/)
+  assert.doesNotMatch(text, /NOT VERIFIED|signal/)
+  // Another owner has no such field in its contract: its report keeps its text.
+  const other = await waitForExit(io(false))
+  assert.equal(other.kind === 'stopped' && other.reason, 'signal')
+})
+
 test('auto requires a reader with a string path and no other mandatory argument', () => {
   const properties = { backgroundOutputPath: { type: 'string' } }
   const reader = { type: 'object', properties }
