@@ -21,7 +21,9 @@ import os from 'node:os'
 import { parseArgs } from 'node:util'
 import { configPath, nestedStart, protocolOf, unknownLegacyLine } from '../core/config.ts'
 import { errorText } from '../core/protocol.ts'
+import { askedVirtual, narrowConfig } from '../core/virtual.ts'
 import { ALLOW_USAGE, runAllow } from './allow.ts'
+import { printable } from '../core/policy.ts'
 import { gainDays } from '../core/gain.ts'
 import { GAIN_USAGE, runGain, terminalAsk } from './gain.ts'
 import { RUNS_USAGE, runRuns, runTools, TOOLS_USAGE } from './diagnose.ts'
@@ -62,7 +64,7 @@ const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
 
 const launch = detectLaunch(process.argv[1] ?? '')
 const USAGE = [
-  'usage: toolscript-mcp [--config <path>] [--help] [--version]',
+  'usage: toolscript-mcp [--config <path>] [--virtual <name>] [--help] [--version]',
   INIT_USAGE,
   LOGIN_USAGE,
   TOOLS_USAGE,
@@ -127,13 +129,17 @@ if (refusal !== undefined) {
 }
 
 let flag: string | undefined
+let virtualFlag: string | undefined
 try {
-  const { values } = parseArgs({ options: { config: { type: 'string' }, help: { type: 'boolean', short: 'h' } } })
+  const { values } = parseArgs({
+    options: { config: { type: 'string' }, virtual: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+  })
   if (values.help) {
     for (const line of USAGE) console.error(line)
     process.exit(0)
   }
   flag = values.config
+  virtualFlag = values.virtual
 } catch (err) {
   fail([errorText(err), ...USAGE])
 }
@@ -141,7 +147,13 @@ try {
 const file = configPath(flag, process.env, process.platform, os.homedir())
 const loaded = loadConfig(file, process.env, process.platform)
 if (!loaded.ok) fail(loaded.lines)
-const { config } = loaded
+// The view is picked here and never again (issue #203). A name that the config does not have stops the start: there is no
+// way back to the flat config.
+const asked = askedVirtual(virtualFlag, process.env)
+const narrowed = asked === undefined ? loaded.config : narrowConfig(loaded.config, asked.name)
+if (narrowed === undefined)
+  fail([`${asked!.from}: the config ${file} has no virtual server ${printable(JSON.stringify(asked!.name))}`])
+const config = narrowed
 // An invalid TOOLSCRIPT_GAIN_DAYS is said once at the start, not at the first rotation of the run log.
 const gainNote = gainDays(process.env.TOOLSCRIPT_GAIN_DAYS).note
 if (gainNote !== undefined) log(gainNote)

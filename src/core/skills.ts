@@ -16,6 +16,7 @@ import {
   type Group,
   type SavedFunction,
 } from './functions.ts'
+import { functionsInView, type Virtual } from './virtual.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
 import { splitToolName } from './protocol.ts'
 import { SKILLS_LIST_CHARS, SKILLS_MAX, type SkillCaps } from './skilloptions.ts'
@@ -41,6 +42,8 @@ export type SkillInput = {
   readonly functions: readonly SkillFunctionFile[]
   readonly targets: readonly SkillTarget[]
   readonly caps?: SkillCaps | undefined
+  /** The view of this process (issue #203): a function that writes a tool outside it has no skill. */
+  readonly view?: Virtual | undefined
 }
 
 /** The reader limits of the host: files in a folder (in name order), and bytes in a file. */
@@ -429,10 +432,14 @@ export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: nu
 type FunctionPart = Part & { readonly function: SavedFunction; readonly own: boolean; readonly reason?: string }
 
 /** One part for each saved function that parses, in name order. `taken` holds the names of the hint skills and the reserved name. */
-const functionParts = (files: readonly SkillFunctionFile[], taken: ReadonlySet<string>): FunctionPart[] => {
+const functionParts = (
+  files: readonly SkillFunctionFile[],
+  taken: ReadonlySet<string>,
+  view?: Virtual,
+): FunctionPart[] => {
   const used = new Set(taken)
   // A function with `skill: off` has no skill, no entry of `more-hints` and no share of a cap; it is in no part.
-  return functionsOf(files)
+  return functionsInView(functionsOf(files), view)
     .filter(f => f.skill !== 'off')
     .sort((a, b) => compare(a.name, b.name))
     .map((f): FunctionPart => {
@@ -513,7 +520,7 @@ type Plan = { readonly list: readonly Part[]; readonly functions: readonly Funct
 const planOf = (input: SkillInput): Plan => {
   const { max, chars } = input.caps ?? { max: SKILLS_MAX, chars: SKILLS_LIST_CHARS }
   const hints = hintSkills(input.hints, input.targets)
-  const functions = functionParts(input.functions, new Set([MORE_HINTS, ...hints.map(h => h.name)]))
+  const functions = functionParts(input.functions, new Set([MORE_HINTS, ...hints.map(h => h.name)]), input.view)
   const own = functions.filter(p => p.own).sort((a, b) => compare(a.name, b.name))
   const plain = functions.filter(p => !p.own)
   const all = [...own, ...hints]

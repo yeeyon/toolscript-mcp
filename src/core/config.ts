@@ -8,6 +8,7 @@ import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
+import { isVirtualName, type Virtual } from './virtual.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
 
 // The WHATWG URL and btoa of every JavaScript runtime. The core loads no DOM or Node types, so it declares what it uses.
@@ -191,6 +192,10 @@ export type Config = {
   readonly guards: Guards
   /** The valid `workspace` section. The server reads it one time, at the start: no policy reload reads it. */
   readonly workspace?: WorkspaceConfig
+  /** The views of the `virtual` section, by name. A process serves one of them or the whole config (issue #203). */
+  readonly virtuals?: ReadonlyMap<string, Virtual>
+  /** The view that this process serves, set by `narrowConfig` alone: the servers above are then only those of the view. */
+  readonly virtual?: Virtual
   readonly sandbox: Sandbox
   readonly policy: Policy
   /** False when the config says `"log": false`: no run log. */
@@ -936,6 +941,49 @@ const parseSandbox = (raw: unknown, execPath: string, platform: string, errors: 
   return sandbox
 }
 
+/**
+ * The `virtual` section: one view for each name, each with the servers that it holds. A view takes `description` and
+ * `servers`, and a server entry takes nothing yet: any other key is an error, as is an error in a view that no one
+ * selected. So no view is ever wider than its text says.
+ */
+const parseVirtual = (
+  raw: unknown,
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  errors: string[],
+): Map<string, Virtual> => {
+  const views = new Map<string, Virtual>()
+  if (raw === undefined) return views
+  if (!isObject(raw)) {
+    errors.push('virtual: must be an object')
+    return views
+  }
+  for (const [name, view] of Object.entries(raw)) {
+    const path = at('virtual', name)
+    if (!isVirtualName(name))
+      errors.push(`${path}: a name is 1 to 32 characters of lower-case letters, digits and hyphens`)
+    if (!isObject(view)) {
+      errors.push(`${path}: must be an object`)
+      continue
+    }
+    unknownKeys(view, ['description', 'servers'], path, errors)
+    if (view.description !== undefined && typeof view.description !== 'string')
+      errors.push(`${path}.description: must be a string`)
+    const listed = isObject(view.servers) ? Object.entries(view.servers) : []
+    if (listed.length === 0) errors.push(`${path}.servers: must be an object with one server or more`)
+    const keys = new Set<ServerKey>()
+    for (const [key, entry] of listed) {
+      const place = at(`${path}.servers`, key)
+      const server = serverKey(key)
+      if (server === undefined || !servers.has(server)) errors.push(`${place}: mcpServers has no server of this key`)
+      else keys.add(server)
+      if (!isObject(entry)) errors.push(`${place}: must be an object`)
+      else for (const option of Object.keys(entry)) errors.push(`${at(place, option)}: unknown key`)
+    }
+    views.set(name, { name, servers: keys })
+  }
+  return views
+}
+
 const MATCH = 'a glob over mcp__<server>__<tool>, such as "mcp__github__*"'
 
 // The errors name places and hold no text of the file: a program can write the config through a tool, and the note
@@ -1060,7 +1108,12 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
   const raw = json.value
   if (!isObject(raw)) return { ok: false, errors: ['the config must be a JSON object with an mcpServers object'] }
   const errors: string[] = []
-  unknownKeys(raw, ['$schema', 'mcpServers', 'sandbox', 'policy', 'log', 'share', WORKSPACE_KEY], 'config', errors)
+  unknownKeys(
+    raw,
+    ['$schema', 'mcpServers', 'sandbox', 'policy', 'log', 'share', 'virtual', WORKSPACE_KEY],
+    'config',
+    errors,
+  )
 
   const servers = new Map<ServerKey, ServerEntry>()
   if (!isObject(raw.mcpServers)) errors.push('mcpServers: must be an object')
@@ -1101,6 +1154,8 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
       workspace = parsed
     }
   }
+
+  const virtuals = parseVirtual(raw.virtual, servers, errors)
 
   const policy = parsePolicy(raw.policy, errors)
   if (raw.log !== undefined && typeof raw.log !== 'boolean')
@@ -1149,6 +1204,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
           bridges,
           guards: { bridges, workspace: workspace !== undefined },
           ...(workspace !== undefined && { workspace }),
+          virtuals,
           sandbox,
           policy,
           log,

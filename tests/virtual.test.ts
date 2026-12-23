@@ -1,0 +1,161 @@
+// A virtual server (issue #203, docs/adr/0203-virtual-mcp.md), the pure parts and the two commands that run a program with no
+// server. The built server is tests/virtual.e2e.mjs.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import os from 'node:os'
+import path from 'node:path'
+import { parseConfig, type Config } from '../src/core/config.ts'
+import { functionsOf } from '../src/core/functions.ts'
+import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
+import { describeSkills } from '../src/core/skills.ts'
+import { askedVirtual, functionsInView, narrowConfig } from '../src/core/virtual.ts'
+import { runFunctions } from '../src/host/functionstry.ts'
+import { runRun } from '../src/host/runcommand.ts'
+
+const SERVER = { command: 'node', args: ['server.mjs'] }
+const parse = (raw: object, env: Record<string, string> = {}) =>
+  parseConfig(JSON.stringify(raw), env, '/usr/bin/node', 'linux')
+const config = (raw: object, env?: Record<string, string>): Config => {
+  const parsed = parse(raw, env)
+  assert.ok(parsed.ok, parsed.ok ? '' : parsed.errors.join('\n'))
+  return parsed.config
+}
+const errorsOf = (raw: object): string[] => {
+  const parsed = parse(raw)
+  return parsed.ok ? [] : parsed.errors
+}
+
+test('a config names views of its servers, the built-in Workspace among them', () => {
+  const { virtuals } = config({
+    mcpServers: { a: SERVER, b: SERVER },
+    workspace: { roots: [{ path: '/work' }] },
+    virtual: { uat: { description: 'UAT', servers: { a: {}, workspace: {} } }, 'x-1': { servers: { b: {} } } },
+  })
+  assert.deepEqual(
+    [...virtuals!.values()].map(v => [v.name, [...v.servers]]),
+    [
+      ['uat', ['a', 'workspace']],
+      ['x-1', ['b']],
+    ],
+  )
+})
+
+test('each fault of a view is one error that names its place', () => {
+  const view = (virtual: unknown) => errorsOf({ mcpServers: { a: SERVER }, virtual })
+  const one = (virtual: unknown, expected: string) => {
+    const errors = view(virtual)
+    assert.equal(errors.length, 1, errors.join('\n'))
+    assert.ok(errors[0]!.startsWith(expected), errors[0])
+  }
+  one([], 'virtual: must be an object')
+  one({ UAT: { servers: { a: {} } } }, 'virtual.UAT: a name is 1 to 32')
+  one({ ['n'.repeat(33)]: { servers: { a: {} } } }, `virtual.${'n'.repeat(33)}: a name is`)
+  one({ uat: null }, 'virtual.uat: must be an object')
+  one({ uat: {} }, 'virtual.uat.servers: must be an object with one server or more')
+  one({ uat: { servers: {} } }, 'virtual.uat.servers: must be an object with one server or more')
+  one({ uat: { servers: { a: {} }, description: 1 } }, 'virtual.uat.description: must be a string')
+  one({ uat: { servers: { b: {} } } }, 'virtual.uat.servers.b: mcpServers has no server')
+  one({ uat: { servers: { workspace: {} } } }, 'virtual.uat.servers.workspace: mcpServers has no server')
+  one({ uat: { servers: { a: true } } }, 'virtual.uat.servers.a: must be an object')
+  // The keys of later slices are unknown keys today, so a view that needs them never runs wider than its text.
+  one({ uat: { servers: { a: {} }, policy: [{ match: 'mcp__a__*', action: 'allow' }] } }, 'virtual.uat.policy: unknown')
+  one({ uat: { servers: { a: {} }, tools: {} } }, 'virtual.uat.tools: unknown')
+  one({ uat: { servers: { a: { tools: ['get_*'] } } } }, 'virtual.uat.servers.a.tools: unknown')
+  one({ uat: { servers: { a: { from: 'a' } } } }, 'virtual.uat.servers.a.from: unknown')
+})
+
+test('a narrowed config holds the servers, bridges, aliases and Workspace of the view only', () => {
+  const flat = config(
+    {
+      mcpServers: { a: SERVER, 'claude-code': SERVER },
+      workspace: { roots: [{ path: '/work' }] },
+      virtual: { one: { servers: { a: {} } }, all: { servers: { a: {}, 'claude-code': {}, workspace: {} } } },
+    },
+    { TOOLSCRIPT_SEARCH_ALIASES: '{"mine":"mcp__a__x","theirs":"mcp__claude-code__Read"}' },
+  )
+  const one = narrowConfig(flat, 'one')!
+  assert.deepEqual([...one.servers.keys()], ['a'])
+  assert.deepEqual([...one.bridges], [])
+  assert.deepEqual(one.guards, { bridges: new Set(), workspace: false })
+  assert.equal(one.workspace, undefined)
+  assert.deepEqual([...one.searchAliases!.keys()], ['mine'])
+  assert.equal(one.virtual!.name, 'one')
+  assert.equal(one.policy, flat.policy)
+  const all = narrowConfig(flat, 'all')!
+  assert.deepEqual([...all.servers.keys()], ['a', 'claude-code', 'workspace'])
+  assert.equal(all.workspace, flat.workspace)
+  assert.equal(all.guards.workspace, true)
+  assert.equal(narrowConfig(flat, 'none'), undefined)
+  assert.equal(flat.virtual, undefined)
+})
+
+test('the flag wins over the variable, and an empty variable asks for no view', () => {
+  assert.deepEqual(askedVirtual('a', { TOOLSCRIPT_VIRTUAL: 'b' }), { name: 'a', from: '--virtual' })
+  assert.deepEqual(askedVirtual('', {}), { name: '', from: '--virtual' })
+  assert.deepEqual(askedVirtual(undefined, { TOOLSCRIPT_VIRTUAL: 'b' }), { name: 'b', from: 'TOOLSCRIPT_VIRTUAL' })
+  assert.equal(askedVirtual(undefined, { TOOLSCRIPT_VIRTUAL: '' }), undefined)
+  assert.equal(askedVirtual(undefined, {}), undefined)
+})
+
+const file = (name: string, code: string, description = 'A function.') => ({
+  file: `${name}.md`,
+  text: `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${code}\n\`\`\`\n`,
+})
+const FILES = [
+  file('mine', `async () => call("mcp__a__x", {})`),
+  file('byTools', `async () => tools.b.x({})`),
+  file('byKey', `async () => tools["b"].x({})`),
+  file('through', `async () => lib.byTools()`),
+  file('quoted', `async () => call("mcp__a__x", { q: "mcp__b__x" })`),
+  file('described', `async () => 1`, 'Reads what mcp__b__x gave.'),
+  file('built', `async ({ k }) => call("mcp__" + k + "__x", {})`),
+]
+
+test('a view has the functions that write its tools only, also through another function', () => {
+  const view = { name: 'one', servers: new Set(['a']) } as never
+  assert.deepEqual(
+    functionsInView(functionsOf(FILES), view).map(f => f.name),
+    ['built', 'mine'],
+  )
+  assert.equal(functionsInView(functionsOf(FILES), undefined).length, FILES.length)
+  const skills = describeSkills({ hints: [], functions: FILES, targets: [{ serverKey: 'a' }], view })
+  assert.deepEqual(
+    skills.functions.map(f => f.name),
+    ['built', 'mine'],
+  )
+})
+
+test('a run-log line keeps the name of the view', () => {
+  const input = {
+    now: new Date(0),
+    id: '1',
+    ms: 1,
+    ending: 'done' as const,
+    chars: 1,
+    calls: [],
+    known: new Set<string>(),
+  }
+  const read = parseRunLine(runLine(runRecord({ ...input, virtual: 'uat' })).trim())
+  assert.ok(typeof read === 'object')
+  assert.equal(read.virtual, 'uat')
+  assert.equal(runRecord(input).virtual, undefined)
+})
+
+test('run and functions try refuse while TOOLSCRIPT_VIRTUAL is set, as they would run on the whole config', async () => {
+  const printed: string[] = []
+  const io = {
+    env: { TOOLSCRIPT_VIRTUAL: 'uat' },
+    platform: process.platform,
+    home: path.join(os.tmpdir(), 'toolscript-virtual-no-home'),
+    version: '0.0.0',
+    launch: { kind: 'npx' as const },
+    print: (line: string) => printed.push(line),
+  }
+  assert.equal(await runRun(['--fn', 'x'], { ...io, write: async () => true }), 1)
+  assert.match(printed.join('\n'), /run does not take a virtual server yet/)
+  printed.length = 0
+  const draft = path.join(import.meta.dirname, 'fixtures', 'virtual-draft.md')
+  assert.equal(await runFunctions(['try', draft], io), 1)
+  assert.match(printed.join('\n'), /functions try does not take a virtual server yet/)
+})

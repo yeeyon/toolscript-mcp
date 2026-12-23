@@ -6,6 +6,7 @@
 // data. The host writes the file; this file shapes a line, decides when the
 // file rotates, and reads the lines back for `toolscript-mcp runs`.
 
+import { isVirtualName } from './virtual.ts'
 import { serverKey, type ServerKey } from './config.ts'
 import { decide, printableText, shownName, type Guards, type Policy } from './policy.ts'
 import { isCallable, splitToolName } from './protocol.ts'
@@ -156,6 +157,8 @@ export type RunRecord = {
   readonly changes?: readonly AppliedChange[]
   /** The id of the onboarding attempt (`toolscript-mcp onboard`) that this run proves: its program held the marker line. */
   readonly attempt?: string
+  /** The view that the process served (issue #203). Absent for the flat config. */
+  readonly virtual?: string
   /** The saved functions (lib.<name>) that this run gave to the sandbox: the ones its program uses and the ones those use. */
   readonly functions?: readonly string[]
   /** Present for a run whose background command the host followed: one line for the whole wait. */
@@ -205,6 +208,8 @@ export type RunInput = {
   readonly changes?: readonly AppliedChange[]
   /** Set by the caller only for a program that held the marker line of the pending attempt: the id of that attempt. */
   readonly attempt?: string
+  /** The view that the process serves, if any. */
+  readonly virtual?: string
   /** The names of the saved functions that the run gave to the sandbox, from the person's function files. */
   readonly functions?: readonly string[]
   readonly background?: BackgroundRecord
@@ -255,6 +260,7 @@ export const runRecord = (input: RunInput): RunRecord => {
     ...(omitted > 0 ? { omitted } : {}),
     ...(changes.length > 0 ? { changes } : {}),
     ...(isAttemptId(input.attempt) ? { attempt: input.attempt } : {}),
+    ...(isVirtualName(input.virtual) ? { virtual: input.virtual } : {}),
     ...(functions.length > 0 ? { functions } : {}),
     ...(input.background === undefined
       ? {}
@@ -322,7 +328,7 @@ export const parseRunLine = (line: string): LogEntry => {
     return 'unreadable'
   }
   if (!isObject(v)) return 'unreadable'
-  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions, background } = v
+  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions, background, virtual } = v
   if (typeof time !== 'string' || typeof id !== 'string' || !isCount(ms) || !oneOf(RUN_ENDINGS, ending))
     return 'unreadable'
   if (!isCount(chars) || !Array.isArray(calls) || (omitted !== undefined && !isCount(omitted))) return 'unreadable'
@@ -342,6 +348,7 @@ export const parseRunLine = (line: string): LogEntry => {
     ...(read.length > 0 ? { changes: read } : {}),
     // An id that is not in the form of an attempt reads as no stamp.
     ...(isAttemptId(attempt) ? { attempt } : {}),
+    ...(isVirtualName(virtual) ? { virtual } : {}),
     ...(Array.isArray(functions) && functions.every(isFunctionName) && functions.length > 0
       ? { functions: functions.slice(0, MAX_FUNCTIONS) as string[] }
       : {}),

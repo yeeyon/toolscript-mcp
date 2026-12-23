@@ -24,6 +24,7 @@ import {
   type SkillHintFile,
   type SkillTarget,
 } from '../core/skills.ts'
+import type { Virtual } from '../core/virtual.ts'
 
 export type SkillSources = {
   /** The home folder: its hint folder and function folder are read. */
@@ -329,7 +330,8 @@ export const loadSkills = (
   targets: readonly SkillTarget[],
   bundled?: SkillHintFile[],
   caps?: SkillCaps,
-): Skill[] => skillsOf({ ...readSkillFiles(sources, bundled), targets, caps })
+  view?: Virtual,
+): Skill[] => skillsOf({ ...readSkillFiles(sources, bundled), targets, caps, view })
 
 // Does one skill apply to the servers by key? The head of each bundled hint (HEAD_BYTES, no hash) says whether it could apply;
 // only when one could, the bundled hints are read whole and checked by hash, and that list is returned so the requests do not
@@ -342,9 +344,10 @@ export const someSkillApplies = async (
   sources: SkillSources,
   targets: readonly SkillTarget[],
   caps?: SkillCaps,
+  view?: Virtual,
 ): Promise<false | { bundled: SkillHintFile[] | undefined }> => {
   const any = (hints: SkillHintFile[], functions: SkillFunctionFile[]): boolean =>
-    skillsOf({ hints, functions, targets, caps }).length > 0
+    skillsOf({ hints, functions, targets, caps, view }).length > 0
   type Head = SkillHintFile & { readonly whole: boolean }
   const headsOf = async (dir: string, scope: SkillHintFile['scope']): Promise<Head[]> => {
     const names = (await entriesOf(dir)).filter(e => e.regular).map(e => e.name)
@@ -400,7 +403,7 @@ export const skillsServing = ({
   sources,
   tools,
 }: {
-  readonly config: Pick<Config, 'servers' | 'protocol' | 'skills' | 'skillCaps'>
+  readonly config: Pick<Config, 'servers' | 'protocol' | 'skills' | 'skillCaps' | 'virtual'>
   readonly sources: SkillSources
   /** The names of the tools of each connected server now, by server key. */
   readonly tools: () => ReadonlyMap<string, readonly string[]>
@@ -424,6 +427,7 @@ export const skillsServing = ({
         reading,
         keys.map(serverKey => ({ serverKey })),
         config.skillCaps,
+        config.virtual,
       )
       if (start === false) return undefined
       const { bundled } = start
@@ -439,6 +443,7 @@ export const skillsServing = ({
             }),
             bundled,
             config.skillCaps,
+            config.virtual,
           )
         },
       })
