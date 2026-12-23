@@ -142,6 +142,25 @@ Use a config path such as `C:/tools/toolscript-config.json`.
 If you put the config file in the default place, you can omit `--config` and its path.
 See [The config file](configuration.md#the-config-file).
 
+### Load the tools directly in Codex
+
+This setting is optional. By default, Codex finds the toolscript tools with a tool search before it uses them.
+
+```toml
+[mcp_servers.toolscript]
+command = "npx"
+args = ["-y", "toolscript-mcp", "--config", "/absolute/path/to/config.json"]
+default_tools_approval_mode = "approve"
+omit_tools_from = ["code_mode", "deferred"]
+```
+
+With the last line, Codex loads the toolscript tools directly, with no tool search. This saves about one model request in a job.
+
+In return, the descriptions of these tools are in every request of every Codex session.
+
+`omit_tools_from` is a setting of Codex, not of toolscript-mcp, and it can change. It was checked with Codex CLI 0.180.0.
+`toolscript-mcp init` does not write this line.
+
 ## Configure downstream servers
 
 Use the config from init, or write one by hand. The config uses the `mcpServers` shape and adds a `policy`:
