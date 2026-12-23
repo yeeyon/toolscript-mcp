@@ -92,7 +92,8 @@ tools add `stale`, `busy`, `exists`, `no-match`, `many-matches` and `read-only`.
 - A root with no `.git` folder takes no rule from it. A linked worktree and a subfolder of a repository are such roots.
 - The rules are discovery only. `read`, `stat`, `diff`, `edit`, `write` and `run_task` never use them, so an ignored file reads and changes as before.
 - A `path` that a `.gitignore` ignores, or that is inside such a folder, applies no rule.
-- A `path` that only `.git/info/exclude` ignores keeps the `.gitignore` rules.
+- If only `.git/info/exclude` ignores a `path`, the call applies no rule of that file. The `.gitignore` rules stay.
+- The rules never look at the git index. A tracked file that a rule matches is hidden too, which git does not do.
 - If a search does not reach an ignored folder, name the folder in `path`. `include` alone does not reach it.
 - The syntax has `#` comments, `*`, `?`, `**` as a whole part, and classes such as `[Bb]in/`. A trailing `/` takes folders only. A `/` at the start or in the middle anchors the pattern to the folder of its file.
 - A `!` rule un-ignores a name, and the last rule that matches wins. A `!` rule below an ignored folder shows nothing, as in git.

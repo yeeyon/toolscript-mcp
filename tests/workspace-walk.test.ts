@@ -523,12 +523,19 @@ describe('a call that waits too long for its walk slot answers as not started', 
   test('a batch that fits gives the same results as one call at a time, with no notStarted key', async t => {
     const root = tree(t)
     write(root, { 'a.txt': 'hit one\n', 'd/b.txt': 'hit two\n', 'd/c.txt': 'nothing\n' })
-    const rig = await rigOf(t, root, { limits })
-    if (rig === undefined) return
+    const h = holding()
+    // Default limits, not the short queue wait of this block: the wait plays no part in this proof. The held first walk
+    // makes the others queue, and they all queue before it ends, so the order proves the queue and no clock does.
+    const alone = await rigOf(t, root)
+    const rig = await rigOf(t, root, { hook: h.hook })
+    if (alone === undefined || rig === undefined) return
     const args = [{ query: 'hit' }, { query: 'two' }, { query: ['one', 'nothing'] }, { query: 'hit', path: 'd' }]
     const one: string[] = []
-    for (const a of args) one.push(JSON.stringify(await rig.call('search', a)))
-    const batch = (await Promise.all(args.map(a => rig.call('search', a)))).map(r => JSON.stringify(r))
+    for (const a of args) one.push(JSON.stringify(await alone.call('search', a)))
+    const calls = args.map(a => rig.call('search', a))
+    await until(() => h.held() === 1 && rig.bound.provider.inFlight() === args.length)
+    h.release()
+    const batch = (await Promise.all(calls)).map(r => JSON.stringify(r))
     assert.deepEqual(batch, one)
     for (const text of batch) assert.ok(!text.includes('notStarted'))
     await until(() => rig.bound.provider.inFlight() === 0)
