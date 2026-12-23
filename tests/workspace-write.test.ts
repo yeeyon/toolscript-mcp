@@ -82,8 +82,8 @@ describe('the tools that change files', () => {
     const granted = await rigOf(t, root)
     if (readOnly === undefined || granted === undefined) return
     const names = async (rig: Rig) => (await rig.client.listTools()).tools.map(tool => tool.name)
-    assert.deepEqual(await names(readOnly), ['list', 'search', 'read', 'stat', 'diff'])
-    assert.deepEqual(await names(granted), ['list', 'search', 'read', 'stat', 'diff', 'edit', 'write'])
+    assert.deepEqual(await names(readOnly), ['list', 'search', 'read', 'read_image', 'stat', 'diff'])
+    assert.deepEqual(await names(granted), ['list', 'search', 'read', 'read_image', 'stat', 'diff', 'edit', 'write'])
     const hints = Object.fromEntries(
       (await granted.client.listTools()).tools.map(tool => [tool.name, tool.annotations?.readOnlyHint]),
     )

@@ -181,7 +181,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     await open(s)
     const state = roundOf(await search(s))
     const found = textOf(await search(s, retry(state, [{ uri: uri(s.project) }])))
-    assert.match(found, /workspace: 5 tools: diff, list/)
+    assert.match(found, /workspace: 6 tools: diff, list/)
     assert.doesNotMatch(found, /workspace: still connecting/)
   })
 
@@ -193,7 +193,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     assert.match(listed, /readme\.txt/)
     assert.match(textOf(await runCode(s, BUILT)), /readme\.txt/)
     const found = textOf(await search(s))
-    assert.match(found, /workspace: 5 tools: diff, list/)
+    assert.match(found, /workspace: 6 tools: diff, list/)
     assert.doesNotMatch(found, /still connecting/)
   })
 
@@ -210,7 +210,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     const state = roundOf(await search(bad))
     const badText = textOf(await search(bad, { requestState: state, inputResponses: { roots: { nope: 1 } } }))
     assert.doesNotMatch(badText, /still connecting/)
-    assert.doesNotMatch(badText, /workspace: 5 tools: diff, list/)
+    assert.doesNotMatch(badText, /workspace: 6 tools: diff, list/)
     // A client that never retries: the first call is asked, the second, and the third goes on with no Workspace.
     const never = await start()
     await open(never)
@@ -218,7 +218,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     roundOf(await search(never))
     const third = textOf(await search(never))
     assert.doesNotMatch(third, /still connecting/)
-    assert.doesNotMatch(third, /workspace: 5 tools: diff, list/)
+    assert.doesNotMatch(third, /workspace: 6 tools: diff, list/)
   })
 
   test('case 4: a bind that fails after the roots settled shows the reason of the bind', async () => {
@@ -228,7 +228,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     s.release()
     const found = textOf(await search(s, retry(state, [{ uri: uri(s.project) }])))
     assert.doesNotMatch(found, /still connecting/)
-    assert.doesNotMatch(found, /workspace: 5 tools: diff, list/)
+    assert.doesNotMatch(found, /workspace: 6 tools: diff, list/)
     assert.match(found, /workspace: the root cannot be opened \(test\)/)
   })
 
@@ -260,7 +260,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     while (s.calls.length === 0) await sleep(5)
     s.release()
     for (const found of [textOf(await a), textOf(await b)]) {
-      assert.match(found, /workspace: 5 tools: diff, list/)
+      assert.match(found, /workspace: 6 tools: diff, list/)
       assert.doesNotMatch(found, /still connecting/)
     }
     assert.equal(s.calls.length, 1, 'the second search awaited the same wait, and started none')
@@ -276,7 +276,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     while (s.calls.length === 0) await sleep(5)
     s.release()
     const text = textOf(await found)
-    assert.match(text, /workspace: 5 tools: diff, list/)
+    assert.match(text, /workspace: 6 tools: diff, list/)
     assert.doesNotMatch(text, /still connecting/)
   })
 
@@ -286,7 +286,7 @@ describe('the first search of a modern connection, after the first wait', () => 
     await open(s)
     const state = roundOf(await search(s))
     const found = textOf(await search(s, retry(state, [{ uri: uri(s.project) }])))
-    assert.match(found, /workspace: 5 tools: diff, list/)
+    assert.match(found, /workspace: 6 tools: diff, list/)
     assert.match(found, /hang: still connecting/)
     assert.ok(s.calls.length > 0, 'the Workspace attempt was waited for')
     assert.ok(
