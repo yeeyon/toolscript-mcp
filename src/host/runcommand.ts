@@ -8,7 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { commandStart } from '../core/commands.ts'
-import { configPath, type ServerKey } from '../core/config.ts'
+import { configPath, invalidReason, type ServerKey } from '../core/config.ts'
 import { MAX_DRAFT_BYTES, MAX_ARGS_BYTES, argsFrom, tryProgram, withoutFooter } from '../core/functionstry.ts'
 import { appPath } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
@@ -181,6 +181,16 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       missing,
     )
   }
+  // An entry with errors never connects, so no allow rule would help: the reason is the one of a session.
+  const broken = [...new Set(named.map(t => splitToolName(t)!.server as ServerKey))].flatMap(key => {
+    const entry = config.servers.get(key)!
+    return entry.kind === 'invalid'
+      ? [
+          `not run: the MCP server "${printableText(key)}" is not connected: ${printableText(invalidReason(entry.errors))}. No server was connected and no call was made.`,
+        ]
+      : []
+  })
+  if (broken.length > 0) return refuse(broken, named)
   const stopped = notAllowed(config.policy, config.guards, named)
   if (stopped.length > 0) {
     const start = commandStart(path.resolve(file), io.platform, io.launch, 'run')
