@@ -572,16 +572,28 @@ const tasksCase = async () => {
   assert.match(r.text, /^tasks found: 4$/mu)
   // Windows paths print with /.
   const shown = w => JSON.stringify(WIN ? w.replaceAll('\\', '/') : w)
-  const command = (...words) => '    command: [' + words.map(shown).join(', ') + ']'
+  const list = words => '[' + words.map(shown).join(', ') + ']'
   const node = fs.realpathSync.native(process.execPath)
-  const npm = WIN ? [node, path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')] : ['npm']
-  for (const line of [
-    command(...npm, 'run', 'test'),
-    command(...npm, 'run', 'build'),
-    command('dotnet', 'build', 'My App.sln'),
-    '    cwd: "packages/app"',
+  // On Windows the long path of node and npm-cli.js prints one time.
+  const npm = words => (WIN ? 'npm + ' + list(words) : list(['npm', ...words]))
+  const lines = r.text.split('\n')
+  if (WIN)
+    assert.ok(
+      lines.includes(
+        'npm is ' + list([node, path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')]),
+      ),
+      r.text,
+    )
+  for (const part of [
+    'command ' + npm(['run', 'test']),
+    'command ' + npm(['run', 'build']),
+    'command ' + list(['dotnet', 'build', 'My App.sln']),
+    'cwd "packages/app"',
   ])
-    assert.ok(r.text.split('\n').includes(line), line + '\n---\n' + r.text)
+    assert.ok(
+      lines.some(l => l.startsWith('- ') && l.includes(part)),
+      part + '\n---\n' + r.text,
+    )
   assert.match(r.text, /^plan: [0-9a-f]{16}$/mu)
   const apply = cli(home, ['onboard', 'tasks', '--apply'], repo)
   assert.equal(apply.code, 2, apply.text)

@@ -23,6 +23,7 @@ import {
   planText,
   shown,
   spotFor,
+  stateNote,
   stateOf,
   taskLines,
   taskOf,
@@ -212,6 +213,10 @@ type Survey = {
   /** The tasks of the entry that is this folder. */
   readonly existing: readonly TaskConfig[]
   readonly notes: readonly string[]
+  /** All of the config that decides what the dry run says: it is part of the plan. */
+  readonly basis: unknown
+  /** The basis as it was before the entry of this folder, when that entry can be the work of an earlier apply. */
+  readonly without?: { readonly basis: unknown; readonly tasks: readonly TaskConfig[] }
 }
 
 const NEW_CONFIG = JSON.stringify({ mcpServers: {}, policy: [] })
@@ -230,7 +235,7 @@ const survey = async ({ root, file, env, platform, home }: DetectOptions): Promi
   const exists = loaded.ok || !loaded.missing
   const text = loaded.ok ? loaded.text : NEW_CONFIG
   const rootPath = platform === 'win32' ? root.replaceAll('\\', '/') : root
-  const none = { text, exists, rootPath, spot: { write: false }, existing: [], notes: [] }
+  const none = { text, exists, rootPath, spot: { write: false }, existing: [], notes: [], basis: null }
   if (!loaded.ok && !loaded.missing) return { ...none, refusals: loaded.lines }
   const parsed = loaded.ok ? loaded : parseConfig(text, env, process.execPath, platform)
   if (!parsed.ok) return { ...none, refusals: parsed.errors }
@@ -292,12 +297,46 @@ const survey = async ({ root, file, env, platform, home }: DetectOptions): Promi
     )
   if (added && roots.length === 0)
     notes.push('note: with one entry, a session that starts in any folder gets this folder and its tasks')
-  return { refusals, text, exists, rootPath, spot, existing, notes }
+  const section = config.workspace
+  const basisOf = (at: Spot, skipped?: number) => ({
+    entry: at.index === undefined ? 'new' : 'there',
+    write: at.write,
+    cover: at.cover === undefined ? null : roots[at.cover]!.path,
+    roots: roots.flatMap((r, i) =>
+      i === skipped
+        ? []
+        : [[r.path, entries[i]!.path ?? null, r.write, i === at.index || i === at.cover ? (r.tasks ?? []) : []]],
+    ),
+    exclude: section?.exclude ?? [],
+    skip: section?.skip ?? DEFAULT_SKIP,
+    gitignore: section?.gitignore ?? true,
+  })
+  // Apply appends a new entry, so only the last entry can be one that it made.
+  let without: Survey['without']
+  if (spot.index === roots.length - 1 && roots[spot.index]!.path === rootPath && existing.length > 0) {
+    const before = spotFor(entries.slice(0, -1), root, platform)
+    if (before.write === spot.write) without = { basis: basisOf(before, spot.index), tasks: existing }
+  }
+  return { refusals, text, exists, rootPath, spot, existing, notes, basis: basisOf(spot), without }
 }
 
-/** The hash that apply needs: the detected files and tasks, the config file and the grant of the entry. */
-const planOf = (o: DetectOptions, d: Found, s: Survey): string =>
-  digest(JSON.stringify([planText(o.root, d.inputs, d.found, digest), o.file, s.spot.write])).slice(0, 16)
+/** The hash that apply needs: the detected files and tasks, the config file and the basis of the config. */
+const planOf = (o: DetectOptions, d: Found, basis: unknown): string =>
+  digest(JSON.stringify([planText(o.root, d.inputs, d.found, digest), o.file, basis])).slice(0, 16)
+
+/**
+ * True when `plan` is that of the config now. It is also true for a config that differs only by the entry of this folder
+ * with tasks of this plan: an earlier apply of the same plan made it, so a second one can add more.
+ */
+const planHolds = (o: DetectOptions, d: Found, s: Survey, plan: string): boolean =>
+  planOf(o, d, s.basis) === plan ||
+  (s.without !== undefined &&
+    s.without.tasks.every(t => {
+      const c = d.found.candidates.find(c => c.name === t.name)
+      const state = c && stateOf(s.without!.tasks, c)
+      return state?.is === 'there' && state.plain !== true
+    }) &&
+    planOf(o, d, s.without.basis) === plan)
 
 /** Why a task could not start: its command is looked up as the server looks it up at its start. */
 const programProblem = (c: Candidate, { env, platform }: DetectOptions): string | undefined => {
@@ -305,6 +344,9 @@ const programProblem = (c: Candidate, { env, platform }: DetectOptions): string 
   if (file === undefined) return '`' + c.command + '` is not on PATH'
   return launchProblem(file, platform)
 }
+
+/** The name of a task that runs long: `build` or `test`, alone or as the end of a name. */
+const LONG_NAME = /(?:^|-)(?:build|test)$/u
 
 /** A path for a printed line, with / on Windows, so the quoted text holds no doubled backslash. */
 const slashed = (file: string, platform: string): string =>
@@ -323,28 +365,34 @@ const targetLine = (s: Survey): string =>
 export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): Promise<string[]> => {
   const d = detect(o)
   const s = await survey(o)
-  const plan = planOf(o, d, s)
+  const plan = planOf(o, d, s.basis)
   const perTask = new Map<string, string>()
   const take: string[] = []
   for (const c of d.found.candidates) {
     const state = stateOf(s.existing, c)
     const problem = programProblem(c, o)
-    if (state.is === 'there')
-      perTask.set(c.name, 'already a task of this root entry' + (state.as === c.name ? '' : ', as "' + state.as + '"'))
-    else if (state.is === 'clash')
-      perTask.set(c.name, 'apply refuses it: the root entry has another task with this name')
+    if (state.is === 'there') perTask.set(c.name, stateNote(state, c.name)!)
+    else if (state.is === 'clash') perTask.set(c.name, 'apply refuses it: ' + stateNote(state, c.name))
     else if (problem !== undefined) perTask.set(c.name, 'apply refuses it: ' + problem)
     else take.push(c.name)
   }
-  const tail = [
+  const head = [
     'config: ' + slashed(o.file, o.platform),
     ...(s.refusals.length > 0 ? s.refusals.map(r => 'apply refuses: ' + r) : [targetLine(s), ...s.notes]),
   ]
   const room = TASK_LIMITS.tasks - s.existing.length
   if (s.refusals.length === 0 && take.length > 0 && room > 0) {
     const start = commandStart(o.file, o.platform, launch, 'onboard tasks')
-    if (take.length > room) tail.push('note: the root entry has room for only ' + room + ' more of these tasks')
-    tail.push(
+    if (take.length > room) {
+      head.push(
+        'note: the root entry has room for only ' +
+          room +
+          ' more of these tasks. The command takes build and test first',
+      )
+      // The sort is stable: each folder keeps its build and test together.
+      take.sort((a, b) => Number(!LONG_NAME.test(a)) - Number(!LONG_NAME.test(b)))
+    }
+    head.push(
       ...(start.ok
         ? [
             'To add tasks, keep the names that you want and run:',
@@ -359,11 +407,11 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
           ]
         : start.lines),
     )
-  } else if (s.refusals.length === 0 && room <= 0) tail.push('note: the root entry has no room for another task')
+  } else if (s.refusals.length === 0 && room <= 0) head.push('note: the root entry has no room for another task')
   const more = d.links.length - LINK_LINES
   const skipped = [...d.found.skipped, ...d.links.slice(0, LINK_LINES).map(path => ({ path, reason: LINK }))]
   const stopped = [...(more > 0 ? [more + ' more links to folders are not followed'] : []), ...d.stopped]
-  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, tail, windows: o.platform === 'win32' })
+  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, head, windows: o.platform === 'win32' })
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
@@ -411,7 +459,7 @@ const decide = async (
   const d = detect(o)
   const s = await survey(o)
   if (s.refusals.length > 0) return refuse(...s.refusals)
-  if (planOf(o, d, s) !== plan)
+  if (!planHolds(o, d, s, plan))
     return refuse(
       'the plan is not ' +
         shown(plan) +
@@ -423,14 +471,14 @@ const decide = async (
   const states = new Map(taken.map(c => [c, stateOf(s.existing, c)]))
   const clash = taken.filter(c => states.get(c)!.is === 'clash')
   if (clash.length > 0)
-    return refuse(
-      'the root entry has another task with the name ' +
-        clash.map(c => c.name).join(', ') +
-        ', and apply replaces none',
-    )
+    return refuse(...clash.map(c => c.name + ': ' + stateNote(states.get(c)!, c.name)), 'apply replaces no task.')
   const fresh = taken.filter(c => states.get(c)!.is === 'new')
   const there = [...states.values()].flatMap(state => (state.is === 'there' ? [state.as] : []))
-  if (fresh.length === 0) return { code: 0, lines: ['No change: the root entry already has ' + there.join(', ') + '.'] }
+  const plain = [...states].flatMap(([c, state]) =>
+    state.is === 'there' && state.plain ? [c.name + ': ' + stateNote(state, c.name)] : [],
+  )
+  if (fresh.length === 0)
+    return { code: 0, lines: ['No change: the root entry already has ' + there.join(', ') + '.', ...plain] }
   const programs = fresh.flatMap(c => {
     const problem = programProblem(c, o)
     return problem === undefined ? [] : [c.name + ': ' + problem]
@@ -460,6 +508,7 @@ const decide = async (
       'root: ' + slashed(o.root, o.platform) + (s.spot.write ? ', with "write": true' : ', read-only'),
       'added: ' + fresh.map(c => c.name).join(', '),
       ...(there.length > 0 ? ['already there: ' + there.join(', ')] : []),
+      ...plain,
       ...s.notes,
       'No allow rule was added. start_task asks before each start. To allow it without a prompt, run this command:',
       ...(start.ok ? [allowCommand(start, ['mcp__workspace__start_task'], false)] : start.lines),

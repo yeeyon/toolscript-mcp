@@ -366,7 +366,7 @@ describe('onboard tasks --apply: review findings', () => {
     put(path.join(w.repo, 'svc', 'App.sln'), '')
     const { text, plan } = await planOf(w)
     assert.match(text, /already a task of this root entry, as "app-build"/u)
-    const renamed = /^- (app-[0-9a-f]{6}-build)\n {4}cwd: "\."$/mu.exec(text)![1]!
+    const renamed = /^- (app-[0-9a-f]{6}-build): cwd "\.",/mu.exec(text)![1]!
     const r = await apply(w, renamed, plan)
     assert.equal(r.code, 0, r.text)
     assert.match(r.text, /^No change: .*app-build/u)
@@ -377,7 +377,7 @@ describe('onboard tasks --apply: review findings', () => {
     const w = world()
     for (let i = 0; i < 20; i++) put(path.join(w.repo, 'S' + i + '.sln'), '')
     const { text, plan } = await planOf(w)
-    const names = [...text.matchAll(/^- (\S+-(?:build|test))$/gmu)].map(m => m[1]!)
+    const names = [...text.matchAll(/^- (\S+-(?:build|test)):/gmu)].map(m => m[1]!)
     assert.ok(names.length > 32, text)
     assert.match(text, /room for only 32 more/u)
     const r = await apply(w, names.slice(0, 33).join(','), plan)
@@ -459,5 +459,143 @@ describe('onboard tasks --apply: a second apply, names, the cap and dotnet (crit
     assert.match(r.text, /app-build: `dotnet` is not on PATH/u)
     assert.equal(read(w.file), undefined)
     assert.equal((await apply(w, 'build', plan)).code, 0)
+  })
+})
+
+describe('onboard tasks --apply: the plan holds what the person was shown', () => {
+  /** An entry for the repository, or for the folder that holds it, with the other parts of the section. */
+  const section = (w: World, at: string, more: Record<string, unknown> = {}) => ({
+    ...base(),
+    workspace: { roots: [{ path: slashes(at) }], exclude: ['secret'], ...more },
+  })
+
+  test('an entry that the person removed after the dry run is not written again', async () => {
+    const w = world()
+    config(w, section(w, w.repo))
+    const { text, plan } = await planOf(w)
+    assert.match(text, /^target: the root entry of this folder/mu)
+    fs.mkdirSync(path.join(w.home, 'other'))
+    config(w, { ...base(), workspace: { roots: [{ path: slashes(path.join(w.home, 'other')) }] } })
+    const before = read(w.file)
+    const r = await apply(w, 'build', plan)
+    assert.equal(r.code, 2, r.text)
+    assert.match(r.text, /the plan is not/u)
+    assert.equal(read(w.file), before)
+  })
+
+  test('a changed exclude, other root, covering entry or grant is exit 2 and no write', async () => {
+    const other = (w: World) => ({ path: slashes(path.join(w.home, 'other')) })
+    for (const [from, to] of [
+      [(w: World) => section(w, w.repo), (w: World) => section(w, w.repo, { exclude: [] })],
+      [(w: World) => section(w, w.repo), (w: World) => section(w, w.repo, { gitignore: false })],
+      [(w: World) => section(w, w.repo), (w: World) => section(w, w.repo, { skip: [] })],
+      [
+        (w: World) => section(w, w.repo),
+        (w: World) => section(w, w.repo, { roots: [{ path: slashes(w.repo) }, other(w)] }),
+      ],
+      [(w: World) => section(w, path.dirname(w.repo)), (w: World) => section(w, w.home)],
+      [(w: World) => section(w, path.dirname(w.repo)), (w: World) => ({ ...base(), workspace: { roots: [other(w)] } })],
+      [
+        (w: World) => section(w, w.repo),
+        (w: World) => section(w, w.repo, { roots: [{ path: slashes(w.repo), write: true }] }),
+      ],
+    ] as const) {
+      const w = world()
+      fs.mkdirSync(path.join(w.home, 'other'))
+      config(w, from(w))
+      const { plan } = await planOf(w)
+      config(w, to(w))
+      const before = read(w.file)
+      const r = await apply(w, 'build', plan)
+      assert.equal(r.code, 2, r.text + JSON.stringify(to(w)))
+      assert.equal(read(w.file), before)
+    }
+  })
+
+  test('the same plan adds more only to the entry that it made itself', async () => {
+    const w = world()
+    const { plan } = await planOf(w)
+    assert.equal((await apply(w, 'build', plan)).code, 0)
+    assert.equal((await apply(w, 'test', plan)).code, 0)
+    assert.deepEqual(Object.keys(json(w).workspace.roots[0].tasks), ['build', 'test'])
+    const changed = json(w)
+    changed.workspace.exclude = ['secret']
+    config(w, changed)
+    assert.equal((await apply(w, 'app-test', plan)).code, 2)
+
+    const kept = world()
+    config(kept, section(kept, kept.repo))
+    const old = await planOf(kept)
+    assert.equal((await apply(kept, 'build', old.plan)).code, 0)
+    const second = await apply(kept, 'test', old.plan)
+    assert.equal(second.code, 2, second.text)
+  })
+})
+
+describe('onboard tasks: a long list and a task that needs a hand', () => {
+  test('40 packages: one line for each task, the command near the top, and build and test first', async () => {
+    const w = world({ dotnet: false })
+    fs.rmSync(path.join(w.repo, 'App.sln'))
+    for (let i = 10; i < 50; i++)
+      put(
+        path.join(w.repo, 'packages', 'p' + i, 'package.json'),
+        JSON.stringify({ scripts: { lint: 'x', check: 'x', build: 'x', test: 'x' } }),
+      )
+    const { text } = await planOf(w)
+    const lines = text.split('\n')
+    const tasks = lines.filter(l => l.startsWith('- '))
+    assert.equal(tasks.length, 162)
+    assert.ok(lines.length < tasks.length + 20, String(lines.length))
+    assert.equal(lines.filter(l => l.includes('timeoutSeconds')).length, 1)
+    const at = lines.findIndex(l => l.includes('--apply'))
+    assert.ok(at >= 0 && at < 12 && at < lines.indexOf(tasks[0]!), String(at))
+    assert.match(lines.at(-1)!, /^plan: /u)
+    const take = / --take (\S+) --plan /u.exec(text)![1]!.split(',')
+    assert.equal(take.length, 32)
+    assert.ok(
+      take.every(name => /(^|-)(build|test)$/u.test(name)),
+      take.join(),
+    )
+    assert.ok(take.includes('build') && take.includes('test'))
+  })
+
+  const entryWith = (w: World, tasks: Record<string, unknown>) =>
+    config(w, { ...base(), workspace: { roots: [{ path: slashes(w.repo), tasks }] } })
+  const dotnet = { command: 'dotnet', args: ['build', 'App.sln'] }
+
+  test('the same command as a task that is no background job: said, with the way to change it', async () => {
+    for (const name of ['compile', 'app-build']) {
+      const w = world()
+      entryWith(w, { [name]: dotnet })
+      const before = read(w.file)
+      const { text, plan } = await planOf(w)
+      const line = text.split('\n').find(l => l.startsWith('- app-build:'))!
+      assert.match(line, /without "background": true/u)
+      assert.match(line, /add "background": true and "timeoutSeconds": 600/u)
+      if (name === 'compile') assert.ok(line.includes('as "compile"'), line)
+      const r = await apply(w, 'app-build', plan)
+      assert.equal(r.code, 0, r.text)
+      assert.match(r.text, /^No change: /u)
+      assert.match(r.text, /without "background": true/u)
+      assert.equal(read(w.file), before)
+    }
+  })
+
+  test('a task where only the path of the program differs: said, with the way to replace it', async () => {
+    for (const name of ['old-node', 'app-build']) {
+      const w = world()
+      const old = path.join(w.base, 'old', 'dotnet')
+      entryWith(w, { [name]: { ...dotnet, command: old, background: true, timeoutSeconds: 600 } })
+      const before = read(w.file)
+      const { text, plan } = await planOf(w)
+      const line = text.split('\n').find(l => l.startsWith('- app-build:'))!
+      assert.match(line, /only the path of the program differs/u)
+      assert.ok(line.includes('"' + name + '"'), line)
+      const r = await apply(w, 'app-build', plan)
+      assert.equal(r.code, 2, r.text)
+      assert.match(r.text, /only the path of the program differs/u)
+      assert.match(r.text, /run onboard tasks again/u)
+      assert.equal(read(w.file), before)
+    }
   })
 })

@@ -56,9 +56,16 @@ export const isInputName = (name: string): boolean => name === 'package.json' ||
 
 const showCwd = (folder: readonly string[]): string => (folder.length === 0 ? '.' : folder.join('/'))
 
+/** Latin letters that have no accent to drop. */
+const LETTERS: Readonly<Record<string, string>> = { ß: 'ss', æ: 'ae', ø: 'o', đ: 'd', ł: 'l', œ: 'oe' }
+
+/** A part of a task name. Two texts can give one slug: the hash of a name then comes from the text as it is. */
 const slug = (text: string): string =>
   text
     .toLowerCase()
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[ßæøđłœ]/gu, letter => LETTERS[letter]!)
     .replace(/[^a-z0-9_]+/gu, '-')
     .replace(/^-+|-+$/gu, '')
 
@@ -326,26 +333,70 @@ export const globsMayMove = (exclude: readonly string[], offset: readonly string
 const sameRun = (t: TaskConfig, c: Candidate): boolean =>
   t.command === c.command && JSON.stringify(t.args) === JSON.stringify(c.args) && (t.cwd.join('/') || '.') === c.cwd
 
+/** True for the script of npm that node runs on Windows. */
+const isNpmCli = (word: string | undefined): boolean => /(?:^|[\\/])npm-cli\.js$/iu.test(word ?? '')
+
+/** True when the two differ at most by where the program is: the path of node and npm moves with an upgrade. */
+const sameButProgram = (t: TaskConfig, c: Candidate): boolean => {
+  const program = (command: string) =>
+    command
+      .split(/[\\/]/u)
+      .at(-1)!
+      .toLowerCase()
+      .replace(/\.exe$/u, '')
+  const words = (args: readonly string[]) => JSON.stringify(args.map(a => (isNpmCli(a) ? 'npm-cli.js' : a)))
+  return (
+    (t.cwd.join('/') || '.') === c.cwd && program(t.command) === program(c.command) && words(t.args) === words(c.args)
+  )
+}
+
 export type State =
-  | { readonly is: 'new' | 'clash' }
-  /** The entry has the task already, `as` this name. */
-  | { readonly is: 'there'; readonly as: string }
+  | { readonly is: 'new' }
+  /** `program`: the task `as` this name differs only by the path of the program. */
+  | { readonly is: 'clash'; readonly as?: string; readonly program?: true }
+  /** The entry has the task already, `as` this name. `plain`: that task is no background job. */
+  | { readonly is: 'there'; readonly as: string; readonly plain?: true }
 
 /**
  * How a candidate stands against the tasks of the entry. The same command in the same folder under another name is
  * there already. The same name with anything else is a clash.
  */
 export const stateOf = (existing: readonly TaskConfig[], c: Candidate): State => {
-  const twin = existing.find(t => t.name !== c.name && sameRun(t, c))
+  const twin = existing.find(t => t.name !== c.name && t.background === true && sameRun(t, c))
   if (twin !== undefined) return { is: 'there', as: twin.name }
   const t = existing.find(e => e.name === c.name)
-  if (t === undefined) return { is: 'new' }
   const same =
+    t !== undefined &&
     sameRun(t, c) &&
     t.background === true &&
     t.timeoutSeconds === LONG_TASK.timeoutSeconds &&
     Object.keys(t.env).length === 0
-  return same ? { is: 'there', as: t.name } : { is: 'clash' }
+  if (same) return { is: 'there', as: c.name }
+  const plain = existing.find(e => e.background !== true && sameRun(e, c))
+  if (plain !== undefined) return { is: 'there', as: plain.name, plain: true }
+  const moved = existing.find(e => !sameRun(e, c) && sameButProgram(e, c))
+  if (moved !== undefined) return { is: 'clash', as: moved.name, program: true }
+  return t === undefined ? { is: 'new' } : { is: 'clash' }
+}
+
+/** What the person is told of a task that the entry has in another form. */
+export const stateNote = (state: State, name: string): string | undefined => {
+  if (state.is === 'new') return undefined
+  if (state.is === 'clash')
+    return state.program
+      ? 'the root entry has it as "' +
+          state.as +
+          '" and only the path of the program differs. Remove that task and run onboard tasks again, or set its "command" and "args" to those of the dry run'
+      : 'the root entry has another task with this name'
+  return (
+    'already a task of this root entry' +
+    (state.as === name ? '' : ', as "' + state.as + '"') +
+    (state.plain
+      ? ', without "background": true, so it is no background job. To get one, add "background": true and "timeoutSeconds": ' +
+        LONG_TASK.timeoutSeconds +
+        ' to it in the config, or remove it and run onboard tasks again'
+      : '')
+  )
 }
 
 /** The config text with the root entry of `spot`, and `tasks` added to it. Every other key stays as the file has it. */
@@ -364,10 +415,10 @@ export const withTasks = (
   return JSON.stringify(json, null, 2) + '\n'
 }
 
-/** What the config adds to the dry run: `perTask` holds why apply would not add a task, `tail` the lines before the plan. */
+/** What the config adds to the dry run: `perTask` holds what to say of a task, `head` the lines before the list. */
 export type Report = {
   readonly perTask: ReadonlyMap<string, string>
-  readonly tail: readonly string[]
+  readonly head: readonly string[]
   /** Paths of Windows: `\\` only separates there, so it prints as `/`, and the quoted text doubles nothing. */
   readonly windows?: boolean
 }
@@ -384,25 +435,39 @@ export const taskLines = (
   { candidates, skipped }: Detected,
   stopped: readonly string[],
   plan: string,
-  report: Report = { perTask: new Map(), tail: [] },
+  report: Report = { perTask: new Map(), head: [] },
 ): string[] => {
   const path = (text: string) => (report.windows ? text.replaceAll('\\', '/') : text)
+  const words = (list: readonly string[]) => '[' + list.map(word => quoted(path(word))).join(', ') + ']'
+  // The path of node and of npm-cli.js is long and the same for each script, so it prints one time.
+  const npm = candidates.find(c => isNpmCli(c.args[0]))
+  const command = (c: Candidate) =>
+    npm !== undefined && c.command === npm.command && c.args[0] === npm.args[0]
+      ? 'npm + ' + words(c.args.slice(1))
+      : words([c.command, ...c.args])
   return [
     'toolscript-mcp onboard tasks: a dry run. It ran no command and wrote nothing.',
     'folder: ' + short(path(root)),
     'tasks found: ' + candidates.length,
-    ...candidates.flatMap(c => [
-      '- ' + c.name,
-      '    cwd: ' + short(c.cwd),
-      '    command: [' + [c.command, ...c.args].map(word => quoted(path(word))).join(', ') + ']',
-      ...(c.scripts ?? []).map(([name, body]) => '    script ' + name + ': ' + short(body)),
-      '    "background": ' + LONG_TASK.background + ', "timeoutSeconds": ' + LONG_TASK.timeoutSeconds,
-      ...(report.perTask.has(c.name) ? ['    ' + report.perTask.get(c.name)!] : []),
-    ]),
+    ...report.head,
+    ...(candidates.length === 0
+      ? []
+      : ['each task gets "background": ' + LONG_TASK.background + ', "timeoutSeconds": ' + LONG_TASK.timeoutSeconds]),
+    ...(npm === undefined ? [] : ['npm is ' + words([npm.command, npm.args[0]!])]),
+    ...candidates.map(
+      c =>
+        '- ' +
+        c.name +
+        ': cwd ' +
+        short(c.cwd) +
+        ', command ' +
+        command(c) +
+        (c.scripts ?? []).map(([name, body]) => ', script ' + name + ': ' + short(body)).join('') +
+        (report.perTask.has(c.name) ? '; ' + report.perTask.get(c.name)! : ''),
+    ),
     ...(skipped.length === 0 ? [] : ['not proposed:']),
     ...skipped.map(s => '- ' + short(s.path) + ': ' + s.reason),
     ...stopped,
-    ...report.tail,
     'plan: ' + plan,
   ].map(printableText)
 }
