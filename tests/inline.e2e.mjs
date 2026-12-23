@@ -180,6 +180,7 @@ for (const era of ['legacy', 'auto']) {
     const cold = await codex.description()
     const ms = performance.now() - from
     await codex.close()
+    console.log(`     first tools/list: ${Math.round(ms)} ms for Codex, ${Math.round(plainMs)} ms for another client`)
     assert.ok(cold.includes(FIND) && !cold.includes('no other'), cold)
     // The wait is at most 1,000 ms; the rest is the slack of a busy runner.
     assert.ok(ms < plainMs + 3000, `${ms} ms against ${plainMs} ms`)
