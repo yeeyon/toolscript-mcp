@@ -24,7 +24,7 @@ const tempDir = name => {
 }
 
 /** A temp HOME, a config of the test server and a work folder. */
-const rig = ({ policy = [{ match: 'mcp__ft__*', action: 'allow' }], serverEnv = {}, more = {} } = {}) => {
+const rig = ({ policy = [{ match: 'mcp__ft__*', action: 'allow' }], serverEnv = {}, more = {}, key = 'ft' } = {}) => {
   const home = tempDir('home')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
   const work = tempDir('work')
@@ -34,7 +34,7 @@ const rig = ({ policy = [{ match: 'mcp__ft__*', action: 'allow' }], serverEnv = 
     fs.writeFileSync(
       config,
       JSON.stringify({
-        mcpServers: { ft: { command: process.execPath, args: [SERVER], env: { FT_LOG: log, ...serverEnv } } },
+        mcpServers: { [key]: { command: process.execPath, args: [SERVER], env: { FT_LOG: log, ...serverEnv } } },
         policy: rules,
         ...more,
       }),
@@ -204,6 +204,21 @@ test('a tool that needs a person is not called', () => {
   assert.equal(r.calls(), 0)
 })
 
+test('a tool of a server that the config does not hold is refused before any connect, with the near key', () => {
+  const r = rig({ key: 'tracker' })
+  const program = r.file('p.js', 'await call("mcp__tracker__list", {}); return call("mcp__trackr__list", {})')
+  const out = r.cli('run', program)
+  assert.equal(out.code, 1, out.err)
+  assert.equal(out.out, '')
+  assert.match(
+    out.err,
+    /^not run: no server trackr in .*config\.json \(did you mean tracker\?\)\. No server was connected/m,
+  )
+  assert.equal(out.err.includes('ask them'), false)
+  assert.equal(r.connected(), false, 'no server was started')
+  assert.equal(r.runLog()[0]?.ending, 'refused')
+})
+
 test('a server that cannot start is a failed run', () => {
   const r = rig()
   fs.writeFileSync(
@@ -309,6 +324,26 @@ if (process.platform !== 'win32')
         fs.readdirSync(r.work).filter(n => n.startsWith('toolscript-')),
         [],
       )
+    })
+
+// A reader that never reads holds the write of the result: a signal must still end the process.
+if (process.platform !== 'win32')
+  for (const name of ['SIGINT', 'SIGTERM'])
+    test(`${name} ends a run whose stdout nobody reads`, async () => {
+      const r = rig()
+      const program = r.file('big.js', 'return "x".repeat(4_000_000)')
+      const child = spawn(process.execPath, [MAIN, 'run', program, '--config', r.config], { ...r.options })
+      let err = ''
+      child.stderr.on('data', d => (err += d))
+      child.stdout.pause()
+      const ended = new Promise(resolve => child.on('exit', (code, signal) => resolve(signal ?? code)))
+      while (!err.includes('calls: ')) await new Promise(resolve => setTimeout(resolve, 50))
+      // The write starts right after that line.
+      await new Promise(resolve => setTimeout(resolve, 500))
+      child.kill(name)
+      assert.equal(await ended, name)
+      child.stdout.destroy()
+      assert.equal(/ {4}at /.test(err), false, err)
     })
 
 let failed = 0

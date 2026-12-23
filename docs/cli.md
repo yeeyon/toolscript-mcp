@@ -519,7 +519,7 @@ Without `--writes`, a program that names a tool that its server does not mark re
 
 The command connects only the servers whose tools the code names as literals. It starts no login. A server with OAuth needs `toolscript-mcp login <server>` on the same machine first. A run writes one line to the run log, so `runs` and `gain` count it. `"log": false` turns this off. The files of `saveFile` stay in `~/.toolscript-mcp/files/`, as in a session.
 
-A program has the time limit of a session, `sandbox.timeoutSeconds`. `--timeout` sets another limit for the whole program, from 1 to 3600 seconds. At the limit, the run exits 1. The limit of a single call, `sandbox.callTimeoutSeconds`, does not change. The built-in Workspace takes its root from the folder where you run the command.
+A program has the time limit of a session, `sandbox.timeoutSeconds`. `--timeout` sets another limit for the whole program, from 1 to 3600 seconds. At the limit, the run exits 1. The limit covers the program. The connect to the servers comes before it and takes at most 30 seconds. The limit of a single call, `sandbox.callTimeoutSeconds`, does not change. The built-in Workspace takes its root from the folder where you run the command.
 
 ### In a shell
 

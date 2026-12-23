@@ -8,11 +8,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { commandStart } from '../core/commands.ts'
-import { configPath } from '../core/config.ts'
+import { configPath, type ServerKey } from '../core/config.ts'
 import { MAX_DRAFT_BYTES, MAX_ARGS_BYTES, argsFrom, tryProgram, withoutFooter } from '../core/functionstry.ts'
 import { appPath } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
-import { errorText } from '../core/protocol.ts'
+import { errorText, splitToolName, typoOf } from '../core/protocol.ts'
 import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
 import {
   MAX_RUN_SECONDS,
@@ -168,8 +168,20 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       `not run: a name built at run time in ${where} cannot be checked before the run. Name each tool as a literal in call(...).`,
     ])
   }
-  const configured = plan.tools.filter(t => plan.keys.some(k => t.startsWith(`mcp__${k}__`)))
-  const stopped = notAllowed(config.policy, config.guards, configured)
+  // A name with no server part is left to the check of the run, which says what is wrong with it.
+  const named = plan.tools.filter(t => splitToolName(t) !== undefined)
+  const missing = named.filter(t => !config.servers.has(splitToolName(t)!.server as ServerKey))
+  if (missing.length > 0) {
+    const keys = [...new Set(missing.map(t => splitToolName(t)!.server))]
+    return refuse(
+      keys.map(key => {
+        const near = typoOf(key, [...config.servers.keys()])
+        return `not run: no server ${printableText(key)} in ${printableText(path.resolve(file))}${near === undefined ? '' : ` (did you mean ${printableText(near)}?)`}. No server was connected and no call was made.`
+      }),
+      missing,
+    )
+  }
+  const stopped = notAllowed(config.policy, config.guards, named)
   if (stopped.length > 0) {
     const start = commandStart(path.resolve(file), io.platform, io.launch, 'run')
     return refuse(allowAdvice(config.policy, config.guards, stopped, start), stopped)
@@ -237,6 +249,8 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       io.print(text.reason)
       return 1
     }
+    // A reader that does not read holds the write with no end. The children are closed by now, so from here a signal ends the process.
+    for (const name of SIGNALS) process.removeListener(name, onSignal)
     if (!(await io.write(text.text))) {
       io.print('stdout was closed before the whole result')
       return 1
