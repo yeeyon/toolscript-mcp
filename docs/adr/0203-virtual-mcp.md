@@ -7,7 +7,8 @@ This record covers slice 1: a named view of servers.
 
 A virtual server is a named, smaller view of the one config. The key `virtual` of the config file holds the views.
 A process serves one of them: `--virtual <name>`, else `TOOLSCRIPT_VIRTUAL`. The flag wins. With neither, it serves the whole
-config, as before. An empty variable is no variable.
+config, as before. A variable that is set but empty stops the start: a client entry such as `"${VIEW:-}"` must not
+become the whole config.
 
 ```json
 "virtual": { "uat": { "description": "Work, UAT", "servers": { "grafana-uat": {}, "tracker": {} } } }
@@ -17,6 +18,15 @@ A view is applied one time, at the start: `narrowConfig` (`src/core/virtual.ts`)
 and the Workspace from the config. The links, the catalog, the search, the instructions, Skills, hints and the check of each call
 read that config, so none of them needs its own rule. A hidden name is a name that no server lists. The saved functions are not
 in the config, so their three readers pass them through `functionsInView`.
+
+A function is served as its text, so the text is what the rule reads: a function is left out when its code, or the code of one that
+it takes from `lib`, holds the key of a hidden server as a whole word (the characters of a key, `[A-Za-z0-9_-]`, are the word) or
+`mcp__<key>__`. Comments count. This also drops a function that only mentions such a key, on purpose: a key as a word is cheap to
+avoid, and a rule that follows how code reaches a server misses a form. Each dropped name is one line on stderr, never text for a
+model.
+
+The server, `doctor`, `tools` and `login` read their config through one step (`loadViewConfig` in `src/host/start.ts`), so none of
+them starts a server outside the view. The commands that only edit files read the whole config.
 
 ## One rule
 
@@ -40,7 +50,7 @@ The attacker is the program that the model writes, and the text that it reads. T
 | --- | --- |
 | Call a hidden tool, with a literal name or a name built at run time | Refused as a name that no server lists. No request reaches a server, and the server never started |
 | Read a hidden name from `search_tools`, a suggestion, the instructions or a skill | Hidden servers are not in the config that these read |
-| Reach a hidden tool through a saved function | A function that writes a hidden tool is not loaded, listed or served. A name that it builds is refused at the call |
+| Reach a hidden tool through a saved function | A function whose code holds a hidden key as a word is not loaded, listed or served. A name that it builds from parts is refused at the call |
 | Pick another view by an argument, a header, the roots or a project file | Nothing reads them. The view is fixed at the start of the process |
 | Read a kept result or a saved file of another view | They belong to one process, and a process has one view |
 | Reach a hidden server through the shared broker | The broker decides no policy. A host links only the servers of its config |

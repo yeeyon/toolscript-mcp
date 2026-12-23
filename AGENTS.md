@@ -36,7 +36,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
   run and their text. `virtual.ts` (issue #203, `docs/adr/0203-virtual-mcp.md`) holds the views: `inView`, the one decision of what a view holds,
   `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, and `functionsInView`, which the three
-  readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `parseVirtual` in `config.ts` reads the section. Tests: `tests/virtual.test.ts`,
+  readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `loadViewConfig` of `src/host/start.ts` is where
+the server, `doctor`, `tools` and `login` apply a view. `parseVirtual` in `config.ts` reads the section. Tests: `tests/virtual.test.ts`,
   `tests/virtual.e2e.mjs` (with `tests/virtual-server.mjs`). `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
   checks, such as `hiddenBy` (one glob covers another). `skills.ts` (issue #92, S1) is the pure mapping from hint files and saved
   functions to skill entries (`skillsOf`): which hint files apply, the name, the fixed description and the `SKILL.md` text of each
