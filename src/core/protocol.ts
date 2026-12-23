@@ -434,11 +434,17 @@ export const toValue = (result: unknown, text: string | undefined): unknown => {
   const raw = text ?? (typeof result === 'string' ? result : undefined)
   if (raw === undefined) return result ?? null
   try {
-    return parseToolJson(raw)
+    const parsed = parseToolJson(raw)
+    // A bare number that prints another way is a version or a hash, such as 1.10 or 12e4567: it stays text.
+    if (typeof parsed === 'number' && !printsBack(parsed, raw.trim())) return raw
+    return parsed
   } catch {
     return raw
   }
 }
+
+/** True when a number prints as the text that it came from. */
+const printsBack = (n: number, text: string): boolean => (Object.is(n, -0) ? '-0' : String(n)) === text
 
 /**
  * A tool result Claude Code saved to a file because it was too large: the

@@ -146,14 +146,7 @@ describe('protocol', () => {
       '1.5',
       '-1.5',
       '0.1',
-      '1.0',
-      '1e21',
       '1e+21',
-      '-1.5e2',
-      '1E-2',
-      '1e309',
-      '9007199254740993e0',
-      '9007199254740993.0',
       '"12345678901234567890"',
       '"id 1234567890123456789"',
       '{"9007199254740993":1}',
@@ -172,6 +165,17 @@ describe('protocol', () => {
     })
     assert.deepEqual(mismatches, [])
     assert.equal(Object.is(toValue(undefined, '-0'), -0), true)
+  })
+
+  test('toValue keeps the text of a bare number that does not print back the same', () => {
+    for (const text of ['1.10', '2.0', '1e3', '1E-2', '1234e56', '12e4567', '0.1234567890123456789', '1e21', '1.0\n']) {
+      assert.equal(toValue(undefined, text), text)
+      assert.deepEqual(savedOf('text', text), { ok: true, value: text })
+    }
+    assert.equal(toValue(undefined, ' 42\n'), 42)
+    assert.equal(toValue(undefined, '1e+21'), 1e21)
+    // Inside a JSON document a number is a number.
+    assert.deepEqual(toValue(undefined, '{"v":1.10}'), { v: 1.1 })
   })
 
   test('make it fail: invalid JSON with a long integer stays the original text', () => {
