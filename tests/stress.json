@@ -231,10 +231,10 @@
     "differs": [
       {
         "row": "dist/host/broker.js sha256",
-        "reason": "a close waits for the end of the tree kill, and the broker waits for each stopping child",
+        "reason": "a close waits for the end of the tree kill, the broker waits for each stopping child, and the bundled texts of start_task and read_task changed",
         "pr": 389,
         "fromSha256": "ee14a0d6e1fd2bc52c00d004f9da5f14f3ffdd6e2596f7110b2ba727a8f75187",
-        "toSha256": "9202d74af40f5e53335ab064fcf41bafd07cc49eeb5c541bd18ccb19cefb2df9"
+        "toSha256": "20e28d4808e95687ba3a81665aeae9c63d20191d822941dde6683adbb285aef6"
       }
     ]
   }
