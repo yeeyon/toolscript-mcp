@@ -6,17 +6,31 @@
 import type { Config, ServerKey } from './config.ts'
 import { usedFunctions, type SavedFunction } from './functions.ts'
 import { matches, printable, type Policy } from './policy.ts'
-import { splitToolName } from './protocol.ts'
+import { renameTool, splitToolName, type StoredShape } from './protocol.ts'
 import { WORKSPACE_KEY } from './workspace.ts'
 
+// A view can give a server another name (`from`), so twins share one saved function and one hint file. There are two names,
+// and one boundary between them. The model reads and writes the name of the view (`ViewKey`): `modelConfig` renames the config
+// for the run and the search, and `narrowDownstream` the links. The person's side keeps the key of `mcpServers` (`ServerKey`):
+// the rules (`Guards.renamed` in `decide`), the run log, the learned shapes, the approval prompt, the `allow` lines, and each
+// link with its login, its tool list and its broker key. A view name is never the key of another server, so renaming a name
+// that is renamed already changes nothing.
+
+declare const viewKeyBrand: unique symbol
+
+/** The name that the model writes for a server of a view. It is the key of `mcpServers` only when the view does not rename it. */
+export type ViewKey = string & { readonly [viewKeyBrand]: true }
+
+/** A server of a view: its key in `mcpServers`, and the globs over its tool names, or undefined for all of its tools. */
+export type ViewServer = { readonly from: ServerKey; readonly tools: readonly string[] | undefined }
+
 /**
- * A view: its name, its servers, every other key of the config (`workspace` among them when the config has the section), and
- * its rules. Read one time, at the start.
+ * A view: its name, its servers by the names that the model writes, every other key of the config (`workspace` among them
+ * when the config has the section), and its rules. Read one time, at the start.
  */
 export type Virtual = {
   readonly name: string
-  /** Each server of the view, with the globs over its tool names, or undefined for all of its tools. */
-  readonly servers: ReadonlyMap<ServerKey, readonly string[] | undefined>
+  readonly servers: ReadonlyMap<ViewKey, ViewServer>
   readonly hidden: ReadonlySet<ServerKey>
   /** The rules of the view: `deny` and `ask` only (`parseVirtual`). */
   readonly policy: Policy
@@ -26,16 +40,86 @@ const NAME = /^[a-z0-9-]{1,32}$/
 
 export const isVirtualName = (name: unknown): name is string => typeof name === 'string' && NAME.test(name)
 
-/** True when the server `key` is in the view. No view is the flat config, which holds every server. */
-export const inView = (view: Virtual | undefined, key: string): boolean =>
-  view === undefined || (view.servers as ReadonlyMap<string, unknown>).has(key)
+const serverOf = (view: Virtual, name: string): ViewServer | undefined => view.servers.get(name as ViewKey)
 
-/** True when the view holds the tool `tool` of the server `key`: a glob of the server matches the name, by its exact case. */
-export const inViewTool = (view: Virtual | undefined, key: string, tool: string): boolean => {
+/** True when the model's name `name` is a server of the view. No view is the flat config, which holds every server. */
+export const inView = (view: Virtual | undefined, name: string): boolean =>
+  view === undefined || serverOf(view, name) !== undefined
+
+/**
+ * True when the view holds the tool `tool` of the server that the model calls `name`: a glob of the server matches the tool
+ * name, by its exact case.
+ */
+export const inViewTool = (view: Virtual | undefined, name: string, tool: string): boolean => {
   if (view === undefined) return true
-  if (!inView(view, key)) return false
-  const globs = view.servers.get(key as ServerKey)
-  return globs === undefined || globs.some(glob => matches(glob, tool))
+  const server = serverOf(view, name)
+  if (server === undefined) return false
+  return server.tools === undefined || server.tools.some(glob => matches(glob, tool))
+}
+
+/** Each server that the view renames: its view name, then its key. */
+const renamedOf = (view: Virtual): [ViewKey, ServerKey][] =>
+  [...view.servers].flatMap(([name, { from }]) => (name === (from as string) ? [] : [[name, from]]))
+
+/** The name that the model writes for the server `key`: its view name, else the key. */
+export const viewKey = (view: Virtual | undefined, key: string): string =>
+  (view && renamedOf(view).find(([, from]) => from === key)?.[0]) ?? key
+
+/** `inViewTool` by the key of the server, for the commands that speak of the config. */
+export const inViewKey = (view: Virtual | undefined, key: string, tool: string): boolean =>
+  inViewTool(view, viewKey(view, key), tool) && (view === undefined || serverOf(view, viewKey(view, key))!.from === key)
+
+const toView = (view: Virtual): ReadonlyMap<string, string> =>
+  new Map(renamedOf(view).map(([name, from]) => [from, name]))
+
+/**
+ * The config of a view as the model reads it: its servers, bridges and search aliases by the view names, and the guards that
+ * turn a name back into its key for the rules. The links take the config of `narrowConfig`, which keeps the keys.
+ */
+export const modelConfig = (config: Config): Config => {
+  const view = config.virtual
+  if (view === undefined || renamedOf(view).length === 0) return config
+  const names = toView(view)
+  const name = (key: ServerKey): ServerKey => viewKey(view, key) as ServerKey
+  const { searchAliases } = config
+  return {
+    ...config,
+    servers: new Map([...config.servers].map(([key, entry]) => [name(key), entry])),
+    bridges: new Set([...config.bridges].map(name)),
+    guards: { ...config.guards, renamed: new Map(renamedOf(view)) },
+    ...(searchAliases && {
+      searchAliases: new Map(
+        [...searchAliases].map(([k, t]) => [k, { server: name(t.server), tool: renameTool(names, t.tool) }]),
+      ),
+    }),
+  }
+}
+
+/**
+ * The stored shapes as the model names the tools: those of the servers of the view. The file keeps the keys, so twins that a
+ * view gives one name never share a shape.
+ */
+export const viewShapes = <S extends Readonly<Record<string, StoredShape>>>(
+  stored: S,
+  view: Virtual | undefined,
+): S => {
+  if (view === undefined || renamedOf(view).length === 0) return stored
+  const froms = new Set<string>([...view.servers.values()].map(s => s.from))
+  const names = toView(view)
+  return Object.fromEntries(
+    Object.entries(stored).flatMap(([tool, shape]) =>
+      froms.has(splitToolName(tool)?.server ?? '') ? [[renameTool(names, tool), shape]] : [],
+    ),
+  ) as S
+}
+
+/** The shapes of a run by the server keys, as the file keeps them. */
+export const realShapes = (
+  learned: ReadonlyMap<string, StoredShape>,
+  view: Virtual | undefined,
+): Map<string, StoredShape> => {
+  const names = view && new Map<string, string>(renamedOf(view))
+  return new Map([...learned].map(([tool, shape]) => [renameTool(names, tool), shape]))
 }
 
 /** The view that a process asks for: `--virtual`, else `TOOLSCRIPT_VIRTUAL`. A variable that is set but empty asks too. */
@@ -75,17 +159,18 @@ export const narrowConfig = (config: Config, name: string): Config | undefined =
   const view = config.virtuals?.get(name)
   if (view === undefined) return undefined
   const { workspace, searchAliases, servers, bridges: all, ...rest } = config
-  const bridges = new Set([...all].filter(key => inView(view, key)))
-  const section = inView(view, WORKSPACE_KEY) ? workspace : undefined
+  const froms = new Set<string>([...view.servers.values()].map(s => s.from))
+  const bridges = new Set([...all].filter(key => froms.has(key)))
+  const section = froms.has(WORKSPACE_KEY) ? workspace : undefined
   return {
     ...rest,
-    servers: new Map([...servers].filter(([key]) => inView(view, key))),
+    servers: new Map([...servers].filter(([key]) => froms.has(key))),
     bridges,
     guards: { bridges, workspace: section !== undefined, ...(view.policy.length > 0 && { view: view.policy }) },
     ...(section !== undefined && { workspace: section }),
     ...(searchAliases && {
       searchAliases: new Map(
-        [...searchAliases].filter(([, t]) => inViewTool(view, t.server, splitToolName(t.tool)?.name ?? '')),
+        [...searchAliases].filter(([, t]) => inViewKey(view, t.server, splitToolName(t.tool)?.name ?? '')),
       ),
     }),
     virtual: view,
@@ -127,14 +212,18 @@ const hiddenTool = (view: Virtual, f: SavedFunction): string | undefined => {
 }
 
 // What a function shows of the parts outside the view: a server key in its code, a server in a tool name of its description, or
-// the full name of a hidden tool.
-const hiddenIn = (view: Virtual, f: SavedFunction): string | undefined =>
-  keyIn(f.code, view.hidden) ??
+// the full name of a hidden tool. `keys` are the names that the model may not write: the hidden servers, and the key of each
+// server that the view renames.
+const hiddenIn = (view: Virtual, f: SavedFunction, keys: ReadonlySet<string>): string | undefined =>
+  keyIn(f.code, keys) ??
   [...f.description.matchAll(FULL_NAME)].find(m => !inView(view, m[1]!))?.[1] ??
   hiddenTool(view, f)
 
-/** What `functionsInView` says of each function that it leaves out. `key` is a server key, or the full name of a hidden tool. */
-export type Dropped = (name: string, key: string, holder: string) => void
+/**
+ * What `functionsInView` says of each function that it leaves out. `key` is a server key, or the full name of a hidden tool.
+ * `shownAs` is the view name of a key that the view renames.
+ */
+export type Dropped = (name: string, key: string, holder: string, shownAs?: string) => void
 
 /**
  * The saved functions that a view has: those where neither the function nor one that it takes from `lib` holds the key of a hidden
@@ -149,11 +238,13 @@ export const functionsInView = (
 ): SavedFunction[] => {
   if (view === undefined) return functions
   const all = new Map(functions.map(f => [f.name, f]))
+  const keys = new Set<string>([...view.hidden, ...renamedOf(view).map(([, from]) => from)])
   return functions.filter(f => {
     for (const holder of [f.name, ...usedFunctions(f.code, all)]) {
-      const key = hiddenIn(view, all.get(holder)!)
+      const key = hiddenIn(view, all.get(holder)!, keys)
       if (key === undefined) continue
-      dropped(f.name, key, holder)
+      const shownAs = viewKey(view, key)
+      dropped(f.name, key, holder, ...(shownAs === key ? [] : [shownAs]))
       return false
     }
     return true

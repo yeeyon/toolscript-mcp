@@ -38,7 +38,7 @@ import { errorText } from '../core/protocol.ts'
 import { CONNECT_TIMEOUT_MS, listAll, serverFetch } from './downstream.ts'
 import { isLoopbackHttp, oauthProvider, readStore, storeFile, type Stored } from './oauth.ts'
 import { configOf, loadViewConfig } from './start.ts'
-import { inViewTool } from '../core/virtual.ts'
+import { inViewKey } from '../core/virtual.ts'
 
 export const LOGIN_USAGE = 'usage: toolscript-mcp login <server> [--config <path>] [--help]'
 
@@ -271,7 +271,7 @@ const serverOf = (name: string, file: string, io: LoginIo): Found | string => {
     return `${name} does not log in with OAuth: it has headers, or "oauth": false. To log in, remove an Authorization header and set "oauth": true.`
   // The count that login prints is of the tools that the view has.
   const view = loaded.config.virtual
-  const shown = (tools: readonly { readonly name: string }[]) => tools.filter(t => inViewTool(view, key, t.name))
+  const shown = (tools: readonly { readonly name: string }[]) => tools.filter(t => inViewKey(view, key, t.name))
   return { key, server: entry, oauth: entry.oauth, shown }
 }
 

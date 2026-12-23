@@ -39,7 +39,7 @@ import {
   type StdioServer,
 } from '../core/config.ts'
 import type { Bridges } from '../core/policy.ts'
-import { inViewTool, type Virtual } from '../core/virtual.ts'
+import { inViewKey, viewKey, type ViewKey, type Virtual } from '../core/virtual.ts'
 import { errorText } from '../core/protocol.ts'
 import { httpStatus, isBoundElsewhere, probeCause, sdkErrorText, type ProbeCause } from './sdk/errors.ts'
 import { metadataIssuerText } from '../core/issuer.ts'
@@ -669,24 +669,58 @@ export type ShareOptions = {
 }
 
 const shownTools = (view: Virtual | undefined, key: string, tools: readonly DownstreamTool[]) =>
-  tools.filter(t => inViewTool(view, key, t.name))
+  tools.filter(t => inViewKey(view, key, t.name))
 
-/** The states with the tools of the view only. */
+/** The states, by their server keys, with the tools of the view only. */
 export const narrowStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>
   states.map(s => ('tools' in s ? { ...s, tools: shownTools(view, s.key, s.tools) } : s))
 
 /**
- * The downstream of a virtual server with tool globs (issue #203): each list of tools holds the tools of the view only, so
- * the catalog, the search, the suggestions, the check before a run, hints, Skills and each call see no other name.
+ * The downstream of a virtual server (issue #203), the one boundary of its two names: it answers to the view names, asks each
+ * link by the server key, and each list of tools holds the tools of the view only. So the catalog, the search, the
+ * suggestions, the check before a run, hints, Skills and each call see no other name. A name that the view does not have
+ * reaches no link, also when it is the key of a server that the view renames.
  */
 export const narrowDownstream = (downstream: Downstream, view: Virtual | undefined): Downstream => {
-  if (view === undefined || [...view.servers.values()].every(globs => globs === undefined)) return downstream
+  if (
+    view === undefined ||
+    [...view.servers].every(([name, s]) => s.tools === undefined && name === (s.from as string))
+  )
+    return downstream
+  const keyOf = (name: ServerKey): ServerKey | undefined => view.servers.get(name as string as ViewKey)?.from
+  // No server has the empty key, so a wait for it is the wait for all, as for any unknown name.
+  const NONE = '' as ServerKey
   return {
     ...downstream,
-    states: () => narrowStates(downstream.states(), view),
-    client: async (key, signal) => {
+    settledFor: (keys, waitMs) =>
+      downstream.settledFor(
+        keys.map(name => keyOf(name) ?? NONE),
+        waitMs,
+      ),
+    states: () => narrowStates(downstream.states(), view).map(s => ({ ...s, key: viewKey(view, s.key) as ServerKey })),
+    retry: (names, signal, mode) =>
+      downstream.retry(
+        names?.flatMap(name => keyOf(name) ?? []),
+        signal,
+        mode,
+      ),
+    client: async (name, signal) => {
+      const key = keyOf(name)
+      if (key === undefined) return { ok: false, reason: `no MCP server "${name}" is connected` }
       const link = await downstream.client(key, signal)
       return link.ok ? { ...link, tools: shownTools(view, key, link.tools) } : link
+    },
+    relist: async (name, signal) => {
+      const key = keyOf(name)
+      if (key !== undefined) await downstream.relist(key, signal)
+    },
+    untrusted: name => {
+      const key = keyOf(name)
+      return key !== undefined && downstream.untrusted(key)
+    },
+    distrust: name => {
+      const key = keyOf(name)
+      if (key !== undefined) downstream.distrust(key)
     },
   }
 }

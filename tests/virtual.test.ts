@@ -64,7 +64,7 @@ test('each fault of a view is one error that names its place', () => {
   one({ uat: { servers: { a: true } } }, 'virtual.uat.servers.a: must be an object')
   // The keys of later slices are unknown keys today, so a view that needs them never runs wider than its text.
   one({ uat: { servers: { a: {} }, tools: {} } }, 'virtual.uat.tools: unknown')
-  one({ uat: { servers: { a: { from: 'a' } } } }, 'virtual.uat.servers.a.from: unknown')
+  one({ uat: { servers: { a: { as: 'b' } } } }, 'virtual.uat.servers.a.as: unknown')
 })
 
 test('a narrowed config holds the servers, bridges, aliases and Workspace of the view only', () => {
@@ -116,7 +116,12 @@ const FILES = [
 ]
 
 const viewOf = (servers: string[], hidden: string[]) =>
-  ({ name: 'one', servers: new Map(servers.map(k => [k, undefined])), hidden: new Set(hidden), policy: [] }) as never
+  ({
+    name: 'one',
+    servers: new Map(servers.map(k => [k, { from: k, tools: undefined }])),
+    hidden: new Set(hidden),
+    policy: [],
+  }) as never
 
 const named = (code: string, hidden = ['grafana-sit', 'workspace']) => {
   const dropped: string[] = []
@@ -272,8 +277,8 @@ test('tool globs and rules of a view parse, and each fault names its place', () 
   assert.deepEqual(
     [...view.servers],
     [
-      ['a', ['get_*', 'list']],
-      ['b', undefined],
+      ['a', { from: 'a', tools: ['get_*', 'list'] }],
+      ['b', { from: 'b', tools: undefined }],
     ],
   )
   assert.deepEqual(view.policy, [{ match: 'mcp__a__*', action: 'ask', index: 0, from: 'virtual.one.policy' }])

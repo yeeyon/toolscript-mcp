@@ -98,6 +98,7 @@ import {
   runFiles,
   shapeOf,
   shownText,
+  renameTool,
   splitToolName,
   takeMessages,
   type CallRecord,
@@ -144,7 +145,7 @@ import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 import { noteDropped, readFunctions } from './skills.ts'
-import { functionsInView, inViewTool } from '../core/virtual.ts'
+import { functionsInView, inViewTool, realShapes } from '../core/virtual.ts'
 
 // A random 9-digit start: above old one-based handles, and after a restart a stale
 // handle rarely names a kept result. Each footer line prints it, so keep it short.
@@ -411,8 +412,12 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
         result.images.length === 0 && {
           gain: { downstreamBytes, returnedBytes: Buffer.byteLength(result.text) },
         }),
-      calls: calls.map(c => markView(c, ctx.config.policy, ctx.config.guards)),
-      known,
+      // The log is the person's: it names each tool by the key of its server. A name that no server lists stays unwritten.
+      calls: calls.map(c => ({
+        ...markView(c, ctx.config.policy, ctx.config.guards),
+        tool: known.has(c.tool) ? renameTool(ctx.config.guards.renamed, c.tool) : 'unknown',
+      })),
+      known: new Set([...known].map(t => renameTool(ctx.config.guards.renamed, t))),
       ...(changes !== undefined && { changes }),
       ...(functions !== undefined && { functions }),
       ...(background !== undefined && { background }),
@@ -1517,7 +1522,7 @@ const execute = async (
     returned === undefined ? { files: [], unsearched: false } : returnedImages(returned),
   )
   const notes = [
-    approvalNote([...unapproved], ctx.canAsk()),
+    approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards),
     interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
     outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
     outcome?.t === 'error' ? missingGlobalNote(outcome.message) : '',
@@ -1560,7 +1565,8 @@ const execute = async (
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
   ctx.log(`run_code: ${calls.length} calls, ${seconds} s, ${outcome?.t ?? (ending?.kind || 'no ending')}`)
   // A run that read untrusted content at any point saves no shape, also from its calls before that content.
-  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false) await saveShapes(ctx.home, learned, ctx.log)
+  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false)
+    await saveShapes(ctx.home, realShapes(learned, ctx.config.virtual), ctx.log)
   const result = { text, isError: outcome?.t !== 'done', images: shown.images }
   const follow = makeFollow()
   return {

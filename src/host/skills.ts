@@ -215,12 +215,12 @@ const functionLines = new Set<string>()
 const droppedNames = new Set<string>()
 
 /** One line on stderr for each function that the view leaves out, one time for the process. Never text for a model. */
-export const noteDropped: Dropped = (name, key, holder) => {
+export const noteDropped: Dropped = (name, key, holder, shownAs) => {
   if (droppedNames.has(name)) return
   droppedNames.add(name)
   const who = holder === name ? 'it' : `lib.${holder}, which it takes,`
   console.error(
-    `toolscript-mcp: the saved function ${name} is left out of the virtual server: ${who} names the ${key.startsWith('mcp__') ? 'tool' : 'server'} ${key}, outside it`,
+    `toolscript-mcp: the saved function ${name} is left out of the virtual server: ${who} names the ${key.startsWith('mcp__') ? 'tool' : 'server'} ${key}, ${shownAs === undefined ? 'outside it' : `which the view calls ${shownAs}`}`,
   )
 }
 

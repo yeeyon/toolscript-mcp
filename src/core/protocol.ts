@@ -98,6 +98,13 @@ export const splitToolName = (tool: string): { server: string; name: string } | 
   return { server: rest.slice(0, at), name: rest.slice(at + 2) }
 }
 
+/** `tool` with its server key renamed by `names`, or as it is: the two names of a server of a virtual server (issue #203). */
+export const renameTool = (names: ReadonlyMap<string, string> | undefined, tool: string): string => {
+  const at = names?.size ? splitToolName(tool) : undefined
+  const to = at && names!.get(at.server)
+  return to === undefined ? tool : `mcp__${to}__${at!.name}`
+}
+
 type McpBlock = {
   type: string
   text?: unknown
