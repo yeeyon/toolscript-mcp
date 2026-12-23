@@ -45,6 +45,8 @@ import {
   functionFixNudge,
   libTooLong,
   mentionsLib,
+  reachesLib,
+  unloadedStub,
   usedFunctions,
   type SavedFunction,
 } from '../core/functions.ts'
@@ -544,10 +546,15 @@ const failedLibNames = (
 /** A text that the check of a run reads: the program, or the code of a saved function that it uses. */
 type Source = { readonly text: string; readonly lib?: string }
 
-/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
-const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
   const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
+  return all
+}
+
+/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
+const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+  const all = savedFunctions(ctx)
   return usedFunctions(code, all)
     .sort()
     .map(name => all.get(name)!)
@@ -781,6 +788,11 @@ const execute = async (
   const workspaceOn =
     config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' && ctx.workspaceRoot !== undefined
   const limitSeconds = config.sandbox.timeoutSeconds
+  // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
+  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+    ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
+    : []
+  const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
   const timeoutMs = limitSeconds * 1000
   const callSeconds = config.sandbox.callTimeoutSeconds
   const startedAt = performance.now()
@@ -1054,7 +1066,11 @@ const execute = async (
       )
       if (mark.untrusted === true) downstream.distrust(server)
       const fromServer = fromUntrusted()
-      if (!reply.ok) return { ...reply, code: 'tool-error', cls: classifyCallError(reply.error), ...fromServer }
+      if (!reply.ok) {
+        // A server can echo a token of its own in the text of a failed result too.
+        const error = link.hide(reply.error)
+        return { ...reply, error, code: 'tool-error', cls: classifyCallError(error), ...fromServer }
+      }
       // After untrusted content, the program can have sent it to this tool, and the tool can send it back.
       if (fromServer.untrusted === true || untrusted)
         for (const { file } of files) ctx.untrustedFiles.add(path.basename(file).toLowerCase())
@@ -1403,7 +1419,7 @@ const execute = async (
       xdir,
       timeoutMs,
       code,
-      ...(lib.length > 0 && { lib: Object.fromEntries(lib.map(f => [f.name, f.code])) }),
+      ...(sandboxLib.length > 0 && { lib: Object.fromEntries(sandboxLib) }),
     })
     kill = () => {
       killedByUs = true

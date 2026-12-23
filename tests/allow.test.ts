@@ -391,6 +391,14 @@ describe('toolscript-mcp allow', () => {
     assert.equal(saved.mcpServers.fake.share, true)
   })
 
+  test('--apply reads a file with a byte order mark and writes it without one', async () => {
+    const s = setup(`\uFEFF${JSON.stringify(FAKE_CONFIG)}`)
+    assert.equal(await s.allow('--apply', 'mcp__fake__list_a'), 0, s.take().join('\n'))
+    const written = fs.readFileSync(s.config, 'utf8')
+    assert.ok(written.startsWith('{'), JSON.stringify(written.slice(0, 5)))
+    assert.deepEqual(JSON.parse(written).policy[0], { match: 'mcp__fake__list_a', action: 'allow' })
+  })
+
   test('--apply writes the policy atomically, keeps every other key as it was, and leaves no temp file', async () => {
     const s = setup(FAKE_CONFIG)
     assert.equal(await s.allow('--apply', 'mcp__fake__list_a', 'mcp__fake__list_b'), 0)

@@ -6,6 +6,7 @@
 // then one js code block with an async function expression.
 
 import { oneLine, transferBlock } from './hints.ts'
+import { maskCode } from './protocol.ts'
 import { SKILL_REASON, skillDirective } from './skilloptions.ts'
 
 export { SKILL_REASON } from './skilloptions.ts'
@@ -139,18 +140,32 @@ export const functionsOf = (
   return [...byName.values()]
 }
 
-const USE = /\blib\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(["'])([A-Za-z_$][\w$]*)\2\s*\])/g
+// `lib.a`, `lib?.a`, `lib["a"]` and `lib?.["a"]`.
+const USE = /\blib\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.\s*)?\[\s*(["'])([A-Za-z_$][\w$]*)\2\s*\])/g
+// `const { a, b: other } = lib`.
+const TAKEN = /\{([^{}]*)\}\s*=\s*lib\b(?!\s*(?:\?\.|[.[(]))/g
+const COMMENT = /\/\*[\s\S]*?\*\/|\/\/.*/g
 
-/** True when a program names a saved function as lib.<name>, as `usedFunctions` finds it. A program with none reads no function file. */
-export const mentionsLib = (code: string): boolean => new RegExp(USE.source).test(code)
+/** The names that a text takes from lib, saved or not. */
+const namesTaken = (code: string): string[] => [
+  ...[...code.matchAll(USE)].map(m => m[1] ?? m[3]!),
+  ...[...code.matchAll(TAKEN)].flatMap(m =>
+    m[1]!
+      .replace(COMMENT, ' ')
+      .split(',')
+      .flatMap(part => /^\s*["']?([A-Za-z_$][\w$]*)/.exec(part)?.[1] ?? []),
+  ),
+]
 
-/** The names a program uses as lib.<name>, and the names those functions use in turn. */
+/** True when a program takes a name from lib, as `usedFunctions` finds it. A program with none reads no function file. */
+export const mentionsLib = (code: string): boolean => namesTaken(code).length > 0
+
+/** The saved functions that a program takes from lib, and those that these take in turn, by name. */
 export const usedFunctions = (code: string, functions: ReadonlyMap<string, SavedFunction>): string[] => {
   const used = new Set<string>()
   const queue = [code]
   while (queue.length > 0) {
-    for (const m of queue.pop()!.matchAll(USE)) {
-      const name = m[1] ?? m[3]!
+    for (const name of namesTaken(queue.pop()!)) {
       const f = functions.get(name)
       if (f === undefined || used.has(name)) continue
       used.add(name)
@@ -158,6 +173,22 @@ export const usedFunctions = (code: string, functions: ReadonlyMap<string, Saved
     }
   }
   return [...used]
+}
+
+// `lib` with no name after it, as in `const f = lib` or `lib[name]`. Read in masked code. A list of `lib`, as
+// `Object.keys(lib)`, stays the list of the loaded functions.
+const BARE_LIB = /(?<![.\w$])(?<!\b(?:keys|values|entries)\(\s*)lib(?![\w$])(?!\s*(?:\??\.\s*[A-Za-z_$]|\[\s*["']))/
+
+/** True when a text can reach a name of lib that it does not spell. */
+export const reachesLib = (code: string): boolean => BARE_LIB.test(maskCode(code))
+
+/**
+ * What the sandbox holds for a saved function that the program did not name, so that it is not called "not saved": a
+ * function that throws the true reason. The program can catch it.
+ */
+export const unloadedStub = (name: string): string => {
+  const why = `lib.${name} is saved, but this program did not load it: write lib.${name}(…) in the program. A saved function is loaded only when the program names it so`
+  return `async () => { throw new Error(${JSON.stringify(why)}) }`
 }
 
 // One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places
@@ -253,6 +284,24 @@ export const signatureOf = (code: string): string => {
   return oneLine(params.startsWith('(') ? params : `(${params})`)
 }
 
+// Words that say nothing about which function a query wants.
+const FILLER_WORDS: ReadonlySet<string> = new Set('an and at by for in is it me my of on or the to'.split(' '))
+// The words of a name or a description, `lastCiRun` as last, ci and run, and `openPRs` as open and prs.
+const wordsOf = (text: string): string[] =>
+  text
+    .replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z](?!s(?![a-z]))[a-z])/g, '$1$2 ')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+
+// A short word is a part of many words ("in" of "window"), so it matches only the start of a word.
+const holds = (f: SavedFunction, word: string): boolean => {
+  const name = f.name.toLowerCase()
+  if (name === word) return true
+  if (FILLER_WORDS.has(word)) return false
+  if (word.length < 4) return [...wordsOf(f.name), ...wordsOf(f.description)].some(w => w.startsWith(word))
+  return name.includes(word) || f.description.toLowerCase().includes(word)
+}
+
 /**
  * The functions for a search_tools result: those whose code names one of
  * the found tools, and those whose name or description holds a word of the
@@ -268,10 +317,7 @@ export const functionsFor = (
     .split(/[^a-z0-9]+/)
     .filter(w => w.length > 1)
   return functions.filter(
-    f =>
-      wanted.length === 0 ||
-      tools.some(t => f.code.includes(t)) ||
-      wanted.some(w => f.name.toLowerCase().includes(w) || f.description.toLowerCase().includes(w)),
+    f => wanted.length === 0 || tools.some(t => f.code.includes(t)) || wanted.some(w => holds(f, w)),
   )
 }
 

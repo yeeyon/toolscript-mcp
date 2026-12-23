@@ -108,7 +108,7 @@ export const runAllow = async (args: readonly string[], io: CheckIo): Promise<nu
     return 0
   }
   // parseConfig read the text as a JSON object. Every key other than the policy stays as the file has it.
-  const json = JSON.parse(loaded.text) as Record<string, unknown>
+  const json = JSON.parse(loaded.text.replace(/^\uFEFF/, '')) as Record<string, unknown>
   const rules = plan.policy.map(({ match, action }) => ({ match, action }))
   try {
     await writeConfig(file, `${JSON.stringify({ ...json, policy: rules }, null, 2)}\n`, true)

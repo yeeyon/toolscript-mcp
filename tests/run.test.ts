@@ -242,7 +242,11 @@ const SCHEMAS: Record<string, unknown> = {
  * One fake server `f` with the tools above, and the servers in `others`. `called` lists each call that reached a server.
  * The entries in `servers` with `"untrusted": true` are untrusted from the start, as in connectAll.
  */
-const fakeDownstream = (others: readonly ServerState[] = [], servers: Config['servers'] = new Map()) => {
+const fakeDownstream = (
+  others: readonly ServerState[] = [],
+  servers: Config['servers'] = new Map(),
+  hide = (text: string) => text,
+) => {
   const called: string[] = []
   const distrusted = new Set<ServerKey>()
   let inFlight = 0
@@ -294,7 +298,7 @@ const fakeDownstream = (others: readonly ServerState[] = [], servers: Config['se
     client: async (key: ServerKey) => {
       const state = states.find(s => s.key === key && s.status === 'connected')
       return state?.status === 'connected'
-        ? { ok: true, client, hide: (text: string) => text, tools: state.tools }
+        ? { ok: true, client, hide, tools: state.tools }
         : { ok: false, reason: `no MCP server "${key}" is connected` }
     },
     untrusted: (key: ServerKey) => {
@@ -326,6 +330,8 @@ type Options = {
   hintFiles?: RunContext['hintFiles']
   servers?: Config['servers']
   serialLimits?: RunContext['serialLimits']
+  /** What the link of the fake server hides in an error text. */
+  hide?: (text: string) => string
   /** The limit of one nested call, when it differs from `timeoutSeconds`. */
   callSeconds?: number
   /** An existing temp home, to start a second context on the files of a first one. */
@@ -344,7 +350,7 @@ const NO_WORKSPACE_REFUSAL =
   'readFile: X is not a file from saveFile in this session. Put the text in the program as a string literal'
 
 const setup = (o: Options = {}) => {
-  const fake = fakeDownstream(o.others, o.servers)
+  const fake = fakeDownstream(o.others, o.servers, o.hide)
   const asked: string[][] = []
   // The names of the saved functions of each prompt.
   const askedLibs: string[][] = []
@@ -1832,6 +1838,19 @@ describe('approval', () => {
     assert.deepEqual(asked, [])
   })
 
+  test('ask: a call after a regular expression that follows `=>` or `return` is asked before the run', async () => {
+    for (const code of [
+      'const lines = ["a", "```"].filter(l => /^```/.test(l))\nreturn await call("mcp__f__slow", { n: lines.length })',
+      'const has = s => { return /don\'t/.test(s) }; return await call("mcp__f__slow", {})',
+    ]) {
+      const { run, called, asked } = setup({ policy })
+      const r = await run(code)
+      assert.equal(r.isError, false, r.text)
+      assert.deepEqual(asked, [['mcp__f__slow']], code)
+      assert.deepEqual(called, ['slow'])
+    }
+  })
+
   test('ask: a client that cannot ask is refused with the rule to add, and no call is made', async () => {
     const { run, called } = setup({ policy, canAsk: false })
     const r = await run('await call("mcp__f__echo", { n: 1 })\nreturn await call("mcp__f__slow", {})')
@@ -1882,6 +1901,18 @@ describe('approval', () => {
 })
 
 // The fake server f stands for Claude Code with `claude mcp serve`: its tools skip the client's own checks.
+describe('the text of a failed tool result', () => {
+  const hide = (text: string) => text.replaceAll('server', '***')
+
+  test('the secrets of the server are hidden in it, for a program that catches it and for one that does not', async () => {
+    const caught = await setup({ hide }).run('try { await call("mcp__f__fail", {}) } catch (e) { return e.message }')
+    assert.ok(caught.text.startsWith('"*** error"'), caught.text)
+    const thrown = await setup({ hide }).run('return await call("mcp__f__fail", {})')
+    assert.match(thrown.text, /\*\*\* error/)
+    assert.doesNotMatch(thrown.text, /server error/)
+  })
+})
+
 describe('a tool of a bridge', () => {
   const all = rules(['*', 'allow'])
 
@@ -4540,6 +4571,38 @@ describe('saved functions', () => {
     } finally {
       spy.mock.restore()
     }
+  })
+
+  test('a destructuring of lib and lib?.name load the function', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    for (const code of [
+      'const { add } = lib\nreturn await add({ a: 2, b: 3 })',
+      'return await lib?.add({ a: 2, b: 3 })',
+    ]) {
+      const r = await setup({ home: h }).run(code)
+      assert.ok(r.text.startsWith('5'), r.text)
+    }
+  })
+
+  test('a saved function that the program did not name is not called "not saved"', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const r = await setup({ home: h }).run('const all = lib\nreturn await all.add({ a: 1, b: 1 })')
+    assert.equal(r.isError, true)
+    assert.match(r.text, /lib\.add is saved, but this program did not load it: write lib\.add\(…\) in the program/)
+    assert.doesNotMatch(r.text, /not a saved function/)
+  })
+
+  test('a program that catches the error of a saved function that it did not name gets the same reason', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const r = await setup({ home: h }).run(
+      'const all = lib\nconst said = []\nfor (const n of ["add", "nope"]) try { await all[n]({}) } catch (e) { said.push(e.message) }\nreturn said',
+    )
+    const said = JSON.parse(r.text.slice(0, r.text.indexOf('\n\n---'))) as string[]
+    assert.match(said[0]!, /^lib\.add is saved, but this program did not load it/)
+    assert.equal(said[1], 'lib.nope is not a saved function: search_tools lists them')
   })
 
   test('an unknown name keeps the error of the runner', async () => {
