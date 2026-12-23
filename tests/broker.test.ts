@@ -456,6 +456,33 @@ describe('attach and routing', () => {
     ])
   })
 
+  test('a child that ignores EOF is ended before the broker leaves, also when another child left at once', async () => {
+    const rig = await startRig(1000)
+    const stays = await connect(rig, entryOf({}, ['--ignore-eof']))
+    const leaves = await connect(rig)
+    const pid = Number(await text(stays, 'pid'))
+    await Promise.all([stays.close(), leaves.close()])
+    await rig.broker.done
+    const left = alive(pid)
+    if (left) process.kill(pid)
+    assert.equal(left, false, 'the child that ignores EOF was still there when the broker was done')
+  })
+
+  test('a host that comes while a child is stopping gets a child of its own from the same broker', async () => {
+    const rig = await startRig(1000)
+    const entry = entryOf({}, ['--ignore-eof'])
+    const first = await connect(rig, entry)
+    const pid = Number(await text(first, 'pid'))
+    await first.close()
+    const log = () => fs.readFileSync(path.join(brokerFolder(rig.home), 'broker.log'), 'utf8')
+    await until('the child is stopping', () => / child \S+ stop\n/.test(log()))
+    const second = await connect(rig, entry)
+    assert.notEqual(Number(await text(second, 'pid')), pid)
+    await until('the first child is gone', () => !alive(pid))
+    assert.equal(await text(second, 'cwd'), root)
+    await second.close()
+  })
+
   test('a build id that differs gives another endpoint and another broker', async () => {
     const one = await startRig(600_000, 'build one')
     const key = loadKey(one.home)
