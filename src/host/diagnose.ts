@@ -30,7 +30,7 @@ import { readLog } from './runlog.ts'
 import { loadConfig, loadViewConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
-export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--config <path>] [--help]'
+export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--virtual <name>] [--config <path>] [--help]'
 export const RUNS_USAGE =
   'usage: toolscript-mcp runs [--by server|tool|day] [--json] [--server <key>] [--last <n>] [--since <time>] [--config <path>] [--help]'
 const RUNS_ARGS =
@@ -90,7 +90,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { config: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: { config: { type: 'string' }, virtual: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
       allowPositionals: true,
     })
   } catch (err) {
@@ -107,7 +107,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
     return 2
   }
   const file = configPath(parsed.values.config, io.env, io.platform, io.home)
-  const loaded = loadViewConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform, parsed.values.virtual)
   if (!loaded.ok) {
     io.print(loaded.lines.join('\n'))
     return 1
