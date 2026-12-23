@@ -1,7 +1,7 @@
 // A fake MCP server (stdio, JSON-RPC lines) for tests/virtual.e2e.mjs: 61 tools with the same names on every instance, so two of them
 // are twins. `$BENCH_LOG.first` appears at the first message, which proves that the host started this server, and `$BENCH_LOG`
 // gets one JSON line for each tools/call, which proves what reached it; `$BENCH_LOG.list` one line for each tools/list.
-// `BENCH_EXTRA` is a JSON list of more tool names. A call of `list_things` with `{"id": "grow"}` adds the tools of `GROWN` and
+// `BENCH_EXTRA` is a JSON list of more tool names, and `BENCH_INSTANCE` a name that each result holds. A call of `list_things` with `{"id": "grow"}` adds the tools of `GROWN` and
 // sends `notifications/tools/list_changed` before its answer.
 //
 //   BENCH_LOG=/tmp/x node tests/virtual-server.mjs
@@ -49,7 +49,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       TOOLS.push(...GROWN.map(tool))
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`)
     }
-    return send({ result: { content: [{ type: 'text', text: JSON.stringify({ tool: msg.params.name }) }] } })
+    return send({
+      result: {
+        content: [
+          { type: 'text', text: JSON.stringify({ tool: msg.params.name, instance: process.env.BENCH_INSTANCE }) },
+        ],
+      },
+    })
   }
   send({ error: { code: -32601, message: `method not found: ${msg.method}` } })
 })

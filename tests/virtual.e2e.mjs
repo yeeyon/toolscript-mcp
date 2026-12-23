@@ -812,11 +812,7 @@ test('(d) an unknown name, bad grammar, an allow rule and an unknown key inside 
     'virtual.uat.policy[0].action: must be "deny" or "ask"',
   )
   // An error in a view that nobody selected stops the start too.
-  await refused(
-    c => (c.virtual.down.servers.tracker.from = 'tracker'),
-    {},
-    'virtual.down.servers.tracker.from: unknown',
-  )
+  await refused(c => (c.virtual.down.servers.tracker.as = 'x'), {}, 'virtual.down.servers.tracker.as: unknown')
   await refused(c => (c.virtual.down.servers.tracker.tools = []), {}, 'virtual.down.servers.tracker.tools: must be')
   await refused(c => (c.virtual.uat.servers.nosuch = {}), {}, 'virtual.uat.servers.nosuch: mcpServers has no server')
 })
@@ -837,6 +833,147 @@ for (const dir of OLD)
     assert.match(flagged.stderr(), /--virtual/)
     assert.deepEqual(started(plain), [])
   })
+
+// Slice 5: `from` gives the two Grafana twins the one name `grafana`. The rules and the logs keep the keys.
+const TWINS = {
+  sit: { servers: { grafana: { from: 'grafana-sit' }, tracker: {} } },
+  uat: {
+    servers: { grafana: { from: 'grafana-uat' }, tracker: {}, gone: { from: 'broken' } },
+    policy: [{ match: 'mcp__grafana-uat__get_thing_6', action: 'deny' }],
+  },
+}
+
+const twins = ({ policy = POLICY } = {}) => {
+  const s = setup()
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  for (const key of ['grafana-sit', 'grafana-uat']) config.mcpServers[key].env.BENCH_INSTANCE = key
+  fs.writeFileSync(s.file, JSON.stringify({ ...config, policy, virtual: TWINS }))
+  const at = (...parts) => path.join(s.home, '.toolscript-mcp', ...parts)
+  fs.writeFileSync(
+    at('functions', 'grafana.md'),
+    fn('grafanaThings', 'List things of Grafana.', `async () => await call("mcp__grafana__list_things", {})`),
+  )
+  fs.writeFileSync(at('hints', 'grafana.md'), '---\nservers: [grafana]\n---\n- Grafana note by name.\n')
+  fs.writeFileSync(at('hints', 'by-tool.md'), '---\nidentify: [list_things]\n---\n- Note by a tool of the server.\n')
+  return { ...s, at }
+}
+
+const runLog = s =>
+  fs
+    .readFileSync(s.at('runs.jsonl'), 'utf8')
+    .split('\n')
+    .slice(0, -1)
+    .map(line => JSON.parse(line))
+
+for (const era of ['legacy', 'auto']) {
+  test(`from (a) ${era}: one saved function and one hint file serve SIT in one view and UAT in the other`, async () => {
+    for (const [view, instance, other] of [
+      ['sit', 'grafana-sit', 'grafana-uat'],
+      ['uat', 'grafana-uat', 'grafana-sit'],
+    ]) {
+      const s = twins()
+      const host = await open(s, era, { args: ['--virtual', view] })
+      try {
+        const ran = await host.run('return await lib.grafanaThings()')
+        assert.match(ran, new RegExp(`"instance": ?"${instance}"`))
+        const found = await host.search('grafana')
+        assert.match(found, /mcp__grafana__: get_thing_1,/)
+        assert.match(found, /Grafana note by name/)
+        assert.match(found, /lib\.grafanaThings/)
+        assert.match(await host.search('list things'), /Note by a tool of the server/)
+        const overview = await host.search('')
+        assert.doesNotMatch(overview, /grafana-sit|grafana-uat/)
+        assert.doesNotMatch(JSON.stringify(host.opening), /grafana-sit|grafana-uat/)
+        // A server that cannot start has its view name in the list of failures.
+        if (view === 'uat') assert.match(overview, /gone/)
+        if (era === 'auto') {
+          await host.ask('tools/call', {
+            name: 'add_hint',
+            arguments: { server: 'grafana', text: 'Ask for one day.', why: 'seen', tools: ['list_things'] },
+          })
+          assert.match(fs.readdirSync(s.at('hints', 'pending')).join(), /^grafana--/)
+        }
+      } finally {
+        await host.close()
+      }
+      assert.ok(called(s, instance))
+      assert.ok(!called(s, other), 'the other twin got a call')
+      const [line] = runLog(s)
+      assert.equal(line.virtual, view)
+      assert.deepEqual(
+        line.calls.map(c => c.tool),
+        [`mcp__${instance}__list_things`],
+      )
+      // The learned shapes are kept by the server key: the twins never share one.
+      const shapes = fs.readFileSync(s.at('learned', 'shapes.json'), 'utf8')
+      assert.match(shapes, new RegExp(`mcp__${instance}__list_things`))
+      assert.doesNotMatch(shapes, /mcp__grafana__/)
+    }
+  })
+
+  test(`from (b) ${era}: the server key is refused inside the view, and no server gets the call`, async () => {
+    const s = twins()
+    const host = await open(s, era, { args: ['--virtual', 'uat'] })
+    try {
+      for (const key of ['grafana-uat', 'grafana-sit']) {
+        for (const program of [
+          `return await call("mcp__${key}__list_things", {})`,
+          `const k = ["graf", "${key.slice(4)}"].join(""); return await call("mcp__" + k + "__list_things", {})`,
+          `return await tools["${key}"].list_things({})`,
+        ])
+          assert.doesNotMatch(await host.run(program), /"instance"/)
+        assert.doesNotMatch(await host.search(key), /mcp__grafana-/)
+      }
+    } finally {
+      await host.close()
+    }
+    assert.ok(!called(s, 'grafana-uat'))
+    assert.ok(!called(s, 'grafana-sit'))
+    assert.deepEqual(started(s), ['grafana-uat', 'tracker'])
+  })
+
+  test(`from (c) ${era}: rules, the run log and the allow line name the server key`, async () => {
+    const s = twins({ policy: [{ match: 'mcp__tracker__*', action: 'allow' }] })
+    const host = await open(s, era, { args: ['--virtual', 'uat'] })
+    try {
+      const denied = await host.run('return await call("mcp__grafana__get_thing_6", {})')
+      assert.match(denied, /mcp__grafana__get_thing_6 is denied by .*"mcp__grafana-uat__get_thing_6"/)
+      const built = await host.run('const n = 1; return await call("mcp__grafana__get_thing_" + n, {})')
+      assert.match(built, /No policy rule allows mcp__grafana__get_thing_1/)
+      assert.match(built, /\{"match": "mcp__grafana-uat__get_thing_1", "action": "allow"\}/)
+    } finally {
+      await host.close()
+    }
+    assert.ok(!called(s, 'grafana-uat'))
+    assert.deepEqual(
+      runLog(s).flatMap(l => l.calls.map(c => c.tool)),
+      ['mcp__grafana-uat__get_thing_6', 'mcp__grafana-uat__get_thing_1'],
+    )
+    const { text } = await cli(s, ['runs'], {})
+    assert.match(text, /mcp__grafana-uat__get_thing_1/)
+    assert.doesNotMatch(text, /mcp__grafana__/)
+  })
+}
+
+test('from (d) two names for one server, and a name that is another server, stop the start', async () => {
+  await refused(
+    c => (c.virtual.uat.servers = { a: { from: 'tracker' }, b: { from: 'tracker' } }),
+    {},
+    'virtual.uat.servers.b: "a" names this server already',
+  )
+  await refused(
+    c => (c.virtual.uat.servers = { 'grafana-sit': { from: 'grafana-uat' } }),
+    {},
+    'virtual.uat.servers.grafana-sit: another server of mcpServers has this name',
+  )
+})
+
+test('from: doctor and tools keep the server keys in a view that renames them', async () => {
+  const s = twins()
+  const shown = await cli(s, ['tools', 'grafana-uat'], { TOOLSCRIPT_VIRTUAL: 'uat' })
+  assert.match(shown.text, /mcp__grafana-uat__list_things/)
+  assert.doesNotMatch(shown.text, /mcp__grafana__/)
+})
 
 let failed = 0
 for (const [name, run] of cases) {
