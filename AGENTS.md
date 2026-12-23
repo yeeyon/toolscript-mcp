@@ -87,7 +87,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
     The run log line has `functions`. `progress.ts` (issue #91) counts numeric updates across the nested calls of a single
     `run_code` request with a progress token. The host closes it on the first reply, including a task handle.
-  - `downstream.ts`: `serverFetch` keeps an idle HTTP socket 30 s (`keptPool`, made of the class of fetch's own pool; a request is never sent again; `tests/http-keep-alive.test.ts`). It
+  - `downstream.ts`: `serverFetch` keeps an idle `https:` socket 30 s, `http:` as fetch does (`keptPool`, made of the class of fetch's own pool; a request is never sent again; `tests/http-keep-alive.test.ts`). It
     connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode

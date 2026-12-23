@@ -439,9 +439,10 @@ class HttpTransport extends StreamableHTTPClientTransport {
 
 /**
  * fetch with the config headers on each request to the origin of the server only. The SDK sends its OAuth requests
- * through it too, and a header for the MCP server must never reach an authorization server.
+ * through it too, and a header for the MCP server must never reach an authorization server. A request that `keeps`
+ * names runs on the pool with the long idle time (`keptPool`): an `https:` one. A test names others.
  */
-export const serverFetch = (server: HttpServer): FetchLike => {
+export const serverFetch = (server: HttpServer, keeps = isHttps): FetchLike => {
   const origin = new URL(server.url).origin
   return (url, init) => {
     const headers = new Headers(init?.headers)
@@ -450,13 +451,19 @@ export const serverFetch = (server: HttpServer): FetchLike => {
     // The SDK gives one signal to every request of a transport, and fetch keeps a listener on it until the request is
     // garbage collected. A signal that follows it takes that listener, so many requests add no listener to it.
     const signal = init?.signal ? AbortSignal.any([init.signal]) : init?.signal
-    const dispatcher = keptPool()
+    const dispatcher = keeps(new URL(url)) ? keptPool() : undefined
     return fetch(url, { ...init, headers, signal, ...(dispatcher && { dispatcher }) })
   }
 }
 
 /**
- * How long a socket to an HTTP server stays open with no request. fetch's own pool has 4 s, so most runs paid a new TCP
+ * An `http:` server is local or near, so a new connection costs it next to nothing, and it often closes an idle socket
+ * after a few seconds with no `Keep-Alive` header (the race below). It stays on fetch's own pool.
+ */
+const isHttps = (url: URL): boolean => url.protocol === 'https:'
+
+/**
+ * How long a socket to an HTTPS server stays open with no request. fetch's own pool has 4 s, so most runs paid a new TCP
  * and TLS connection. Not longer: a proxy or a NAT that drops an idle socket with no word does so after 60 s or more.
  * A request that goes out in the same instant as the server closes the socket fails, and is never sent again. A server
  * that says `Keep-Alive: timeout=<s>` still sets its own time.

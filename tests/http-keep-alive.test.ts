@@ -1,5 +1,6 @@
-// The pool of `serverFetch`: a socket to an HTTP server stays open past the 4 s of fetch's own pool. Every proof is a
-// count of sockets and requests at a local server, never a time.
+// The pool of `serverFetch`: a socket to an HTTPS server stays open past the 4 s of fetch's own pool. Every proof is a
+// count of sockets and requests at a local server, never a time. The local server speaks `http:`, so the socket tests
+// name it for the long pool by the second argument.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import http from 'node:http'
@@ -38,7 +39,8 @@ const listen = async (answer?: (req: Seen, res: http.ServerResponse, seen: reado
   return { url, seen, sockets: () => new Set(seen.map(entry => entry.socket)).size }
 }
 
-const fetchOf = (url: string) => serverFetch({ kind: 'http', url, headers: {} } as Parameters<typeof serverFetch>[0])
+const serverOf = (url: string) => ({ kind: 'http', url, headers: {} }) as Parameters<typeof serverFetch>[0]
+const fetchOf = (url: string) => serverFetch(serverOf(url), () => true)
 const post = async (fetchFn: ReturnType<typeof fetchOf>, url: string) =>
   (await fetchFn(url, { method: 'POST', body: '{}' })).text()
 
@@ -74,6 +76,22 @@ test('with no Agent class to copy, a request runs on the pool of fetch, with no 
     globals[symbol] = own
   }
   assert.equal(dispatched, 2)
+})
+
+test('an https: request takes the long pool, an http: one the pool of fetch', async () => {
+  const real = globalThis.fetch
+  const pools: unknown[] = []
+  globalThis.fetch = async (_url, init) => {
+    pools.push(init?.dispatcher)
+    return new Response()
+  }
+  try {
+    for (const url of ['http://127.0.0.1/mcp', 'https://example.invalid/mcp']) await serverFetch(serverOf(url))(url)
+  } finally {
+    globalThis.fetch = real
+  }
+  assert.equal(pools[0], undefined)
+  assert.ok(pools[1])
 })
 
 test('a socket is used again after more than 4 s idle', async () => {
@@ -144,7 +162,7 @@ test('an idle socket does not keep the process alive', async () => {
   const program = `
     const { serverFetch } = await import(process.argv[1])
     const url = process.argv[2]
-    const response = await serverFetch({ kind: 'http', url, headers: {} })(url, { method: 'POST' })
+    const response = await serverFetch({ kind: 'http', url, headers: {} }, () => true)(url, { method: 'POST' })
     process.stdout.write(await response.text())
     setTimeout(() => process.stdout.write(' held'), 20_000).unref()
   `
