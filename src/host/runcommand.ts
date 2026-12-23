@@ -16,7 +16,9 @@ import { errorText, splitToolName, typoOf } from '../core/protocol.ts'
 import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
 import {
   MAX_RUN_SECONDS,
+  TASK_ENDED,
   allowAdvice,
+  endedTask,
   fileProgram,
   needsWrites,
   notAllowed,
@@ -254,6 +256,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
         )
       return 1
     }
+    if (endedTask(out.calls)) io.print(TASK_ENDED)
     const text = stdoutText(value.value)
     if (!text.ok) {
       io.print(text.reason)

@@ -54,6 +54,16 @@ export const allowAdvice = (
 export const needsWrites = (tools: readonly string[]): string =>
   `not run: ${tools.join(', ')} ${tools.length === 1 ? 'is' : 'are'} not marked read-only by ${tools.length === 1 ? 'its server' : 'their servers'}. Run it again with --writes to let it change things.`
 
+/** A background task lives as long as its host, and the host of `run` ends with the program. */
+export const TASK_ENDED =
+  'the background task ended with this run. To wait for it, read it with read_task in the same program and set --timeout.'
+
+/** True when a program started a background task and never read it, so it did not wait for the end. */
+export const endedTask = (calls: readonly CallLog[]): boolean => {
+  const ran = (tool: string) => calls.some(c => c.ok && c.tool === tool)
+  return ran('mcp__workspace__start_task') && !ran('mcp__workspace__read_task')
+}
+
 /** The console lines and the calls of a run, for stderr. */
 export const reportLines = (logs: readonly string[], calls: readonly CallLog[]): string[] => {
   const text = logs.join('\n')

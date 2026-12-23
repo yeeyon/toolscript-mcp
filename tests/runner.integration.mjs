@@ -283,6 +283,23 @@ const cases = {
     assert.match(r.outcome.message, /^Error: boom\nThe program did not wait /)
   },
 
+  'a plain call that fails and that nothing awaits is the error of the run too': async () => {
+    const r = await run(
+      `["a", "b"].forEach(key => call("mcp__s__fail", { key }))\nawait call("mcp__s__t")\nreturn "moved 2"`,
+    )
+    assert.match(r.outcome.message, /^Error: boom\nand 1 more\nThe program did not wait /)
+    assert.deepEqual(r.outcome.logs, ['the program returned: "moved 2"'])
+    const own = await run(`call("mcp__s__fail").catch(() => {})\nawait call("mcp__s__t")\nreturn "ignored on purpose"`)
+    assert.equal(value(own), 'ignored on purpose')
+  },
+
+  'a missing bracket names the end of the code, not a line that the program does not have': async () => {
+    const r = await run('const a = [1].map(v => {\n  return v')
+    assert.match(r.outcome.message, /^SyntaxError: .* \(at the end of the code\)$/)
+    const inside = await run('const a = 1\nconst b = = 2\nreturn a')
+    assert.match(inside.outcome.message, /^code\.js:2\n/)
+  },
+
   'a handler that comes after the last answer, in the same turn, is in time': async () => {
     const r = await run(`
       const p = Promise.reject(new Error("later"))

@@ -7,7 +7,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { allowAdvice, fileProgram, notAllowed, reportLines, stdoutText, timeoutFrom } from '../src/core/runcommand.ts'
+import {
+  allowAdvice,
+  endedTask,
+  fileProgram,
+  notAllowed,
+  reportLines,
+  stdoutText,
+  timeoutFrom,
+} from '../src/core/runcommand.ts'
 import { literalCalls } from '../src/core/protocol.ts'
 import { runRun } from '../src/host/runcommand.ts'
 
@@ -46,6 +54,15 @@ describe('stdout', () => {
     assert.ok(!big.ok && big.reason.includes('9 characters of JSON, more than 8'))
     assert.equal(stdoutText('{oops').ok, false)
   })
+})
+
+test('a background task that the program started and never read is one the run ended', () => {
+  const called = (name: string, ok = true) =>
+    ({ tool: 'mcp__workspace__' + name, decision: 'allow', ms: 1, ok }) as const
+  assert.equal(endedTask([called('start_task')]), true)
+  assert.equal(endedTask([called('start_task'), called('read_task')]), false)
+  assert.equal(endedTask([called('start_task', false)]), false)
+  assert.equal(endedTask([called('run_task')]), false)
 })
 
 test('--timeout takes a whole number of seconds from 1 to 3600', () => {

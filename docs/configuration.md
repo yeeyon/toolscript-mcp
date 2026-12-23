@@ -161,6 +161,7 @@ A tool error throws an error that the program can catch.
 A program can await a promise after it rejected: it gets the error at its `await`. A promise that is still rejected
 and unhandled when the program ends is the error of the run, also when the program returned a value. When nothing is
 left to wait for, the run ends with that error at once.
+This holds for a `call()` that the program never awaits. To ignore a failed call, write `call(...).catch(() => {})`.
 
 ## Non-text results
 

@@ -593,6 +593,8 @@ The command connects only the servers whose tools the code names as literals. It
 
 A program has the time limit of a session, `sandbox.timeoutSeconds`. `--timeout` sets another limit for the whole program, from 1 to 3600 seconds. At the limit, the run exits 1. The limit covers the program. The connect to the servers comes before it and takes at most 30 seconds. The limit of a single call, `sandbox.callTimeoutSeconds`, does not change. The built-in Workspace takes its root from the folder where you run the command.
 
+A [background task](workspace.md#background-tasks) ends with the run, also in `functions try`. Read it with `read_task` in the same program until it exits, and set `--timeout`.
+
 ### In a shell
 
 ```sh

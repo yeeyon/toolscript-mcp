@@ -200,22 +200,14 @@ const BOOTSTRAP = String.raw`
   const log = (...a) => { logs.push(a.map(fmt).join(' ')) }
   globalThis.console = { log, info: log, warn: log, error: log, debug: log }
 
-  // A program can start a call and await it later. If the call fails first,
-  // its rejection has no handler yet, and Node ends the process. The no-op
-  // catch marks it handled; the program still gets the error when it awaits.
-  const handled = p => {
-    p.catch(() => {})
-    return p
-  }
-
-  const call = (tool, args) => handled(new Promise((resolve, reject) => {
+  const call = (tool, args) => new Promise((resolve, reject) => {
     if (typeof tool !== 'string') throw new TypeError('call(tool, args): tool must be a string')
     if (args != null && (typeof args !== 'object' || Array.isArray(args)))
       throw new TypeError('call(tool, args): args must be an object, such as { id: "x" }')
     const id = ++nextId
     waiting.set(id, { resolve, reject })
     post('call', String(id), tool, JSON.stringify(args ?? {}))
-  }))
+  })
   // tools.<server>.<tool>(args) is call("mcp__<server>__<tool>", args)
   const tools = new Proxy({}, {
     get: (_, server) => typeof server !== 'string' ? undefined : new Proxy({}, {
@@ -224,26 +216,26 @@ const BOOTSTRAP = String.raw`
     }),
   })
   // recall(n): the result of call #n from this session again, with no new call
-  const recall = ref => handled(new Promise((resolve, reject) => {
+  const recall = ref => new Promise((resolve, reject) => {
     if (!Number.isSafeInteger(ref)) throw new TypeError('recall(n): n must be the number of a result')
     const id = ++nextId
     waiting.set(id, { resolve, reject })
     post('recall', String(id), String(ref))
-  }))
+  })
   // sleep(ms): waits, for programs that poll; no timers reach the context
-  const sleep = ms => handled(new Promise((resolve, reject) => {
+  const sleep = ms => new Promise((resolve, reject) => {
     if (typeof ms !== 'number' || !(ms >= 0)) throw new TypeError('sleep(ms): ms must be a number of milliseconds, 0 or more')
     const id = ++nextId
     waiting.set(id, { resolve, reject })
     post('sleep', String(id), String(ms))
-  }))
+  })
   // saveFile(name, data) and readFile(path): the host writes and reads the
   // files; this process has no file system access of its own
-  const ask = (kind, a, b) => handled(new Promise((resolve, reject) => {
+  const ask = (kind, a, b) => new Promise((resolve, reject) => {
     const id = ++nextId
     waiting.set(id, { resolve, reject })
     post(kind, String(id), a, b)
-  }))
+  })
   const saveFile = (name, data) => {
     if (typeof name !== 'string') throw new TypeError('saveFile(name, data): name must be a string')
     const json = JSON.stringify(data)
@@ -347,6 +339,9 @@ const compileProgram = code => {
   } catch (err) {
     // The stack of a syntax error ends in frames of this file and of Node.
     if (typeof err?.stack === 'string') err.stack = err.stack.split(/\n {4}at /)[0]
+    // A missing bracket is found in the wrapper, on a line that the program does not have.
+    const line = Number(/^code\.js:(\d+)\n/.exec(String(err?.stack))?.[1])
+    if (line > code.split('\n').length) err.stack = `${err} (at the end of the code)`
     throw err
   }
 }
