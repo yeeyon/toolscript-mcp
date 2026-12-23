@@ -6,6 +6,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { PassThrough } from 'node:stream'
+import { connectionClosed } from './sdk/errors.ts'
 import { deserializeMessage } from './sdk/transport.ts'
 import { defaultEnvironment } from '../core/childenv.ts'
 import type { JSONRPCMessage, Transport } from './sdk/transport.ts'
@@ -80,6 +81,8 @@ export class ChildTransport implements Transport {
   }, utf8)
   readonly #stderr = new PassThrough()
   readonly #open = new Set<string | number>()
+  /** The sends that wait for stdin: one pair of listeners settles them all, in the order of the sends. */
+  #waiting: (() => void)[] = []
   #proc: ChildProcess | undefined
   #stopping: Promise<void> | undefined
   #grace = STOP_WAIT_MS
@@ -148,6 +151,11 @@ export class ChildTransport implements Transport {
         this.onclose?.()
       })
       proc.stdin?.on('error', error => this.onerror?.(error))
+      const settle = () => {
+        for (const waiting of this.#waiting.splice(0)) waiting()
+      }
+      proc.stdin?.on('drain', settle)
+      proc.stdin?.on('close', settle)
       proc.stdout?.on('error', error => this.onerror?.(error))
       proc.stderr?.on('error', () => {})
       proc.stderr?.pipe(this.#stderr)
@@ -199,14 +207,8 @@ export class ChildTransport implements Transport {
       }
       this.onactivity?.()
       if (stdin.write(frameOf(message))) return resolve()
-      const settle = () => {
-        stdin.off('drain', settle)
-        stdin.off('close', settle)
-        if (stdin.destroyed) reject(new Error('Not connected'))
-        else resolve()
-      }
-      stdin.on('drain', settle)
-      stdin.on('close', settle)
+      // Part of the message can be with the server by then, so a closed stdin is a closed connection.
+      this.#waiting.push(() => (stdin.destroyed ? reject(connectionClosed()) : resolve()))
     })
   }
 

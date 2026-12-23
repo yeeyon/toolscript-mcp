@@ -110,6 +110,30 @@ describe('a line on stdout that is no MCP message', () => {
 })
 
 describe('a send that cannot be written', () => {
+  const big = (size: number) => ({ jsonrpc: '2.0' as const, method: 'x', params: { p: 'a'.repeat(size) } })
+
+  test('a server that dies while it reads gives the closed connection, as part of the message was sent', async () => {
+    const { transport, gone } = await noisy('dies')
+    await assert.rejects(transport.send(big(8 * 1024 * 1024)), { message: 'Connection closed' })
+    await gone
+    await assert.rejects(transport.send(big(1)), { message: 'Not connected' })
+  })
+
+  test('many sends that wait at one time add no listener of their own', async () => {
+    const { transport } = await noisy('noise')
+    const warnings: string[] = []
+    const onWarning = (w: Error) => void warnings.push(w.message)
+    process.on('warning', onWarning)
+    try {
+      await Promise.all(Array.from({ length: 12 }, () => transport.send(big(300 * 1024))))
+      await new Promise(r => setImmediate(r))
+      assert.deepEqual(warnings, [])
+    } finally {
+      process.off('warning', onWarning)
+      await transport.close()
+    }
+  })
+
   test('rejects while the child stops, before the child is gone', async () => {
     const { transport, ping } = await noisy('deaf')
     transport.hurry()
