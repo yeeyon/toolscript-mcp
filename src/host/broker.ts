@@ -165,6 +165,7 @@ type Child = {
  * Elsewhere the group is also ended after the top process exited, so a wrapper that leaves on EOF takes no grandchild
  * that ignores EOF with it. Call it at the exit, when the group id cannot have been reused. The promise settles when
  * the kill was sent (on Windows, when `taskkill` ended), so a caller that must know that the tree is gone can wait.
+ * `taskkill` is detached: libuv ends each other child with this process, so a host that ends would end its own kill.
  */
 export const endTree = (proc: ChildProcess): Promise<void> => {
   if (proc.pid === undefined) return Promise.resolve()
@@ -172,6 +173,7 @@ export const endTree = (proc: ChildProcess): Promise<void> => {
     if (proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve()
     return new Promise(resolve => {
       const killer = nodeSpawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], {
+        detached: true,
         windowsHide: true,
         stdio: 'ignore',
       })
