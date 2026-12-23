@@ -7,6 +7,8 @@
 //   toolscript-noinline   toolscript with TOOLSCRIPT_INLINE=0: no tools in the server instructions, as 1.1.6
 //   toolscript-big / toolscript-big-noinline   the same pair with 13 more servers of 61 tools each, and a HOME where one earlier
 //               program called the bench tools, so the big-catalog rule has tools to show
+//   toolscript-ws / toolscript-ws-noinline   the same pair with the built-in Workspace on a temp folder, so the small rule leaves
+//               something out ("except for these k of n")
 //   both        the direct tools and toolscript-mcp, as in a client that keeps the server it moved behind
 //               toolscript-mcp (#47). Its report counts how often the model picks run_code.
 //
@@ -43,7 +45,7 @@ const OTHER_SERVER = path.join(REPO, 'tests', 'virtual-server.mjs')
 const NODE = process.execPath
 
 const USAGE = `usage: node bench/run.mjs [--reps N] [--parallel N] [--max-spend USD] [--model NAME]
-       [--tasks ${TASKS.map(t => t.id).join(',')}] [--arms direct,toolscript,both,direct-lean,toolscript-lean,toolscript-hint,toolscript-nohint,toolscript-noinline,toolscript-big,toolscript-big-noinline] [--out DIR] [--dry-run]
+       [--tasks ${TASKS.map(t => t.id).join(',')}] [--arms direct,toolscript,both,direct-lean,toolscript-lean,toolscript-hint,toolscript-nohint,toolscript-noinline,toolscript-big,toolscript-big-noinline,toolscript-ws,toolscript-ws-noinline] [--out DIR] [--dry-run]
        node bench/run.mjs --report DIR
 Each run starts headless Claude Code and costs money. --max-spend stops the bench (default 3).
 --dry-run lists the tools and instructions of each arm, writes definitions.json and starts no run.`
@@ -97,11 +99,14 @@ const benchServer = log => ({ command: NODE, args: [FAKE_SERVER], env: { BENCH_L
 
 // Every toolscript entry has its own fresh HOME, so a run never reads the hint folder, the functions or the learned shapes of the
 // person who runs the bench. `hint`: the home holds BENCH_HINT as a hint file, which the search_tools result then shows.
-const toolscriptServer = ({ dir, log }, { hint = false, inline = true, more = 0 } = {}) => {
+const toolscriptServer = ({ dir, log }, { hint = false, inline = true, more = 0, workspace = false } = {}) => {
   const home = path.join(dir, 'home')
   fs.mkdirSync(path.join(home, '.toolscript-mcp', 'hints'), { recursive: true })
   if (hint) fs.writeFileSync(path.join(home, '.toolscript-mcp', 'hints', 'bench.md'), BENCH_HINT)
   const config = path.join(dir, 'toolscript.json')
+  // The folder that Claude Code runs in, so the Workspace binds it.
+  const root = path.join(dir, 'cwd')
+  if (workspace) fs.mkdirSync(root, { recursive: true })
   fs.writeFileSync(
     config,
     JSON.stringify({
@@ -116,6 +121,7 @@ const toolscriptServer = ({ dir, log }, { hint = false, inline = true, more = 0 
         ),
       },
       policy: [{ match: 'mcp__bench__*', action: 'allow' }],
+      ...(workspace && { workspace: { roots: [{ path: root }] } }),
     }),
   )
   const env = { HOME: home, USERPROFILE: home, ...(!inline && { TOOLSCRIPT_INLINE: '0' }) }
@@ -191,6 +197,14 @@ const ARMS = {
   'toolscript-big-noinline': {
     warm: true,
     servers: run => ({ toolscript: toolscriptServer(run, { more: 13, inline: false }) }),
+    allowed: () => toolscriptTools,
+  },
+  'toolscript-ws': {
+    servers: run => ({ toolscript: toolscriptServer(run, { workspace: true }) }),
+    allowed: () => toolscriptTools,
+  },
+  'toolscript-ws-noinline': {
+    servers: run => ({ toolscript: toolscriptServer(run, { workspace: true, inline: false }) }),
     allowed: () => toolscriptTools,
   },
   // Both servers append to the same BENCH_LOG, so MCP calls count each call once, whichever path made it.
