@@ -563,20 +563,27 @@ These commands read the [virtual servers](configuration.md#virtual-servers) of t
 - `toolscript-mcp virtual check [<name>] [--config <path>]` prints the problems of the views.
 
 `virtual list` names each client entry that selects a view, by its name, client and scope. It reads the client files that `init` reads.
-The number of tools comes from the stored tool lists. Only a [lazy server](sharing.md) has a stored list. If a view has a server with no list, the number is `?`.
+The number of tools comes from the stored tool lists. Only a [lazy server](sharing.md) has a stored list. The number is the sum of the known lists, and the line says how many servers are not counted, such as `61 tools, 2 servers not counted`. With no list, it says `tools not counted`.
+
+A client entry of this config is one that starts toolscript-mcp with it, by `--config`, `TOOLSCRIPT_CONFIG` of the entry or the usual place. The commands look at the path of no other entry. A network path is compared as text, so that a `.mcp.json` of a repository cannot make them contact a host.
 
 `virtual check` reports these problems and exits 1:
 
 - A fault in the config that stops a start.
 - A name that the config does not have.
-- A client entry of this config that pins a version older than 1.1.7. Such a version does not start with the key `virtual`.
+- A view of which every server has errors in the config.
+- A client entry that selects a view that the config does not have, or gives `--virtual` two times.
+- A client entry that runs a version older than 1.1.7: a pin, a range, or an installed copy. Such a version does not start with the key `virtual`.
 
 It warns when a view holds a bridge, the Workspace tasks, or a tool with a name such as `bash`, `run_command`, `fetch` or `http_request`.
 A warning does not change the exit code. The check of tool names uses the stored lists only.
 
+A line `not checked:` names each thing that the check did not judge. Examples are a client file that is not valid JSON and a server with no stored tool list. A value with a variable and a version that the entry does not show are two more.
+With no problem, the last line says `no problem found` and counts those things and the warnings.
+
 In a shell, `run --virtual <name>` runs a program in a view, and `tools <server> --virtual <name>` lists a server of a view.
-The flag wins over `TOOLSCRIPT_VIRTUAL`. `functions try` takes the variable only.
-A program that names a server outside the view exits 1, and no server connects.
+The flag wins over `TOOLSCRIPT_VIRTUAL`, and two flags are refused. `functions try` takes the variable only.
+A program that names a server outside the view exits 1, and no server connects. So does `run --fn` or `functions try` for a function that the view leaves out: the message names the server.
 
 ## run
 
