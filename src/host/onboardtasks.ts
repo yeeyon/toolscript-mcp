@@ -363,7 +363,7 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   const more = d.links.length - LINK_LINES
   const skipped = [...d.found.skipped, ...d.links.slice(0, LINK_LINES).map(path => ({ path, reason: LINK }))]
   const stopped = [...(more > 0 ? [more + ' more links to folders are not followed'] : []), ...d.stopped]
-  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, tail })
+  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, tail, windows: o.platform === 'win32' })
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */

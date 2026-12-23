@@ -570,7 +570,9 @@ const tasksCase = async () => {
   assert.equal(r.stdout, '')
   assert.deepEqual([tree(repo), tree(home)], before, 'onboard tasks wrote a file')
   assert.match(r.text, /^tasks found: 4$/mu)
-  const command = (...words) => '    command: [' + words.map(w => JSON.stringify(w)).join(', ') + ']'
+  // Windows paths print with /.
+  const shown = w => JSON.stringify(WIN ? w.replaceAll('\\', '/') : w)
+  const command = (...words) => '    command: [' + words.map(shown).join(', ') + ']'
   const node = fs.realpathSync.native(process.execPath)
   const npm = WIN ? [node, path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')] : ['npm']
   for (const line of [
