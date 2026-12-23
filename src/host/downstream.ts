@@ -119,6 +119,12 @@ const UNSHOWN = 'Its error text is in the toolscript-mcp log only, because the t
 const STDERR_UNSHOWN =
   'Its stderr is not shown here. To read it, run the command of the server in a terminal. When the client starts toolscript-mcp, its log also holds it'
 
+/** The most characters of a line of other text on stdout that the log shows. */
+const NOISE_SHOWN = 200
+
+/** Ends the reason of a connect that ran out of time, for a child that wrote other text on stdout. */
+const NOISY_HINT = '. It writes text on stdout that is no MCP message, and a server must write only MCP messages there'
+
 /** An error whose text toolscript-mcp wrote: it holds no text of the server. */
 class OwnError extends Error {}
 
@@ -660,6 +666,8 @@ export const connectAll = (
   // The stdio servers that ended on the old protocol after a probe: their reconnects and wakes skip the probe, for the life
   // of this process. Nothing of it is stored on disk.
   const legacyOnly = new Set<ServerKey>()
+  // The servers whose first line of other text on stdout was logged: one note for each, for the life of this process.
+  const noisy = new Set<ServerKey>()
   /** True for a link that probes: an `auto` direct or lazy stdio link, or an HTTP link. A shared link and the Workspace never do. */
   const probes = (key: ServerKey, server: Live): boolean => {
     if (protocol?.(key) !== 'auto' || legacyOnly.has(key)) return false
@@ -798,7 +806,16 @@ export const connectAll = (
             })
           : transportOf(key, server, sessionEnded, auth, childStderr, share, guard)
       lastError = made.lastError
-      if (made.child !== undefined) onLaunch?.(key)
+      if (made.child !== undefined) {
+        onLaunch?.(key)
+        made.child.onnoise = line => {
+          if (noisy.has(key)) return
+          noisy.add(key)
+          log(`${key}: a line on its stdout is no MCP message, so it is ignored. A server must log to stderr`)
+          // The text of the line takes the way of the child's stderr: never into a reason.
+          childStderr(Buffer.from(`${key}: stdout: ${JSON.stringify(hide(line).slice(0, NOISE_SHOWN))}\n`))
+        }
+      }
       // A shared link on `auto` (#154, PR 12): the broker probed the child, and its answer to the attach is the era. A legacy
       // child gets a client of the legacy mode (no host ever probes a shared child), a modern child one that negotiates. The
       // host never guesses the era and never starts a direct child in place of the shared one (decision 024). A `legacy`
@@ -830,7 +847,12 @@ export const connectAll = (
       const expired = new Promise<never>((_, reject) => {
         arm = () => {
           timer = setTimeout(
-            () => reject(new OwnError(`the connect did not finish within ${connectTimeoutMs / 1000} s`)),
+            () =>
+              reject(
+                new OwnError(
+                  `the connect did not finish within ${connectTimeoutMs / 1000} s${started?.noisy ? NOISY_HINT : ''}`,
+                ),
+              ),
             budget,
           )
         }

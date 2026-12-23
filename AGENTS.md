@@ -114,7 +114,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     stored shape only when the hash of the tool's `inputSchema` matches. `run.ts` saves after a run that read no
     untrusted content.
   - `childtransport.ts`: the stdio transport of every direct stdio server, lazy or not: it counts open requests, tells the host of each message, and
-    stops the child as the broker does (end stdin, wait 2 s, end the tree). `toolscache.ts`: the display-only tool lists in
+    stops the child as the broker does (end stdin, wait 2 s, end the tree). A stdout line that is no MCP message is skipped and logged one time for each server. `toolscache.ts`: the display-only tool lists in
     `~/.toolscript-mcp/learned/tools.json` (`toolsFile` in `paths.ts`; `parseToolsCache` and `isLazy` in `src/core/lazy.ts`).
     `downstream.ts` holds the `asleep` state, the wake and the idle clock. `TOOLSCRIPT_LAZY=0` turns every lazy start off, and
     `TOOLSCRIPT_LAZY_IDLE_MS` (at least 1000) shortens the idle time for tests and the bench.

@@ -55,8 +55,21 @@ export class ChildTransport implements Transport {
   onmessage?: (message: JSONRPCMessage) => void
   /** Called at each message that goes or comes: the host sets the idle clock back. */
   onactivity?: () => void
+  /** Called with each line of stdout that is no MCP message and not empty. */
+  onnoise?: (line: string) => void
+  #noisy = false
   readonly #params: ChildParams
-  readonly #buffer = new FrameReader<JSONRPCMessage>(deserializeMessage, utf8)
+  // A banner or a log line on stdout is skipped, as the SDK transport and the broker do: it never ends the child.
+  readonly #buffer = new FrameReader<JSONRPCMessage | undefined>(line => {
+    try {
+      return deserializeMessage(line)
+    } catch {
+      if (line.trim() === '') return undefined
+      this.#noisy = true
+      this.onnoise?.(line)
+      return undefined
+    }
+  }, utf8)
   readonly #stderr = new PassThrough()
   readonly #open = new Set<string | number>()
   #proc: ChildProcess | undefined
@@ -82,6 +95,11 @@ export class ChildTransport implements Transport {
    */
   get spawnReason(): string | undefined {
     return this.#spawnReason
+  }
+
+  /** True when the child wrote a line on stdout that is no MCP message. */
+  get noisy(): boolean {
+    return this.#noisy
   }
 
   /** The requests that wait for an answer. */
@@ -131,6 +149,7 @@ export class ChildTransport implements Transport {
           for (;;) {
             const message = this.#buffer.read()
             if (message === null) break
+            if (message === undefined) continue
             this.#seen(message)
             this.onmessage?.(message)
           }
@@ -154,9 +173,10 @@ export class ChildTransport implements Transport {
   }
 
   send(message: JSONRPCMessage): Promise<void> {
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       const stdin = this.#proc?.stdin
-      if (stdin === undefined || stdin === null) throw new Error('Not connected')
+      // An ended stdin takes no byte and drains never: without this, the send would not settle.
+      if (!stdin || stdin.writableEnded || stdin.destroyed) throw new Error('Not connected')
       if ('method' in message) {
         // The one `subscriptions/listen` stream of a modern link stays open for as long as the link lives: it is no request that
         // waits for an answer, so it must not keep the idle clock of a lazy server from ending.
@@ -170,8 +190,15 @@ export class ChildTransport implements Transport {
         }
       }
       this.onactivity?.()
-      if (stdin.write(frameOf(message))) resolve()
-      else stdin.once('drain', resolve)
+      if (stdin.write(frameOf(message))) return resolve()
+      const settle = () => {
+        stdin.off('drain', settle)
+        stdin.off('close', settle)
+        if (stdin.destroyed) reject(new Error('Not connected'))
+        else resolve()
+      }
+      stdin.on('drain', settle)
+      stdin.on('close', settle)
     })
   }
 

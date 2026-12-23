@@ -17,7 +17,14 @@ import { StreamableHTTPClientTransport } from './sdk.mjs'
 import { Server, McpServer, StreamableHTTPServerTransport, ListToolsRequestSchema } from './sdk-v1.mjs'
 import { getEventListeners } from 'node:events'
 import type { ServerConfig, ServerKey } from '../src/core/config.ts'
-import { connectAll, serverFetch, startLists, type Downstream } from '../src/host/downstream.ts'
+import {
+  connectAll,
+  serverFetch,
+  startLists,
+  type ConnectOptions,
+  type Downstream,
+  type LazyOptions,
+} from '../src/host/downstream.ts'
 
 const PROBE = path.join(import.meta.dirname, 'probe-server.mjs')
 const V1_STDIO = path.join(import.meta.dirname, 'v1-stdio-server.mjs')
@@ -997,5 +1004,58 @@ describe('a connect that never finishes', () => {
       await downstream.close()
       await fake.close()
     }
+  })
+})
+
+describe('a stdio server that writes other text on stdout', () => {
+  const NOISY = path.join(import.meta.dirname, 'noisy-server.mjs')
+  const start = (mode: string, options: ConnectOptions = {}) => {
+    const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [NOISY, mode], env: {} }
+    const lines: string[] = []
+    let stderr = ''
+    const downstream = connectAll(new Map([[KEY, server]]), '0', line => lines.push(line), {
+      childStderr: chunk => void (stderr += chunk.toString()),
+      ...options,
+    })
+    opened.push(downstream)
+    const pid = async (): Promise<string> => {
+      const link = await downstream.client(KEY)
+      if (!link.ok) throw new Error(link.reason)
+      const result = await link.client.callTool({ name: 'pid', arguments: {} })
+      return (result.content as { text: string }[])[0]!.text
+    }
+    return { downstream, lines, pid, stderr: () => stderr }
+  }
+  const cache: LazyOptions = {
+    bridges: new Set(),
+    idleMs: 600_000,
+    cache: { key: () => 'k', load: async () => new Map(), save: async () => {} },
+  }
+  const links: [string, ConnectOptions][] = [
+    ['direct', {}],
+    ['lazy', { lazy: cache }],
+    ['auto', { protocol: () => 'auto' }],
+  ]
+  for (const [name, options] of links)
+    test(`the ${name} link connects, keeps one child for every call and says it one time`, async () => {
+      const { downstream, lines, pid, stderr } = start('noise', options)
+      await downstream.settled
+      assert.equal(downstream.states()[0]?.status, 'connected')
+      const pids = [await pid(), await pid(), await pid(), await pid()]
+      assert.equal(new Set(pids).size, 1)
+      assert.equal(lines.filter(line => line.includes('no MCP message')).length, 1)
+      assert.equal(stderr(), 'p: stdout: "> fake@1.0.0 start"\n')
+    })
+
+  test('a server that writes only other text fails at the connect limit, and the reason says so', async () => {
+    const { downstream } = start('only', { connectTimeoutMs: 1500 })
+    await downstream.settled
+    const link = await downstream.client(KEY)
+    assert.equal(link.ok, false)
+    assert.match(
+      link.ok ? '' : link.reason,
+      /the connect did not finish within 1\.5 s\. It writes text on stdout that is no MCP message/,
+    )
+    assert.doesNotMatch(link.ok ? '' : link.reason, /fake@1\.0\.0/)
   })
 })
