@@ -1059,3 +1059,109 @@ describe('a stdio server that writes other text on stdout', () => {
     assert.doesNotMatch(link.ok ? '' : link.reason, /fake@1\.0\.0/)
   })
 })
+
+/**
+ * A raw stateless HTTP server. A tools/call answers with an event stream that ends with no answer: `drop` cuts the
+ * connection, `end` closes it cleanly, and `resume` gives the stream an event id, closes it, and sends the answer on the
+ * GET that carries that id in Last-Event-ID.
+ */
+const startCut = async () => {
+  let calls = 0
+  let pending: unknown
+  const resumedFrom: unknown[] = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => (body += chunk))
+    req.on('end', () => {
+      const sse = () => res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const last = req.headers['last-event-id']
+      if (req.method === 'GET' && last !== undefined) {
+        resumedFrom.push(last)
+        sse()
+        const result = { content: [{ type: 'text', text: 'resumed' }] }
+        return void res.end(`id: e2\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: pending, result })}\n\n`)
+      }
+      if (req.method !== 'POST') return void res.writeHead(405).end()
+      const { id, method, params } = JSON.parse(body)
+      if (id === undefined) return void res.writeHead(202).end()
+      const answer = (reply: object) =>
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, ...reply }))
+      if (method === 'initialize')
+        return void answer({
+          result: {
+            protocolVersion: params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'cut', version: '1' },
+          },
+        })
+      if (method === 'tools/list')
+        return void answer({
+          result: { tools: ['drop', 'end', 'resume'].map(name => ({ name, inputSchema: { type: 'object' } })) },
+        })
+      if (method !== 'tools/call') return void answer({ error: { code: -32601, message: 'Method not found' } })
+      calls++
+      sse()
+      if (params.name === 'resume') {
+        pending = id
+        return void res.end('retry: 10\nid: e1\ndata:\n\n')
+      }
+      // The write reaches the client before the stream ends.
+      res.write(': working\n\n', () => (params.name === 'drop' ? res.socket!.destroy() : res.end()))
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
+    calls: () => calls,
+    resumedFrom,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+describe('an HTTP answer stream that ends before the answer', () => {
+  const start = async () => {
+    const fake = await startCut()
+    const downstream = connectAll(
+      new Map([[KEY, { kind: 'http', url: fake.url, headers: {} } as const]]),
+      '0',
+      () => {},
+    )
+    opened.push(downstream)
+    await downstream.settled
+    const call = async (name: string) => {
+      const link = await downstream.client(KEY)
+      if (!link.ok) throw new Error(link.reason)
+      // With no fix the call ends only at this limit, with another text.
+      return link.client.callTool({ name, arguments: {} }, { timeout: 5_000 })
+    }
+    return { fake, downstream, call }
+  }
+
+  for (const name of ['drop', 'end'])
+    test(`a stream that the server ${name}s fails the call at once, with no second try`, async () => {
+      const { fake, downstream, call } = await start()
+      try {
+        await assert.rejects(call(name), /the connection ended before the answer\. The call may have run/)
+        assert.equal(fake.calls(), 1)
+        assert.equal(downstream.states()[0]?.status, 'connected')
+      } finally {
+        await downstream.close()
+        await fake.close()
+      }
+    })
+
+  test('a stream with an event id is resumed with Last-Event-ID, and the call gets its answer', async () => {
+    const { fake, downstream, call } = await start()
+    try {
+      assert.deepEqual((await call('resume')).content, [{ type: 'text', text: 'resumed' }])
+      assert.deepEqual(fake.resumedFrom, ['e1'])
+      assert.equal(fake.calls(), 1)
+    } finally {
+      await downstream.close()
+      await fake.close()
+    }
+  })
+})

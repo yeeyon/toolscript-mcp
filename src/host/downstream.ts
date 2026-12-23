@@ -378,10 +378,16 @@ const isOAuthStop = (err: unknown): err is Error =>
 /** The OAuth provider of an HTTP server, and the reason that its link shows when a person must log in. */
 type Auth = { readonly provider: Provider; readonly reason: string }
 
+/** The error of a call whose answer stream ended before the answer. */
+const STREAM_CUT =
+  'the connection ended before the answer. The call may have run, so toolscript-mcp did not send it again'
+
 /**
  * The SDK HTTP client transport, which calls `onSessionEnd` before a request
  * that finds the session gone rejects. An error of the optional GET stream
- * rejects no request, so it never ends the session.
+ * rejects no request, so it never ends the session. A request whose answer
+ * stream ends with no answer, and that the SDK does not resume, fails at once
+ * and not at its time limit.
  */
 class HttpTransport extends StreamableHTTPClientTransport {
   readonly #onSessionEnd: (err: Error) => void
@@ -406,10 +412,17 @@ class HttpTransport extends StreamableHTTPClientTransport {
     this.secrets = signed?.secrets ?? (() => [])
   }
 
-  override async send(...args: Parameters<StreamableHTTPClientTransport['send']>): Promise<void> {
+  override async send(...[message, options]: Parameters<StreamableHTTPClientTransport['send']>): Promise<void> {
     const hadSession = this.sessionId !== undefined
+    // The SDK calls this at the end of the stream, after it gave on each message of it, also when the answer was one of
+    // them: the client drops a second answer. A caller with its own (`subscriptions/listen`) keeps it.
+    const streamEnded = () => {
+      for (const sent of [message].flat())
+        if ('method' in sent && 'id' in sent)
+          this.onmessage?.({ jsonrpc: '2.0', id: sent.id, error: { code: -32000, message: STREAM_CUT } })
+    }
     try {
-      await super.send(...args)
+      await super.send(message, { onRequestStreamEnd: streamEnded, ...options })
     } catch (raw) {
       // The metadata of an authorization server that names another issuer: the SDK sends it no login and no token.
       const err =
