@@ -115,6 +115,11 @@ describe('plugin config helper', () => {
       assert.ok(!out.includes(secret), secret)
   })
 
+  it('reads a config with a byte order mark', () => {
+    const file = makeConfig(`\uFEFF${JSON.stringify({ mcpServers: {} })}`)
+    assert.match(run(file).out, /policy: empty/)
+  })
+
   it('says when the policy is empty', () => {
     const file = makeConfig(JSON.stringify({ mcpServers: {} }))
     assert.match(run(file).out, /policy: empty, so each tool is ask/)

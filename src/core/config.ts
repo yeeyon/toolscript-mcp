@@ -969,7 +969,8 @@ const isBridge = (key: ServerKey, server: ServerEntry): boolean => {
 /** The JSON in `text`, or where it breaks. V8 quotes the text near the error, which can hold a token: only the place is kept. */
 export const parseJson = (text: string): { ok: true; value: unknown } | { ok: false; where: string } => {
   try {
-    return { ok: true, value: JSON.parse(text) }
+    // Windows PowerShell 5.1 and Notepad put a byte order mark at the start of a file. It is not a part of the JSON.
+    return { ok: true, value: JSON.parse(text.replace(/^\uFEFF/, '')) }
   } catch (err) {
     const where = /line \d+ column \d+|position \d+/.exec(err instanceof Error ? err.message : '')
     return { ok: false, where: where ? ` (${where[0]})` : '' }

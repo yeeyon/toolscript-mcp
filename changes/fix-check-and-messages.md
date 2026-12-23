@@ -9,3 +9,5 @@
 - A query word of `search_tools` with fewer than 4 letters matches only a whole word of a saved function, so "in" or
   "to" no longer lists each of them.
 - A server entry with a `url` and no `type` now says to add `"type": "http"`.
+- A config file that starts with a UTF-8 byte order mark is read, also by the plugin skills (plugin 0.1.20). A write
+  leaves no mark in the file.

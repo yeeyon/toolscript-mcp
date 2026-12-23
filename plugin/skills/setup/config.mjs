@@ -58,7 +58,8 @@ function readJson(file, what, missing) {
     throw new Fail(`Cannot read ${what} ${file}: ${error.code ?? 'error'}.`)
   }
   try {
-    return JSON.parse(text)
+    // A byte order mark, as Windows PowerShell 5.1 and Notepad write it, is not a part of the JSON.
+    return JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     throw new Fail(`The file ${file} is not valid JSON. config.mjs wrote nothing.`)
   }

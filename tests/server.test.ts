@@ -225,6 +225,12 @@ describe('the config', () => {
     assert.deepEqual(Object.keys(server.env), ['__proto__', 'A'])
   })
 
+  test('a byte order mark at the start of the file is not a part of it', () => {
+    const parsed = parseConfig('\uFEFF{"mcpServers":{}}', {}, NODE, 'linux')
+    assert.equal(parsed.ok, true)
+    assert.equal(policyOf('\uFEFF{"policy":[]}').ok, true)
+  })
+
   test('invalid JSON names where, not the text near it', () => {
     const [error] = errors('{"mcpServers": {"s": {"command": "x", "env": {"T": fake-secret}}}}')
     assert.match(error!, /^the config is not valid JSON/)
