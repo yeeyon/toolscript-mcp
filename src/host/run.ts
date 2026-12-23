@@ -259,8 +259,14 @@ export type RunContext = {
    * list, so a tool that a relist added, or that lost its read-only mark, is judged as the dispatch sees it. Absent: no limit.
    */
   readonly approvedLive?: (tool: string, hint: ToolHint) => string | undefined
-  /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
-  readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
+  /** False: the run saves no learned shape, as `run` of the command line, which changes no learned file. */
+  readonly keepShapes?: boolean
+  /** Called once per run with the nested calls, how the run ended and what the sandbox sent, for `functions try` and `run`. */
+  readonly onRan?: (ran: {
+    readonly calls: readonly CallLog[]
+    readonly ending: RunEnding
+    readonly outcome?: RunnerDone | RunnerError
+  }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -284,6 +290,8 @@ type Slot = { release?: () => void }
 
 /** A result with what the run log needs to know about it. */
 type Ran = {
+  /** What the sandbox sent: the value or the error. */
+  readonly outcome?: RunnerDone | RunnerError
   /** Present when the program started a background command that the host follows: the wait, run after the sandbox is gone. */
   readonly follow?: { readonly reader: string; readonly path: string; readonly run: () => Promise<Followed> }
   readonly downstreamBytes?: number
@@ -329,6 +337,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     changes,
     functions,
     downstreamBytes,
+    outcome,
     known: before,
     follow,
   } = await attempt(ctx, code)
@@ -366,7 +375,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       reads: shown.reads,
     }
   }
-  ctx.onRan?.({ calls, ending })
+  ctx.onRan?.({ calls, ending, ...(outcome !== undefined && { outcome }) })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
     const record = runRecord({
@@ -1484,13 +1493,14 @@ const execute = async (
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
   ctx.log(`run_code: ${calls.length} calls, ${seconds} s, ${outcome?.t ?? (ending?.kind || 'no ending')}`)
   // A run that read untrusted content at any point saves no shape, also from its calls before that content.
-  if (!untrusted && learned.size > 0) await saveShapes(ctx.home, learned, ctx.log)
+  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false) await saveShapes(ctx.home, learned, ctx.log)
   const result = { text, isError: outcome?.t !== 'done', images: shown.images }
   const follow = makeFollow()
   return {
     result,
     ...(follow !== undefined && { follow }),
     ending: endingOf(outcome, ctx.signal.aborted),
+    ...(outcome !== undefined && { outcome }),
     ...(measuredCalls > 0 &&
       measuredCalls === calls.length &&
       recalls === 0 &&

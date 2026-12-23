@@ -104,6 +104,8 @@ jobs:
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/functions-try.e2e.mjs
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node tests/run-command.e2e.mjs
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node scripts/pack-check.mjs
 
   test:

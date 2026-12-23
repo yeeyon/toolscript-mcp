@@ -483,6 +483,85 @@ Without `--writes`, a function that names a tool that its server does not mark r
 
 The output is `ok` or `failed` with the seconds, the calls for each tool, the result and the SHA-256 of the file. The result is shown as printable text and cut at 2,000 characters. A failure in the function gives the error text of a run. The output never holds the code, an argument value, an `env` value, a header or a token. The exit code is 0 for `ok` and 2 for a usage error. It is 1 for a check that failed, a run that failed or a run that was not made.
 
+## run
+
+`toolscript-mcp run` runs a program that you have, with no model. It costs no tokens. It needs package 1.2.0 or later.
+
+- `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
+- `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
+
+In a program file, `args` holds the object of `--args`, or `{}` without the flag. A saved function gets the object as its argument. The file of `--args` holds one JSON object of at most 4,096 bytes. A program file is a regular file, never a link, of at most 65,536 bytes of UTF-8.
+
+### The output
+
+- stdout holds only the result: one JSON value and a line end. A program that returns nothing prints `null`.
+- stderr gets the console lines of the program, the calls of each tool, the folder of `saveFile` and the error text.
+- The result is never cut. Past 16,777,216 characters of JSON, the run prints nothing on stdout and exits 1.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The program returned a result. |
+| 1 | The program failed, the run was refused, or a server did not connect. |
+| 2 | The command line is wrong. |
+| 129, 130, 143 | `SIGHUP`, `SIGINT` (Ctrl+C) or `SIGTERM` stopped the run. |
+
+### What runs
+
+The program runs in the sandbox of a session, with the check before a run, the policy and the guard. The command cannot ask you. So these refuse the run:
+
+- A tool under an `ask` rule or a `deny` rule. No server connects.
+- A name of a tool that the program builds at run time. No server connects.
+- A tool that needs a person at each run. No call is made.
+
+For a tool that `allow` can permit, the refusal prints the `allow` command. That command shows the change, and prints the command that writes it.
+
+Without `--writes`, a program that names a tool that its server does not mark read-only does not run. `--writes` does not change the policy.
+
+The command connects only the servers whose tools the code names as literals. It starts no login. A server with OAuth needs `toolscript-mcp login <server>` on the same machine first. A run writes one line to the run log, so `runs` and `gain` count it. `"log": false` turns this off. The files of `saveFile` stay in `~/.toolscript-mcp/files/`, as in a session.
+
+The limits of a run apply, such as `sandbox.timeoutSeconds`. The built-in Workspace takes its root from the folder where you run the command.
+
+### In a shell
+
+```sh
+npx -y toolscript-mcp run open-issues.js --args release.json | jq -r '.issues[].title'
+```
+
+### In a git hook
+
+Put this in `.git/hooks/pre-push`. `check.js` returns an object with the field `ok`.
+
+```sh
+#!/bin/sh
+out=$(npx -y toolscript-mcp run tools/check.js) || exit 1
+printf '%s' "$out" | jq -e '.ok' >/dev/null
+```
+
+### In a scheduled job
+
+This `crontab` line runs each day at 07:00. It keeps the old report when the run fails.
+
+```text
+0 7 * * * cd "$HOME/reports" && npx -y toolscript-mcp run report.js > report.tmp 2>> report.log && mv report.tmp report.json
+```
+
+`cron` has a short `PATH`. If it does not find `npx`, give the full path of `npx`.
+
+### In GitHub Actions
+
+Commit the program and a config file. Put each secret in the repository settings, and name it in the config as `${NAME}`. A hosted runner is new for each job, so it has no OAuth login. Use a server that takes its token from a variable.
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-node@v4
+    with:
+      node-version: 24
+  - run: npx -y toolscript-mcp run ci/report.js --config ci/toolscript.json > report.json
+    env:
+      TRACKER_TOKEN: ${{ secrets.TRACKER_TOKEN }}
+```
+
 ## gain
 
 Run `toolscript-mcp gain [--daily | --weekly | --monthly | --graph] [--server <key>] [--json]` to estimate how much tool result text your programs keep out of context.

@@ -11,6 +11,7 @@
 // `toolscript-mcp skills export|remove` writes or removes the saved functions as local skill folders of a client.
 // `toolscript-mcp hints list|approve|discard` is how the person reads, approves or discards a hint that the model proposed.
 // `toolscript-mcp functions check|try <file>` checks a function file and runs it once, with no model.
+// `toolscript-mcp run <file.js>|--fn <name>` runs a program or a saved function with no model and prints its result.
 // `toolscript-mcp --version` prints the package version.
 
 import { StdioServerTransport } from './sdk/server.ts'
@@ -37,6 +38,7 @@ import { createHost } from './server.ts'
 import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
+import { RUN_USAGE, runRun } from './runcommand.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
@@ -72,6 +74,7 @@ const USAGE = [
   SKILLS_USAGE,
   HINTS_USAGE,
   FUNCTIONS_USAGE,
+  RUN_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -87,6 +90,19 @@ if (process.argv[2] === 'init')
   )
 
 const io = { env: process.env, platform: process.platform, home: os.homedir(), version, launch, print: console.error }
+// The one result write of `run`: its stdout goes to a shell or a file, never to an MCP client. False when the pipe was closed.
+const writeResult = (text: string): Promise<boolean> =>
+  new Promise(resolve => {
+    process.stdout.on('error', () => resolve(false))
+    process.stdout.write(text, err => resolve(!err))
+  })
+// `run` can print much to stderr, and the exit below drops what a pipe still holds.
+const run = async (args: readonly string[], i: typeof io) => {
+  process.stderr.on('error', () => {})
+  const code = await runRun(args, { ...i, write: writeResult })
+  await new Promise(resolve => process.stderr.write('', resolve))
+  return code
+}
 const COMMANDS = {
   login: runLogin,
   tools: runTools,
@@ -98,6 +114,7 @@ const COMMANDS = {
   skills: runSkills,
   hints: runHints,
   functions: runFunctions,
+  run,
 }
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))
