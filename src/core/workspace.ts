@@ -690,7 +690,7 @@ export const WORKSPACE_TOOLS = {
   read_image: {
     class: 'read',
     description:
-      'Read one PNG, JPEG, GIF or WebP file of at most 4 MiB, typed by its first bytes. call() returns { value: { path, mimeType, bytes, hash }, attachments: [image] }. readFile(attachments[0].file, "base64") gives a tool its bytes. Return the image to see it.',
+      'Read one image file, such as a screenshot: PNG, JPEG, GIF or WebP, at most 4 MiB, typed by its first bytes. call() returns { value: { path, mimeType, bytes, hash }, attachments: [image] }. readFile(attachments[0].file, "base64") gives a tool its bytes. Return the image to see it.',
     inputSchema: {
       type: 'object',
       properties: { path: pathArg('The file, relative to the workspace root, with /.') },

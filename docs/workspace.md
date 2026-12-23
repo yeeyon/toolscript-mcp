@@ -85,7 +85,7 @@ tools add `stale`, `busy`, `exists`, `no-match`, `many-matches` and `read-only`.
 - The built-in exclusions hold for all tools, with no regard to case, after Unicode NFC. They cover version control data (`.git`, `.hg` and `.svn`) and `.toolscript-mcp`.
 - They also cover secrets: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `.npmrc`, `.aws` and `.ssh`. And they cover the settings of clients: `.claude`, `.vscode` and `.mcp.json`.
 - The toolscript-mcp config file is excluded too, by its real path.
-- No tool follows a symlink or a junction, and `read` refuses a file with more than one hard link. `search` skips such a file.
+- No tool follows a symlink or a junction, and `read` and `read_image` refuse a file with more than one hard link. `search` skips such a file.
 - `read` refuses a file over 4 MiB, a file with a NUL byte and a file that is not UTF-8. `read_image` takes the four image types only.
   `read` names it for such a file with a NUL byte.
 - `search` skips these files and files over 1 MiB, and counts them in `skipped`.
@@ -95,7 +95,7 @@ tools add `stale`, `busy`, `exists`, `no-match`, `many-matches` and `read-only`.
 - `list` and `search` leave out the names that a `.gitignore` ignores: the file in the root, and the file in each folder that the walk enters, which hides the names below its folder. A deeper file decides over a higher one, as in git, and nothing is read below an ignored folder. For a `path` below the root, the files of the folders from the root down to it count too. Each call reads the files again, through the same proven open as any file, and reads at most 200: past that, the rest give no rules. A listing that a limit of the call cuts can drop the `.gitignore` of a folder. Then the ignored names of that folder show, and `truncated` is set. The global ignore file counts for nothing.
 - `list` and `search` also leave out the names that `.git/info/exclude` of the root ignores. A `!` rule of a `.gitignore` wins over it, as in git. The file passes the same proofs and limits as a `.gitignore`, and no tool shows its text.
 - A root with no `.git` folder takes no rule from it. A linked worktree and a subfolder of a repository are such roots.
-- The rules are discovery only. `read`, `stat`, `diff`, `edit`, `write`, `run_task` and `start_task` never use them, so an ignored file reads and changes as before.
+- The rules are discovery only. `read`, `read_image`, `stat`, `diff`, `edit`, `write`, `run_task` and `start_task` never use them, so an ignored file reads and changes as before.
 - A `path` that a `.gitignore` ignores, or that is inside such a folder, applies no rule.
 - If only `.git/info/exclude` ignores a `path`, the call applies no rule of that file. The `.gitignore` rules stay.
 - The rules never look at the git index. A tracked file that a rule matches is hidden too, which git does not do.

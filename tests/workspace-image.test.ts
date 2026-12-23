@@ -31,6 +31,14 @@ describe('read_image', () => {
     }
   })
 
+  test('search_tools finds it for a screenshot', async () => {
+    const h = await host({})
+    for (const query of ['show a screenshot', 'read image png']) {
+      const found = await h.client.callTool({ name: 'search_tools', arguments: { query } })
+      assert.match((found.content as { text: string }[])[0]!.text, /mcp__workspace__read_image/, query)
+    }
+  })
+
   test('2: the docs program passes a project PNG to a tool and shows it, with no base64 in the text', async () => {
     const h = await host({ files: { 'docs/diagram.png': PNG } })
     const code = docProgram('mcp__workspace__read_image').replaceAll('mcp__vision__ocr', 'mcp__cam__ocr')

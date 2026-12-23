@@ -83,14 +83,12 @@ describe('images, negative cases', () => {
       mock: mockWith('frames.json', [PNG.toString('base64')]),
       untrustedServer: true,
     })
-    const forward = (file: string) =>
-      h.run(
-        `await call("mcp__cam__ocr", { image: await readFile(${JSON.stringify(file)}, "base64") })\nreturn "forwarded"`,
-      )
+    // The later run calls no server, so only the mark of the file can wrap its result.
+    const reread = (file: string) => h.run(`return (await readFile(${JSON.stringify(file)}, "base64")).length`)
     for (const source of ['(await call("mcp__cam__snapshot", {})).attachments[0].file', READ]) {
       const got = await h.run(`return ${source}`)
       assert.ok(wrapped(got.text), got.text)
-      const later = await forward(valueOf(got))
+      const later = await reread(valueOf(got))
       assert.ok(wrapped(later.text), later.text)
     }
   })
@@ -103,18 +101,29 @@ describe('images, negative cases', () => {
     assert.ok(wrapped(image.text))
   })
 
-  test('12: a cancel ends the run, the mock gets it, and no file differs from its record', async () => {
-    const h = await host({ files: { 'a.png': PNG } })
-    const stop = new AbortController()
-    const running = h.run(
-      `await Promise.all([call("mcp__workspace__read_image", { path: "a.png" }), call("mcp__cam__slow", {})])`,
-      stop.signal,
-    )
-    // Cancel once the mock holds the slow call and the image is written. The test timeout bounds the wait.
-    while (!h.mockLog().some(l => l.tool === 'slow') || h.made().length === 0) await new Promise(r => setTimeout(r, 20))
-    stop.abort()
-    await assert.rejects(running)
-    while (!h.mockLog().some(l => l.event === 'cancelled')) await new Promise(r => setTimeout(r, 20))
-    for (const file of h.made()) assert.equal(sha256(fs.readFileSync(file)), sha256(PNG))
-  })
+  test(
+    '12: a cancel ends the run, the mock gets it, and no file differs from its record',
+    { timeout: 30_000 },
+    async t => {
+      const h = await host({ files: { 'a.png': PNG } })
+      const stop = new AbortController()
+      const running = h.run(
+        `await Promise.all([call("mcp__workspace__read_image", { path: "a.png" }), call("mcp__cam__slow", {})])`,
+        stop.signal,
+      )
+      // Each wait also ends when the test is out of time, so a missing event fails the test and leaves no timer.
+      const until = async (seen: () => boolean) => {
+        while (!seen()) {
+          assert.ok(!t.signal.aborted, 'out of time')
+          await new Promise(r => setTimeout(r, 20))
+        }
+      }
+      // Cancel once the mock holds the slow call and the image is written.
+      await until(() => h.mockLog().some(l => l.tool === 'slow') && h.made().length > 0)
+      stop.abort()
+      await assert.rejects(running)
+      await until(() => h.mockLog().some(l => l.event === 'cancelled'))
+      for (const file of h.made()) assert.equal(sha256(fs.readFileSync(file)), sha256(PNG))
+    },
+  )
 })
