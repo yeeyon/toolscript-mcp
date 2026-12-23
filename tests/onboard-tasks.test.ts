@@ -84,7 +84,7 @@ describe('onboard tasks: a fixture monorepo (criteria 15 and 16)', () => {
     }
     assert.ok(text.includes('script test: "node --test"'))
     assert.ok(text.includes('"background": true, "timeoutSeconds": 600'))
-    assert.ok(!text.includes('start'), 'a script outside the five names was shown')
+    assert.ok(!/-start\b|"start"|script start:/.test(text), 'a script outside the five names was shown')
   })
 
   test('only build, test, typecheck, lint and check, with their pre and post bodies', () => {

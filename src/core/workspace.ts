@@ -745,7 +745,7 @@ export const WORKSPACE_TOOLS = {
   start_task: {
     class: 'exec',
     description:
-      'Start one named long task of this project, such as a full build, and return at once with its run. The task is fixed in the config: you choose only the name. It keeps running after this program ends. Return the run from this program at once, and read it with read_task in the next one: the client can cut a program that waits for the end. One task runs at a time.',
+      'Start one long task of this project, such as a full build. The config fixes it: you choose only the name. It returns at once with a run, and the task goes on after this program ends. Return the run from this program now, and read it with read_task in the next one: the client can cut a program that waits for the end. One task runs at a time.',
     inputSchema: {
       type: 'object',
       properties: { task: { type: 'string', description: 'The name of the task.' } },
@@ -761,7 +761,7 @@ export const WORKSPACE_TOOLS = {
   read_task: {
     class: 'read',
     description:
-      'Read the state of a task that start_task started. status is working or exited. To wait, read again after a sleep, for at most 30 seconds in one program, then return the status and go on in the next program. While it works, output is its newest 2,000 characters. When it exited, output is stdout, then stderr. A finished run is kept for 10 minutes, and only the newest 4.',
+      'Read the state of a task that start_task started. status is working or exited. To wait, sleep and read again for at most 30 seconds in one program, then return the status and go on in the next one. While it works, output is its newest 2,000 characters. After that, it is stdout, then stderr. The newest 4 finished runs stay for 10 minutes.',
     inputSchema: {
       type: 'object',
       properties: { run: { type: 'string', description: 'The run that start_task returned.' } },
