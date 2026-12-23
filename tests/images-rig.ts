@@ -143,10 +143,12 @@ export const host = async (options: Options = {}) => {
   const mockLog = (): { tool: string; args?: any; sha256?: string; event?: string }[] => {
     const file = path.join(mock, 'calls.log')
     if (!fs.existsSync(file)) return []
-    return fs
-      .readFileSync(file, 'utf8')
-      .trim()
+    // Whole lines only: the mock can be writing the last one.
+    const text = fs.readFileSync(file, 'utf8')
+    return text
+      .slice(0, text.lastIndexOf('\n') + 1)
       .split('\n')
+      .filter(line => line !== '')
       .map(line => JSON.parse(line))
   }
   return { project, mock, client, run, mockLog, logs, made }
