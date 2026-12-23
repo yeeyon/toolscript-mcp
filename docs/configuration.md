@@ -363,7 +363,8 @@ Aliases change search only. The policy and approvals still apply to the real too
 
 ## Virtual servers
 
-A virtual server is a named set of the servers in your config. A client entry picks one, and the model sees no other server.
+A virtual server is a named set of the servers in your config, and of their tools. A client entry picks one, and the model
+sees no other server and no other tool.
 Use one for each environment or account. There is nothing to run or host.
 
 ```json
@@ -375,7 +376,11 @@ Use one for each environment or account. There is nothing to run or host.
   },
   "virtual": {
     "sit": { "servers": { "grafana-sit": {}, "tracker": {} } },
-    "uat": { "description": "Work, UAT", "servers": { "grafana-uat": {}, "tracker": {} } }
+    "uat": {
+      "description": "Work, UAT",
+      "servers": { "grafana-uat": {}, "tracker": { "tools": ["get_*", "search_*", "add_comment"] } },
+      "policy": [{ "match": "mcp__tracker__add_comment", "action": "ask" }]
+    }
   }
 }
 ```
@@ -389,12 +394,18 @@ The names and URLs are examples. Add the flag to the client entry, then restart 
 If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wins over the variable.
 
 - A name has 1 to 32 lower-case letters, digits and hyphens.
-- A view has `servers` and an optional `description`. A server entry is `{}`.
+- A view has `servers`, and an optional `description` and `policy`. A server entry is `{}`, or `{ "tools": [...] }`.
+- `tools` is a list of globs over the tool name alone, without `mcp__<server>__`. Only `*` is special, and case counts.
+  A tool that no glob matches gets the answer for a name that the server does not list. A tool that the server adds later
+  is in the view when a glob matches it.
+- The `policy` of a view takes `deny` and `ask` only. The stricter of it and the `policy` of the config wins. No `allow`
+  rule lifts an `ask` of a view: the person is asked before the run, for a name that the program writes as a string.
 - List `workspace` to keep the built-in [Workspace](workspace.md) in a view.
 - Only the servers of the view start. A call to another server gets the answer for a name that no server lists.
 - A saved function is in a view when each tool that it names is in the view.
 - The `policy` of the config applies as before. A view never lets a tool run with less approval.
-- A hint file that applies to a server of the view shows whole. Its text can name other servers.
+- Text is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
+  server's own. Such text can name other servers and tools.
 - An unknown name, or a fault in any view, stops the start.
 - Each [run log](#run-log) line of a view has `virtual`.
 - `run` and `functions try` do not take a view yet. With `TOOLSCRIPT_VIRTUAL` set, they stop.

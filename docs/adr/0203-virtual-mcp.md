@@ -1,7 +1,7 @@
 # Virtual servers for issue #203
 
 Status: accepted. Version 1.1.7 builds it in slices, one pull request each. [Issue #203](https://github.com/yeeyon/toolscript-mcp/issues/203)
-This record covers slice 1: a named view of servers.
+This record covers slice 1, a named view of servers, and slice 3, tools and rules inside a view.
 
 ## Decision
 
@@ -18,10 +18,28 @@ and the Workspace from the config. The links, the catalog, the search, the instr
 read that config, so none of them needs its own rule. A hidden name is a name that no server lists. The saved functions are not
 in the config, so their three readers pass them through `functionsInView`.
 
+## Tools of a view
+
+A server entry takes `tools`, globs over the tool name alone, matched by the glob of the policy (`*` only, exact case).
+The config does not hold the tool names, so the filter is at the one source of every list: `narrowDownstream`
+(`src/host/downstream.ts`) wraps the downstream of the process, and `states()` and `client()` give the tools of the view
+only. The catalog, ranking, suggestions, the check before a run, Skills targets, hint proposals and each call read those
+lists. So a tool that a server adds later, also during a run, passes the same test. `run_code` also tests the name first:
+a name outside the view is not denied, asked or guarded by name, and a connected server gets no request for it. A saved
+function is in the view when each tool name that it writes is in it.
+
+A name outside the view gets the answer of a name that no server lists, also when a `deny` rule of the config matches it.
+The other order would answer for a hidden tool in a way that a name that does not exist gets too, and say which rule
+names it.
+
 ## One rule
 
-What runs is the decision of the flat config, for a server in the view. A view has no `allow`, and no key that widens.
-So no view is wider than the flat config. A reviewer checks this in the parser and in `narrowConfig`.
+What runs is the decision of the flat config, in the view, under the rules of the view. A view has no `allow`, and no key
+that widens. So no view is wider than the flat config. A reviewer checks this in the parser, `narrowConfig` and `decide`.
+
+The `policy` of a view takes `deny` and `ask`. It is a second decision, and the stricter wins (deny, then ask, then
+allow). Among the rules of a view a `deny` counts wherever it stands, so an earlier `ask` never hides it. The rules are
+in `Guards`, which every reader of `decide` already takes, and they are read one time: a reload of `policy` keeps them.
 
 ## Fails closed
 
@@ -39,7 +57,9 @@ The attacker is the program that the model writes, and the text that it reads. T
 | Attempt | Result |
 | --- | --- |
 | Call a hidden tool, with a literal name or a name built at run time | Refused as a name that no server lists. No request reaches a server, and the server never started |
-| Read a hidden name from `search_tools`, a suggestion, the instructions or a skill | Hidden servers are not in the config that these read |
+| Read a hidden name from `search_tools`, a suggestion, the instructions or a skill | Hidden servers are not in the config that these read, and hidden tools are not in the lists |
+| Wait for a server to add a hidden tool during a run | Each list passes the filter |
+| Run a tool that the view asks for under an `allow` rule, or with a name built at run time | Refused. Only the prompt before the run approves it |
 | Reach a hidden tool through a saved function | A function that writes a hidden tool is not loaded, listed or served. A name that it builds is refused at the call |
 | Pick another view by an argument, a header, the roots or a project file | Nothing reads them. The view is fixed at the start of the process |
 | Read a kept result or a saved file of another view | They belong to one process, and a process has one view |
@@ -62,5 +82,5 @@ description is the person's own: when it names a hidden server in prose, a model
 
 ## Later slices
 
-`tools` globs and `policy` inside a view, `from` for one name for twins, virtual tools, `virtual list|check` and `run --virtual`.
-Each adds a key to `parseVirtual` and a field to `Virtual`. The tool globs need one more test beside `inView`, on the tool name.
+`from` for one name for twins, virtual tools, `virtual list|check` and `run --virtual`.
+Each adds a key to `parseVirtual` and a field to `Virtual`.

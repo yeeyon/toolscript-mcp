@@ -35,7 +35,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   `policy.ts`). `policy.ts` takes one `Guards` value: the bridges, and whether the built-in Workspace is on, so that
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
   run and their text. `virtual.ts` (issue #203, `docs/adr/0203-virtual-mcp.md`) holds the views: `inView`, the one decision of what a view holds,
-  `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, and `functionsInView`, which the three
+  `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, `inViewTool` (the tool globs of a view),
+  which `narrowDownstream` of `src/host/downstream.ts` applies to every tool list, and `functionsInView`, which the three
   readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `parseVirtual` in `config.ts` reads the section. Tests: `tests/virtual.test.ts`,
   `tests/virtual.e2e.mjs` (with `tests/virtual-server.mjs`). `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
   checks, such as `hiddenBy` (one glob covers another). `skills.ts` (issue #92, S1) is the pure mapping from hint files and saved
