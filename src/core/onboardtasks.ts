@@ -369,7 +369,8 @@ export const stateOf = (existing: readonly TaskConfig[], c: Candidate): State =>
     t !== undefined &&
     sameRun(t, c) &&
     t.background === true &&
-    t.timeoutSeconds === LONG_TASK.timeoutSeconds &&
+    // A person raises the limit of a task that needs longer. That is still the task.
+    (t.timeoutSeconds ?? 0) >= LONG_TASK.timeoutSeconds &&
     Object.keys(t.env).length === 0
   if (same) return { is: 'there', as: c.name }
   const plain = existing.find(e => e.background !== true && sameRun(e, c))

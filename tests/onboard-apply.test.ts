@@ -598,4 +598,55 @@ describe('onboard tasks: a long list and a task that needs a hand', () => {
       assert.equal(read(w.file), before)
     }
   })
+
+  test('a task whose timeoutSeconds the person raised is there already, a lower one is not', async () => {
+    for (const [timeoutSeconds, code] of [
+      [3600, 0],
+      [60, 2],
+    ] as const) {
+      const w = world()
+      entryWith(w, { 'app-build': { ...dotnet, background: true, timeoutSeconds } })
+      const before = read(w.file)
+      const { text, plan } = await planOf(w)
+      assert.equal(text.includes('already a task of this root entry'), code === 0, text)
+      const r = await apply(w, 'app-build', plan)
+      assert.equal(r.code, code, r.text)
+      assert.equal(read(w.file), before)
+    }
+  })
+
+  test('the same apply command run twice is no change, also on an entry that was there before', async () => {
+    const w = world()
+    entryWith(w, {})
+    const { plan } = await planOf(w)
+    assert.equal((await apply(w, 'build,test', plan)).code, 0)
+    const before = read(w.file)
+    const again = await apply(w, 'build,test', plan)
+    assert.equal(again.code, 0, again.text)
+    assert.match(again.text, /^No change: .*build, test\.$/mu)
+    assert.equal(read(w.file), before)
+    const more = await apply(w, 'build,app-build', plan)
+    assert.equal(more.code, 2, more.text)
+    assert.match(more.text, /the plan is not/u)
+    assert.equal(read(w.file), before)
+  })
+
+  test('a policy rule for start_task decides what both runs say about the prompt', async () => {
+    const rules = (action: string, match = 'mcp__workspace__start_task') => [{ match, action }]
+    for (const [policy, says, offers] of [
+      [rules('allow'), /these tasks start with no prompt/u, false],
+      [rules('deny'), /A policy rule denies start_task/u, false],
+      [rules('allow', '*'), /start_task asks before each start/u, true],
+    ] as const) {
+      const w = world()
+      config(w, { mcpServers: {}, policy })
+      const dry = await planOf(w)
+      if (!offers) assert.match(dry.text, says)
+      else assert.doesNotMatch(dry.text, /no prompt|denies start_task/u)
+      const r = await apply(w, 'build', dry.plan)
+      assert.equal(r.code, 0, r.text)
+      assert.match(r.text, says)
+      assert.equal(r.text.includes(' allow --config '), offers, r.text)
+    }
+  })
 })

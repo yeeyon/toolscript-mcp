@@ -34,7 +34,7 @@ import {
   type Npm,
   type Spot,
 } from '../core/onboardtasks.ts'
-import { printableText } from '../core/policy.ts'
+import { decide as verdictOf, printableText, type Verdict } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { isBareName, TASK_LIMITS, type TaskConfig } from '../core/task.ts'
 import { DEFAULT_SKIP, LIMITS, realParts, RESTART_SENTENCE, rootProblem, WORKSPACE_KEY } from '../core/workspace.ts'
@@ -213,6 +213,8 @@ type Survey = {
   /** The tasks of the entry that is this folder. */
   readonly existing: readonly TaskConfig[]
   readonly notes: readonly string[]
+  /** What the policy does with \`start_task\`, once Workspace is on. */
+  readonly start: Verdict['action']
   /** All of the config that decides what the dry run says: it is part of the plan. */
   readonly basis: unknown
   /** The basis as it was before the entry of this folder, when that entry can be the work of an earlier apply. */
@@ -235,7 +237,8 @@ const survey = async ({ root, file, env, platform, home }: DetectOptions): Promi
   const exists = loaded.ok || !loaded.missing
   const text = loaded.ok ? loaded.text : NEW_CONFIG
   const rootPath = platform === 'win32' ? root.replaceAll('\\', '/') : root
-  const none = { text, exists, rootPath, spot: { write: false }, existing: [], notes: [], basis: null }
+  const spotless = { spot: { write: false }, existing: [], notes: [], basis: null, start: 'ask' as const }
+  const none = { text, exists, rootPath, ...spotless }
   if (!loaded.ok && !loaded.missing) return { ...none, refusals: loaded.lines }
   const parsed = loaded.ok ? loaded : parseConfig(text, env, process.execPath, platform)
   if (!parsed.ok) return { ...none, refusals: parsed.errors }
@@ -317,7 +320,10 @@ const survey = async ({ root, file, env, platform, home }: DetectOptions): Promi
     const before = spotFor(entries.slice(0, -1), root, platform)
     if (before.write === spot.write) without = { basis: basisOf(before, spot.index), tasks: existing }
   }
-  return { refusals, text, exists, rootPath, spot, existing, notes, basis: basisOf(spot), without }
+  // Workspace is on after apply, so a rule counts for start_task only as it does then.
+  const guards = { bridges: config.guards.bridges, workspace: true }
+  const start = verdictOf(config.policy, guards, START_TASK).action
+  return { refusals, text, exists, rootPath, spot, existing, notes, start, basis: basisOf(spot), without }
 }
 
 /** The hash that apply needs: the detected files and tasks, the config file and the basis of the config. */
@@ -352,6 +358,14 @@ const LONG_NAME = /(?:^|-)(?:build|test)$/u
 const slashed = (file: string, platform: string): string =>
   shown(platform === 'win32' ? file.replaceAll('\\', '/') : file)
 
+const START_TASK = 'mcp__workspace__start_task'
+
+/** What to say when a policy rule decides \`start_task\`, so that it does not ask. */
+const PROMPT: Readonly<Record<Exclude<Verdict['action'], 'ask'>, string>> = {
+  allow: 'A policy rule allows start_task, so these tasks start with no prompt. No rule was changed.',
+  deny: 'A policy rule denies start_task, so no task starts until that rule changes. No rule was changed.',
+}
+
 const targetLine = (s: Survey): string =>
   'target: ' +
   (s.spot.index !== undefined
@@ -378,7 +392,9 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   }
   const head = [
     'config: ' + slashed(o.file, o.platform),
-    ...(s.refusals.length > 0 ? s.refusals.map(r => 'apply refuses: ' + r) : [targetLine(s), ...s.notes]),
+    ...(s.refusals.length > 0
+      ? s.refusals.map(r => 'apply refuses: ' + r)
+      : [targetLine(s), ...s.notes, ...(s.start === 'ask' ? [] : [PROMPT[s.start]])]),
   ]
   const room = TASK_LIMITS.tasks - s.existing.length
   if (s.refusals.length === 0 && take.length > 0 && room > 0) {
@@ -459,6 +475,18 @@ const decide = async (
   const d = detect(o)
   const s = await survey(o)
   if (s.refusals.length > 0) return refuse(...s.refusals)
+  // The same command again has nothing to write, so it needs no plan: the first run changed what the plan holds.
+  const named = d.found.candidates.filter(c => take.includes(c.name))
+  const have = named.map(c => stateOf(s.existing, c))
+  if (take.every(name => named.some(c => c.name === name)) && have.every(state => state.is === 'there' && !state.plain))
+    return {
+      code: 0,
+      lines: [
+        'No change: the root entry already has ' +
+          have.flatMap(state => (state.is === 'there' ? [state.as] : [])).join(', ') +
+          '.',
+      ],
+    }
   if (!planHolds(o, d, s, plan))
     return refuse(
       'the plan is not ' +
@@ -500,6 +528,13 @@ const decide = async (
   if (!made.ok || made.config.servers.get(WORKSPACE_KEY as never)?.kind !== 'workspace')
     return refuse('the config with these tasks would have errors')
   const start = commandStart(o.file, o.platform, launch, 'onboard tasks')
+  const prompt =
+    s.start !== 'ask'
+      ? [PROMPT[s.start]]
+      : [
+          'No allow rule was added. start_task asks before each start. To allow it without a prompt, run this command:',
+          ...(start.ok ? [allowCommand(start, [START_TASK], false)] : start.lines),
+        ]
   return {
     survey: s,
     next,
@@ -510,8 +545,7 @@ const decide = async (
       ...(there.length > 0 ? ['already there: ' + there.join(', ')] : []),
       ...plain,
       ...s.notes,
-      'No allow rule was added. start_task asks before each start. To allow it without a prompt, run this command:',
-      ...(start.ok ? [allowCommand(start, ['mcp__workspace__start_task'], false)] : start.lines),
+      ...prompt,
       RESTART_SENTENCE,
     ],
   }

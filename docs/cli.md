@@ -414,16 +414,19 @@ stays, the file keeps its mode, and none of its other content is printed. A conf
 The tasks go into the `workspace.roots` entry of the current folder. With no such entry, apply adds one. It has `"write": true` only when
 the entry that holds the folder has it, and is read-only otherwise. A session in the folder then has the tasks of its own entry, not of
 the entry above it. The dry run says what changes for a session that starts somewhere else. When the tasks are in, apply prints the
-[`allow`](#check-a-server-and-a-run) command for `start_task` and says to restart the client. Run the same command again and nothing changes.
+[`allow`](#check-a-server-and-a-run) command for `start_task` and says to restart the client. When a policy rule allows or
+denies `start_task` already, both runs say so, and apply prints no `allow` command.
+Run the same command again and it says `No change`, with exit code 0.
 A task of the entry with the same folder and command under another name is there already, and apply adds no copy of it.
 If that task has no `"background": true`, both runs say so: add the key and `"timeoutSeconds"` by hand, or remove the task.
 A task that differs only by the path of the program, as after a new version of Node, is not replaced. Remove it and run
-`onboard tasks` again. A second apply with the same hash works only when the first one made the root entry.
+`onboard tasks` again. A task whose `timeoutSeconds` you raised is still there already.
+To take more tasks, the same hash works only when the first apply made the root entry. Else do a new dry run.
 
 It writes nothing and ends with exit code 2 when:
 
 - `--take` or `--plan` is missing, or a name is not in the plan.
-- The hash does not match the files and the config as they are now.
+- The hash does not match the files and the config as they are now, and a taken task is not there yet.
 - The config does not parse, or its `workspace` section has an error.
 - The folder cannot be a root: your home folder or a folder that holds it, a drive root, or a folder that Workspace never opens.
   The [root rules](workspace.md#turn-it-on) apply.

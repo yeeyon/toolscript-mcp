@@ -80,7 +80,8 @@ docs/workspace.md "Change files" has the details. On yes, with approval, run `no
 ## 5. Tasks
 
 A task is a fixed command that a program runs by its name. A task runs project code with the rights of the person.
-Nothing contains it, and each program that starts it asks first.
+Nothing contains it. Each program that starts it asks first, unless a policy rule allows `run_task` or `start_task` by
+its exact name.
 
 ### Long builds and tests
 
@@ -98,7 +99,8 @@ and offer only the one task below.
 4. Ask again before you write. The output has a command with `--apply`, under `To add tasks`. With approval, run it
    from the same folder. Change only the list after `--take`, to the names that the person chose. Then show the output.
 5. Apply adds no allow rule and changes no client file. It prints an `allow` command for `start_task`: show it, and
-   do not run it unless the person asks for that rule.
+   do not run it unless the person asks for that rule. When a rule allows or denies `start_task` already, apply says
+   so and prints no command.
 
 Apply writes each task with `"timeoutSeconds": 600`. For a task that ends at that limit, set a higher value, up to 3600.
 The person does this in an editor, or with the file of the one task below. The server reads tasks at its start only, so
