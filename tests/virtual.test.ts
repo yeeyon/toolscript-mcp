@@ -5,11 +5,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
 import path from 'node:path'
-import { parseConfig, type Config } from '../src/core/config.ts'
+import { parseConfig, type Config, type ServerKey } from '../src/core/config.ts'
+import { askText, checkCall, decide, refusedReport } from '../src/core/policy.ts'
+import { narrowDownstream, type Downstream } from '../src/host/downstream.ts'
 import { functionsOf } from '../src/core/functions.ts'
 import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
 import { describeSkills } from '../src/core/skills.ts'
-import { askedVirtual, functionsInView, narrowConfig } from '../src/core/virtual.ts'
+import { askedVirtual, functionsInView, inViewTool, narrowConfig } from '../src/core/virtual.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
 import { runRun } from '../src/host/runcommand.ts'
 
@@ -33,7 +35,7 @@ test('a config names views of its servers, the built-in Workspace among them', (
     virtual: { uat: { description: 'UAT', servers: { a: {}, workspace: {} } }, 'x-1': { servers: { b: {} } } },
   })
   assert.deepEqual(
-    [...virtuals!.values()].map(v => [v.name, [...v.servers]]),
+    [...virtuals!.values()].map(v => [v.name, [...v.servers.keys()]]),
     [
       ['uat', ['a', 'workspace']],
       ['x-1', ['b']],
@@ -59,9 +61,7 @@ test('each fault of a view is one error that names its place', () => {
   one({ uat: { servers: { workspace: {} } } }, 'virtual.uat.servers.workspace: mcpServers has no server')
   one({ uat: { servers: { a: true } } }, 'virtual.uat.servers.a: must be an object')
   // The keys of later slices are unknown keys today, so a view that needs them never runs wider than its text.
-  one({ uat: { servers: { a: {} }, policy: [{ match: 'mcp__a__*', action: 'allow' }] } }, 'virtual.uat.policy: unknown')
   one({ uat: { servers: { a: {} }, tools: {} } }, 'virtual.uat.tools: unknown')
-  one({ uat: { servers: { a: { tools: ['get_*'] } } } }, 'virtual.uat.servers.a.tools: unknown')
   one({ uat: { servers: { a: { from: 'a' } } } }, 'virtual.uat.servers.a.from: unknown')
 })
 
@@ -113,7 +113,7 @@ const FILES = [
 ]
 
 test('a view has the functions that write its tools only, also through another function', () => {
-  const view = { name: 'one', servers: new Set(['a']) } as never
+  const view = { name: 'one', servers: new Map([['a', undefined]]), policy: [] } as never
   assert.deepEqual(
     functionsInView(functionsOf(FILES), view).map(f => f.name),
     ['built', 'mine'],
@@ -158,4 +158,139 @@ test('run and functions try refuse while TOOLSCRIPT_VIRTUAL is set, as they woul
   const draft = path.join(import.meta.dirname, 'fixtures', 'virtual-draft.md')
   assert.equal(await runFunctions(['try', draft], io), 1)
   assert.match(printed.join('\n'), /functions try does not take a virtual server yet/)
+})
+
+const narrow = (view: object, flat: object = {}): Config =>
+  narrowConfig(config({ mcpServers: { a: SERVER, b: SERVER }, ...flat, virtual: { one: view } }), 'one')!
+
+test('tool globs and rules of a view parse, and each fault names its place', () => {
+  const view = narrow({
+    servers: { a: { tools: ['get_*', 'list'] }, b: {} },
+    policy: [{ match: 'mcp__a__*', action: 'ask' }],
+  }).virtual!
+  assert.deepEqual(
+    [...view.servers],
+    [
+      ['a', ['get_*', 'list']],
+      ['b', undefined],
+    ],
+  )
+  assert.deepEqual(view.policy, [{ match: 'mcp__a__*', action: 'ask', index: 0, from: 'virtual.one.policy' }])
+  const one = (extra: object, expected: string) => {
+    const errors = errorsOf({ mcpServers: { a: SERVER }, virtual: { uat: { servers: { a: {} }, ...extra } } })
+    assert.equal(errors.length, 1, errors.join('\n'))
+    assert.ok(errors[0]!.startsWith(expected), errors[0])
+  }
+  const tools = (value: unknown) => ({ servers: { a: { tools: value } } })
+  for (const value of ['get_*', [], [''], [1], ['mcp__a__get_*']])
+    one(tools(value), 'virtual.uat.servers.a.tools: must be a list')
+  one({ policy: {} }, 'virtual.uat.policy: must be an array')
+  one({ policy: [{ match: 'mcp__a__x', action: 'allow' }] }, 'virtual.uat.policy[0].action: must be "deny" or "ask"')
+  one({ policy: [{ match: 'x', action: 'deny' }] }, 'virtual.uat.policy[0].match: must be')
+  one({ policy: [{ match: 'mcp__a__x', action: 'deny', why: 1 }] }, 'virtual.uat.policy[0]: 1 unknown key')
+})
+
+test('a view holds the tools that a glob of their server matches, by their exact case', () => {
+  const view = narrow({ servers: { a: { tools: ['get_*', 'a?b'] } } }).virtual
+  for (const name of ['get_x', 'get_', 'get_*', 'a?b']) assert.ok(inViewTool(view, 'a', name), name)
+  for (const name of ['Get_x', 'GET_X', 'xget_x', 'axb']) assert.ok(!inViewTool(view, 'a', name), name)
+  assert.ok(!inViewTool(view, 'b', 'get_x'))
+  assert.ok(inViewTool(undefined, 'b', 'get_x'))
+})
+
+test('the stricter of the global rule and the view rules wins, and a view never allows', () => {
+  const actions = ['allow', 'ask', 'deny'] as const
+  const order = { allow: 0, ask: 1, deny: 2 }
+  for (const global of actions)
+    for (const own of ['ask', 'deny'] as const) {
+      const c = narrow(
+        { servers: { a: {} }, policy: [{ match: 'mcp__a__x', action: own }] },
+        { policy: [{ match: 'mcp__a__*', action: global }] },
+      )
+      const got = decide(c.policy, c.guards, 'mcp__a__x').action
+      assert.equal(got, order[global] > order[own] ? global : own, `${global} and ${own}`)
+      assert.equal(decide(c.policy, c.guards, 'mcp__a__y').action, global)
+    }
+  // Order does not matter between the rules of a view: the strictest that matches counts.
+  const both = narrow({
+    servers: { a: {} },
+    policy: [
+      { match: 'mcp__a__*', action: 'ask' },
+      { match: 'mcp__a__x', action: 'deny' },
+    ],
+  })
+  assert.equal(decide(both.policy, both.guards, 'mcp__a__x').action, 'deny')
+})
+
+test('a refusal by a view names the rule of the view, and never offers an allow rule for its ask', () => {
+  const c = narrow(
+    {
+      servers: { a: {} },
+      policy: [
+        { match: 'mcp__a__x', action: 'ask' },
+        { match: 'mcp__a__y', action: 'deny' },
+      ],
+    },
+    { policy: [{ match: 'mcp__*', action: 'allow' }] },
+  )
+  const check = (tool: string) => checkCall(c.policy, c.guards, new Set(), tool, new Set())
+  const asked = check('mcp__a__x') as { ok: false; error: string; needs?: string }
+  assert.equal(asked.ok, false)
+  assert.match(asked.error, /virtual\.one\.policy\[0\]/)
+  assert.doesNotMatch(asked.error, /add |no policy rule/)
+  assert.equal(asked.needs, undefined)
+  assert.equal(checkCall(c.policy, c.guards, new Set(['mcp__a__x']), 'mcp__a__x', new Set()).ok, true)
+  assert.match((check('mcp__a__y') as { error: string }).error, /^denied by virtual\.one\.policy\[1\] /)
+  const report = refusedReport({ ask: ['mcp__a__x'], interactive: [] }, 'unsupported', c.guards)
+  assert.match(report, /virtual\.one\.policy\[0\]/)
+  assert.doesNotMatch(report, /No policy rule allows|add \{/)
+  const prompt = askText({ ask: ['mcp__a__x'], interactive: [] }, 'code', c.guards)
+  assert.doesNotMatch(prompt, /no policy rule allows/)
+  assert.match(prompt, /virtual\.one\.policy\[0\]/)
+})
+
+test('a function that writes a hidden tool is not in the view, however it writes it', () => {
+  const view = narrow({ servers: { a: { tools: ['get_*'] } } }).virtual
+  const files = [
+    file('byCall', `async () => call("mcp__a__secret", {})`),
+    file('byTools', `async () => tools.a.secret({})`),
+    file('byKey', `async () => tools["a"]["secret"]({})`),
+    file('through', `async () => lib.byCall()`),
+    file('described', `async () => 1`, 'Reads what mcp__a__secret gave.'),
+    file('allowed', `async () => [call("mcp__a__get_x", {}), tools.a.get_y({})]`, 'Uses mcp__a__get_x.'),
+    file('server', `async () => 1`, 'Reads mcp__a__* and nothing else.'),
+    file('built', 'async ({ k }) => [call(`mcp__a__${k}`, {}), call("mcp__a__" + k, {})]'),
+  ]
+  assert.deepEqual(
+    functionsInView(functionsOf(files), view).map(f => f.name),
+    ['allowed', 'built', 'server'],
+  )
+})
+
+test('the servers of a view list its tools only, in every state and in each link', async () => {
+  const tool = (name: string) => ({ name, inputSchema: {} })
+  const tools = [tool('get_x'), tool('Get_x'), tool('secret')]
+  const states = [
+    { key: 'a', status: 'connected', tools },
+    { key: 'a', status: 'asleep', tools },
+    { key: 'a', status: 'failed', reason: 'no' },
+  ]
+  const downstream = {
+    states: () => states,
+    client: async (key: string) => (key === 'a' ? { ok: true, tools, client: 1 } : { ok: false, reason: 'no' }),
+  } as unknown as Downstream
+  const view = narrow({ servers: { a: { tools: ['get_*'] } } }).virtual
+  const narrowed = narrowDownstream(downstream, view)
+  assert.deepEqual(
+    narrowed.states().map(s => ('tools' in s ? s.tools.map(t => t.name) : s.status)),
+    [['get_x'], ['get_x'], 'failed'],
+  )
+  const link = await narrowed.client('a' as ServerKey)
+  assert.ok(link.ok)
+  assert.deepEqual(
+    link.tools.map(t => t.name),
+    ['get_x'],
+  )
+  assert.equal(narrowDownstream(downstream, undefined), downstream)
+  assert.equal(narrowDownstream(downstream, narrow({ servers: { a: {} } }).virtual), downstream)
 })

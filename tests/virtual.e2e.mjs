@@ -51,13 +51,31 @@ const HIDDEN = [...MANY.filter(k => !IN_UAT.includes(k)), 'broken', 'locked']
 /** A hidden server key as a whole word: `grafana-sit` is not in `grafana-uat`, and `extra-1` is not in `extra-10`. */
 const HIDDEN_WORD = new RegExp(`(?<![A-Za-z0-9-])(?:${HIDDEN.join('|')})(?![A-Za-z0-9-])`)
 
+// Slice 3: a view with tool globs and rules. `tracker` lists 201 tools: the hidden ones are those with `secret` in the name,
+// one differs from a shown one in its case only, and one shown name looks like a glob.
+const SECRETS = [
+  'secret_export',
+  'secret_delete',
+  'Get_secret',
+  ...Array.from({ length: 136 }, (_, i) => `secret_${i + 1}`),
+]
+const EXTRA = ['get_*', ...SECRETS]
 const VIRTUAL = {
+  narrow: {
+    servers: { tracker: { tools: ['get_*', 'list_things'] }, 'grafana-uat': {} },
+    policy: [
+      { match: 'mcp__tracker__get_thing_2', action: 'ask' },
+      { match: 'mcp__tracker__get_thing_3', action: 'deny' },
+      { match: 'mcp__tracker__get_thing_60', action: 'ask' },
+    ],
+  },
   uat: { description: 'Work, UAT', servers: Object.fromEntries(IN_UAT.map(k => [k, {}])) },
   down: { servers: { broken: {}, locked: {}, tracker: {} } },
 }
 
 const POLICY = [
   { match: 'mcp__*__get_thing_60', action: 'deny' },
+  { match: 'mcp__*__get_new_denied', action: 'deny' },
   { match: 'mcp__*__get_thing_59', action: 'ask' },
   { match: 'mcp__grafana-sit__*', action: 'allow' },
   { match: 'mcp__*', action: 'allow' },
@@ -67,7 +85,7 @@ const fn = (name, description, body) =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n\`\`\`js\n${body}\n\`\`\`\n`
 
 /** A config folder, a HOME with saved functions and hints, and one call log for each fake server. */
-const setup = ({ virtual = true } = {}) => {
+const setup = ({ virtual = true, extra = false } = {}) => {
   const home = tempDir('home')
   const logs = tempDir('logs')
   const tmp = tempDir('tmp')
@@ -77,6 +95,7 @@ const setup = ({ virtual = true } = {}) => {
   )
   mcpServers.broken = { command: process.execPath, args: [path.join(logs, 'no-such-script.mjs')] }
   mcpServers.locked = { type: 'http', url: LOCKED_URL, oauth: {} }
+  if (extra) mcpServers.tracker.env.BENCH_EXTRA = JSON.stringify(EXTRA)
   const file = path.join(tempDir('config'), 'config.json')
   fs.writeFileSync(file, JSON.stringify({ mcpServers, policy: POLICY, ...(virtual && { virtual: VIRTUAL }) }))
   const functions = path.join(home, '.toolscript-mcp', 'functions')
@@ -102,6 +121,14 @@ const setup = ({ virtual = true } = {}) => {
     path.join(functions, 'obj.md'),
     fn('byObject', 'List things by object.', `async () => await tools["github-work"].list_things({})`),
   )
+  if (extra)
+    for (const [file, name, description, body] of [
+      ['exports.md', 'exportsIt', 'Export.', `async () => await call("mcp__tracker__secret_export", {})`],
+      ['dotted.md', 'deletesIt', 'Delete.', `async () => await tools.tracker.secret_delete({})`],
+      ['told.md', 'toldOf', 'Reads what mcp__tracker__secret_1 gave.', `async () => 1`],
+      ['reads.md', 'readsIt', 'Read one.', `async () => await call("mcp__tracker__get_thing_1", {})`],
+    ])
+      fs.writeFileSync(path.join(functions, file), fn(name, description, body))
   const hints = path.join(home, '.toolscript-mcp', 'hints')
   fs.mkdirSync(hints, { recursive: true })
   fs.writeFileSync(path.join(hints, 'github-work.md'), '---\nservers: [github-work]\n---\n- Work account note.\n')
@@ -141,10 +168,12 @@ const spawnHost = (s, { main = MAIN, args = [], env = {} } = {}) => {
 }
 
 /** A session of one era. `ask(method, params)` gives the result; `seen` holds every answer as text. */
-const open = async (s, era, options = {}) => {
+const open = (s, era, options = {}) => openWith(s, era, options, CLAUDE_CODE_CAPABILITIES)
+
+const openWith = async (s, era, options, capabilities) => {
   const host = spawnHost(s, { ...options, env: { TOOLSCRIPT_PROTOCOL: era, ...options.env } })
   const transport = streamTransport(host.child.stdout, host.child.stdin)
-  const client = createClient(transport, { capabilities: CLAUDE_CODE_CAPABILITIES, timeoutMs: 60_000 })
+  const client = createClient(transport, { capabilities, timeoutMs: 60_000 })
   const seen = []
   const ask = async (method, params = {}) => {
     const reply = await (era === 'legacy' ? client.legacyRequest(method, params) : client.request(method, params))
@@ -371,6 +400,148 @@ for (const era of ['legacy', 'auto']) {
   })
 }
 
+const NARROW = { args: ['--virtual', 'narrow'] }
+const listsOf = (s, key) =>
+  fs
+    .readFileSync(path.join(s.logs, `${key}.list`), 'utf8')
+    .split('\n')
+    .filter(Boolean).length
+const callsOf = (s, key) =>
+  called(s, key)
+    ? fs
+        .readFileSync(path.join(s.logs, key), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line).tool)
+    : []
+
+for (const era of ['legacy', 'auto']) {
+  test(`3(a) ${era}: a filtered tool, literal or built, is a name that no server lists, and no request reaches the server`, async () => {
+    const s = setup({ extra: true })
+    const host = await open(s, era, NARROW)
+    try {
+      await host.search('')
+      const lists = listsOf(s, 'tracker')
+      const programs = [
+        t => `return await call("mcp__tracker__${t}", {})`,
+        t => `const n = ["${t.slice(0, 3)}", "${t.slice(3)}"].join(""); return await call("mcp__tracker__" + n, {})`,
+        t => `try { return await call("mcp__tracker__${t}", {}) } catch (e) { return e.message }`,
+        t => `return await tools.tracker.${t}({})`,
+      ]
+      // A hidden name against a name of the same length that the server does not have. The text lists the shown tools.
+      for (const [hidden, unknown] of [
+        ['secret_export', 'secrex_export'],
+        ['Get_secret', 'Get_secrex'],
+      ])
+        for (const program of programs) {
+          const masks = (text, t) => masked(s, text).replaceAll(t, '<t>').replaceAll(t.slice(3), '<e>')
+          assert.equal(masks(await host.run(program(hidden)), hidden), masks(await host.run(program(unknown)), unknown))
+        }
+      // The unknown names list the tools again, once each in the pause of the server: the hidden ones add no request.
+      assert.ok(listsOf(s, 'tracker') <= lists + 1, `${listsOf(s, 'tracker')} lists after ${lists}`)
+      assert.match(await host.run(`return await call("mcp__tracker__get_*", {})`), /get_\*/)
+    } finally {
+      await host.close()
+    }
+    assert.deepEqual(callsOf(s, 'tracker'), ['get_*'])
+  })
+
+  test(`3(b) ${era}: a global deny beats the view, a view ask asks a globally allowed tool, a view deny refuses`, async () => {
+    const s = setup({ extra: true })
+    const host = await open(s, era, NARROW)
+    try {
+      const built = n => `const n = "get_thing_" + ${n}; return await call("mcp__tracker__" + n, {})`
+      const asked = await host.run(built(2))
+      assert.match(asked, /virtual\.narrow\.policy\[0\] \{"match": "mcp__tracker__get_thing_2", "action": "ask"\} asks/)
+      assert.doesNotMatch(asked, /No allow rule|add \{/)
+      assert.match(await host.run(built(3)), /denied by virtual\.narrow\.policy\[1\]/)
+      // Global deny, view ask: the deny of the config is the answer.
+      assert.match(await host.run(built(60)), /denied by policy\[0\]/)
+      assert.match(await host.run(built(4)), /get_thing_4/)
+    } finally {
+      await host.close()
+    }
+    // A literal name of a view ask is asked before the run: a client that cannot ask gets no run, and no advice to allow it.
+    const quiet = await openWith(s, era, NARROW, {})
+    try {
+      const report = await quiet.run(`return await call("mcp__tracker__get_thing_2", {})`)
+      assert.match(report, /did not run/)
+      assert.match(report, /virtual\.narrow\.policy\[0\]/)
+      assert.doesNotMatch(report, /No allow rule|add \{/)
+    } finally {
+      await quiet.close()
+    }
+    assert.deepEqual(callsOf(s, 'tracker'), ['get_thing_4'])
+  })
+
+  test(`3(c) ${era}: a tool that a server adds during a run is in the view when a glob matches, under the global rules`, async () => {
+    const s = setup({ extra: true })
+    const host = await open(s, era, NARROW)
+    try {
+      const out = await host.run(`
+        await call("mcp__tracker__list_things", { id: "grow" })
+        const out = []
+        for (const t of ["get_new_ok", "get_new_denied", "secret_new"]) {
+          const name = "mcp__tracker__" + t
+          try { out.push(await call(name, {})) } catch (e) { out.push(e.message) }
+        }
+        return out`)
+      assert.match(out, /denied by policy\[1\]/)
+      assert.match(out, /no tool \\\\?"mcp__tracker__secret_new/)
+      const listing = await host.search('mcp__tracker__get_new_ok')
+      assert.match(listing, /get_new_ok/)
+    } finally {
+      await host.close()
+    }
+    assert.deepEqual(callsOf(s, 'tracker'), ['list_things', 'get_new_ok'])
+  })
+
+  test(`3(d) ${era}: no text of the model names a hidden tool`, async () => {
+    const s = setup({ extra: true })
+    const host = await open(s, era, NARROW)
+    // Each text, with the names that the request itself wrote taken out.
+    const texts = []
+    const keep = (text, ...written) => texts.push(written.reduce((t, w) => t.replaceAll(w, '<written>'), text))
+    try {
+      keep(JSON.stringify(host.opening))
+      keep(JSON.stringify((await host.ask('tools/list')).tools))
+      for (const query of ['', 'tracker', 'get thing', 'export', 'delete', 'things', 'read', 'nosuchword'])
+        keep(await host.search(query), query)
+      const limited = await host.ask('tools/call', { name: 'search_tools', arguments: { query: 'get', limit: 100 } })
+      keep(limited.content[0].text)
+      // A typing error next to hidden names: the suggestion comes from the shown tools only.
+      for (const typo of ['secret_expor', 'secret_delet', 'get_secre', 'get_thing_0'])
+        keep(await host.run(`return await call("mcp__tracker__${typo}", {})`), typo)
+      for (const name of ['secret_export', 'Get_secret']) {
+        keep(await host.search(`mcp__tracker__${name}`), name)
+        keep(await host.run(`return await call("mcp__tracker__${name}", { bad: 1 })`), name)
+      }
+      keep(await host.run(`return await call("mcp__tracker__get_thing_1", { nosuch: 1 })`))
+      keep(await host.run(`return Object.keys(tools.tracker ?? {})`))
+      keep(await host.run(`const n = "get_thing_"; return await call("mcp__tracker__" + n + "0", {})`))
+      for (const name of ['exportsIt', 'deletesIt', 'toldOf', 'readsIt'])
+        keep(await host.run(`return await lib.${name}()`), name)
+      if (era === 'auto') {
+        const { skills } = await host.ask('skills/list')
+        keep(JSON.stringify(skills))
+        for (const skill of skills) keep(JSON.stringify(await host.ask('resources/read', { uri: skill.uri })))
+        const args = { server: 'tracker', text: 'A note.', why: 'A test.' }
+        keep(JSON.stringify(await host.ask('tools/call', { name: 'add_hint', arguments: args })))
+      }
+    } finally {
+      await host.close()
+    }
+    const all = texts.join('\n')
+    assert.match(all, /get_thing_1/)
+    assert.match(all, /readsIt/)
+    assert.doesNotMatch(all, /exportsIt\(|lib\.deletesIt|lib\.toldOf/)
+    // Each hidden name, and not the word of fixed texts such as `secrets`.
+    const at = all.search(/secret_(?:\d|export|delete|new)|get_secret/i)
+    assert.equal(at, -1, all.slice(Math.max(0, at - 200), at + 100))
+    assert.deepEqual(callsOf(s, 'tracker'), ['get_thing_1'])
+  })
+}
+
 test('the built-in Workspace is in a view only when the view names it', async () => {
   const s = setup()
   const root = tempDir('root')
@@ -435,14 +606,15 @@ test('(d) an unknown name, bad grammar, an allow rule and an unknown key inside 
   await refused(
     c => (c.virtual.uat.policy = [{ match: 'mcp__tracker__*', action: 'allow' }]),
     { args: ['--virtual', 'uat'] },
-    'virtual.uat.policy: unknown key',
+    'virtual.uat.policy[0].action: must be "deny" or "ask"',
   )
   // An error in a view that nobody selected stops the start too.
   await refused(
-    c => (c.virtual.down.servers.tracker.tools = ['get_*']),
+    c => (c.virtual.down.servers.tracker.from = 'tracker'),
     {},
-    'virtual.down.servers.tracker.tools: unknown key',
+    'virtual.down.servers.tracker.from: unknown',
   )
+  await refused(c => (c.virtual.down.servers.tracker.tools = []), {}, 'virtual.down.servers.tracker.tools: must be')
   await refused(c => (c.virtual.uat.servers.nosuch = {}), {}, 'virtual.uat.servers.nosuch: mcpServers has no server')
 })
 
