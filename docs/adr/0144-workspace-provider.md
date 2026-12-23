@@ -66,7 +66,7 @@ The policy reload of each run never reads it, so no reload can widen a root, a w
   exclusion. A glob with no `/` matches the name of any part, at any depth. A glob with `/` matches the path from the
   entry path, and a folder that it names takes each path below it. Up to 64 globs of 200 characters, with at most 6 wildcards. A glob is relative to the entry path, not to the session root, so it holds when a client root or a start folder narrows the root. A start folder that an exclude glob hides makes Workspace unavailable. A client root that a glob hides is dropped.
 - `skip`: folder names that `list` and `search` do not enter. It replaces the default list.
-- `gitignore`: `true` by default. `false` turns off the read of the `.gitignore` of the root. Any other value is a config
+- `gitignore`: `true` by default. `false` turns off the read of the `.gitignore` files and of `.git/info/exclude`. Any other value is a config
   error that names the key. See [`.gitignore` files](#gitignore-files).
 - An error in the section, or a clash with an `mcpServers` entry of the key `workspace`, makes only the entry
   `workspace` invalid. The other servers start. Every error names its key and holds no value of the file.
@@ -233,8 +233,19 @@ never access control: `read`, `stat`, `diff`, `edit`, `write` and `run_task` nev
 - Issue #332 widened this to the `.gitignore` files below the root (decision 064): one in each folder that the walk enters
   hides the names below its folder, a deeper file over a higher one, at most `LIMITS.ignoreFiles` (200) files for a call,
   each read as the root's file is. A `path` below the root applies the files of the folders down to it.
-- Deferred: `.gitignore` files above the root, `.git/info/exclude`, the global ignore file, a count of ignored
-  names in a result, and a new field of a result.
+- Issue #383 added `.git/info/exclude` of the effective root, because a linked worktree or a note folder that only it
+  hides used up the time of a walk and gave matches from the wrong copy. It replaces the earlier decision that this file
+  counts for nothing.
+  - It is the lowest layer: each `.gitignore` decides over it, as in git. `"gitignore": false` turns it off too.
+  - It is read through the same confined open, parser and limits as a `.gitignore`. This one internal read passes the
+    exclusion of `.git`. No tool can reach `.git`, and the text reaches no result, error or log line.
+  - It takes no place among the `LIMITS.ignoreFiles` files of a call.
+  - A `path` that only this file ignores drops the file and keeps the `.gitignore` rules.
+  - A `.git` that is a file (a linked worktree) or that is not there gives no rules. `gitdir:` is never followed, because
+    it points outside the root. A root below the top of a repository takes nothing from above it.
+  - `core.excludesFile` and nested repositories are not covered.
+- Deferred: `.gitignore` files above the root, the global ignore file, a count of ignored names in a result, and a new
+  field of a result.
 
 ## Parallel walks
 
