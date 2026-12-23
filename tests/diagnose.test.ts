@@ -793,10 +793,11 @@ describe('tools workspace', () => {
     const s = setup({ mcpServers: {}, workspace: { roots: [{ path: root }] } })
     assert.equal(await s.tools('workspace'), 0, s.printed.join('\n'))
     assert.deepEqual(s.printed, [
-      'workspace: connected, 5 tools',
+      'workspace: connected, 6 tools',
       'mcp__workspace__list read-only allow',
       'mcp__workspace__search read-only allow',
       'mcp__workspace__read read-only allow',
+      'mcp__workspace__read_image read-only allow',
       'mcp__workspace__stat read-only allow',
       'mcp__workspace__diff read-only allow',
     ])
@@ -806,7 +807,7 @@ describe('tools workspace', () => {
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(ROOT, 'ws-write-')))
     const s = setup({ mcpServers: {}, workspace: { roots: [{ path: root, write: true }] } })
     assert.equal(await s.tools('workspace'), 0, s.printed.join('\n'))
-    assert.deepEqual(s.printed.slice(0, 1), ['workspace: connected, 7 tools'])
+    assert.deepEqual(s.printed.slice(0, 1), ['workspace: connected, 8 tools'])
     assert.ok(s.printed.includes('mcp__workspace__edit destructive ask'), s.printed.join('\n'))
     assert.ok(s.printed.includes('mcp__workspace__write destructive ask'), s.printed.join('\n'))
     // An allow rule for the exact name is the one a person can add: the printed command names it.

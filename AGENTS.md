@@ -163,7 +163,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     confined file system, with a proof of each open for each OS, the first-use test of the method, the identity of the
     root and a `Hook` that runs before each lookup of a name, so a test swaps a folder between two lookups. `provider.ts`:
     the in-process MCP server over an SDK `InMemoryTransport`, one handler for each entry of `WORKSPACE_TOOLS` (`search`
-    answers its `files` and `count` modes from the whole text of each file, and with `regex` hands the text of each proven file to the worker of `regexscan.ts`). `bind.ts`:
+    answers its `files` and `count` modes from the whole text of each file, and with `regex` hands the text of each proven file to the worker of `regexscan.ts`; `read_image` (issue #287) returns a PNG, JPEG, GIF or WebP file, typed by `imageTypeOf`, as a text block and an image block, and has no `outputSchema`; its tests are `tests/workspace-image.test.ts`, `tests/images-negative.test.ts` and `tests/frames.test.ts`, with `tests/images-rig.ts` and `tests/frames-server.mjs`). `bind.ts`:
     the binding of a session to its root at the start (`bindWorkspace`), and the link that `downstream.ts` takes. The
     broker never shares it, and it is never lazy. `write.ts`: the lock of a change (one in the process, and a lock file
     under `~/.toolscript-mcp/locks` through `takeLock`). `confined.ts` also holds the proven write for each OS. The

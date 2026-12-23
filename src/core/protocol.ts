@@ -574,6 +574,10 @@ const IMAGE_HEADS: Readonly<Record<string, (bytes: Uint8Array) => boolean>> = {
 
 export const SHOWN_IMAGE_TYPES: ReadonlySet<string> = new Set(Object.keys(IMAGE_HEADS))
 
+/** The type of an image that shows, from the first bytes alone, or undefined. */
+export const imageTypeOf = (bytes: Uint8Array): string | undefined =>
+  Object.keys(IMAGE_HEADS).find(type => IMAGE_HEADS[type]!(bytes))
+
 /** True when `bytes` start as an image of `mimeType` does, and that type shows. */
 export const holdsImage = (mimeType: string, bytes: Uint8Array): boolean =>
   Object.hasOwn(IMAGE_HEADS, mimeType) && IMAGE_HEADS[mimeType]!(bytes)

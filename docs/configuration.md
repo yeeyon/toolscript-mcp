@@ -218,6 +218,41 @@ return panel.attachments[0]
 - The result text names each returned image that does not show, and the reason. It does not copy a reference
   that no call of the session wrote.
 
+### Image files of the project
+
+The `read_image` tool of [Workspace](workspace.md) gives a program an image file of the project. It takes a PNG, JPEG,
+GIF or WebP file of at most 4 MiB. The first bytes decide the type, not the file name.
+
+```js
+const shot = await call("mcp__workspace__read_image", { path: "docs/diagram.png" })
+const img = shot.attachments[0]
+const text = await call("mcp__vision__ocr", { image: await readFile(img.file, "base64"), mimeType: img.mimeType })
+return { text, img }
+```
+
+`shot.value` holds `path`, `mimeType`, `bytes` and `hash`. Each call writes one attachment, so the limits above apply.
+A program cannot resize, crop or compare pixels. For that work, use a tool of an image server.
+
+### Frames
+
+To poll for frames, take snapshots in a loop and keep each changed one:
+```js
+const picked = []
+let prev
+for (let i = 0; i < 20 && picked.length < 4; i++) {
+  const frame = (await call("mcp__cam__snapshot", {})).attachments[0]
+  const data = await readFile(frame.file, "base64")
+  if (data !== prev) picked.push({ at: new Date().toISOString(), image: frame })
+  prev = data
+  await sleep(500)
+}
+return picked
+```
+
+The program compares the exact bytes, which fits screenshots. Camera frames always differ, so choose them by time.
+A run ends at `sandbox.timeoutSeconds`. Continuous video and model checkpoints inside a program are not supported:
+use the loop above instead. The MCP SDK client ran both programs. Claude Code, Codex and Cursor are not tested.
+
 ## Untrusted text
 
 Some servers mark text from outside sources as untrusted. The Azure DevOps MCP server wraps each text block in this

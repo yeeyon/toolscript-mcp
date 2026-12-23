@@ -105,6 +105,7 @@ export type WorkspaceCode =
   | 'not-folder'
   | 'too-large'
   | 'binary'
+  | 'not-image'
   | 'encoding'
   | 'root-changed'
   | 'unavailable'
@@ -683,6 +684,18 @@ export const WORKSPACE_TOOLS = {
         size: { type: 'integer' },
       },
       required: ['path', 'content', 'hash', 'encoding', 'size'],
+    },
+  },
+  // No outputSchema: call() gives { value, attachments } for an image, so a schema of the value alone would mislead.
+  read_image: {
+    class: 'read',
+    description:
+      'Read one PNG, JPEG, GIF or WebP file of at most 4 MiB, typed by its first bytes. call() returns { value: { path, mimeType, bytes, hash }, attachments: [image] }. readFile(attachments[0].file, "base64") gives a tool its bytes. Return the image to see it.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: pathArg('The file, relative to the workspace root, with /.') },
+      required: ['path'],
+      additionalProperties: false,
     },
   },
   stat: {

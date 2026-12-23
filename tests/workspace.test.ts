@@ -519,6 +519,7 @@ describe('the tool table', () => {
       'list',
       'search',
       'read',
+      'read_image',
       'stat',
       'run_task',
       'start_task',
@@ -534,7 +535,9 @@ describe('the tool table', () => {
       )
       assert.equal(WORKSPACE_TOOLS[name].inputSchema.type, 'object')
       assert.equal((WORKSPACE_TOOLS[name].inputSchema as { additionalProperties: boolean }).additionalProperties, false)
-      assert.equal(WORKSPACE_TOOLS[name].outputSchema.type, 'object')
+      // read_image has none: call() gives { value, attachments } for it, which an output schema cannot say.
+      const tool = WORKSPACE_TOOLS[name]
+      assert.equal('outputSchema' in tool ? tool.outputSchema.type : 'none', name === 'read_image' ? 'none' : 'object')
       // search is the longest: the .gitignore sentence, the query array sentence and the truncated sentence.
       assert.ok(
         WORKSPACE_TOOLS[name].description.length > 20 &&
