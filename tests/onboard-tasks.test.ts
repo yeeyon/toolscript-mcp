@@ -8,7 +8,7 @@ import path from 'node:path'
 import { after, describe, test } from 'node:test'
 import { parseConfig } from '../src/core/config.ts'
 import { TASK_NAME } from '../src/core/task.ts'
-import { chooseTasks, taskLines, type Input, type Npm } from '../src/core/onboardtasks.ts'
+import { chooseTasks, ONBOARD_TASKS_USAGE, taskLines, type Input, type Npm } from '../src/core/onboardtasks.ts'
 import { detectLines, scan } from '../src/host/onboardtasks.ts'
 import { runOnboard } from '../src/host/onboard.ts'
 
@@ -46,8 +46,13 @@ const POSIX_NPM: Npm = { command: 'npm', args: [] }
 const input = (name: string, text: string, folder: string[] = []): Input => ({ folder, name, text })
 const choose = (inputs: Input[], npm = POSIX_NPM, platform = 'linux') => chooseTasks(inputs, npm, platform, digest)
 
-const run = (root: string, extra: { platform?: string; execPath?: string; now?: () => number } = {}) =>
-  detectLines({ root, platform: 'linux', execPath: process.execPath, now: Date.now, ...extra }).join('\n')
+// One home for every run: the plan hash holds the path of the config.
+let ownHome: string | undefined
+const run = async (root: string, extra: { platform?: string; execPath?: string; now?: () => number } = {}) => {
+  const home = (ownHome ??= temp())
+  const o = { root, platform: 'linux', execPath: process.execPath, now: Date.now, env: {}, home, ...extra }
+  return (await detectLines({ ...o, file: path.join(home, 'config.json') }, { kind: 'npx' } as never)).join('\n')
+}
 const planOf = (text: string) => /^plan: ([0-9a-f]{16})$/mu.exec(text)![1]!
 
 const monorepo = () =>
@@ -59,10 +64,10 @@ const monorepo = () =>
   })
 
 describe('onboard tasks: a fixture monorepo (criteria 15 and 16)', () => {
-  test('prints each candidate with name, cwd and exact command, and writes nothing', () => {
+  test('prints each candidate with name, cwd and exact command, and writes nothing', async () => {
     const root = monorepo()
     const before = snapshot(root)
-    const text = run(root)
+    const text = await run(root)
     assert.deepEqual(snapshot(root), before)
     assert.ok(text.includes('tasks found: 7'), text)
     for (const [name, cwd, command] of [
@@ -153,9 +158,9 @@ describe('onboard tasks: npm on each system (criterion 17)', () => {
     )
   })
 
-  test('Windows finds npm-cli.js beside node.exe, and says why when it is not there', () => {
+  test('Windows finds npm-cli.js beside node.exe, and says why when it is not there', async () => {
     const root = temp({ 'package.json': pkg({ test: 'x' }) })
-    const without = run(root, { platform: 'win32', execPath: path.join(temp(), 'node.exe') })
+    const without = await run(root, { platform: 'win32', execPath: path.join(temp(), 'node.exe') })
     assert.ok(without.includes('tasks found: 0'), without)
     assert.equal(without.split('\n').filter(l => l.includes('npm-cli.js')).length, 1)
   })
@@ -164,44 +169,44 @@ describe('onboard tasks: npm on each system (criterion 17)', () => {
   test(
     'Windows names the real folder of node, not the link that started it',
     { skip: process.platform !== 'win32' },
-    () => {
+    async () => {
       const root = temp({ 'package.json': pkg({ test: 'x' }) })
       const node = temp({ 'node.exe': '', 'node_modules/npm/bin/npm-cli.js': '' })
       const link = path.join(temp(), 'shell')
       fs.symlinkSync(node, link, 'junction')
-      const found = run(root, { platform: 'win32', execPath: path.join(link, 'node.exe') })
+      const found = await run(root, { platform: 'win32', execPath: path.join(link, 'node.exe') })
       const command = [path.join(node, 'node.exe'), path.join(node, 'node_modules', 'npm', 'bin', 'npm-cli.js')]
       assert.ok(found.includes(`command: [${command.map(w => JSON.stringify(w)).join(', ')}, "run", "test"]`), found)
     },
   )
 
   for (const lock of ['pnpm-lock.yaml', 'yarn.lock'])
-    test(`${lock} in the folder or above it: not proposed, one line says why`, () => {
+    test(`${lock} in the folder or above it: not proposed, one line says why`, async () => {
       const root = temp({ 'a/b/package.json': pkg({ build: 'x', test: 'y' }), [lock]: '' })
       for (const start of [root, path.join(root, 'a')]) {
         if (start !== root) fs.mkdirSync(path.join(root, '.git'))
-        const text = run(start)
+        const text = await run(start)
         assert.ok(text.includes('tasks found: 0'), text)
         assert.equal(text.split('\n').filter(l => l.includes(lock)).length, 1, text)
       }
     })
 
-  test('a lockfile above the start folder does not count outside a git repository', () => {
+  test('a lockfile above the start folder does not count outside a git repository', async () => {
     const root = temp({ 'a/package.json': pkg({ build: 'x' }), 'yarn.lock': '' })
-    assert.ok(run(path.join(root, 'a')).includes('tasks found: 1'))
+    assert.ok((await run(path.join(root, 'a'))).includes('tasks found: 1'))
   })
 })
 
 describe('onboard tasks: hostile input and bounds (criterion 18)', () => {
-  test('a script name outside the rule is never proposed or printed', () => {
+  test('a script name outside the rule is never proposed or printed', async () => {
     const root = temp({ 'package.json': pkg({ 'test; rm -rf /': 'x', ['b'.repeat(65)]: 'x', 'build\n': 'x' }) })
-    const text = run(root)
+    const text = await run(root)
     assert.ok(text.includes('tasks found: 0') && !text.includes('rm -rf'), text)
   })
 
-  test('a script body is printed escaped and capped at 200 characters', () => {
+  test('a script body is printed escaped and capped at 200 characters', async () => {
     const body = 'a\u001b[2J\u007f\u009b\u202e\u2028\u{e0001}\r\n' + 'b'.repeat(500)
-    const text = run(temp({ 'package.json': pkg({ build: body }) }))
+    const text = await run(temp({ 'package.json': pkg({ build: body }) }))
     assert.doesNotMatch(text.replaceAll('\n', ''), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
     assert.ok(text.includes('\\u001b') && text.includes('\\u202e') && text.includes('\\udb40\\udc01'), text)
     const line = text.split('\n').find(l => l.includes('script build: '))!
@@ -213,20 +218,20 @@ describe('onboard tasks: hostile input and bounds (criterion 18)', () => {
     assert.doesNotMatch(lines.join(''), /\p{Cc}/u)
   })
 
-  test('a package.json of 5 MiB is skipped, and so is one that is not JSON', () => {
+  test('a package.json of 5 MiB is skipped, and so is one that is not JSON', async () => {
     const root = temp({ 'package.json': pkg({ build: 'x'.repeat(5 * 1024 * 1024) }), 'b/package.json': '{' })
-    const text = run(root)
+    const text = await run(root)
     assert.ok(text.includes('tasks found: 0'), text)
     assert.ok(text.includes('- "package.json": it is over 1048576 bytes'), text)
     assert.ok(text.includes('- "b/package.json": it is not valid JSON'), text)
   })
 
-  test('a link is not followed', () => {
+  test('a link is not followed', async () => {
     const outside = temp({ 'package.json': pkg({ build: 'x' }) })
     const root = temp()
     // A junction needs no right on Windows. Elsewhere the type is ignored.
     fs.symlinkSync(outside, path.join(root, 'linked'), 'junction')
-    const text = run(root)
+    const text = await run(root)
     assert.ok(text.includes('tasks found: 0'), text)
     assert.ok(text.includes('- "linked": it is a link'), text)
   })
@@ -254,28 +259,28 @@ describe('onboard tasks: hostile input and bounds (criterion 18)', () => {
     assert.match(stopped.join(), /after 50 files/u)
   })
 
-  test('the scan stops after 2 s and says so', () => {
+  test('the scan stops after 2 s and says so', async () => {
     const root = temp({ 'package.json': pkg({ build: 'x' }) })
     let time = 0
-    const text = run(root, { now: () => (time += 2001) })
+    const text = await run(root, { now: () => (time += 2001) })
     assert.ok(text.includes('the scan stopped after 2 s'), text)
   })
 })
 
 describe('onboard tasks: the plan hash and the command line', () => {
-  test('the same files give the same hash, and a changed input or a new candidate another one', () => {
+  test('the same files give the same hash, and a changed input or a new candidate another one', async () => {
     const root = monorepo()
-    const first = planOf(run(root))
-    assert.equal(planOf(run(root)), first)
+    const first = planOf(await run(root))
+    assert.equal(planOf(await run(root)), first)
     const seen = new Set([first])
-    const write = (name: string, text: string) => {
+    const write = async (name: string, text: string) => {
       fs.writeFileSync(path.join(root, name), text)
-      seen.add(planOf(run(root)))
+      seen.add(planOf(await run(root)))
     }
-    write('My Gateway.sln', 'changed')
-    write('packages/app/package.json', pkg({ lint: 'eslint src', start: 'node .' }))
-    write('yarn.lock', '')
-    write('svc/Other.sln', '')
+    await write('My Gateway.sln', 'changed')
+    await write('packages/app/package.json', pkg({ lint: 'eslint src', start: 'node .' }))
+    await write('yarn.lock', '')
+    await write('svc/Other.sln', '')
     assert.equal(seen.size, 5)
   })
 
@@ -289,9 +294,9 @@ describe('onboard tasks: the plan hash and the command line', () => {
       launch: { kind: 'node' } as never,
       print: (text: string) => void printed.push(text),
     }
-    for (const args of [['--apply'], ['--take', 'x'], ['--plan', 'x'], ['--config', 'x'], ['--server', 'x'], ['x']])
+    for (const args of [['--apply'], ['--take', 'x'], ['--plan', 'x'], ['--server', 'x'], ['x']])
       assert.equal(await runOnboard(['tasks', ...args], io), 2, args.join(' '))
     assert.equal(await runOnboard(['tasks', '--help'], io), 0)
-    assert.equal(printed.at(-1), 'usage: toolscript-mcp onboard tasks [--help]')
+    assert.equal(printed.at(-1), ONBOARD_TASKS_USAGE)
   })
 })

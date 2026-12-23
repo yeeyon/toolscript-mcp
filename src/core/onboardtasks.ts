@@ -3,9 +3,16 @@
 // text of the plan hash. It reads no file and starts nothing. Every path, name and file text here is untrusted.
 
 import { taskProblem } from './config.ts'
-import { TASK_LIMITS } from './task.ts'
+import { TASK_LIMITS, type TaskConfig } from './task.ts'
+import { compileGlob, fold, globMatches, isInside, realParts } from './workspace.ts'
 
-export const ONBOARD_TASKS_USAGE = 'usage: toolscript-mcp onboard tasks [--help]'
+export const ONBOARD_TASKS_USAGE = [
+  'usage: toolscript-mcp onboard tasks [--config <path>] [--help]',
+  '       toolscript-mcp onboard tasks --apply --take <name,name> --plan <hash> [--config <path>]',
+].join('\n')
+
+/** The first version that takes the key `background` in a config. An older one refuses the whole file. */
+export const KEY_SINCE = '1.2.0'
 
 /** The bounds of the scan and of one printed text. `depth`: folders below the start folder. */
 export const DETECT_LIMITS = { depth: 3, files: 50, millis: 2000, fileBytes: 1024 * 1024, textChars: 200 } as const
@@ -150,7 +157,7 @@ export const chooseTasks = (
     else packageDrafts(input, npm, drafts, skipped)
   }
   const candidates = named(drafts, digest).filter(c => {
-    const problem = taskProblem(c.name, { command: c.command, args: c.args, cwd: c.cwd }, platform)
+    const problem = taskProblem(c.name, taskOf(c), platform)
     if (problem !== undefined) skipped.push({ path: c.cwd, reason: problem })
     return problem === undefined
   })
@@ -191,12 +198,120 @@ const short = (text: string): string => {
   return out.length <= DETECT_LIMITS.textChars ? out : out.slice(0, DETECT_LIMITS.textChars - 1) + '…'
 }
 
+/** A candidate as the config holds it, with the keys of a long task. */
+export const taskOf = ({ command, args, cwd }: Pick<Candidate, 'command' | 'args' | 'cwd'>) => ({
+  command,
+  args,
+  ...(cwd !== '.' && { cwd }),
+  ...LONG_TASK,
+})
+
+/**
+ * The version that `toolscript-mcp@<spec>` in a client entry pins, when that version cannot read `background`. A tag such
+ * as `latest` and a range that reaches 1.2.0 pin nothing.
+ */
+export const oldPin = (command: string, args: readonly string[]): string | undefined => {
+  for (const word of [command, ...args]) {
+    const spec = /(?:^|[\s/\\"'])toolscript-mcp@([0-9A-Za-z.^~*=<>-]{1,32})/u.exec(word)?.[1]
+    if (spec === undefined) continue
+    const found = /^([~^=v]*)(\d+)(?:\.(\d+))?/u.exec(spec)
+    if (found === null) continue
+    const [, op, major, minor] = found
+    const [wantMajor, wantMinor] = KEY_SINCE.split('.').map(Number) as [number, number]
+    const old =
+      Number(major) < wantMajor ||
+      (Number(major) === wantMajor && !op!.includes('^') && minor !== undefined && Number(minor) < wantMinor)
+    if (old) return spec
+  }
+  return undefined
+}
+
+/** The value of `--config` in the arguments of a client entry. */
+export const configFlag = (args: readonly string[]): string | undefined => {
+  const at = args.findIndex(a => a === '--config' || a.startsWith('--config='))
+  if (at < 0) return undefined
+  return args[at] === '--config' ? args[at + 1] : args[at]!.slice('--config='.length)
+}
+
+/**
+ * Where the tasks of the folder `root` go. `index`: the root entry that is this folder. `cover`: with no such entry, the
+ * deepest entry that holds it. `write`: the grant of the entry, or for a new one that of the entry that holds it.
+ */
+export type Spot = { readonly write: boolean; readonly index?: number; readonly cover?: number }
+
+export const spotFor = (
+  entries: readonly { readonly path: string | undefined; readonly write: boolean }[],
+  root: string,
+  platform: string,
+): Spot => {
+  let cover: number | undefined
+  let depth = -1
+  for (const [index, { path, write }] of entries.entries()) {
+    if (path === undefined || !isInside(root, path, platform)) continue
+    if (isInside(path, root, platform)) return { index, write }
+    const parts = realParts(path, platform).length
+    if (parts > depth) [cover, depth] = [index, parts]
+  }
+  return cover === undefined ? { write: false } : { cover, write: entries[cover]!.write }
+}
+
+/**
+ * True when an exclude glob with a `/` can hide less below a new entry than it does now. Such a glob is read from the
+ * folder of the entry. `offset`: the parts of the new entry below the entry that holds it. A glob is safe when its first
+ * name, after a leading `**`, cannot be the first part of `offset`, or after `**` any part of it.
+ */
+export const globsMayMove = (exclude: readonly string[], offset: readonly string[]): boolean =>
+  exclude.some(glob => {
+    if (!glob.includes('/')) return false
+    const [first, second] = compileGlob(glob, true)
+    const name = first ?? second
+    const reach = first === undefined ? offset : offset.slice(0, 1)
+    return name === undefined || reach.some(part => globMatches([name], [fold(part)]))
+  })
+
+/** How a candidate stands against the task of the same name in the entry: none, the same task, or another one. */
+export const stateOf = (existing: readonly TaskConfig[], c: Candidate): 'new' | 'same' | 'clash' => {
+  const t = existing.find(e => e.name === c.name)
+  if (t === undefined) return 'new'
+  const same =
+    t.command === c.command &&
+    JSON.stringify(t.args) === JSON.stringify(c.args) &&
+    (t.cwd.join('/') || '.') === c.cwd &&
+    t.background === true &&
+    t.timeoutSeconds === LONG_TASK.timeoutSeconds &&
+    Object.keys(t.env).length === 0
+  return same ? 'same' : 'clash'
+}
+
+/** The config text with the root entry of `spot`, and `tasks` added to it. Every other key stays as the file has it. */
+export const withTasks = (
+  text: string,
+  spot: Spot,
+  rootPath: string,
+  tasks: readonly (readonly [string, object])[],
+): string => {
+  type Entry = { path: string; write?: true; tasks?: object }
+  const json = JSON.parse(text) as { workspace?: { roots: Entry[] } }
+  const section = (json.workspace ??= { roots: [] })
+  let entry = spot.index === undefined ? undefined : section.roots[spot.index]
+  if (entry === undefined) section.roots.push((entry = { path: rootPath, ...(spot.write && { write: true as const }) }))
+  if (tasks.length > 0) entry.tasks = { ...entry.tasks, ...Object.fromEntries(tasks) }
+  return JSON.stringify(json, null, 2) + '\n'
+}
+
+/** What the config adds to the dry run: `perTask` holds why apply would not add a task, `tail` the lines before the plan. */
+export type Report = { readonly perTask: ReadonlyMap<string, string>; readonly tail: readonly string[] }
+
+/** A path or a name for a printed line. */
+export const shown = (text: string): string => short(text)
+
 /** The lines of the dry run. A command array is never cut: it is what would run. */
 export const taskLines = (
   root: string,
   { candidates, skipped }: Detected,
   stopped: readonly string[],
   plan: string,
+  report: Report = { perTask: new Map(), tail: [] },
 ): string[] => [
   'toolscript-mcp onboard tasks: a dry run. It ran no command and wrote nothing.',
   'folder: ' + short(root),
@@ -207,9 +322,11 @@ export const taskLines = (
     '    command: [' + [c.command, ...c.args].map(quoted).join(', ') + ']',
     ...(c.scripts ?? []).map(([name, body]) => '    script ' + name + ': ' + short(body)),
     '    "background": ' + LONG_TASK.background + ', "timeoutSeconds": ' + LONG_TASK.timeoutSeconds,
+    ...(report.perTask.has(c.name) ? ['    ' + report.perTask.get(c.name)!] : []),
   ]),
   ...(skipped.length === 0 ? [] : ['not proposed:']),
   ...skipped.map(s => '- ' + short(s.path) + ': ' + s.reason),
   ...stopped,
+  ...report.tail,
   'plan: ' + plan,
 ]

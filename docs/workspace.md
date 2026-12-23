@@ -100,7 +100,8 @@ tools add `stale`, `busy`, `exists`, `no-match`, `many-matches` and `read-only`.
 
 A task is a fixed command that you write in the config, for example your test command. The model sends only the name of
 the task. It can never choose the program, the arguments, the folder or the variables. A task is how a program checks
-its own change, for example after it edits a file.
+its own change, for example after it edits a file. You write it by hand, or take the build and test commands of a project
+with [`onboard tasks`](cli.md#onboard-tasks).
 
 ```json
 {

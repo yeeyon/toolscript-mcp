@@ -635,7 +635,13 @@ const parseTasks = (
  */
 export const taskProblem = (
   name: string,
-  task: { readonly command: string; readonly args: readonly string[]; readonly cwd: string },
+  task: {
+    readonly command: string
+    readonly args: readonly string[]
+    readonly cwd?: string
+    readonly background?: boolean
+    readonly timeoutSeconds?: number
+  },
   platform: string,
 ): string | undefined => {
   const errors: string[] = []

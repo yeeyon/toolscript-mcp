@@ -279,7 +279,7 @@ const options = {
 
 /** Runs `onboard`, `onboard verify`, `onboard reset` or `onboard tasks` and returns the exit code. */
 export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<number> => {
-  // `tasks` takes its own flags and reads no config and no checkpoint.
+  // `tasks` takes its own flags and reads no checkpoint.
   if (args[0] === 'tasks') return runOnboardTasks(args.slice(1), io)
   let values: { config?: string; server?: string; help?: boolean }
   let positionals: string[]

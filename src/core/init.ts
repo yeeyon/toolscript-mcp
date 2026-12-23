@@ -286,6 +286,22 @@ const serversOf = (read: ClientRead, platform: string): { problem: string } | { 
   return isObject(list) ? { servers: Object.entries(list) } : { problem: '"mcpServers" is not an object' }
 }
 
+/** The stdio entries of a client file as they start: for the version pins that `onboard tasks --apply` looks for. */
+export const stdioLaunches = (
+  read: ClientRead,
+  platform: string,
+): { name: string; command: string; args: readonly string[]; env: Readonly<Record<string, string>> }[] => {
+  const found = serversOf(read, platform)
+  if ('problem' in found) return []
+  return found.servers.flatMap(([name, raw]) => {
+    const fields = read.kind === 'codex' ? (raw as CodexRaw) : undefined
+    const entry: unknown = fields === undefined ? raw : 'skip' in fields ? undefined : fields.fields
+    if (!isObject(entry) || typeof entry.command !== 'string') return []
+    const args = isStrings(entry.args) ? entry.args : []
+    return [{ name, command: entry.command, args, env: isStringMap(entry.env) ? entry.env : {} }]
+  })
+}
+
 /** The local launch of the toolscript entry itself. Import normally skips this entry. Never print its arguments or env. */
 export const registeredToolscript = (
   read: ClientRead,
