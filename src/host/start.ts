@@ -69,6 +69,12 @@ export const loadViewConfig = (file: string, env: Env, platform: string, flag?: 
   return { ...loaded, config, flat: loaded.config }
 }
 
+/** The config as a refusal names it: with its view, when one is in force. */
+export const configOf = (config: Config, file: string): string =>
+  config.virtual === undefined
+    ? `the config ${file}`
+    : `the virtual server ${config.virtual.name} of the config ${file}`
+
 /**
  * The config `file` for a printed command, or undefined when it is the usual config. The person runs the command in a
  * terminal, without the flag or the TOOLSCRIPT_CONFIG of this process.

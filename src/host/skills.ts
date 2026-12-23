@@ -24,7 +24,7 @@ import {
   type SkillHintFile,
   type SkillTarget,
 } from '../core/skills.ts'
-import type { Virtual } from '../core/virtual.ts'
+import type { Dropped, Virtual } from '../core/virtual.ts'
 
 export type SkillSources = {
   /** The home folder: its hint folder and function folder are read. */
@@ -215,11 +215,12 @@ const functionLines = new Set<string>()
 const droppedNames = new Set<string>()
 
 /** One line on stderr for each function that the view leaves out, one time for the process. Never text for a model. */
-export const noteDropped = (name: string): void => {
+export const noteDropped: Dropped = (name, key, holder) => {
   if (droppedNames.has(name)) return
   droppedNames.add(name)
+  const who = holder === name ? 'it' : `lib.${holder}, which it takes,`
   console.error(
-    `toolscript-mcp: the saved function ${name} is left out of the virtual server: it names a server outside it`,
+    `toolscript-mcp: the saved function ${name} is left out of the virtual server: ${who} names the ${key.startsWith('mcp__') ? 'tool' : 'server'} ${key}, outside it`,
   )
 }
 

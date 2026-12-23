@@ -16,7 +16,7 @@ import {
   type Group,
   type SavedFunction,
 } from './functions.ts'
-import { functionsInView, type Virtual } from './virtual.ts'
+import { functionsInView, type Dropped, type Virtual } from './virtual.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
 import { splitToolName } from './protocol.ts'
 import { SKILLS_LIST_CHARS, SKILLS_MAX, type SkillCaps } from './skilloptions.ts'
@@ -45,7 +45,7 @@ export type SkillInput = {
   /** The view of this process (issue #203): a function that writes a tool outside it has no skill. */
   readonly view?: Virtual | undefined
   /** The name of each function that the view leaves out. */
-  readonly dropped?: ((name: string) => void) | undefined
+  readonly dropped?: Dropped | undefined
 }
 
 /** The reader limits of the host: files in a folder (in name order), and bytes in a file. */
@@ -438,7 +438,7 @@ const functionParts = (
   files: readonly SkillFunctionFile[],
   taken: ReadonlySet<string>,
   view?: Virtual,
-  dropped?: (name: string) => void,
+  dropped?: Dropped,
 ): FunctionPart[] => {
   const used = new Set(taken)
   // A function with `skill: off` has no skill, no entry of `more-hints` and no share of a cap; it is in no part.

@@ -601,7 +601,7 @@ test('doctor, tools and login follow TOOLSCRIPT_VIRTUAL: only the servers of the
   for (const command of ['tools', 'login']) {
     const hidden = await cli(s, [command, 'grafana-sit'], env)
     assert.equal(hidden.code, 1, hidden.text)
-    assert.match(hidden.text, /has no server "grafana-sit"/)
+    assert.match(hidden.text, /the virtual server uat of the config .* has no server "grafana-sit"/)
   }
   assert.deepEqual(started(s), IN_UAT)
   for (const command of [['doctor'], ['tools', 'tracker'], ['login', 'locked']])
@@ -614,6 +614,20 @@ test('doctor, tools and login follow TOOLSCRIPT_VIRTUAL: only the servers of the
       assert.match(bad.text, expected)
     }
   assert.deepEqual(started(s), IN_UAT)
+})
+
+test('a function that names a hidden tool is left out, with a stderr line that says which tool', async () => {
+  const s = setup({ extra: true })
+  const host = await open(s, 'legacy', NARROW)
+  try {
+    await host.search('export')
+  } finally {
+    await host.close()
+  }
+  assert.match(
+    host.stderr(),
+    /saved function exportsIt is left out .*it names the tool mcp__tracker__secret_export, outside/,
+  )
 })
 
 test('tools and doctor follow the tool globs and the rules of a view, with the stricter decision', async () => {
@@ -742,6 +756,29 @@ test('a function that a view drops is one line on stderr for the process, and no
     lines.sort().map(line => /function (\w+)/.exec(line)?.[1]),
     ['byObject', 'sitThings', 'wrapsIt'],
   )
+  assert.match(
+    lines.find(l => l.includes('function sitThings')),
+    /names the server grafana-sit, outside it/,
+  )
+  assert.match(
+    lines.find(l => l.includes('function wrapsIt')),
+    /lib\.sitThings, which it takes, names the server grafana-sit/,
+  )
+})
+
+test('doctor in a view: a Workspace left out and a rule for a hidden server are not faults of the config', async () => {
+  const s = setup()
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  const root = tempDir('root')
+  config.workspace = { roots: [{ path: root }] }
+  config.policy.push({ match: 'mcp__grafana-s*', action: 'allow' }, { match: 'mcp__tracker__gone*', action: 'allow' })
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const { text } = await cli(s, ['doctor'], { TOOLSCRIPT_VIRTUAL: 'uat' })
+  assert.match(text, /workspace +off: the virtual server uat leaves it out/)
+  assert.doesNotMatch(text, /no "workspace" section/)
+  // A rule of the view that matches nothing is still named. A rule that can match a hidden server is not.
+  assert.match(text, /mcp__tracker__gone\*.*matches no tool/)
+  assert.doesNotMatch(text, /mcp__grafana-s.*matches no tool/)
 })
 
 /** A start that must end at once with one error that names the place. */

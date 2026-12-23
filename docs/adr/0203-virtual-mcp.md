@@ -34,8 +34,8 @@ A name outside the view gets the answer of a name that no server lists, also whe
 The other order would answer for a hidden tool in a way that a name that does not exist gets too, and say which rule
 names it.
 A function is served as its text, so the text is what the rule reads: a function is left out when its code, or the code of one that
-it takes from `lib`, holds the key of a hidden server as a whole word (the characters of a key, `[A-Za-z0-9_-]`, are the word) or
-`mcp__<key>__`. Comments count. This also drops a function that only mentions such a key, on purpose: a key as a word is cheap to
+it takes from `lib`, holds the key of a hidden server as a whole word (the characters of a key, `[A-Za-z0-9_-]`, are the word),
+also joined to `mcp__` or `__` as in `mcp__<key>` or `<key>__<tool>`. The tool part of a name does not count. Comments count. This also drops a function that only mentions such a key, on purpose: a key as a word is cheap to
 avoid, and a rule that follows how code reaches a server misses a form. Each dropped name is one line on stderr, never text for a
 model.
 

@@ -27,7 +27,7 @@ import { errorText } from '../core/protocol.ts'
 import { parseRunLine, parseSince, runsReport, runsSummary, type LogEntry } from '../core/runlog.ts'
 import { connectAll, narrowStates } from './downstream.ts'
 import { readLog } from './runlog.ts'
-import { loadConfig, loadViewConfig, loginFor, otherConfig } from './start.ts'
+import { configOf, loadConfig, loadViewConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
 export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--config <path>] [--help]'
@@ -117,7 +117,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   const entry = key === undefined ? undefined : config.servers.get(key)
   if (key === undefined || entry === undefined) {
     io.print(
-      `the config ${file} has no server "${name}". Its servers: ${[...config.servers.keys()].join(', ') || 'none'}`,
+      `${configOf(config, file)} has no server "${name}". Its servers: ${[...config.servers.keys()].join(', ') || 'none'}`,
     )
     return 1
   }
