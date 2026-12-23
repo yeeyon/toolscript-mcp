@@ -13,6 +13,7 @@ import { describeSkills } from '../src/core/skills.ts'
 import { askedVirtual, unknownViewText, functionsInView, narrowConfig } from '../src/core/virtual.ts'
 import { oldPin, pinState } from '../src/core/onboardtasks.ts'
 import { clientLaunches } from '../src/host/onboardtasks.ts'
+import { runVirtual } from '../src/host/virtualcommand.ts'
 import { selectedView, viewWarnings, VIRTUAL_SINCE } from '../src/core/virtualcommand.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
 import { runRun } from '../src/host/runcommand.ts'
@@ -306,10 +307,12 @@ test('the config of a client entry never touches a network path, and another pro
   const UNC = '\\\\host.invalid\\s\\c.json'
   const entry = (...args: string[]) => ({ command: 'npx', args })
   const mcpServers = {
-    other: entry('x', '--config', UNC),
-    slashes: entry('toolscript-mcp', '--config', '//host.invalid/s/c.json'),
-    device: entry('toolscript-mcp', '--config', '\\\\?\\C:\\c.json'),
-    env: { ...entry('toolscript-mcp'), env: { TOOLSCRIPT_CONFIG: UNC } },
+    other: entry('x', '--config', path.join(home, 'other.json')),
+    // The network paths are those of Windows: elsewhere a look at them contacts no host.
+    ...(process.platform === 'win32' && {
+      slashes: entry('toolscript-mcp', '--config', '//host.invalid/s/c.json'),
+      env: { ...entry('toolscript-mcp'), env: { TOOLSCRIPT_CONFIG: UNC } },
+    }),
     mine: entry('toolscript-mcp', '--config', file),
   }
   try {
@@ -360,3 +363,46 @@ test('a pin is old when no version of its range reaches the views, and a form th
   for (const spec of ['next', 'file:../x', '${VERSION}', '1.1.7-rc.1', 'github:a/b'])
     assert.equal(pin(`toolscript-mcp@${spec}`), 'unknown', spec)
 })
+
+test(
+  'the package.json of an installed copy is not read through a link to another computer',
+  {
+    skip: process.platform !== 'win32',
+  },
+  async t => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-copy-')))
+    const file = path.join(home, 'config.json')
+    const before = process.cwd()
+    try {
+      const outside = path.join(home, 'outside')
+      fs.mkdirSync(outside)
+      fs.writeFileSync(path.join(outside, 'package.json'), '{"name":"toolscript-mcp","version":"1.1.6"}')
+      fs.symlinkSync(outside, path.join(home, 'toolscript-mcp'), 'junction')
+      const config = { mcpServers: { s: { command: 'node' } }, virtual: { uat: { servers: { s: {} } } } }
+      fs.writeFileSync(file, JSON.stringify(config))
+      const main = path.join(home, 'toolscript-mcp', 'dist', 'host', 'main.js')
+      const mine = { command: 'node', args: [main, '--config', file] }
+      fs.writeFileSync(path.join(home, '.mcp.json'), JSON.stringify({ mcpServers: { mine } }))
+      t.mock.method(fs, 'readlinkSync', () => '\\\\host.invalid\\share')
+      const opened: string[] = []
+      const open = fs.openSync
+      t.mock.method(fs, 'openSync', (name: string, ...rest: [number]) => {
+        opened.push(name)
+        return open(name, ...rest)
+      })
+      process.chdir(home)
+      let out = ''
+      const env = { CODEX_HOME: path.join(home, '.codex') }
+      const io = { env, platform: process.platform, home, print: (text: string) => void (out += text) }
+      assert.equal(await runVirtual(['check', '--config', file], io as never), 0, out)
+      assert.match(out, /not checked: the version that the entry "mine"/)
+      assert.deepEqual(
+        opened.filter(name => name.endsWith('package.json')),
+        [],
+      )
+    } finally {
+      process.chdir(before)
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  },
+)

@@ -10,7 +10,6 @@ import { errorText } from '../core/protocol.ts'
 import {
   counted,
   installedCopies,
-  isNetworkPath,
   selectedView,
   viewLines,
   viewWarnings,
@@ -21,6 +20,7 @@ import {
 import type { Virtual } from '../core/virtual.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { CheckIo } from './diagnose.ts'
+import { reachesNetwork } from './netpath.ts'
 import { clientLaunches } from './onboardtasks.ts'
 import { readRegular } from './regularfile.ts'
 import { loadConfig } from './start.ts'
@@ -28,10 +28,11 @@ import { loadToolsCache, toolsKey } from './toolscache.ts'
 
 const MAX_PACKAGE_BYTES = 65_536
 
-/** The version of the package of toolscript-mcp in `folder`, or undefined. A network path is never looked at. */
+/** The version of the package of toolscript-mcp in `folder`, or undefined. An entry names it: see netpath.ts. */
 const versionIn = (folder: string): string | undefined => {
-  if (isNetworkPath(folder)) return undefined
-  const read = readRegular(`${folder}/package.json`, MAX_PACKAGE_BYTES)
+  const file = `${folder}/package.json`
+  if (process.platform === 'win32' && reachesNetwork(file)) return undefined
+  const read = readRegular(file, MAX_PACKAGE_BYTES)
   if (!read.ok) return undefined
   try {
     const { name, version } = JSON.parse(read.text) as { name?: unknown; version?: unknown }

@@ -70,9 +70,6 @@ export const installedCopies = ({
   )
 }
 
-/** A UNC or device path: `\\host\...`, `//host/...`, `\\?\...`, `\\.\...`. Only its text may be compared. */
-export const isNetworkPath = (file: string): boolean => /^[\\/]{2}|^\\\?\?\\/.test(file)
-
 // Whole names only: a part such as `fetch` in `fetch_issue` says nothing of what the tool reaches.
 const SHELL_OR_HTTP =
   /^(?:bash|shell|powershell|pwsh|cmd|terminal|exec|execute_command|run_command|run_shell_command|run_terminal_command|start_process|curl|fetch|fetch_url|web_fetch|http_request)$/i
