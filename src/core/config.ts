@@ -941,10 +941,21 @@ const parseSandbox = (raw: unknown, execPath: string, platform: string, errors: 
   return sandbox
 }
 
+// The globs of one server of a view. A full name would match no tool, so it is an error and not a hidden server.
+const parseViewTools = (raw: unknown, path: string, errors: string[]): readonly string[] | undefined => {
+  if (raw === undefined) return undefined
+  const ok = (t: unknown): t is string => typeof t === 'string' && t !== '' && !t.startsWith('mcp__')
+  if (Array.isArray(raw) && raw.length > 0 && raw.every(ok)) return raw
+  errors.push(
+    `${path}: must be a list of one or more globs over the tool name alone, without mcp__<server>__, such as ["get_*"]`,
+  )
+  return []
+}
+
 /**
- * The `virtual` section: one view for each name, each with the servers that it holds. A view takes `description` and
- * `servers`, and a server entry takes nothing yet: any other key is an error, as is an error in a view that no one
- * selected. So no view is ever wider than its text says.
+ * The `virtual` section: one view for each name. A view takes `description`, `servers` and `policy`, and a server entry
+ * takes `tools`: any other key is an error, as is an error in a view that no one selected. So no view is ever wider than
+ * its text says.
  */
 const parseVirtual = (
   raw: unknown,
@@ -965,21 +976,26 @@ const parseVirtual = (
       errors.push(`${path}: must be an object`)
       continue
     }
-    unknownKeys(view, ['description', 'servers'], path, errors)
+    unknownKeys(view, ['description', 'servers', 'policy'], path, errors)
     if (view.description !== undefined && typeof view.description !== 'string')
       errors.push(`${path}.description: must be a string`)
     const listed = isObject(view.servers) ? Object.entries(view.servers) : []
     if (listed.length === 0) errors.push(`${path}.servers: must be an object with one server or more`)
-    const keys = new Set<ServerKey>()
+    const keys = new Map<ServerKey, readonly string[] | undefined>()
     for (const [key, entry] of listed) {
       const place = at(`${path}.servers`, key)
       const server = serverKey(key)
       if (server === undefined || !servers.has(server)) errors.push(`${place}: mcpServers has no server of this key`)
-      else keys.add(server)
-      if (!isObject(entry)) errors.push(`${place}: must be an object`)
-      else for (const option of Object.keys(entry)) errors.push(`${at(place, option)}: unknown key`)
+      if (!isObject(entry)) {
+        errors.push(`${place}: must be an object`)
+        continue
+      }
+      unknownKeys(entry, ['tools'], place, errors)
+      const tools = parseViewTools(entry.tools, `${place}.tools`, errors)
+      if (server !== undefined) keys.set(server, tools)
     }
-    views.set(name, { name, servers: keys })
+    const policy = parsePolicy(view.policy, errors, `${path}.policy`)
+    views.set(name, { name, servers: keys, policy })
   }
   return views
 }
@@ -988,14 +1004,18 @@ const MATCH = 'a glob over mcp__<server>__<tool>, such as "mcp__github__*"'
 
 // The errors name places and hold no text of the file: a program can write the config through a tool, and the note
 // of the next run shows them to the model.
-const parsePolicy = (raw: unknown, errors: string[]): Rule[] => {
+// The rules of the config, or of one virtual server with `view`, its place: a view has `deny` and `ask` only.
+const parsePolicy = (raw: unknown, errors: string[], view?: string): Rule[] => {
   if (raw === undefined) return []
+  const place = view ?? 'policy'
+  const actions: readonly string[] = view === undefined ? ACTIONS : ACTIONS.filter(a => a !== 'allow')
   if (!Array.isArray(raw)) {
-    errors.push(`policy: must be an array of rules, such as [{ "match": "mcp__github__*", "action": "allow" }]`)
+    const action = view === undefined ? 'allow' : 'ask'
+    errors.push(`${place}: must be an array of rules, such as [{ "match": "mcp__github__*", "action": "${action}" }]`)
     return []
   }
   return raw.flatMap((entry, index): Rule[] => {
-    const path = `policy[${index}]`
+    const path = `${place}[${index}]`
     if (!isObject(entry)) {
       errors.push(`${path}: must be an object with "match" and "action"`)
       return []
@@ -1005,9 +1025,15 @@ const parsePolicy = (raw: unknown, errors: string[]): Rule[] => {
     const { match, action } = entry
     const okMatch = typeof match === 'string' && /^(mcp__|\*)/.test(match)
     if (!okMatch) errors.push(`${path}.match: must be ${MATCH}`)
-    const okAction = typeof action === 'string' && (ACTIONS as readonly string[]).includes(action)
-    if (!okAction) errors.push(`${path}.action: must be "allow", "deny" or "ask"`)
-    return okMatch && okAction ? [{ match: match as string, action: action as Action, index }] : []
+    const okAction = typeof action === 'string' && actions.includes(action)
+    if (!okAction)
+      errors.push(
+        view === undefined
+          ? `${path}.action: must be "allow", "deny" or "ask"`
+          : `${path}.action: must be "deny" or "ask": a virtual server only narrows`,
+      )
+    if (!okMatch || !okAction) return []
+    return [{ match: match as string, action: action as Action, index, ...(view !== undefined && { from: view }) }]
   })
 }
 

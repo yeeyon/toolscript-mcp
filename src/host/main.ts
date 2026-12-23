@@ -30,7 +30,7 @@ import { RUNS_USAGE, runRuns, runTools, TOOLS_USAGE } from './diagnose.ts'
 import { DOCTOR_USAGE, runDoctor } from './doctor.ts'
 import { brokerFileBeside } from './brokerlink.ts'
 import { createGuard } from './childguard.ts'
-import { connectAll } from './downstream.ts'
+import { connectAll, narrowDownstream } from './downstream.ts'
 import { lazyIdleMs } from '../core/lazy.ts'
 import { toolsStore } from './toolscache.ts'
 import { INIT_USAGE, runInit } from './init.ts'
@@ -205,7 +205,7 @@ const workspace =
 
 // The guard of the stdio children (decision: a killed host leaves none). It starts at the first child.
 const guard = createGuard({ home: os.homedir(), log })
-const downstream = connectAll(config.servers, version, log, {
+const linked = connectAll(config.servers, version, log, {
   guard,
   // `auto` makes a direct or lazy stdio link and an HTTP link probe with server/discover (#154, PR 10).
   protocol: key => protocolOf(config.protocol, key),
@@ -230,6 +230,8 @@ const downstream = connectAll(config.servers, version, log, {
     },
   }),
 })
+// Tool globs of a view hide tools at one place: every reader takes the lists from here (issue #203).
+const downstream = narrowDownstream(linked, config.virtual)
 // Skills (S2): the scan for an applying skill starts here, beside the connects, on the thread pool (nothing starts on `legacy` or
 // with TOOLSCRIPT_SKILLS=0). Only a modern instance waits for it (`modernReady`); it never rejects.
 let skills: SkillsServing | undefined

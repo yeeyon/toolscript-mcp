@@ -143,7 +143,7 @@ import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 import { readFunctions } from './skills.ts'
-import { functionsInView } from '../core/virtual.ts'
+import { functionsInView, inViewTool } from '../core/virtual.ts'
 
 // A random 9-digit start: above old one-based handles, and after a restart a stale
 // handle rarely names a kept result. Each footer line prints it, so keep it short.
@@ -471,13 +471,18 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
       named.map(c => notMade(policy, guards, states, c.tool)),
     )
   }
+  // A name outside the view is not denied or asked: the check of names below calls it a name that no server lists.
+  const seen = literal.filter(c => {
+    const target = splitToolName(c.tool)
+    return target === undefined || inViewTool(ctx.config.virtual, target.server, target.name)
+  })
   // A denied name refuses the program before any traffic to its server.
-  const denied = planRun(policy, guards, literal, new Set())
+  const denied = planRun(policy, guards, seen, new Set())
   if (denied.kind === 'refused') return refuse(deniedReport(denied.denied))
   // A failed server that the program names connects again before the check.
   await ctx.downstream.retry(serversOf(literal), ctx.signal)
   // A connected server can add a tool with no notification: a name that its list lacks lists it again.
-  const missed = literal.filter(c => {
+  const missed = seen.filter(c => {
     const names = listedNames(ctx.downstream.states(), splitToolName(c.tool)?.server ?? '')
     return names !== undefined && !names.includes(c.tool)
   })
@@ -506,11 +511,11 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   const mentions = ctx.canAsk()
     ? [...new Set(sources.flatMap(s => mentionedTools(s.text, known)))].filter(t => isCallable(t, SERVER_NAME))
     : []
-  const plan = planRun(policy, guards, literal, interactiveTools(states), mentions)
+  const plan = planRun(policy, guards, seen, interactiveTools(states), mentions)
   if (plan.kind === 'refused') return refuse(deniedReport(plan.denied))
   if (plan.ask.length + plan.interactive.length > 0) {
     const answer = ctx.canAsk() ? await ctx.ask(plan, code, lib) : 'unsupported'
-    if (answer !== 'accept') return refuse(refusedReport(plan, answer))
+    if (answer !== 'accept') return refuse(refusedReport(plan, answer, guards))
   }
   if (ctx.signal.aborted) return refuse('Error: the server is shutting down. The program did not run.')
   const approved = new Set([...plan.ask, ...plan.interactive])
@@ -908,45 +913,56 @@ const execute = async (
       if (result.needs === 'person') needPerson.add(tool)
       return { ok: false, error: result.error, code: decision }
     }
+    // First the view (issue #203): a name outside it is a name that no server lists, so no rule and no guard speaks of it.
+    const hidden = !inViewTool(config.virtual, target.server, target.name)
     // A denied name sends nothing to its server, not even a list for a miss.
     const denied =
-      callDecision(config.policy, config.guards, approved, tool, new Set()) === 'denied' ? check(new Set()) : undefined
+      !hidden && callDecision(config.policy, config.guards, approved, tool, new Set()) === 'denied'
+        ? check(new Set())
+        : undefined
     if (denied !== undefined) return denied
     const server = target.server as ServerKey
     const sig = after ?? cancel.signal
+    // The schema of the tool, if its server listed it: it decides which keys of the key path a refusal shows.
+    const known = downstream.states().find(s => s.key === server)
+    const listed = (tools: readonly DownstreamTool[]) =>
+      listedNames([{ key: server, status: 'connected', tools }], server)!
+    // A connected server has nothing to add to a name that the view excludes, so it gets no request for it.
+    if (hidden && known?.status === 'connected') {
+      decided.set(id, 'invalid')
+      return { ok: false, error: notListedText(tool, server, listed(known.tools)), code: 'invalid' }
+    }
     // A guarded folder in the arguments is refused under any rule or approval. The guard waits on the file system, so
     // it runs before the link and the policy check: no wait sits between that check and the call, and a mark that a
     // server adds during the wait is in the list that the check reads. The log keeps what the policy says of the tool.
     const entry = config.servers.get(server)
-    // The schema of the tool, if its server listed it: it decides which keys of the key path a refusal shows.
-    const known = downstream.states().find(s => s.key === server)
     const schema =
       known !== undefined && 'tools' in known ? known.tools.find(t => t.name === target.name)?.inputSchema : undefined
-    const folder = await guardFind(args, {
-      home: ctx.home,
-      schema,
-      cwd:
-        entry?.kind === 'stdio' && entry.cwd !== undefined
-          ? entry.cwd
-          : entry?.kind === 'workspace' && ctx.workspaceRoot !== undefined
-            ? ctx.workspaceRoot
-            : project,
-      list: guarded,
-      forms: guardForms,
-      realpath: fs.promises.realpath,
-      windows: process.platform === 'win32',
-    })
+    const folder = hidden
+      ? undefined
+      : await guardFind(args, {
+          home: ctx.home,
+          schema,
+          cwd:
+            entry?.kind === 'stdio' && entry.cwd !== undefined
+              ? entry.cwd
+              : entry?.kind === 'workspace' && ctx.workspaceRoot !== undefined
+                ? ctx.workspaceRoot
+                : project,
+          list: guarded,
+          forms: guardForms,
+          realpath: fs.promises.realpath,
+          windows: process.platform === 'win32',
+        })
     if (folder !== undefined) {
       decided.set(id, callDecision(config.policy, config.guards, approved, tool, interactiveNow()))
       return { ok: false, error: guardedText(tool, folder.label, folder.at, folder.lines), code: 'guarded' }
     }
     const fromUntrusted = (): { untrusted?: true } => (downstream.untrusted(server) ? { untrusted: true } : {})
     // The link comes with the list after the last change of the server, so the check sees each new mark.
-    const listed = (tools: readonly DownstreamTool[]) =>
-      listedNames([{ key: server, status: 'connected', tools }], server)!
     let link = await downstream.client(server, sig)
     // The server can have added the name with no notification, so a miss lists its tools again.
-    if (link.ok && !listed(link.tools).includes(tool)) {
+    if (link.ok && !hidden && !listed(link.tools).includes(tool)) {
       await downstream.relist(server, sig)
       link = await downstream.client(server, sig)
     }

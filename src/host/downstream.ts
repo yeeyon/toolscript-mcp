@@ -39,6 +39,7 @@ import {
   type StdioServer,
 } from '../core/config.ts'
 import type { Bridges } from '../core/policy.ts'
+import { inViewTool, type Virtual } from '../core/virtual.ts'
 import { errorText } from '../core/protocol.ts'
 import { httpStatus, isBoundElsewhere, probeCause, sdkErrorText, type ProbeCause } from './sdk/errors.ts'
 import { metadataIssuerText } from '../core/issuer.ts'
@@ -665,6 +666,23 @@ export type ShareOptions = {
   readonly brokerFile: string | undefined
   /** The protocol of the link of a server (#154). It only keys the shared child: no byte of a message depends on it yet. */
   readonly protocol?: (key: ServerKey) => Protocol
+}
+
+/**
+ * The downstream of a virtual server with tool globs (issue #203): each list of tools holds the tools of the view only, so
+ * the catalog, the search, the suggestions, the check before a run, hints, Skills and each call see no other name.
+ */
+export const narrowDownstream = (downstream: Downstream, view: Virtual | undefined): Downstream => {
+  if (view === undefined || [...view.servers.values()].every(globs => globs === undefined)) return downstream
+  const shown = (key: string, tools: readonly DownstreamTool[]) => tools.filter(t => inViewTool(view, key, t.name))
+  return {
+    ...downstream,
+    states: () => downstream.states().map(s => ('tools' in s ? { ...s, tools: shown(s.key, s.tools) } : s)),
+    client: async (key, signal) => {
+      const link = await downstream.client(key, signal)
+      return link.ok ? { ...link, tools: shown(key, link.tools) } : link
+    },
+  }
 }
 
 export const connectAll = (

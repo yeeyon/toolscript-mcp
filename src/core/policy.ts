@@ -14,8 +14,11 @@ export type Action = 'allow' | 'deny' | 'ask'
 
 export const ACTIONS: readonly Action[] = ['allow', 'deny', 'ask']
 
-/** One rule of the config. `index` is its place in `policy`, from 0, so a message can name it. */
-export type Rule = { readonly match: string; readonly action: Action; readonly index: number }
+/**
+ * One rule of the config. `index` is its place in its list, from 0, so a message can name it. `from` is the list of a
+ * virtual server (`virtual.uat.policy`); a rule of the config has none.
+ */
+export type Rule = { readonly match: string; readonly action: Action; readonly index: number; readonly from?: string }
 
 export type Policy = readonly Rule[]
 
@@ -49,9 +52,10 @@ export const matches = (glob: string, tool: string): boolean => {
  * What the policy knows of the servers besides its rules, in one value so no call site passes one part without the
  * other. `bridges`: the keys of the servers that serve the client's own tools, such as Claude Code with
  * `claude mcp serve` (`bridges` in config.ts): a program that calls such a tool skips the client's permission rules
- * and hooks. `workspace`: the built-in Workspace is on (issue #144), so its read tools run with no rule.
+ * and hooks. `workspace`: the built-in Workspace is on (issue #144), so its read tools run with no rule. `view`: the
+ * rules of the virtual server (issue #203), fixed at the start, so no reload of the policy changes them.
  */
-export type Guards = { readonly bridges: Bridges; readonly workspace: boolean }
+export type Guards = { readonly bridges: Bridges; readonly workspace: boolean; readonly view?: Policy }
 
 /** The keys of the servers that serve the client's own tools. */
 export type Bridges = ReadonlySet<ServerKey>
@@ -103,10 +107,17 @@ const fallback = (tool: string, guards: Guards): Verdict =>
  */
 const execOf = (tool: string, { workspace }: Guards): boolean => workspace && workspaceClass(tool) === 'exec'
 
+/** The strictest rule of the virtual server that matches `tool`: a deny wherever it stands, else the first ask. */
+const viewRule = ({ view }: Guards, tool: string): Rule | undefined =>
+  view?.find(r => r.action === 'deny' && matches(r.match, tool)) ?? view?.find(r => matches(r.match, tool))
+
 export const decide = (policy: Policy, guards: Guards, tool: string): Verdict => {
   const need = needs(tool, guards)
   const rule = policy.find(r => matches(r.match, tool) && counts(r, need))
-  return rule === undefined ? fallback(tool, guards) : { action: rule.action, rule }
+  const flat = rule === undefined ? fallback(tool, guards) : { action: rule.action, rule }
+  // The stricter of the two wins. A rule of a view is deny or ask, so only a deny of the config is above it.
+  const own = viewRule(guards, tool)
+  return own === undefined || flat.action === 'deny' ? flat : { action: own.action, rule: own }
 }
 
 const escape = (c: string): string => {
@@ -149,7 +160,14 @@ const shownRule = ({ match, action }: Rule, whole = false): string => {
 }
 
 /** A rule as the config writes it, with its place: `policy[2] {"match": "mcp__x__*", "action": "deny"}`. */
-export const ruleText = (rule: Rule): string => `policy[${rule.index}] ${shownRule(rule)}`
+export const ruleText = (rule: Rule): string => `${rule.from ?? 'policy'}[${rule.index}] ${shownRule(rule)}`
+
+/** One line for each tool that a rule of the virtual server asks for: no allow rule lifts it. */
+const viewAsks = (guards: Guards, tools: readonly string[]): { tool: string; line: string }[] =>
+  tools.flatMap(tool => {
+    const rule = viewRule(guards, tool)
+    return rule?.action === 'ask' ? [{ tool, line: `${ruleText(rule)} asks the person for ${tool} at each run.` }] : []
+  })
 
 const allowRule = (tool: string): string => `{"match": ${JSON.stringify(tool)}, "action": "allow"}`
 
@@ -402,6 +420,11 @@ export const checkCall = (
       error: `not approved: ${tool} needs the person's approval at each run, and an allow rule does not replace it`,
       needs: 'person',
     }
+  if (action === 'ask' && rule?.from !== undefined)
+    return {
+      ok: false,
+      error: `not approved: ${ruleText(rule)} asks the person at each run, and an allow rule does not replace it. Only the prompt before a run asks, for a name written as a string in call("…")`,
+    }
   const bridge = bridgeOf(tool, guards)
   const missing = execOf(tool, guards)
     ? `an allow rule for ${tool} must name it exactly, such as ${allowRule(tool)}`
@@ -510,11 +533,15 @@ export const askText = (
   const one = interactive.length === 1
   const bridged = [...new Set(ask.flatMap(t => bridgeOf(t, guards) ?? []))]
   const changes = ask.some(t => guards.workspace && workspaceClass(t) === 'write')
+  const byView = viewAsks(guards, ask)
   return [
     ...(ask.length > 0
       ? [
-          `A toolscript program wants to call ${these(ask)}, which no policy rule allows:`,
+          byView.length === 0
+            ? `A toolscript program wants to call ${these(ask)}, which no policy rule allows:`
+            : `A toolscript program wants to call ${these(ask)}, which the policy asks you about:`,
           ...ask.map(t => `- ${t}`),
+          ...byView.map(v => v.line),
           ...bridged.map(b => `An ${bridgeRule(b)}.`),
           ...execLines(ask, guards, scope),
           ...(changes
@@ -554,13 +581,22 @@ export const stalePolicyNote = (errors: readonly string[]): string =>
   ].join('\n')
 
 /** The result of a program that did not run because the person was not asked or said no. */
-export const refusedReport = ({ ask, interactive }: Asks, why: Refusal): string => {
+export const refusedReport = ({ ask, interactive }: Asks, why: Refusal, guards: Guards = NO_GUARDS): string => {
   const head =
     why === 'decline'
       ? 'Error: the program did not run, because the person did not approve the tools that need approval. No call was made.'
       : 'Error: the program did not run, because some tools need approval and this MCP client cannot ask the person. No call was made.'
   const canAsk = why === 'decline'
-  return [head, approvalNote(ask, canAsk, canAsk), interactiveNote(interactive, canAsk ? 'declined' : 'cannot-ask')]
+  // An allow rule does not lift the ask of a virtual server, so those tools get no advice to add one.
+  const byView = viewAsks(guards, ask)
+  const viewNote = byView.length === 0 ? '' : ['## The virtual server asks', '', ...byView.map(v => v.line)].join('\n')
+  const rest = ask.filter(t => !byView.some(v => v.tool === t))
+  return [
+    head,
+    viewNote,
+    approvalNote(rest, canAsk, canAsk),
+    interactiveNote(interactive, canAsk ? 'declined' : 'cannot-ask'),
+  ]
     .filter(t => t !== '')
     .join('\n\n')
 }
