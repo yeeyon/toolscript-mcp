@@ -157,7 +157,7 @@ for (const modern of [false, true]) {
     for (const enabled of i % 2 ? [true, false] : [false, true])
       pair[enabled ? 'on' : 'off'] = await sample(modern, enabled)
     // Each session gets its own random numeric recall handles. Count the original tokens above.
-    const normalized = a => a.payloads.map(p => p.replace(/\b\d{15}\b/g, '<handle>'))
+    const normalized = a => a.payloads.map(p => p.replace(/\b\d{9}\b/g, '<handle>'))
     assert.deepEqual(normalized(pair.on), normalized(pair.off))
     rows.push({ off: pair.off.times, on: pair.on.times })
     console.error(`${modern ? 'modern' : 'legacy'} ${i + 1}/${rounds}`)

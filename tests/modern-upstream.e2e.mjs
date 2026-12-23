@@ -320,8 +320,8 @@ test('rule 5: discover, tools/list and a table of programs equal the legacy ones
         text
           .replace(/\d+\.\d+ s/g, '<s>')
           .replace(/\(\d+ s old\)/g, '(<n> s old)')
-          .replace(/#\d{15}\b/g, '#<ref>')
-          .replace(/recall\(\d{15}\)/g, 'recall(<ref>)')
+          .replace(/#\d{9}\b/g, '#<ref>')
+          .replace(/recall\(\d{9}\)/g, 'recall(<ref>)')
       assert.equal(mask(textOf(m)), mask(textOf(l)), `run_code: ${label}`)
       assert.equal(m.isError, l.isError, `run_code isError: ${label}`)
     }

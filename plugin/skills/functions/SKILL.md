@@ -79,7 +79,7 @@ Use these tool names only: the names that `npx -y toolscript-mcp tools "<key>"` 
 Never guess the shape of a result either. When the skill text does not give it, the first trial of step 7 is a probe: the same file, with code that returns the raw result of the first call, such as `return await call("mcp__<key>__<tool>", {})`. `functions try` prints the result. Then write the full code from that shape. The probe is one of the 3 trials.
 
 - `<name>` is a JavaScript name of 40 characters at most, such as `releaseDigest`.
-- `description` is one line of 200 characters at most. It says the job and the fact that makes it hard. `search_tools` shows it.
+- `description` is one line of 200 characters at most. It says the job, the fact that makes it hard, and what it returns when that is not obvious (for example `{ count, rows }`). `search_tools` shows it.
 - Add the line `skill: off` after `description`. Then toolscript-mcp serves no `toolscript:<name>` skill and no `more-hints` entry for it, and `skills export` skips it.
 - The code is one async function with one object parameter. Name each tool as a literal string in `call("mcp__<key>__<tool>", ...)`.
 - Ids, keys, project names, queries and dates of the skill text become parameters of that object.
@@ -90,7 +90,7 @@ The file has this form:
 ````md
 ---
 name: releaseDigest
-description: One line: the job, and the fact that makes it hard.
+description: One line: the job, the fact that makes it hard, and what it returns when that is not obvious.
 skill: off
 ---
 
