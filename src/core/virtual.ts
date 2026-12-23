@@ -82,31 +82,43 @@ export const narrowConfig = (config: Config, name: string): Config | undefined =
 const FULL_NAME = /mcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__/g
 
 // The code is served as it is, in a skill and in the sandbox, so it is read as text, comments too: the key of a hidden server as a
-// whole word, in the characters of a key, or in a full tool name. This covers each way to reach the key: `tools[k]` through another
-// name, a default of a parameter, a template.
-const holdsKey = (code: string, keys: ReadonlySet<string>): boolean => {
-  const words = new Set(code.match(/[A-Za-z0-9_-]+/g))
-  return [...keys].some(key => words.has(key) || code.includes(`mcp__${key}__`))
+// whole word, in the characters of a key, also joined to `mcp__` or `__` as in a tool name or a part of one. So it covers each way to
+// reach the key: `tools[k]` through another name, a default of a parameter, a template. Only the server part of a name counts, so a
+// tool may be called as a hidden key is. The runner and the host take a key in no other spelling.
+const keyIn = (code: string, keys: ReadonlySet<string>): string | undefined => {
+  for (const [word] of code.matchAll(/[A-Za-z0-9_-]+/g)) {
+    const key = word.replace(/^(?:mcp)?__/, '').split('__')[0]!
+    if (keys.has(key)) return key
+  }
+  return undefined
 }
 
-const showable = (view: Virtual, f: SavedFunction): boolean =>
-  !holdsKey(f.code, view.hidden) && [...f.description.matchAll(FULL_NAME)].every(m => inView(view, m[1]!))
+// The server outside the view that a function shows: in its code, or in a tool name of its description.
+const hiddenIn = (view: Virtual, f: SavedFunction): string | undefined =>
+  keyIn(f.code, view.hidden) ?? [...f.description.matchAll(FULL_NAME)].find(m => !inView(view, m[1]!))?.[1]
+
+/** What `functionsInView` says of each function that it leaves out. */
+export type Dropped = (name: string, key: string, holder: string) => void
 
 /**
  * The saved functions that a view has: those where neither the function nor one that it takes from `lib` holds the key of a hidden
- * server in its code, or a tool of one in its description. `dropped` gets the name of each other one. A name that the code builds
- * from parts is not seen here: the call itself is then refused.
+ * server in its code, or a tool of one in its description. `dropped` gets each other one: its name, the key that hid it and the
+ * function that holds that key. A key that the code builds from parts is not seen here: the call itself is then refused.
  */
 export const functionsInView = (
   functions: SavedFunction[],
   view: Virtual | undefined,
-  dropped: (name: string) => void = () => {},
+  dropped: Dropped = () => {},
 ): SavedFunction[] => {
   if (view === undefined) return functions
   const all = new Map(functions.map(f => [f.name, f]))
   return functions.filter(f => {
-    const has = [f.name, ...usedFunctions(f.code, all)].every(name => showable(view, all.get(name)!))
-    if (!has) dropped(f.name)
-    return has
+    for (const holder of [f.name, ...usedFunctions(f.code, all)]) {
+      const key = hiddenIn(view, all.get(holder)!)
+      if (key === undefined) continue
+      dropped(f.name, key, holder)
+      return false
+    }
+    return true
   })
 }
