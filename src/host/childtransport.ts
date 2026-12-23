@@ -6,6 +6,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { PassThrough } from 'node:stream'
+import { connectionClosed } from './sdk/errors.ts'
 import { deserializeMessage } from './sdk/transport.ts'
 import { defaultEnvironment } from '../core/childenv.ts'
 import type { JSONRPCMessage, Transport } from './sdk/transport.ts'
@@ -28,6 +29,12 @@ const utf8 = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byte
  */
 export const HURRY_WAIT_MS = process.platform === 'win32' ? 100 : 300
 
+/**
+ * The most that a close waits for the tree kill to end. One `taskkill` takes most of a second, and several run at once at
+ * the end of a host. A host that exits before its kill ended loses the top of the tree and can leave the server.
+ */
+const KILL_WAIT_MS = 5000
+
 /** Outside Windows, the wait between the SIGTERM to the group of a child and the end of its tree. */
 export const TERM_WAIT_MS = 200
 
@@ -41,6 +48,8 @@ export type ChildParams = {
   readonly guard?: Guard
   /** The look for a command on the failure path of a Windows start: a test gives a fake. */
   readonly find?: FindCommand
+  /** Ends the tree of the child: a test holds it back. */
+  readonly kill?: typeof endTree
 }
 
 /** The env that the child gets. The cache key of a launch does not hash it: it holds the inherited PATH. */
@@ -72,6 +81,8 @@ export class ChildTransport implements Transport {
   }, utf8)
   readonly #stderr = new PassThrough()
   readonly #open = new Set<string | number>()
+  /** The sends that wait for stdin: one pair of listeners settles them all, in the order of the sends. */
+  #waiting: (() => void)[] = []
   #proc: ChildProcess | undefined
   #stopping: Promise<void> | undefined
   #grace = STOP_WAIT_MS
@@ -140,6 +151,11 @@ export class ChildTransport implements Transport {
         this.onclose?.()
       })
       proc.stdin?.on('error', error => this.onerror?.(error))
+      const settle = () => {
+        for (const waiting of this.#waiting.splice(0)) waiting()
+      }
+      proc.stdin?.on('drain', settle)
+      proc.stdin?.on('close', settle)
       proc.stdout?.on('error', error => this.onerror?.(error))
       proc.stderr?.on('error', () => {})
       proc.stderr?.pipe(this.#stderr)
@@ -191,14 +207,8 @@ export class ChildTransport implements Transport {
       }
       this.onactivity?.()
       if (stdin.write(frameOf(message))) return resolve()
-      const settle = () => {
-        stdin.off('drain', settle)
-        stdin.off('close', settle)
-        if (stdin.destroyed) reject(new Error('Not connected'))
-        else resolve()
-      }
-      stdin.on('drain', settle)
-      stdin.on('close', settle)
+      // Part of the message can be with the server by then, so a closed stdin is a closed connection.
+      this.#waiting.push(() => (stdin.destroyed ? reject(connectionClosed()) : resolve()))
     })
   }
 
@@ -222,11 +232,14 @@ export class ChildTransport implements Transport {
         this.#params.guard?.remove(proc.pid)
         return resolve()
       }
+      // Settles when the tree kill ended. A child that leaves on EOF has none.
+      let killed: Promise<void> = Promise.resolve()
       const end = () => {
-        endTree(proc)
+        killed = (this.#params.kill ?? endTree)(proc)
         this.#params.guard?.remove(proc.pid)
-        // The close event follows the kill. Do not wait for it longer than a second.
-        setTimeout(resolve, 1000).unref()
+        setTimeout(resolve, KILL_WAIT_MS).unref()
+        // The close event follows the kill. Do not wait for it longer than a second after that.
+        void killed.then(() => setTimeout(resolve, 1000).unref())
       }
       // Outside Windows a child that ignores EOF first gets SIGTERM for its group, so it can clean up (a server that
       // removes a temp file or a lock). Windows has no such signal: its tree ends at once.
@@ -238,10 +251,13 @@ export class ChildTransport implements Transport {
         this.#term = setTimeout(end, TERM_WAIT_MS)
       }
       this.#timer = setTimeout(this.#kill, this.#grace)
-      proc.once('close', () => {
+      proc.once('close', code => {
         clearTimeout(this.#timer)
         clearTimeout(this.#term)
-        resolve()
+        // A child that left by itself on EOF, a moment after the grace, needs no wait: the detached kill ends on its own.
+        // Else the close of the top process says nothing of a kill that still walks the tree.
+        if (code === 0) resolve()
+        else void killed.then(resolve)
       })
       try {
         proc.stdin?.end()
