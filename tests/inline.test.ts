@@ -1,0 +1,149 @@
+// The tools shown up front (1.1.7): the pure decision. The built server is tests/inline.e2e.mjs.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  INLINE_BLOCKS,
+  INLINE_HINTS,
+  catalogOf,
+  inlineCatalog,
+  inlineClient,
+  shownShapes,
+  type InlineInput,
+  type ServerState,
+} from '../src/core/catalog.ts'
+import type { ServerKey } from '../src/core/config.ts'
+
+const tool = (name: string, description = `Read ${name}.`) => ({
+  name,
+  description,
+  inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+})
+const server = (key: string, ...tools: ReturnType<typeof tool>[]): ServerState => ({
+  key: key as ServerKey,
+  status: 'connected',
+  tools,
+})
+const input = (states: ServerState[], more: Partial<InlineInput> = {}): InlineInput => ({
+  states,
+  shapes: new Map(),
+  recent: [],
+  untrusted: () => false,
+  denied: () => false,
+  canAsk: true,
+  hints: () => [],
+  ...more,
+})
+const shapesFor = (...names: string[]) => new Map(names.map(n => [n, '{id}']))
+const ALL = /^The servers have these (\d+) tools and no other\. Call them with no search_tools first:\n\n/
+const SOME =
+  /^Find tools and their argument types with search_tools first, except for these (\d+) of (\d+), which a program called before:\n\n/
+const big = 'x'.repeat(400)
+const many = server('many', ...Array.from({ length: 12 }, (_, i) => tool(`t${i}`, big)))
+
+test('a small catalog shows every tool as search_tools shows it, without the heading marks', () => {
+  const found = inlineCatalog(
+    input([server('a', tool('one'), tool('two'))], { shapes: shapesFor('mcp__a__one'), recent: [] }),
+  )
+  assert.equal(ALL.exec(found.text)?.[1], '2')
+  assert.equal(found.shown, 2)
+  assert.ok(!found.text.includes('###'))
+  assert.match(found.text, /\n\nmcp__a__one\nRead one\.\ncall\("mcp__a__one", \{[\s\S]*\nreturned earlier: \{id\}\n\n/)
+  assert.match(found.text, /\nmcp__a__two\nRead two\.\ncall\("mcp__a__two"/)
+})
+
+test('a catalog whose blocks pass the budget shows nothing with no tool called before', () => {
+  const found = inlineCatalog(input([many]))
+  assert.equal(found.text, '')
+  assert.match(found.why!, /do not fit/)
+})
+
+test('a big catalog shows the tools called before, newest first, and stops at the budget', () => {
+  const names = ['mcp__many__t3', 'mcp__many__t7', 'mcp__many__gone', 'mcp__many__t1']
+  const found = inlineCatalog(input([many], { shapes: shapesFor(...names), recent: names }))
+  assert.equal(SOME.exec(found.text)?.[2], '12')
+  assert.ok(found.text.indexOf('mcp__many__t3') < found.text.indexOf('mcp__many__t7'))
+  assert.ok(found.text.indexOf('mcp__many__t7') < found.text.indexOf('mcp__many__t1'))
+  const all = Array.from({ length: 12 }, (_, i) => `mcp__many__t${i}`)
+  const full = inlineCatalog(input([many], { shapes: shapesFor(...all), recent: all }))
+  const shown = Number(SOME.exec(full.text)?.[1])
+  assert.equal(shown, full.shown)
+  assert.ok(shown > 1 && shown < 12, String(shown))
+  assert.ok(full.text.replace(SOME, '').length <= INLINE_BLOCKS)
+})
+
+test('an untrusted server, a denied tool and a server that is not connected never show', () => {
+  const states: ServerState[] = [
+    server('a', tool('one'), tool('two')),
+    server('evil', tool('steal')),
+    { key: 'off' as ServerKey, status: 'failed', reason: 'no' },
+    { key: 'nap' as ServerKey, status: 'asleep', tools: [tool('slept')] },
+  ]
+  const names = catalogOf(states).map(t => t.name)
+  const more = {
+    untrusted: (key: string) => key === 'evil',
+    denied: (name: string) => name === 'mcp__a__two',
+    shapes: shapesFor(...names, 'mcp__nap__slept'),
+    recent: [...names, 'mcp__nap__slept'],
+  }
+  const found = inlineCatalog(input(states, more))
+  assert.match(found.text, SOME)
+  assert.match(found.text, /mcp__a__one/)
+  assert.doesNotMatch(found.text, /mcp__a__two|steal|slept/)
+})
+
+test('no text says "no other" when a server is missing: connecting, failed, asleep or untrusted', () => {
+  const a = server('a', tool('one'))
+  const missing: ServerState[] = [
+    { key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 },
+    { key: 'b' as ServerKey, status: 'failed', reason: 'no' },
+    { key: 'b' as ServerKey, status: 'asleep', tools: [] },
+    server('evil'),
+  ]
+  for (const other of missing) {
+    const more = { untrusted: (key: string) => key === 'evil' }
+    assert.equal(inlineCatalog(input([a, other], more)).text, '', other.status)
+    const warm = inlineCatalog(
+      input([a, other], { ...more, shapes: shapesFor('mcp__a__one'), recent: ['mcp__a__one'] }),
+    )
+    assert.match(warm.text, SOME, other.status)
+  }
+})
+
+test('a stored shape of an old schema is not a tool called before', () => {
+  const stored = { mcp__many__t3: { shape: '{id}', schema: 'old' } }
+  const shapes = shownShapes([many], new Map(), stored, () => 'new')
+  assert.equal(inlineCatalog(input([many], { shapes, recent: Object.keys(stored) })).text, '')
+})
+
+test('hints of the shown servers follow the blocks, within their cap, cut at a line end', () => {
+  const bullets = Array.from({ length: 100 }, (_, i) => `- note number ${i} about the formats of this server.`)
+  const files = [{ file: 'a.md', scope: 'user' as const, text: `---\nservers: [a]\n---\n${bullets.join('\n')}\n` }]
+  const found = inlineCatalog(input([server('a', tool('one'))], { hints: () => files }))
+  const section = found.text.slice(found.text.indexOf('## Usage hints'))
+  assert.ok(section.startsWith('## Usage hints'), found.text)
+  assert.ok(section.length <= INLINE_HINTS, String(section.length))
+  assert.match(section, /this server\.\n… \[hints cut\]$/)
+})
+
+test('the text never passes the room of the client, and holds no half block', () => {
+  const states = [server('a', tool('one'), tool('two', big))]
+  const whole = inlineCatalog(input(states)).text
+  assert.ok(whole.length > 500)
+  const names = ['mcp__a__one', 'mcp__a__two']
+  const files = [{ file: 'a.md', scope: 'user' as const, text: '---\nservers: [a]\n---\n- A note.\n' }]
+  const more = { shapes: shapesFor(...names), recent: names, hints: () => files }
+  for (const room of [0, 100, 300, 400, 500, whole.length, 2000]) {
+    const found = inlineCatalog(input(states, { ...more, room }))
+    assert.ok(found.text.length <= room, `${room}: ${found.text.length}`)
+    for (const name of names)
+      if (found.text.includes(`call("${name}"`)) assert.ok(found.text.includes('returned earlier: {id}'))
+    if (found.text.includes('## Usage hints')) assert.match(found.text, /\[a-hints\]\n- A note\./)
+  }
+})
+
+test('only the two clients get the tools', () => {
+  assert.equal(inlineClient('claude-code'), 'instructions')
+  assert.equal(inlineClient('codex-mcp-client'), 'description')
+  for (const other of ['claude', 'codex', 'bench', '', undefined, 7, {}]) assert.equal(inlineClient(other), undefined)
+})

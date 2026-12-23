@@ -978,3 +978,82 @@ export const searchResult = (
   const { blocks, fulls } = rankedBlocks(found, shapes, canAsk)
   return `${found.length} of ${all.length} MCP tools.\n\n${blocks.join('\n\n')}${withHints(tail, hints, serversOf(fulls, all), true)}`
 }
+
+// The tools shown up front (1.1.7): the model reads them with no search_tools call. Two clients get them, each where it reads
+// the text whole: Claude Code in the server instructions (it cuts a tool description at 2,048 characters), Codex in the
+// `run_code` description. Every other client gets nothing.
+
+/** The most characters of the tool blocks, and of the hint section after them. */
+export const INLINE_BLOCKS = 3000
+export const INLINE_HINTS = 1500
+
+export type InlineClient = 'instructions' | 'description'
+
+/** Where the client of this name (`clientInfo.name`) reads the tools, or undefined: it gets the text of 1.1.6. */
+export const inlineClient = (name: unknown): InlineClient | undefined =>
+  name === 'claude-code' ? 'instructions' : name === 'codex-mcp-client' ? 'description' : undefined
+
+export type InlineInput = {
+  /** The servers as `search_tools` takes them: a view holds only its own. */
+  readonly states: readonly ServerState[]
+  /** The learned shapes that match the listed schemas (`shownShapes`). */
+  readonly shapes: ReadonlyMap<string, string>
+  /** The tools that a program called before, newest first. */
+  readonly recent: readonly string[]
+  readonly untrusted: (server: string) => boolean
+  readonly denied: (tool: string) => boolean
+  readonly canAsk: boolean
+  /** The hint files that the person approved and the bundled ones. */
+  readonly hints: () => readonly SkillHintFile[]
+  /** The most characters of the whole text: what the client still reads. */
+  readonly room?: number
+}
+
+/** `text` is empty when nothing shows, and `why` then says the reason. */
+export type Inline = { readonly text: string; readonly shown: number; readonly why?: string }
+
+const everyHead = (n: number): string =>
+  `The servers have these ${n} tools and no other. Call them with no search_tools first:`
+const someHead = (k: number, n: number): string =>
+  `Find tools and their argument types with search_tools first, except for these ${k} of ${n}, which a program called before:`
+
+/**
+ * The tools to show up front. A catalog whose blocks all fit, with every server connected and trusted, shows all of them.
+ * Else only the tools that a program called before, newest first, while they fit. A tool of an untrusted server or one that
+ * the policy denies never shows. A block is whole or absent.
+ */
+export const inlineCatalog = (input: InlineInput): Inline => {
+  const { states, shapes, canAsk, room = Infinity } = input
+  const all = catalogOf(states)
+  const open = all.filter(t => !input.untrusted(t.server) && !input.denied(t.name))
+  const nothing = (why: string): Inline => ({ text: '', shown: 0, why })
+  if (open.length === 0)
+    return nothing(all.length === 0 ? 'no server lists a tool' : 'each tool is denied or of an untrusted server')
+  const block = (t: CatalogEntry): string => detailBlock(t, shapes, canAsk).replace(/^### /, '')
+  const withHints = (head: string, body: string, shown: readonly CatalogEntry[]): Inline => {
+    const text = `${head}\n\n${body}`
+    const cap = Math.min(INLINE_HINTS, room - text.length - 2)
+    const section = usageHints(input.hints(), serversOf(shown, all), false, cap)
+    // A section that is over the cap, or that holds no hint block, is left out.
+    const fits = section.length <= cap && section.includes('\n[')
+    return { text: fits ? `${text}\n\n${section}` : text, shown: shown.length }
+  }
+  if (states.every(s => s.status === 'connected' && !input.untrusted(s.key))) {
+    const body = open.map(block).join('\n\n')
+    const head = everyHead(open.length)
+    if (body.length <= INLINE_BLOCKS && head.length + 2 + body.length <= room) return withHints(head, body, open)
+  }
+  const shown: CatalogEntry[] = []
+  let body = ''
+  for (const name of input.recent) {
+    const t = shapes.has(name) ? open.find(o => o.name === name) : undefined
+    if (t === undefined) continue
+    const next = shown.length === 0 ? block(t) : `${body}\n\n${block(t)}`
+    if (next.length > INLINE_BLOCKS || someHead(shown.length + 1, all.length).length + 2 + next.length > room) break
+    body = next
+    shown.push(t)
+  }
+  return shown.length === 0
+    ? nothing('the tools do not fit, or a server is not connected, and no tool was called before')
+    : withHints(someHead(shown.length, all.length), body, shown)
+}
