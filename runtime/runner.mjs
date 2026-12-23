@@ -44,12 +44,33 @@ const emit = msg => {
   process.stdout.write(lineOf(msg))
 }
 
+// A promise can reject before the program awaits it: without these two, Node ends
+// the process. The program still gets the error at its await ('rejectionHandled'),
+// and one that it never handles is a console line of the result.
+const rejected = new Map()
+process.on('unhandledRejection', (reason, promise) => rejected.set(promise, reason))
+process.on('rejectionHandled', promise => rejected.delete(promise))
+const REJECTION_LINES = 3
+// The context's text of a reason. The reason is the program's value: only the context reads it.
+let rejectionLine
+
+const rejectionLines = () => {
+  const lines = [...rejected.values()].slice(0, REJECTION_LINES).map(reason => String(rejectionLine(reason)))
+  const more = rejected.size - lines.length
+  if (more > 0) lines.push(`unhandled rejections: ${more} more`)
+  return lines
+}
+
 // A pipe takes the line in the background. process.exit drops a write that is
 // still queued, so a line larger than the pipe buffer never reaches the host.
 const finish = msg => {
   if (finished) return
   finished = true
-  process.stdout.write(lineOf(msg), () => process.exit(0))
+  // Node reports a rejection after the microtasks, so the last ones show one turn later.
+  setImmediate(() => {
+    msg.logs.push(...rejectionLines())
+    process.stdout.write(lineOf(msg), () => process.exit(0))
+  })
 }
 
 // The console lines from their JSON text. A program that changes
@@ -242,11 +263,22 @@ const BOOTSTRAP = String.raw`
     else w.reject(new Error(r.error))
   }
 
+  const errorText = e => e.name + ': ' + e.message
+  globalThis.__rejection = reason => {
+    let text
+    try {
+      text = reason instanceof Error ? errorText(reason) : fmt(reason)
+    } catch {
+      text = '(the reason cannot be read)'
+    }
+    return 'unhandled rejection: ' + String(text).slice(0, 200)
+  }
+
   // The error and the script's own frames, not the bridge's.
   const describe = e => {
     if (!(e instanceof Error)) return String(e)
     const frames = String(e.stack || '').split('\n').filter(l => l.includes('code.js') || l.includes('lib/'))
-    return [e.name + ': ' + e.message, ...frames].join('\n')
+    return [errorText(e), ...frames].join('\n')
   }
 
   globalThis.__start = main => {
@@ -264,6 +296,8 @@ const BOOTSTRAP = String.raw`
       },
       e => post('error', describe(e), logsText()),
     )
+      // A getter of the thrown value, or of an error of the return value, can throw above.
+      .catch(() => post('error', 'Error: the thrown value cannot be read', logsText()))
   }
 })()
 `
@@ -284,7 +318,9 @@ try {
   runSync('delete globalThis.__install; delete globalThis.__broken', 'x.js')
   const start = runSync('globalThis.__start', 'x.js')
   const logsOf = runSync('globalThis.__logs', 'x.js')
-  runSync('delete globalThis.__deliver; delete globalThis.__start; delete globalThis.__logs', 'x.js')
+  rejectionLine = runSync('globalThis.__rejection', 'x.js')
+  runSync('delete globalThis.__deliver; delete globalThis.__start', 'x.js')
+  runSync('delete globalThis.__logs; delete globalThis.__rejection', 'x.js')
 
   // The saved functions, each compiled in the context as its own file. One
   // that does not compile throws its error when the program calls it, and its

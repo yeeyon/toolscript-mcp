@@ -243,6 +243,40 @@ const cases = {
     assert.equal(r.calls, 2)
   },
 
+  'a rejection that the program awaits later reaches its catch, and the run goes on': async () => {
+    const r = await run(`
+      const job = async () => { await sleep(10); throw new Error("early failure") }
+      const p = job()
+      await sleep(100)
+      try { await p } catch (e) { return "caught: " + e.message }`)
+    assert.equal(value(r), 'caught: early failure')
+    assert.deepEqual(r.outcome.logs, [])
+  },
+
+  'a rejection that the program never handles is a console line': async () => {
+    const r = await run(`
+      console.log("a")
+      for (let i = 1; i <= 5; i++) Promise.reject(new Error("lost " + i))
+      return 1`)
+    assert.equal(value(r), 1)
+    const line = i => `unhandled rejection: Error: lost ${i}`
+    assert.deepEqual(r.outcome.logs, ['a', line(1), line(2), line(3), 'unhandled rejections: 2 more'])
+  },
+
+  'a reason or a thrown value that cannot be read does not end the runner': async () => {
+    const r = await run(`
+      Promise.reject({ toJSON() { throw 1 }, toString() { throw 2 } })
+      Promise.reject(new Proxy({}, { getPrototypeOf() { throw 3 }, get() { throw 4 } }))
+      return 1`)
+    assert.equal(value(r), 1)
+    assert.equal(r.outcome.logs.length, 2)
+    for (const line of r.outcome.logs) assert.match(line, /^unhandled rejection: /)
+    const thrown = await run(
+      'const e = new Error(); Object.defineProperty(e, "message", { get() { throw 1 } }); throw e',
+    )
+    assert.equal(thrown.outcome?.message, 'Error: the thrown value cannot be read')
+  },
+
   'recall reads a kept result through the same bridge': async () => {
     const r = await run(`
       const kept = await recall(4)
