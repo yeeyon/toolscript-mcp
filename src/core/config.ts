@@ -296,6 +296,9 @@ export const configPath = (flag: string | undefined, env: Env, platform: string,
 const VAR = /\$\{([^}]*)\}/g
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+/** True when a text holds a `${…}` that is not `${NAME}`, so that `expand` refuses it. */
+export const hasOtherForm = (text: string): boolean => [...text.matchAll(VAR)].some(m => !NAME.test(m[1]!))
+
 /** `${NAME}` replaced from `env`. A variable that is not set is an error that names it, never a value. */
 const expand = (text: string, env: Env, where: string, errors: string[]): string =>
   text.replace(VAR, (whole, name: string) => {

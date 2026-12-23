@@ -11,3 +11,5 @@
 - A server entry with a `url` and no `type` now says to add `"type": "http"`.
 - A config file that starts with a UTF-8 byte order mark is read, also by the plugin skills (plugin 0.1.20). A write
   leaves no mark in the file.
+- `init` leaves out a server entry with a `${...}` form such as `${VAR:-default}` and says why. Before, it added the
+  entry and the server then failed to load.
