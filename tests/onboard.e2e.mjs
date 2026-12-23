@@ -10,6 +10,7 @@
 // 5 a server that started before the attempt does not stamp, one that started after it does, and verify says ready only then
 // 6 a config path with a space gets quoted commands, and one with a character that a shell changes gets none and exit 1
 // 7 a client file that does not parse, and a toolscript entry in the project scope: one line each, exit 1, nothing changed
+// 8 onboard tasks in a fixture monorepo prints each task, runs no script and writes nothing, and takes no flag
 
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -542,6 +543,46 @@ const brokenCase = async () => {
   assert.ok(!project.text.includes('SECRET-VALUE'))
 }
 
+const tasksCase = async () => {
+  const home = newHome()
+  const repo = tempDir('repo')
+  const write = (name, text) => {
+    fs.mkdirSync(path.join(repo, path.dirname(name)), { recursive: true })
+    fs.writeFileSync(path.join(repo, name), text)
+  }
+  write('package.json', JSON.stringify({ scripts: { test: 'echo ran > ran.txt' } }))
+  write('packages/app/package.json', JSON.stringify({ scripts: { build: 'echo ran > ran.txt' } }))
+  write('My App.sln', 'Microsoft Visual Studio Solution File\n')
+  const tree = dir =>
+    fs
+      .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .sort()
+      .map(name => {
+        const stat = fs.statSync(path.join(dir, name))
+        return name + ' ' + (stat.isFile() ? bytesOf(path.join(dir, name)) : 'folder')
+      })
+  const before = [tree(repo), tree(home)]
+  const r = cli(home, ['onboard', 'tasks'], repo)
+  assert.equal(r.code, 0, r.text)
+  assert.equal(r.stdout, '')
+  assert.deepEqual([tree(repo), tree(home)], before, 'onboard tasks wrote a file')
+  assert.match(r.text, /^tasks found: 4$/mu)
+  const command = (...words) => '    command: [' + words.map(w => JSON.stringify(w)).join(', ') + ']'
+  const node = fs.realpathSync.native(process.execPath)
+  const npm = WIN ? [node, path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')] : ['npm']
+  for (const line of [
+    command(...npm, 'run', 'test'),
+    command(...npm, 'run', 'build'),
+    command('dotnet', 'build', 'My App.sln'),
+    '    cwd: "packages/app"',
+  ])
+    assert.ok(r.text.split('\n').includes(line), line + '\n---\n' + r.text)
+  assert.match(r.text, /^plan: [0-9a-f]{16}$/mu)
+  const apply = cli(home, ['onboard', 'tasks', '--apply'], repo)
+  assert.equal(apply.code, 2, apply.text)
+  assert.deepEqual([tree(repo), tree(home)], before)
+}
+
 const cases = [
   ['1: a fresh home goes to the demo and writes only the checkpoint', freshCase],
   ['2: config, policy and client file stay byte-equal', byteEqualCase],
@@ -554,6 +595,7 @@ const cases = [
   ['6c: servers only in a local or project scope get init --list, not a plain init', scopedCase],
   ['6: a path with a space is quoted, a path that a shell changes gets no command', pathCase],
   ['7: a broken client file and a project entry stop onboarding with one line', brokenCase],
+  ['8: onboard tasks prints the tasks of a monorepo and writes nothing', tasksCase],
 ]
 let failed = 0
 for (const [name, run] of cases) {

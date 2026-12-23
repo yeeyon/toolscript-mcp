@@ -367,6 +367,31 @@ unverified: "log" is false in the config, so no run is recorded and no run can p
 
 The exit code is 2 for a usage error.
 
+### onboard tasks
+
+`toolscript-mcp onboard tasks` finds the build and test commands of the current folder and prints them as
+[named tasks](workspace.md#named-tasks) of the built-in Workspace. It is a dry run. It reads files, runs no command, starts no server,
+uses no network and writes nothing. It does not add a task to the config, and it takes no flag but `--help`.
+
+It proposes these commands:
+
+- For each `package.json`: `npm run` of the scripts `build`, `test`, `typecheck`, `lint` and `check`. No other script is proposed.
+  A `pre` or `post` script of one of them runs too, so it is printed with it.
+- For each `.sln` and `.slnx` file: `dotnet build <file>` and `dotnet test <file>`. It does not check that `dotnet` is installed.
+
+On Windows, `npm` is a `.cmd` file, which a task cannot start. The command is then `node` with the `npm-cli.js` in the folder of
+`node.exe`. Both are real paths, so no link of a version manager is in the command. If that file is not there, no script is proposed. A folder with a `pnpm-lock.yaml` or `yarn.lock` in it or above it,
+up to the root of its git repository, gets no script. One line says why.
+
+For each task it prints a name, the folder, the exact command array, the script, and the values `"background": true` and
+`"timeoutSeconds": 600`. This version does not accept the key `background` in a config. The last line is a hash of the plan.
+It changes when an input file or a task changes.
+
+It reads the current folder and at most 3 levels below it, at most 50 files, for at most 2 seconds. It says when a bound ended the scan.
+It does not enter `node_modules`, the other folders that Workspace `search` skips by default, or a folder whose name starts with a dot.
+It does not follow a link, and it skips a file over 1 MiB. Names and script text are printed as quoted strings with control characters
+escaped, cut at 200 characters.
+
 ## skills export and skills remove
 
 `toolscript-mcp skills export` writes your [saved functions](configuration.md#saved-functions) as local skill folders of a client. Use it where the client hides MCP skills, such as a Team login of Claude Code. It needs package 1.1.1 or later and prints to stderr.
