@@ -450,8 +450,41 @@ export const serverFetch = (server: HttpServer): FetchLike => {
     // The SDK gives one signal to every request of a transport, and fetch keeps a listener on it until the request is
     // garbage collected. A signal that follows it takes that listener, so many requests add no listener to it.
     const signal = init?.signal ? AbortSignal.any([init.signal]) : init?.signal
-    return fetch(url, { ...init, headers, signal })
+    const dispatcher = keptPool()
+    return fetch(url, { ...init, headers, signal, ...(dispatcher && { dispatcher }) })
   }
+}
+
+/**
+ * How long a socket to an HTTP server stays open with no request. fetch's own pool has 4 s, so most runs paid a new TCP
+ * and TLS connection. Not longer: a proxy or a NAT that drops an idle socket with no word does so after 60 s or more.
+ * A request that goes out in the same instant as the server closes the socket fails, and is never sent again. A server
+ * that says `Keep-Alive: timeout=<s>` still sets its own time.
+ */
+const KEPT_IDLE_MS = 30_000
+
+/** `dispatcher` of `fetch`, an option that Node adds to `RequestInit`. */
+type Dispatcher = NonNullable<RequestInit['dispatcher']>
+
+let kept: Dispatcher | undefined
+
+/**
+ * The pool of fetch with a longer idle time, one for the process. It is made of the class of fetch's own pool, so it
+ * always matches the Node version. Undefined, so fetch runs on its own pool, when that class is not there or is not the
+ * plain `Agent`: the pool of `NODE_USE_ENV_PROXY` has another class, and it keeps its own settings.
+ */
+const keptPool = (): Dispatcher | undefined => {
+  if (kept) return kept
+  // undici sets it when it loads, which `new Headers()` has done.
+  const own = (globalThis as Record<symbol, unknown>)[Symbol.for('undici.globalDispatcher.1')]
+  const Pool = (own as { constructor?: new (options: object) => Dispatcher } | undefined)?.constructor
+  if (Pool?.name !== 'Agent') return undefined
+  try {
+    kept = new Pool({ keepAliveTimeout: KEPT_IDLE_MS })
+  } catch {
+    // fetch runs on its own pool.
+  }
+  return kept
 }
 
 /**
