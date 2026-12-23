@@ -145,7 +145,8 @@ import { RUNNER, launch, makeExchangeDir, removeExchangeDir, type Ending } from 
 import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
-import { readFunctions } from './skills.ts'
+import { noteDropped, readFunctions } from './skills.ts'
+import { functionsInView } from '../core/virtual.ts'
 
 // A random 9-digit start: above old one-based handles, and after a restart a stale
 // handle rarely names a kept result. Each footer line prints it, so keep it short.
@@ -420,6 +421,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       ...(functions !== undefined && { functions }),
       ...(background !== undefined && { background }),
       ...(ctx.attempt !== undefined && hasMarker(code, ctx.attempt) && { attempt: ctx.attempt }),
+      ...(ctx.config.virtual !== undefined && { virtual: ctx.config.virtual.name }),
     })
     await appendRunLog(ctx.home, runLine(record), ctx.log)
   }
@@ -552,7 +554,8 @@ const failedLibNames = (
 type Source = { readonly text: string; readonly lib?: string }
 
 const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
-  const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
+  const saved = functionsInView(readFunctions(ctx.home, ctx.log), ctx.config.virtual, noteDropped)
+  const all = new Map(saved.map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
   return all
 }

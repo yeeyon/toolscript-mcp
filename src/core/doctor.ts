@@ -171,11 +171,23 @@ const skippedBridges = (rule: Rule, bridges: Bridges): string[] => {
   return [...bridges].filter(b => !rule.match.startsWith(`mcp__${b}__`) && `mcp__${b}__`.startsWith(prefix))
 }
 
+// Whether a glob can match a name that starts with `prefix`: its text before the first `*` agrees with it.
+const canStart = (glob: string, prefix: string): boolean => {
+  const [first = '', ...rest] = glob.split('*')
+  return first.startsWith(prefix) || (rest.length > 0 && prefix.startsWith(first))
+}
+
 /**
  * The findings of the policy: each rule that an earlier rule hides, each allow rule that matches no listed tool (only
  * when every server connected), each allow rule that skips a bridge, and each tool that needs a person at each run.
  */
-export const policyFindings = (policy: Policy, guards: Guards, states: readonly ServerState[]): Finding[] => {
+export const policyFindings = (
+  policy: Policy,
+  guards: Guards,
+  states: readonly ServerState[],
+  /** The servers that a view leaves out: a rule that can match a tool of one matches nothing here and is not stale. */
+  outside: ReadonlySet<string> = new Set(),
+): Finding[] => {
   const { bridges } = guards
   const hidden = policy.flatMap((later, j) => {
     const earlier = policy.slice(0, j).find(rule => hides(rule, later, bridges))
@@ -192,6 +204,7 @@ export const policyFindings = (policy: Policy, guards: Guards, states: readonly 
   const unused = allConnected
     ? policy
         .filter(rule => rule.action === 'allow' && !names.some(name => matches(rule.match, name)))
+        .filter(rule => ![...outside].some(key => canStart(rule.match, `mcp__${key}__`)))
         .map(rule =>
           warn(
             `${ruleText(rule)} matches no tool of the servers: check the name, or remove the rule if the tool is gone`,

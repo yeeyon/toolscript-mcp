@@ -5,6 +5,7 @@
 // a session. It cannot ask a person, so a tool that needs one refuses the run with the usual text and no call is made. Without
 // `--writes`, a tool that its server does not mark read-only is not run.
 
+import { noViewText } from '../core/virtual.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -148,6 +149,10 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
     return 1
   }
 
+  if (sub === 'try' && io.env.TOOLSCRIPT_VIRTUAL !== undefined) {
+    io.print(noViewText('functions try'))
+    return 1
+  }
   const file = configPath(parsed.values.config, io.env, io.platform, io.home)
   const loaded = loadConfig(file, io.env, io.platform)
   if (!loaded.ok) {

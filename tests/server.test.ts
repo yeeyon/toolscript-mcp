@@ -317,7 +317,7 @@ describe('the config', () => {
   test('an error outside the server entries stops the start, and names the bad key', () => {
     const text = JSON.stringify({ mcpServers: { a: { command: '' } }, sandbox: { node: 3 }, extra: true })
     assert.deepEqual(errors(text), [
-      'config.extra: unknown key (known: $schema, mcpServers, sandbox, policy, log, share, workspace)',
+      'config.extra: unknown key (known: $schema, mcpServers, sandbox, policy, log, share, virtual, workspace)',
       'sandbox.node: must be a non-empty string',
     ])
     assert.match(errors('{"mcpServers": ')[0]!, /^the config is not valid JSON/)

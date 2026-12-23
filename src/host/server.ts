@@ -56,13 +56,14 @@ import {
   type StatePayload,
 } from '../core/state.ts'
 import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
+import { functionsInView } from '../core/virtual.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
 import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
 import { createProgress, type RunProgress } from './progress.ts'
 import { proposeHint } from './hintpending.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
-import { readFunctions, readHintFiles } from './skills.ts'
+import { noteDropped, readFunctions, readHintFiles } from './skills.ts'
 import type { SkillHintFile } from '../core/skills.ts'
 import type { Roots } from './workspace/roots.ts'
 import { createRootsRound, declaresRoots } from './workspace/rootsround.ts'
@@ -318,7 +319,7 @@ export const createHost = (
     shownShapes(states, shapes, await within(stored, SHAPES_WAIT_MS, {}), schemaHash)
   // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
   const functionsText: Context['functions'] = (tools, query) =>
-    formatFunctions(functionsFor(readFunctions(home, log), tools, query))
+    formatFunctions(functionsFor(functionsInView(readFunctions(home, log), config.virtual, noteDropped), tools, query))
   // The hint files are read at each search that can show them, not at the start: the bundled ones once for the process.
   const hintFiles: Context['hints'] = () =>
     readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log })

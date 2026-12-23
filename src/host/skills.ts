@@ -24,6 +24,7 @@ import {
   type SkillHintFile,
   type SkillTarget,
 } from '../core/skills.ts'
+import type { Dropped, Virtual } from '../core/virtual.ts'
 
 export type SkillSources = {
   /** The home folder: its hint folder and function folder are read. */
@@ -211,6 +212,18 @@ const RACY_MS = 2000
 // fixed and then broken again is named again.
 const functionLines = new Set<string>()
 
+const droppedNames = new Set<string>()
+
+/** One line on stderr for each function that the view leaves out, one time for the process. Never text for a model. */
+export const noteDropped: Dropped = (name, key, holder) => {
+  if (droppedNames.has(name)) return
+  droppedNames.add(name)
+  const who = holder === name ? 'it' : `lib.${holder}, which it takes,`
+  console.error(
+    `toolscript-mcp: the saved function ${name} is left out of the virtual server: ${who} names the server ${key}, outside it`,
+  )
+}
+
 /**
  * The saved functions in the person's function folder, through the same reader and limits as the skills: regular files directly
  * in the folder, 64 files, 65,536 bytes, valid UTF-8. A skipped file gives one line on `log`, with its name and the reason. The run,
@@ -329,7 +342,8 @@ export const loadSkills = (
   targets: readonly SkillTarget[],
   bundled?: SkillHintFile[],
   caps?: SkillCaps,
-): Skill[] => skillsOf({ ...readSkillFiles(sources, bundled), targets, caps })
+  view?: Virtual,
+): Skill[] => skillsOf({ ...readSkillFiles(sources, bundled), targets, caps, view, dropped: noteDropped })
 
 // Does one skill apply to the servers by key? The head of each bundled hint (HEAD_BYTES, no hash) says whether it could apply;
 // only when one could, the bundled hints are read whole and checked by hash, and that list is returned so the requests do not
@@ -342,9 +356,10 @@ export const someSkillApplies = async (
   sources: SkillSources,
   targets: readonly SkillTarget[],
   caps?: SkillCaps,
+  view?: Virtual,
 ): Promise<false | { bundled: SkillHintFile[] | undefined }> => {
   const any = (hints: SkillHintFile[], functions: SkillFunctionFile[]): boolean =>
-    skillsOf({ hints, functions, targets, caps }).length > 0
+    skillsOf({ hints, functions, targets, caps, view, dropped: noteDropped }).length > 0
   type Head = SkillHintFile & { readonly whole: boolean }
   const headsOf = async (dir: string, scope: SkillHintFile['scope']): Promise<Head[]> => {
     const names = (await entriesOf(dir)).filter(e => e.regular).map(e => e.name)
@@ -380,11 +395,12 @@ export const someSkillApplies = async (
     if (usableHint(hint, logHint) && any([hint], [])) return { bundled }
   }
   const functionDir = functionsFolder(sources.home)
-  for (const { name: file, regular } of await entriesOf(functionDir)) {
+  // All together: a view judges a function with those that it takes from lib.
+  const functions = (await entriesOf(functionDir)).flatMap(({ name: file, regular }) => {
     const text = regular ? readText(functionDir, file, quiet) : undefined
-    if (text !== undefined && any([], [{ file, text }])) return { bundled }
-  }
-  return false
+    return text === undefined ? [] : [{ file, text }]
+  })
+  return any([], functions) ? { bundled } : false
 }
 
 /**
@@ -400,7 +416,7 @@ export const skillsServing = ({
   sources,
   tools,
 }: {
-  readonly config: Pick<Config, 'servers' | 'protocol' | 'skills' | 'skillCaps'>
+  readonly config: Pick<Config, 'servers' | 'protocol' | 'skills' | 'skillCaps' | 'virtual'>
   readonly sources: SkillSources
   /** The names of the tools of each connected server now, by server key. */
   readonly tools: () => ReadonlyMap<string, readonly string[]>
@@ -424,6 +440,7 @@ export const skillsServing = ({
         reading,
         keys.map(serverKey => ({ serverKey })),
         config.skillCaps,
+        config.virtual,
       )
       if (start === false) return undefined
       const { bundled } = start
@@ -439,6 +456,7 @@ export const skillsServing = ({
             }),
             bundled,
             config.skillCaps,
+            config.virtual,
           )
         },
       })

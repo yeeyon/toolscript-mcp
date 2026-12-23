@@ -61,7 +61,7 @@ import { pendingHintsFolder } from '../core/paths.ts'
 import { pendingLine } from '../core/proposal.ts'
 import { readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
-import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
+import { loadViewConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
 
 export const DOCTOR_USAGE = 'usage: toolscript-mcp doctor [--config <path>] [--help]'
@@ -225,8 +225,9 @@ const staleStores = async (home: string, loaded: Loaded): Promise<Finding[]> => 
     if (code === 'ENOENT' || code === 'ENOTDIR') return []
     return [warn(`cannot read ${folder}: ${errorText(err)}`)]
   }
+  // The whole config: the store of a server outside a view is in use too.
   const used = new Set(
-    [...loaded.config.servers].flatMap(([key, s]) =>
+    [...(loaded.flat ?? loaded.config).servers].flatMap(([key, s]) =>
       s.kind === 'http' && s.oauth !== undefined ? [path.basename(storeFile(home, key, s.url))] : [],
     ),
   )
@@ -250,7 +251,12 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
 
   config: async c => {
     const { loaded, file } = c
-    if (loaded.ok) return [ok(file)]
+    if (loaded.ok) {
+      const view = loaded.config.virtual
+      return view === undefined
+        ? [ok(file)]
+        : [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`)]
+    }
     if (loaded.missing)
       return [
         fail(
@@ -287,7 +293,11 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const entry = loaded.config.servers.get(WORKSPACE_KEY as ServerKey)
     if (entry?.kind === 'invalid') return []
     const bound = await workspace
-    if (bound === undefined) return [info('off: the config has no "workspace" section')]
+    const { virtual } = loaded.config
+    if (bound === undefined)
+      return virtual?.hidden.has(WORKSPACE_KEY as ServerKey)
+        ? [info(`off: the virtual server ${virtual.name} leaves it out`)]
+        : [info('off: the config has no "workspace" section')]
     if (!bound.ok) return [fail(`unavailable: ${bound.reason}`)]
     const { root, write, method, tasks } = bound.bound
     return [
@@ -316,6 +326,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       sources,
       [...config.servers.keys()].map(serverKey => ({ serverKey })),
       config.skillCaps,
+      config.virtual,
     )
     if (start === false) return skillsFindings(config, [])
     // The names are those of a request: with the tools of the servers that connected, so an `identify` hint joins the list.
@@ -328,6 +339,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       ...readSkillFiles(sources, start.bundled),
       targets,
       caps: config.skillCaps,
+      view: config.virtual,
     })
     return skillsFindings(config, names, functions, mergedHints)
   },
@@ -446,7 +458,8 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
 
   policy: async ({ loaded, states }) => {
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
-    return policyFindings(loaded.config.policy, loaded.config.guards, await states)
+    const { policy, guards, virtual } = loaded.config
+    return policyFindings(policy, guards, await states, virtual?.hidden)
   },
 
   sandbox: async ({ loaded }) => [
@@ -498,7 +511,7 @@ export const runDoctor = async (args: readonly string[], io: CheckIo): Promise<n
     return 0
   }
   const file = configPath(values.config, io.env, io.platform, io.home)
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform)
   const workspace = (loaded.ok ? bindFromConfig(loaded.config, file, io) : undefined) ?? Promise.resolve(undefined)
   const states = loaded.ok
     ? workspace.then(binding =>

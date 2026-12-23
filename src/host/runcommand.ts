@@ -2,6 +2,7 @@
 // model, in the sandbox of a session, under its policy and guard. stdout gets only the result, as one JSON value, and everything
 // else goes to stderr. Nobody can be asked, so what a session would ask about is not run.
 
+import { noViewText } from '../core/virtual.ts'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -97,6 +98,10 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     return 2
   }
 
+  if (io.env.TOOLSCRIPT_VIRTUAL !== undefined) {
+    io.print(noViewText('run'))
+    return 1
+  }
   const file = configPath(values.config, io.env, io.platform, io.home)
   const loaded = loadConfig(file, io.env, io.platform)
   if (!loaded.ok) {

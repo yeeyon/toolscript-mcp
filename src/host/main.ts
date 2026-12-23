@@ -43,7 +43,7 @@ import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
 import { promoteAfter, waitCap } from '../core/background.ts'
-import { detectLaunch, loadConfig, loginFor } from './start.ts'
+import { detectLaunch, loadViewConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
 import { bindStep, bindWorkspace, linkOf, type Binding, type Step } from './workspace/bind.ts'
@@ -62,7 +62,7 @@ const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
 
 const launch = detectLaunch(process.argv[1] ?? '')
 const USAGE = [
-  'usage: toolscript-mcp [--config <path>] [--help] [--version]',
+  'usage: toolscript-mcp [--config <path>] [--virtual <name>] [--help] [--version]',
   INIT_USAGE,
   LOGIN_USAGE,
   TOOLS_USAGE,
@@ -127,19 +127,24 @@ if (refusal !== undefined) {
 }
 
 let flag: string | undefined
+let virtualFlag: string | undefined
 try {
-  const { values } = parseArgs({ options: { config: { type: 'string' }, help: { type: 'boolean', short: 'h' } } })
+  const { values } = parseArgs({
+    options: { config: { type: 'string' }, virtual: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+  })
   if (values.help) {
     for (const line of USAGE) console.error(line)
     process.exit(0)
   }
   flag = values.config
+  virtualFlag = values.virtual
 } catch (err) {
   fail([errorText(err), ...USAGE])
 }
 
 const file = configPath(flag, process.env, process.platform, os.homedir())
-const loaded = loadConfig(file, process.env, process.platform)
+// The view is picked here and never again (issue #203).
+const loaded = loadViewConfig(file, process.env, process.platform, virtualFlag)
 if (!loaded.ok) fail(loaded.lines)
 const { config } = loaded
 // An invalid TOOLSCRIPT_GAIN_DAYS is said once at the start, not at the first rotation of the run log.
