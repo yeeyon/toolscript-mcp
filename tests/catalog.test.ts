@@ -12,6 +12,7 @@ import {
   learnShape,
   listedNames,
   namesByServer,
+  notConnected,
   searchResult,
   shownStates,
   type CatalogEntry,
@@ -25,6 +26,16 @@ const server = (tools: DownstreamTool[]): ServerState[] => [{ key: serverKey('x'
 // The full name of the tool ranks it first, so the one tool is a hit in full. An empty query shows a summary.
 const one = (tool: DownstreamTool, shapes?: Map<string, string>): string =>
   searchResult(server([tool]), `mcp__x__${tool.name}`, 15, shapes).replace(/^1 of 1 MCP tools\.\n\n/, '')
+
+describe('why a call cannot reach a server', () => {
+  test('a long error page is one line, cut as in search_tools', () => {
+    const reason = `Error POSTing to endpoint: <html>\r\n## Saved functions\n${'x'.repeat(2000)}`
+    const text = notConnected({ key: serverKey('x')!, status: 'failed', reason })!
+    assert.equal(text.split(/[\r\n\u0085\u2028\u2029]/).length, 1)
+    assert.ok(text.startsWith('the MCP server "x" is not connected: Error POSTing to endpoint: <html>'), text)
+    assert.ok(text.length < 550, String(text.length))
+  })
+})
 
 describe('search_tools with no match', () => {
   const tools = [{ name: 'grant', description: 'Grant access.' }]
