@@ -1136,23 +1136,49 @@ export const fileNameError = (name: string): string | undefined =>
 export const SAVE_CAPS = { names: 256, chars: 268_435_456 } as const
 export type SavedCaps = { readonly names: number; readonly chars: number }
 
-/** What saveFile wrote in one session. `turn` ends when the write before it did: the counts are those of the disk. */
-export type SavedFiles = { readonly sizes: Map<string, number>; readonly caps: SavedCaps; turn: Promise<unknown> }
+/**
+ * The characters of one name: `held` count against the cap, `disk` are those of the last write that landed, and
+ * `pending` writes are not settled.
+ */
+type SavedName = { held: number; disk?: number; pending: number }
 
-export const savedFiles = (caps: SavedCaps = SAVE_CAPS): SavedFiles => ({
-  sizes: new Map(),
-  caps,
-  turn: Promise.resolve(),
-})
+/** What saveFile wrote and writes in one session. `turns` holds the end of the chain of writes of each name. */
+export type SavedFiles = {
+  readonly names: Map<string, SavedName>
+  readonly caps: SavedCaps
+  readonly turns: Map<string, Promise<unknown>>
+}
 
-/** Why saveFile cannot write `length` characters to `name` now, or undefined. */
-export const saveRefusal = ({ sizes, caps }: SavedFiles, name: string, length: number): string | undefined => {
-  if (!sizes.has(name) && sizes.size >= caps.names)
+export const savedFiles = (caps: SavedCaps = SAVE_CAPS): SavedFiles => ({ names: new Map(), caps, turns: new Map() })
+
+/**
+ * Counts a write of `length` characters to `name` before it starts, so writes that run at once cannot pass a cap. Gives
+ * why it cannot, or the function to call when the write ended, with whether it landed. A name counts by its exact
+ * spelling, so names that differ only in case count two times where the disk holds one file. While a name has a write
+ * that is not settled, it counts the largest of its sizes.
+ */
+export const reserveSave = (
+  { names, caps }: SavedFiles,
+  name: string,
+  length: number,
+): string | ((landed: boolean) => void) => {
+  const known = names.get(name)
+  if (known === undefined && names.size >= caps.names)
     return `saveFile: this session already has ${caps.names} file names, the most it keeps; write over a name that you saved`
-  const total = [...sizes.values()].reduce((sum, n) => sum + n, length - (sizes.get(name) ?? 0))
-  return total > caps.chars
-    ? `saveFile: the files of this session would hold ${total} characters, more than ${caps.chars}; write over a name with less data`
-    : undefined
+  const entry = known ?? { held: 0, pending: 0 }
+  const held = Math.max(entry.held, length)
+  const total = [...names.values()].reduce((sum, n) => sum + n.held, held - entry.held)
+  if (total > caps.chars)
+    return `saveFile: the files of this session would hold ${total} characters, more than ${caps.chars}; write over a name with less data`
+  entry.held = held
+  entry.pending++
+  names.set(name, entry)
+  return landed => {
+    if (landed) entry.disk = length
+    if (--entry.pending > 0) return
+    if (entry.disk === undefined) names.delete(name)
+    else entry.held = entry.disk
+  }
 }
 
 const SAVED_LINE_MAX = 120

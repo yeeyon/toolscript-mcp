@@ -1,9 +1,11 @@
 // State between programs of one session (issue #90): a named file of saveFile, read back by its name. The host of
 // run_code with the real sandbox and one fake server. The restart cases are in tests/session-restart.e2e.mjs.
 
-import { after, describe, test } from 'node:test'
+import { after, describe, test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
 import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import type { ServerState } from '../src/core/catalog.ts'
@@ -17,7 +19,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-state-test-'))
 after(() => fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 5 }))
 
 /** One server `f` with one tool `get`, which answers a fixed text. `untrusted`: its results are untrusted content. */
-const setup = (o: { caps?: SavedCaps; untrusted?: boolean } = {}) => {
+const setup = (o: { caps?: SavedCaps; untrusted?: boolean; timeoutSeconds?: number } = {}) => {
   const tools = [{ name: 'get', inputSchema: { type: 'object' } }]
   const states: ServerState[] = [{ key: 'f' as ServerKey, status: 'connected', tools }]
   const client = { callTool: async () => ({ content: [{ type: 'text', text: 'from the server' }] }) }
@@ -37,7 +39,7 @@ const setup = (o: { caps?: SavedCaps; untrusted?: boolean } = {}) => {
     servers: new Map(),
     bridges: new Set(),
     guards: { bridges: new Set(), workspace: false },
-    sandbox: { node: process.execPath, timeoutSeconds: 60, callTimeoutSeconds: 60 },
+    sandbox: { node: process.execPath, timeoutSeconds: o.timeoutSeconds ?? 60, callTimeoutSeconds: 60 },
     policy: [{ match: 'mcp__*', action: 'allow', index: 0 }],
     log: true,
   }
@@ -70,6 +72,35 @@ const valueOf = (text: string): unknown => {
 }
 /** The footer line of the saved files, or undefined. */
 const savedLineOf = (text: string): string | undefined => text.split('\n').find(l => l.startsWith('[saved '))
+
+const realRename = fs.promises.rename.bind(fs.promises)
+/** Runs `hook` before each rename onto a file, with the file's name: the last step of a write. It can hold or fail it. */
+const onRename = (t: TestContext, hook: (name: string) => unknown) =>
+  t.mock.method(fs.promises, 'rename', async (from: string, to: string) => {
+    await hook(path.basename(to))
+    return realRename(from, to)
+  })
+
+/** A promise and the function that resolves it. */
+const gate = () => {
+  let open = () => {}
+  const opened = new Promise<void>(resolve => (open = resolve))
+  return { opened, open }
+}
+
+/** Holds the first write of `name` (in any case) until `release`. `writes` lists each write of it that started. */
+const holdFirst = (t: TestContext, name: string) => {
+  const held = gate()
+  const writes: string[] = []
+  const reached = gate()
+  onRename(t, async file => {
+    if (file === 'marker') reached.open()
+    if (file.toLowerCase() !== name) return
+    writes.push(file)
+    if (writes.length === 1) await held.opened
+  })
+  return { writes, release: held.open, marked: reached.opened }
+}
 
 const STATE = { cursor: 'p7', done: Array.from({ length: 50 }, (_, i) => `FAKE-${i}`) }
 
@@ -191,5 +222,128 @@ return seen.every(Boolean)`)
     const log = fs.readFileSync(runLogFile(home), 'utf8')
     assert.equal(log.trim().split('\n').length, 2)
     assert.doesNotMatch(log, /secret-name|secret-value/)
+  })
+
+  test('a read, and a write of another name, do not wait for a write that is held', async t => {
+    const { run } = setup({ timeoutSeconds: 15 })
+    await run('await saveFile("s.json", "old")')
+    const { release, writes } = holdFirst(t, 'report.csv')
+    const first = run('await saveFile("report.csv", "x")\nreturn 1')
+    const second = await run('await saveFile("other", "y")\nreturn await readFile("s.json")')
+    release()
+    await first
+    assert.equal(valueOf(second), 'old')
+    assert.deepEqual(writes, ['report.csv'])
+  })
+
+  test('a cancel drops the writes that wait behind a write of the same name, in any case', async t => {
+    const { run, ctx } = setup({ timeoutSeconds: 15 })
+    const { writes, release, marked } = holdFirst(t, 's.json')
+    const cancel = new AbortController()
+    const code = `for (let i = 0; i < 50; i++) saveFile(i % 2 ? "S.json" : "s.json", "v" + i).catch(() => {})
+await saveFile("marker", "")
+await sleep(60000)`
+    const cancelled = runCode({ ...ctx, signal: cancel.signal }, code)
+    await Promise.race([marked, cancelled.then(r => assert.fail(r.text))])
+    cancel.abort()
+    const files = t.mock.method(fs.promises, 'writeFile')
+    release()
+    await cancelled
+    const replies = files.mock.calls.filter(c => /^r\d+\.json$/.test(path.basename(String(c.arguments[0]))))
+    assert.equal(replies.length, 0, 'no reply is written for a sandbox that was cancelled')
+    files.mock.restore()
+    assert.equal(valueOf(await run('return await readFile("s.json")')), 'v0')
+    await run('await saveFile("s.json", "next")')
+    assert.deepEqual(writes, ['s.json', 's.json'], 'the first write of the cancelled run, and the next run')
+  })
+
+  test('a write that has not started when its run ended is dropped', async t => {
+    const { run } = setup()
+    const { writes, release } = holdFirst(t, 's.json')
+    await run('saveFile("s.json", "a")\nsaveFile("s.json", "b")\nreturn 1')
+    release()
+    assert.equal(valueOf(await run('await saveFile("t", "")\nreturn await readFile("s.json")')), 'a')
+    await run('await saveFile("s.json", "c")')
+    assert.equal(writes.length, 2)
+  })
+
+  test('a write that has not started when its run timed out is dropped', async t => {
+    const { run } = setup({ timeoutSeconds: 3 })
+    const { writes, release } = holdFirst(t, 's.json')
+    const realSpawn = childProcess.spawn
+    const spawned = t.mock.method(childProcess, 'spawn', (...args: Parameters<typeof realSpawn>) => {
+      const child = realSpawn(...args)
+      // After the host saw the end of the sandbox.
+      child.once('close', () => setImmediate(release))
+      return child
+    })
+    syncBuiltinESMExports()
+    try {
+      await run('saveFile("s.json", "a")\nsaveFile("s.json", "b")\nawait sleep(60000)')
+    } finally {
+      spawned.mock.restore()
+      syncBuiltinESMExports()
+    }
+    await run('await saveFile("s.json", "c")')
+    assert.equal(writes.length, 2)
+  })
+
+  test('writes that a run did not await land, and the last one of a name wins', async () => {
+    const { run } = setup()
+    await run('for (let i = 0; i < 20; i++) saveFile("last.txt", "v" + i)\nreturn 1')
+    assert.equal(valueOf(await run('return await readFile("last.txt")')), 'v19')
+  })
+
+  test('a write that throws leaves the next writes and reads of the session working', async t => {
+    const { run } = setup()
+    let failed = false
+    onRename(t, name => {
+      if (name !== 'w.txt' || failed) return
+      failed = true
+      throw Object.assign(new Error('broken disk'), { code: 'EIO' })
+    })
+    const text = await run(`const r = await Promise.allSettled([saveFile("w.txt", "1"), saveFile("w.txt", "2")])
+await saveFile("w.txt", "3")
+return [r.map(x => x.status), await readFile("w.txt")]`)
+    assert.deepEqual(valueOf(text), [['rejected', 'fulfilled'], '3'])
+  })
+
+  test('a write that fails gives back its name and its characters', async () => {
+    const { run, ctx } = setup({ caps: { names: 1, chars: 10 } })
+    fs.mkdirSync(path.join(ctx.filesDir, 'd'), { recursive: true })
+    const text = await run(`const first = await saveFile("d", "123456789").then(() => "saved", e => e.message)
+await saveFile("e", "123456789")
+return first`)
+    assert.match(valueOf(text) as string, /exists and is not a file/)
+  })
+
+  test('a rename that another program blocks for a moment is tried again', async t => {
+    const { run } = setup()
+    let blocked = false
+    onRename(t, name => {
+      if (name !== 'r.txt' || blocked) return
+      blocked = true
+      throw Object.assign(new Error('held open'), { code: 'EPERM' })
+    })
+    assert.equal(valueOf(await run('await saveFile("r.txt", "1")\nreturn await readFile("r.txt")')), '1')
+    assert.ok(blocked)
+  })
+
+  test('a write over a name replaces the file and never changes the old one in place', async () => {
+    const { run } = setup()
+    const file = valueOf(await run('return await saveFile("f.txt", "old")')) as string
+    fs.linkSync(file, `${file}.kept`)
+    await run('await saveFile("f.txt", "new")')
+    assert.deepEqual([fs.readFileSync(file, 'utf8'), fs.readFileSync(`${file}.kept`, 'utf8')], ['new', 'old'])
+  })
+
+  test('the footer line leaves out a file that is more bytes than readFile loads', async () => {
+    const { run } = setup()
+    // 2,600,000 characters of 2 bytes each: under 4 MiB in characters, over it in bytes.
+    const big = 'await saveFile("export.csv", "\u00e9".repeat(2600000))'
+    assert.equal(savedLineOf(await run(big)), undefined)
+    const both = await run(`await saveFile("small", "")\n${big}`)
+    assert.match(savedLineOf(both)!, /^\[saved small: /)
+    assert.equal(savedLineOf(await run(`await saveFile("export.csv", "")\n${big}`)), undefined, 'the last write counts')
   })
 })
