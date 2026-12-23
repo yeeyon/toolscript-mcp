@@ -147,6 +147,28 @@ describe('background tasks: start_task and read_task', () => {
     await ended(runner, run)
   })
 
+  test('end stops the tree of one run, and frees the slot', async t => {
+    const dir = folder(t)
+    const runner = runnerOf(t, [resolved(dir, 't', ['tree', dir])])
+    const { run } = await runner.start('t', signal())
+    assert.ok(await until(() => fs.existsSync(file(dir, 'ready'))))
+    const pids = ['child.pid', 'grand.pid'].map(name => Number(fs.readFileSync(file(dir, name), 'utf8')))
+    runner.end('0'.repeat(32))
+    assert.deepEqual(pids.map(alive), [true, true])
+    runner.end(run)
+    assert.ok(await until(() => !pids.some(alive)), 'the tree did not end')
+    assert.ok(
+      await until(() => {
+        try {
+          return runner.read(run).status !== 'working'
+        } catch {
+          return true
+        }
+      }),
+    )
+    await runner.start('t', signal())
+  })
+
   test('the time of a background task is its own, not the call limit', async t => {
     const dir = folder(t)
     // With a call limit of 1 s a task of a call ends at once: the helper cap is the limit less 1 s.

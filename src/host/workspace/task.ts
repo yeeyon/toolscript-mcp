@@ -342,6 +342,8 @@ type Run = {
   readonly err: Capture
   readonly newest: ReturnType<typeof recent>
   end?: { readonly at: number } & ({ readonly result: TaskResult } | { readonly error: unknown })
+  /** Ends the task and its tree. A run that ended takes no notice. */
+  readonly ender: AbortController
 }
 
 const startError = (err: unknown): WorkspaceError => {
@@ -366,6 +368,8 @@ export type TaskRunner = {
   readonly start: (name: string, signal: AbortSignal) => Promise<{ readonly task: string; readonly run: string }>
   /** The state of a run of this runner. */
   readonly read: (run: string) => TaskState
+  /** Ends the background task of a run, with its process tree. Not a tool: the host calls it when a client cancels. */
+  readonly end: (run: string) => void
   /** Ends the task that runs, with its tree, and refuses each later call. It settles when the tree is gone. */
   readonly stop: () => Promise<void>
   readonly helperPid: () => number | undefined
@@ -746,7 +750,6 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
   /** The background task that starts (no run yet) or runs, and the calls of `run` that run or wait. */
   let holder: { readonly name: string; readonly run?: string } | undefined
   const waiters = new Set<{ readonly name: string }>()
-  const never = new AbortController().signal
   const runs = new Map<string, Run>()
   const now = options.now ?? (() => performance.now())
 
@@ -782,7 +785,8 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
         holder = undefined
         throw error
       }
-      const run: Run = { task: name, began: performance.now(), out: capture(), err: capture(), newest: recent() }
+      const ender = new AbortController()
+      const run: Run = { task: name, began: performance.now(), out: capture(), err: capture(), newest: recent(), ender }
       const id = randomBytes(16).toString('hex')
       runs.set(id, run)
       holder = { name, run: id }
@@ -791,8 +795,8 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
         run.end = { at: now(), ...end }
         prune()
       }
-      // The signal of the call ends here: only the time limit and `stop` end the task.
-      void execute(task, never, { out: run.out, err: run.err, tap: run.newest.add }).then(
+      // The signal of the call ends here: only the time limit, `end` and `stop` end the task.
+      void execute(task, ender.signal, { out: run.out, err: run.err, tap: run.newest.add }).then(
         result => over({ result }),
         (error: unknown) => over({ error }),
       )
@@ -820,6 +824,7 @@ export const createTaskRunner = (set: TaskSet, options: RunnerOptions = {}): Tas
       const output = joined(stdout, stderr)
       return { task, status: 'exited', exitCode, signal, timedOut, ms, output, stdoutTruncated, stderrTruncated }
     },
+    end: id => runs.get(id)?.ender.abort(),
     invalid: set.invalid,
     helperPid: () => host?.pid(),
     run: (name, signal) => {

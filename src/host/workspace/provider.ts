@@ -98,6 +98,8 @@ export type Provider = {
   readonly inFlight: () => number
   /** Ends the task that runs, with its tree, and refuses each later task. The shutdown of the host calls it first. */
   readonly stopTasks: () => Promise<void>
+  /** Ends one background task by its run, with its process tree. No tool does this: the host calls it. */
+  readonly endTask: (run: string) => void
   readonly close: () => Promise<void>
 }
 
@@ -1139,6 +1141,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     },
     inFlight: () => running,
     stopTasks: async () => void (await options.tasks?.stop()),
+    endTask: run => options.tasks?.end(run),
     close: async () => {
       await options.tasks?.stop()
       scanner.close()

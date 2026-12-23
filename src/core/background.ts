@@ -18,29 +18,36 @@ export const PATH_SHOWN_MAX = 300
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
-/** Auto mode only understands a reader that accepts the receipt path as its sole argument. */
-export const acceptsReceipt = (schema: unknown): boolean => {
+/**
+ * The two tools of one command owner. `key` names the field of the receipt that `start` returns, and the sole argument of
+ * `read`, which answers with a status.
+ */
+export type Pair = { readonly start: string; readonly read: string; readonly key: string }
+
+/** A configured command server (issue #91). */
+export const COMMAND_PAIR: Pair = { start: 'start_command', read: 'read_command_output', key: 'backgroundOutputPath' }
+/** The background tasks of the built-in Workspace (issue #384). */
+export const TASK_PAIR: Pair = { start: 'start_task', read: 'read_task', key: 'run' }
+
+/** Auto mode only understands a reader that accepts the receipt value as its sole argument. */
+export const acceptsReceipt = (schema: unknown, key: string): boolean => {
   if (!record(schema) || schema.type !== 'object' || !record(schema.properties)) return false
-  const path = schema.properties.backgroundOutputPath
+  const property = schema.properties[key]
   return (
-    record(path) &&
-    path.type === 'string' &&
-    (schema.required === undefined ||
-      (Array.isArray(schema.required) && schema.required.every(key => key === 'backgroundOutputPath')))
+    record(property) &&
+    property.type === 'string' &&
+    (schema.required === undefined || (Array.isArray(schema.required) && schema.required.every(name => name === key)))
   )
 }
 
-/** The output path of a receipt, or undefined when the value is no receipt or its path is not usable. */
-export const backgroundPath = (value: unknown): string | undefined =>
-  record(value) &&
-  typeof value.backgroundOutputPath === 'string' &&
-  value.backgroundOutputPath.length > 0 &&
-  value.backgroundOutputPath.length <= 4096
-    ? value.backgroundOutputPath
-    : undefined
+/** The value of a receipt, or undefined when the reply is no receipt or its value is not usable. */
+export const receiptOf = (value: unknown, key: string): string | undefined => {
+  const found = record(value) ? value[key] : undefined
+  return typeof found === 'string' && found.length > 0 && found.length <= 4096 ? found : undefined
+}
 
 /** True when the value carries the key of a receipt, usable or not. */
-export const hasReceiptKey = (value: unknown): boolean => record(value) && 'backgroundOutputPath' in value
+export const hasReceiptKey = (value: unknown, key: string): boolean => record(value) && key in value
 
 /** The wait that `TOOLSCRIPT_BACKGROUND_WAIT_MS` asks for: at least 1,000 ms and never above the cap. */
 export const waitCap = (env: string | undefined): number => {
@@ -76,6 +83,14 @@ export type Waited =
       readonly ms: number
       readonly reads: number
     }
+  // A task of the own owner that its own time limit ended. `runMs`: the time that it ran.
+  | {
+      readonly kind: 'timedOut'
+      readonly runMs: number
+      readonly output: unknown
+      readonly ms: number
+      readonly reads: number
+    }
   | { readonly kind: 'limit'; readonly ms: number; readonly reads: number }
   | { readonly kind: 'aborted'; readonly ms: number; readonly reads: number }
   | { readonly kind: 'stopped'; readonly reason: StopReason; readonly ms: number; readonly reads: number }
@@ -92,6 +107,8 @@ export type WaitIo<S extends Stop = Stop> = {
   readonly capMs: number
   /** The clock of `now` at the receipt. The cap and the reported time run from here. */
   readonly since: number
+  /** True when the owner is the built-in Workspace: its status says `timedOut` when the limit of the task ended it. */
+  readonly ownLimit?: boolean
   /** Promote only on a working status from a read that began at or after the cutoff. */
   readonly promotion?: { readonly afterMs: number; readonly promote: () => boolean }
 }
@@ -117,6 +134,11 @@ export const waitForExit = async <S extends Stop>(io: WaitIo<S>): Promise<Waited
     const v = status.value
     if (record(v) && v.status === 'exited' && typeof v.exitCode === 'number' && Number.isSafeInteger(v.exitCode))
       return { kind: 'exit', code: v.exitCode, output: v.output, ms: ms(), reads }
+    // Before the signal case: the limit ends a task by a signal, and the model must read the limit, not the signal.
+    if (io.ownLimit === true && record(v) && v.status === 'exited' && v.timedOut === true) {
+      const runMs = typeof v.ms === 'number' && Number.isFinite(v.ms) ? v.ms : ms()
+      return { kind: 'timedOut', runMs, output: v.output, ms: ms(), reads }
+    }
     // An owner that reports a signal and no exit code did not verify an exit.
     if (
       record(v) &&
@@ -159,11 +181,11 @@ export const tailOf = (output: string, max = TAIL_MAX): string => {
   return kept.join('\n')
 }
 
-const readerLine = (lead: string, reader: string, path: string): string => {
+const readerLine = (lead: string, reader: string, key: string, receipt: string): string => {
   const shownReader = reader.length <= 100 ? reader : 'the output reader'
-  const quoted = JSON.stringify(path)
+  const quoted = JSON.stringify(receipt)
   return quoted.length <= PATH_SHOWN_MAX + 2
-    ? `${lead} ${shownReader}({"backgroundOutputPath": ${quoted}}).`
+    ? `${lead} ${shownReader}({"${key}": ${quoted}}).`
     : `${lead} ${shownReader} with the output path of the receipt (the path is too long to show).`
 }
 
@@ -186,15 +208,20 @@ export const NOT_VERIFIED: Readonly<Record<StopReason | 'stopping', string>> = {
 export type ReportInput = {
   readonly waited: Waited
   readonly reader: string
+  /** The argument of the reader, and its value from the receipt. */
+  readonly key: string
   readonly path: string
   readonly nonce: string
 }
 
 /** The first block of a result for a background command. At most REPORT_MAX characters for any input. */
-export const backgroundReport = ({ waited, reader, path, nonce }: ReportInput): string => {
-  if (waited.kind === 'exit') {
-    const head = `Background command finished: ${waited.code === 0 ? 'PASSED' : 'FAILED'}, exit code ${waited.code}, after ${seconds(waited.ms)} s.`
-    const tail = readerLine('Full output:', reader, path)
+export const backgroundReport = ({ waited, reader, key, path, nonce }: ReportInput): string => {
+  if (waited.kind === 'exit' || waited.kind === 'timedOut') {
+    const head =
+      waited.kind === 'exit'
+        ? `Background command finished: ${waited.code === 0 ? 'PASSED' : 'FAILED'}, exit code ${waited.code}, after ${seconds(waited.ms)} s.`
+        : `Background command finished: FAILED, the task reached its own time limit after ${seconds(waited.runMs)} s.`
+    const tail = readerLine('Full output:', reader, key, path)
     const out = waited.output
     if (typeof out !== 'string') return `${head}\nOutput: not returned.\n${tail}`
     if (out === '') return `${head}\nOutput: empty.\n${tail}`
@@ -204,7 +231,7 @@ export const backgroundReport = ({ waited, reader, path, nonce }: ReportInput): 
     const label = `Output, last ${shown.length} of ${out.length} characters:`
     return `${head}\n${label}\n${untrustedBlock(shown, nonce)}\n${tail}`
   }
-  const line = readerLine('Read its output and its status with', reader, path)
+  const line = readerLine('Read its output and its status with', reader, key, path)
   if (waited.kind === 'limit')
     return `Background command NOT FINISHED after ${seconds(waited.ms)} s: still running.\n${STARTED_ONCE}\n${line}`
   const reason = waited.kind === 'stopped' ? waited.reason : 'stopping'
