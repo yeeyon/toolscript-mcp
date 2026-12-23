@@ -163,6 +163,12 @@ const FILE_COST: Record<string, Counts> = {
   proc: { open: 1, realpath: 0, lstat: 0, readdir: 0 },
 }
 
+/** What the lookup of `.git/info/exclude` adds to a call on a root with no `.git` (issue #383): one failed open. */
+const NO_REPOSITORY: Record<string, Counts> = {
+  realpath: { open: 1, realpath: 0, lstat: 1, readdir: 0 },
+  proc: { open: 1, realpath: 0, lstat: 0, readdir: 0 },
+}
+
 describe('.gitignore files below the root', () => {
   test('two repos with a file each: no ignored name shows, and the folder reads are the folders that are not ignored', async t => {
     const root = tree(t)
@@ -194,7 +200,7 @@ describe('.gitignore files below the root', () => {
     assert.ok(off.counts.readdir > 5, 'the walk with the rules off reads the ignored folders')
   })
 
-  test('with no .gitignore below the root, the results and the counted calls are those of the root file alone, and a path has one failed open for each folder above it', async t => {
+  test('with no .gitignore below the root, the calls are those of the root file alone and of one lookup of .git/info/exclude', async t => {
     const root = tree(t)
     write(root, ROOT_ONLY)
     for (const [tool, args] of ROWS) {
@@ -205,7 +211,11 @@ describe('.gitignore files below the root', () => {
       assert.equal(row.counts.readdir, READDIR[key], key)
       const pins = PINNED[row.method]
       if (pins === undefined) t.diagnostic(`no pin for ${row.method}: ${key} counted ${JSON.stringify(row.counts)}`)
-      else assert.deepEqual(row.counts, pins[key], `${row.method} ${key}`)
+      else {
+        const lookup = NO_REPOSITORY[row.method]!
+        const before = minus(row.counts, lookup)
+        assert.deepEqual(before, pins[key], `${row.method} ${key}`)
+      }
     }
   })
 
