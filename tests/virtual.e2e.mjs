@@ -111,9 +111,10 @@ const setup = ({ virtual = true } = {}) => {
 
 const envOf = (s, extra) => {
   const env = { ...process.env }
-  for (const name of Object.keys(env)) if (name.startsWith('TOOLSCRIPT_')) delete env[name]
+  for (const name of Object.keys(env)) if (/^(TOOLSCRIPT_|CLAUDE|XDG_CONFIG_HOME$)/.test(name)) delete env[name]
   return {
     ...env,
+    CODEX_HOME: path.join(s.home, '.codex'),
     HOME: s.home,
     USERPROFILE: s.home,
     APPDATA: path.join(s.home, 'AppData', 'Roaming'),
@@ -406,16 +407,19 @@ test('the flag wins over TOOLSCRIPT_VIRTUAL', async () => {
 /** One command of the CLI, to its end. */
 const cli = async (s, args, env = {}) => {
   const child = spawn(process.execPath, [MAIN, ...args, '--config', s.file], {
+    // The client files that `virtual list` reads are those of the temp HOME and of this folder.
+    cwd: s.tmp,
     env: envOf(s, env),
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
   children.add(child)
   let text = ''
-  child.stdout.on('data', d => (text += d))
+  let stdout = ''
+  child.stdout.on('data', d => ((text += d), (stdout += d)))
   child.stderr.on('data', d => (text += d))
   const code = await within(new Promise(resolve => child.once('close', resolve)), 90_000, args[0])
-  return { code, text }
+  return { code, text, stdout }
 }
 
 test('doctor, tools and login follow TOOLSCRIPT_VIRTUAL: only the servers of the view start', async () => {
@@ -501,6 +505,203 @@ test('(d) an unknown name, bad grammar, an allow rule and an unknown key inside 
     'virtual.down.servers.tracker.tools: unknown key',
   )
   await refused(c => (c.virtual.uat.servers.nosuch = {}), {}, 'virtual.uat.servers.nosuch: mcpServers has no server')
+})
+
+// The view in a shell: `run`, `functions try`, `virtual list`, `virtual check` and `tools`.
+
+/** The value that `run` printed on stdout. */
+const stdoutOf = got => {
+  assert.equal(got.code, 0, got.text)
+  return JSON.parse(got.stdout)
+}
+
+test('(4a) run --virtual gives the value that the function gives through run_code in that view', async () => {
+  const s = setup()
+  const host = await open(s, 'legacy', { args: ['--virtual', 'uat'] })
+  let session
+  try {
+    session = await host.run(`return await lib.seenThings()`)
+  } finally {
+    await host.close()
+  }
+  const program = path.join(s.tmp, 'program.js')
+  fs.writeFileSync(program, 'return await lib.seenThings()\n')
+  const byFlag = stdoutOf(await cli(s, ['run', '--fn', 'seenThings', '--virtual', 'uat']))
+  // The result of a session is a text: the value as JSON, then the footer.
+  assert.ok(session.startsWith(JSON.stringify(byFlag, null, 2)) || session.startsWith(JSON.stringify(byFlag)), session)
+  assert.deepEqual(stdoutOf(await cli(s, ['run', program], { TOOLSCRIPT_VIRTUAL: 'uat' })), byFlag)
+  // The flag wins over the variable.
+  assert.deepEqual(stdoutOf(await cli(s, ['run', program, '--virtual', 'uat'], { TOOLSCRIPT_VIRTUAL: 'down' })), byFlag)
+  const lines = fs
+    .readFileSync(path.join(s.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+  assert.deepEqual([...new Set(lines.map(line => JSON.parse(line).virtual))], ['uat'])
+})
+
+test('(4b) a program that names a server outside the view exits 1 and connects no server', async () => {
+  const s = setup()
+  const file = path.join(s.tmp, 'program.js')
+  const call = key => `await call("mcp__${key}__list_things", {})\n`
+  fs.writeFileSync(file, call('grafana-uat') + call('grafana-sit'))
+  const unknown = path.join(s.tmp, 'unknown.js')
+  fs.writeFileSync(unknown, call('grafana-uat') + call('grafana-nix'))
+  const view = ['--virtual', 'uat']
+  const hidden = await cli(s, ['run', file, ...view])
+  assert.equal(hidden.code, 1, hidden.text)
+  assert.equal(hidden.stdout, '')
+  const none = await cli(s, ['run', unknown, ...view])
+  const plain = text => text.replace(/grafana-(sit|nix)/g, '<s>').replace(/ \(did you mean [^)]*\)/g, '')
+  assert.equal(plain(hidden.text), plain(none.text))
+  assert.match(hidden.text, /no server grafana-sit in /)
+  const fn = await cli(s, ['run', '--fn', 'sitThings', ...view])
+  assert.equal(fn.code, 1, fn.text)
+  assert.match(fn.text, /no saved function is named sitThings/)
+  const draft = path.join(s.tmp, 'draft.md')
+  fs.writeFileSync(
+    draft,
+    '---\nname: draftSit\ndescription: Lists.\n---\n\n```js\nasync () => {\n' +
+      `  await call("mcp__grafana-uat__list_things", {})\n  return ${call('grafana-sit')}}\n` +
+      '```\n',
+  )
+  const tried = await cli(s, ['functions', 'try', draft], { TOOLSCRIPT_VIRTUAL: 'uat' })
+  assert.equal(tried.code, 1, tried.text)
+  assert.match(tried.text, /no server grafana-sit in /)
+  assert.deepEqual(started(s), [], 'a server started')
+  for (const key of MANY) assert.ok(!called(s, key), `${key} got a call`)
+})
+
+test('(4b) functions try runs a draft in the view of TOOLSCRIPT_VIRTUAL', async () => {
+  const s = setup()
+  const draft = path.join(s.tmp, 'draft.md')
+  fs.writeFileSync(draft, fn('draftUat', 'Lists.', `async () => await call("mcp__grafana-uat__list_things", {})`))
+  const tried = await cli(s, ['functions', 'try', draft], { TOOLSCRIPT_VIRTUAL: 'uat' })
+  assert.equal(tried.code, 0, tried.text)
+  assert.deepEqual(started(s), ['grafana-uat'])
+})
+
+/** Client entries in the temp HOME that start toolscript-mcp with this config. */
+const clients = (s, entries) => {
+  const mcpServers = Object.fromEntries(
+    Object.entries(entries).map(([name, { words = [], pin = '', env }]) => [
+      name,
+      { command: 'npx', args: ['-y', `toolscript-mcp${pin}`, '--config', s.file, ...words], ...(env && { env }) },
+    ]),
+  )
+  mcpServers.other = { command: 'node', args: ['server.mjs', '--virtual', 'uat'], env: { TOKEN: 'secret-value' } }
+  fs.writeFileSync(path.join(s.home, '.claude.json'), JSON.stringify({ mcpServers }))
+}
+
+/** Each file below `dir` with its text. */
+const snapshot = dir =>
+  fs
+    .readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(e => e.isFile())
+    .map(e => [path.join(e.parentPath, e.name), fs.readFileSync(path.join(e.parentPath, e.name), 'utf8')])
+    .sort()
+
+test('(4c) virtual list prints each view with counts and the client entries that select it, and starts no server', async () => {
+  const s = setup()
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  for (const key of IN_UAT) config.mcpServers[key].lazy = true
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  clients(s, {
+    'ts-uat': { words: ['--virtual', 'uat'] },
+    'ts-down': { env: { TOOLSCRIPT_VIRTUAL: 'down' } },
+    'ts-flag-wins': { words: ['--virtual=uat'], env: { TOOLSCRIPT_VIRTUAL: 'down' } },
+    'ts-flat': {},
+  })
+  const before = await cli(s, ['virtual', 'list'])
+  assert.equal(before.code, 0, before.text)
+  assert.match(before.text, /^uat {2}2 servers {2}\? tools {2}Work, UAT$/m)
+  assert.deepEqual(started(s), [], 'a server started')
+  // One session stores the tool lists of the lazy servers.
+  const host = await open(s, 'legacy', { args: ['--virtual', 'uat'] })
+  try {
+    await host.run(IN_UAT.map(k => `await call("mcp__${k}__list_things", {})`).join('\n'))
+  } finally {
+    await host.close()
+  }
+  for (const key of MANY) fs.rmSync(path.join(s.logs, `${key}.first`), { force: true })
+  const listed = await cli(s, ['virtual', 'list'], { TOOLSCRIPT_VIRTUAL: 'down' })
+  assert.equal(listed.code, 0, listed.text)
+  const [uat, down] = listed.text.split(/^(?=down )/m)
+  assert.match(uat, /^uat {2}2 servers {2}122 tools {2}Work, UAT$/m)
+  assert.match(down, /^down {2}3 servers {2}\? tools$/m)
+  assert.match(uat, /the entry "ts-uat" of claude-code \(user scope\)/)
+  assert.match(uat, /"ts-flag-wins"/)
+  assert.doesNotMatch(uat, /ts-down|ts-flat|"other"/)
+  assert.match(down, /"ts-down"/)
+  assert.doesNotMatch(down, /ts-uat|ts-flag-wins|ts-flat|"other"/)
+  assert.doesNotMatch(listed.text, /secret-value|server\.mjs|https?:/)
+  assert.deepEqual(started(s), [], 'a server started')
+})
+
+test('(4d) virtual check names a client entry that pins a version older than 1.1.7, and writes nothing', async () => {
+  const s = setup()
+  clients(s, {
+    'ts-old': { pin: '@1.1.6', words: ['--virtual', 'uat'] },
+    'ts-flat-old': { pin: '@~1.0.0' },
+    'ts-new': { pin: '@1.1.7', words: ['--virtual', 'uat'] },
+    'ts-latest': { pin: '@latest' },
+  })
+  const before = snapshot(s.home)
+  const got = await cli(s, ['virtual', 'check'])
+  assert.equal(got.code, 1, got.text)
+  assert.match(got.text, /"ts-old" of claude-code \(user scope\) runs toolscript-mcp@1\.1\.6, .*1\.1\.7 or later/)
+  assert.match(got.text, /"ts-flat-old"/)
+  assert.doesNotMatch(got.text, /ts-new|ts-latest|secret-value/)
+  assert.deepEqual(snapshot(s.home), before)
+  assert.deepEqual(started(s), [], 'a server started')
+  clients(s, { 'ts-new': { pin: '@1.1.7' } })
+  const clean = await cli(s, ['virtual', 'check'])
+  assert.equal(clean.code, 0, clean.text)
+  assert.match(clean.text, /no problem/)
+})
+
+test('virtual check names a fault that a start refuses, and warns of a shell, HTTP or bridge tool in a view', async () => {
+  const s = setup()
+  const root = tempDir('root')
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.workspace = { roots: [{ path: root, tasks: { hello: { command: process.execPath, args: ['-v'] } } }] }
+  config.mcpServers['claude-code'] = { command: 'claude', args: ['mcp', 'serve'] }
+  config.virtual.risky = { servers: { workspace: {}, 'claude-code': {} } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const all = await cli(s, ['virtual', 'check'])
+  assert.equal(all.code, 0, all.text)
+  assert.match(all.text, /warning: risky: .*run_task/)
+  assert.match(all.text, /warning: risky: .*bridge claude-code/)
+  assert.doesNotMatch(all.text, /warning: (uat|down)/)
+  const one = await cli(s, ['virtual', 'check', 'uat'])
+  assert.equal(one.code, 0, one.text)
+  assert.doesNotMatch(one.text, /warning/)
+  const unknown = await cli(s, ['virtual', 'check', 'prod'])
+  assert.equal(unknown.code, 1, unknown.text)
+  assert.match(unknown.text, /has no virtual server "prod"/)
+  config.virtual.uat.servers.nosuch = {}
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const bad = await cli(s, ['virtual', 'check'])
+  assert.equal(bad.code, 1, bad.text)
+  assert.match(bad.text, /virtual\.uat\.servers\.nosuch: mcpServers has no server/)
+  assert.deepEqual(started(s), [], 'a server started')
+})
+
+test('tools --virtual lists a server of the view only, the flag over the variable', async () => {
+  const s = setup()
+  const hidden = await cli(s, ['tools', 'grafana-sit', '--virtual', 'uat'], { TOOLSCRIPT_VIRTUAL: 'down' })
+  assert.equal(hidden.code, 1, hidden.text)
+  assert.match(hidden.text, /has no server "grafana-sit"/)
+  assert.deepEqual(started(s), [])
+  const seen = await cli(s, ['tools', 'tracker', '--virtual', 'uat'])
+  assert.equal(seen.code, 0, seen.text)
+  assert.match(seen.text, /tracker: connected, 61 tools/)
+  assert.deepEqual(started(s), ['tracker'])
+})
+
+test('doctor without a view names virtual check when the config has views', async () => {
+  const s = setup()
+  const doctor = await cli(s, ['doctor'])
+  assert.match(doctor.text, /2 virtual servers.*virtual check/)
 })
 
 const versionOf = dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version

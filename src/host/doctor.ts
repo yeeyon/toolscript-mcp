@@ -253,9 +253,16 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const { loaded, file } = c
     if (loaded.ok) {
       const view = loaded.config.virtual
-      return view === undefined
+      if (view !== undefined) return [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`)]
+      const views = loaded.config.virtuals?.size ?? 0
+      return views === 0
         ? [ok(file)]
-        : [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`)]
+        : [
+            ok(file),
+            info(
+              `${views} virtual server${views === 1 ? '' : 's'}: run \`${command(c, 'virtual check')}\` to check them`,
+            ),
+          ]
     }
     if (loaded.missing)
       return [

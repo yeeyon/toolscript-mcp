@@ -980,7 +980,12 @@ const parseVirtual = (
       if (!isObject(entry)) errors.push(`${place}: must be an object`)
       else for (const option of Object.keys(entry)) errors.push(`${at(place, option)}: unknown key`)
     }
-    views.set(name, { name, servers: keys, hidden: new Set([...servers.keys()].filter(key => !keys.has(key))) })
+    views.set(name, {
+      name,
+      ...(typeof view.description === 'string' && { description: view.description }),
+      servers: keys,
+      hidden: new Set([...servers.keys()].filter(key => !keys.has(key))),
+    })
   }
   return views
 }

@@ -11,6 +11,8 @@ import { functionsOf } from '../src/core/functions.ts'
 import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
 import { describeSkills } from '../src/core/skills.ts'
 import { askedVirtual, unknownViewText, functionsInView, narrowConfig } from '../src/core/virtual.ts'
+import { oldPin } from '../src/core/onboardtasks.ts'
+import { selectedView, viewWarnings, VIRTUAL_SINCE } from '../src/core/virtualcommand.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
 import { runRun } from '../src/host/runcommand.ts'
 import { skillsServing, someSkillApplies } from '../src/host/skills.ts'
@@ -213,24 +215,60 @@ test('a run-log line keeps the name of the view', () => {
   assert.equal(runRecord(input).virtual, undefined)
 })
 
-test('run and functions try refuse while TOOLSCRIPT_VIRTUAL is set, as they would run on the whole config', async () => {
+test('run and functions try never fall back to the whole config for a view that cannot be had', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-home-'))
+  const config = path.join(home, 'config.json')
+  fs.writeFileSync(config, JSON.stringify({ mcpServers: { a: SERVER }, virtual: { uat: { servers: { a: {} } } } }))
   const printed: string[] = []
   const io = {
-    env: { TOOLSCRIPT_VIRTUAL: 'uat' },
+    env: { TOOLSCRIPT_VIRTUAL: 'prod' },
     platform: process.platform,
-    home: path.join(os.tmpdir(), 'toolscript-virtual-no-home'),
+    home,
     version: '0.0.0',
     launch: { kind: 'npx' as const },
     print: (line: string) => printed.push(line),
+    write: async () => true,
   }
-  assert.equal(await runRun(['--fn', 'x'], { ...io, write: async () => true }), 1)
-  assert.match(printed.join('\n'), /run does not take a virtual server yet/)
-  printed.length = 0
   const draft = path.join(import.meta.dirname, 'fixtures', 'virtual-draft.md')
-  assert.equal(await runFunctions(['try', draft], io), 1)
-  assert.match(printed.join('\n'), /functions try does not take a virtual server yet/)
-  // Set but empty is set: neither runs on the whole config.
-  const empty = { ...io, env: { TOOLSCRIPT_VIRTUAL: '' } }
-  assert.equal(await runRun(['--fn', 'x'], { ...empty, write: async () => true }), 1)
-  assert.equal(await runFunctions(['try', draft], empty), 1)
+  const commands = [
+    () => runRun(['--fn', 'x', '--config', config], io),
+    () => runFunctions(['try', draft, '--config', config], io),
+  ]
+  try {
+    for (const run of commands) {
+      printed.length = 0
+      assert.equal(await run(), 1)
+      assert.match(printed.join('\n'), /has no virtual server "prod"/)
+      printed.length = 0
+      io.env = { TOOLSCRIPT_VIRTUAL: '' }
+      assert.equal(await run(), 1)
+      assert.match(printed.join('\n'), /TOOLSCRIPT_VIRTUAL is set but empty/)
+      io.env = { TOOLSCRIPT_VIRTUAL: 'prod' }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a client entry selects a view only when it starts toolscript-mcp, by its flag or else its variable', () => {
+  const of = (command: string, args: string[], env: Record<string, string> = {}) => selectedView({ command, args, env })
+  assert.deepEqual(of('cmd', ['/c', 'npx -y toolscript-mcp@1.1.7 --virtual "uat"']), { view: 'uat' })
+  assert.deepEqual(of('node', ['C:\\src\\toolscript-mcp\\dist\\host\\main.js', '--virtual=uat']), { view: 'uat' })
+  assert.deepEqual(of('toolscript-mcp', [], { TOOLSCRIPT_VIRTUAL: 'down' }), { view: 'down' })
+  assert.deepEqual(of('npx', ['toolscript-mcp']), { view: undefined })
+  assert.equal(of('npx', ['my-toolscript-mcp', '--virtual', 'uat']), undefined)
+})
+
+test('a view is warned of a tool by its whole name, and a pin is old when no version of it reaches the views', () => {
+  const parsed = config({ mcpServers: { a: SERVER }, virtual: { uat: { servers: { a: {} } } } })
+  const view = parsed.virtuals!.get('uat')!
+  assert.deepEqual(
+    viewWarnings(view, parsed, () => ['fetch_issue', 'execution_log', 'list_shells']),
+    [],
+  )
+  const [warning] = viewWarnings(view, parsed, () => ['run_command', 'Fetch', 'get_thing'])
+  assert.match(warning!, /: run_command, Fetch$/)
+  const pinned = (spec: string) => oldPin('npx', [`toolscript-mcp@${spec}`], VIRTUAL_SINCE)
+  for (const spec of ['1.1.6', '~1.0.0', '1.0', '0.9.0']) assert.equal(pinned(spec), spec)
+  for (const spec of ['1.1.7', '^1.1.0', '~1.1.0', '1', 'latest']) assert.equal(pinned(spec), undefined, spec)
 })
