@@ -82,6 +82,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     instance on a stdio transport, which pushes its prompt.
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
     readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result.
+    A file of `saveFile` is the state between programs (issue #90): `SavedFiles` in `protocol.ts` holds the names, sizes
+    and caps of the session, saveFile and readFile run one at a time (`inTurn`), and `savedLine` is the footer line,
+    with no name after untrusted content. Tests: `tests/session-state.test.ts`, `tests/session-restart.e2e.mjs`.
     `sessionKept` picks a random first number for each client session. A restart discards all results (issue #90).
     Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
@@ -285,6 +288,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
 - `node tests/bridge.e2e.mjs` runs one program through the real `claude mcp serve` bridge (Grep, Read, Edit, a shell test run)
   and the missing-binary case. It needs `claude` on PATH, else it prints one line and exits 0. It is not in `npm test`.
 - `node tests/workspace.e2e.mjs` runs the built server with the built-in Workspace and no Claude. Run `npm run build` first.
+- `node tests/session-restart.e2e.mjs` ends the built server and starts it again on one temp HOME: no recall number, name
+  or path of the old process returns data. Run `npm run build` first.
 - `node tests/onboard.e2e.mjs` runs `onboard` and `onboard verify` on the built host in separate processes, with a temp HOME and synthetic client files. Run `npm run build` first.
 - `node tests/protocol-flag.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto`: the same first message
   and hashes for a direct, a lazy, a shared and an HTTP link, the answers to what a downstream server may not ask, and the child count

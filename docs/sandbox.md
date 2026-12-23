@@ -50,7 +50,8 @@ code. Read [SECURITY.md](../SECURITY.md).
 - A program gets each image, audio or binary resource of a result as a file, not as data. A `run_code` result shows
   at most 4 images. See [Non-text results](configuration.md#non-text-results).
 - Each `run_code` call starts a new program. No variables stay between two calls. The files of `saveFile` and the
-  results kept for `await recall(n)` stay within the session limits.
+  results kept for `await recall(n)` stay within the session limits. To keep a value for a later program, see
+  [State between programs](configuration.md#state-between-programs).
 - A run ends at `sandbox.timeoutSeconds`. For a longer wait, such as a CI run of 20 minutes, use a background task of
   your client. Then send a program that reads the result.
 - The Claude Code bridge starts another process. It adds memory use, and `cwd` does not restrict file or shell access.
