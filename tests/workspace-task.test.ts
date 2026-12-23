@@ -1362,6 +1362,36 @@ describe('run_task: the warm helper of Windows', { skip: !win }, () => {
     assert.ok(await until(() => !alive(made), 5_000), 'the task process is gone with its helper')
   })
 
+  test('a program that Windows refuses to make in a job is put in one, and its tree still ends', async t => {
+    // Windows gives access denied for a program of an MSIX package. No such program is needed: a copy of the helper
+    // reports that error for the first CreateProcessW.
+    const dir = folders(t)()
+    const real = fs.readFileSync(path.join(import.meta.dirname, '..', 'runtime', 'task-job.ps1'), 'utf8')
+    const anchor = 'int problem = Marshal.GetLastWin32Error();'
+    const script = path.join(dir, 'task-job-refused.ps1')
+    fs.writeFileSync(
+      script,
+      real.replace(
+        anchor,
+        () => `${anchor} if (made) { TerminateProcess(pi.hProcess, 1); made = false; problem = 5; }`,
+      ),
+    )
+    const notes: string[] = []
+    const runner = createTaskRunner(
+      { valid: [resolved(dir, 'tree', ['tree', dir])], invalid: [] },
+      { helper: { script }, note: line => notes.push(line) },
+    )
+    t.after(() => runner.stop())
+    const controller = new AbortController()
+    const call = runner.run('tree', controller.signal)
+    call.catch(() => {})
+    const { child, grand } = await treePids(dir)
+    controller.abort()
+    await assert.rejects(call, /cancelled/)
+    assert.ok(await gone(child, grand), 'the job holds the tree')
+    assert.deepEqual(notes, [], 'no fallback to the direct spawn')
+  })
+
   test('two tasks run on one helper, and the first one waits for the helper to be ready', async t => {
     const dir = folders(t)()
     const runner = createTaskRunner({ valid: [resolved(dir, 'out', ['exit', '0'])], invalid: [] })

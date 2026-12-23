@@ -2,8 +2,9 @@
 #   powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File task-job.ps1 <report pipe name>
 # One helper serves many tasks. It compiles its C# class one time, then only hosts it. For each task the class makes a new
 # Job Object (KILL_ON_JOB_CLOSE, no breakaway flag) and makes the task process in that job (the job list attribute of
-# CreateProcessW), suspended, then resumes it. No process of a task exists outside its job. The helper is not in the job
-# and holds the only handle of it, so the job ends when the helper dies, with every process in it.
+# CreateProcessW), suspended, then resumes it. The helper is not in the job and holds the only handle of it, so the job
+# ends when the helper dies, with every process in it. A program that Windows refuses to make in a job (access denied: an
+# MSIX package) is made suspended and put in the job by the next call.
 #
 # The values of a task never are in this file or in a command line. They come as frames on the standard input of the
 # helper (4-byte length, UTF-8, fields with a NUL between them): file, command line, folder, the named pipe of stdout, the
@@ -52,6 +53,8 @@ public static class TsHost {
   [DllImport("kernel32.dll")]
   static extern bool UpdateProcThreadAttribute(IntPtr list, uint flags, IntPtr attribute, IntPtr value, IntPtr size, IntPtr previous, IntPtr returned);
   [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
+  [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr h, uint code);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
   static extern IntPtr CreateFileW(string name, uint access, uint share, ref SECURITY_ATTRIBUTES sa, uint disposition, uint flags, IntPtr template);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
@@ -84,6 +87,14 @@ public static class TsHost {
     sa.length = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
     sa.inherit = 1;
     return CreateFileW(name, access, 3, ref sa, 3, 0, IntPtr.Zero);
+  }
+
+  // A new job of one task. KILL_ON_JOB_CLOSE, and no breakaway flag.
+  static IntPtr NewJob(ref EXT limits) {
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+    limits.Basic.LimitFlags = 0x2000;
+    if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(EXT)))) { Say("failed:job"); Environment.Exit(4); }
+    return job;
   }
 
   // One thread reads the frames for the life of the helper, so a stop frame (length 0) reaches it while a task runs.
@@ -136,10 +147,8 @@ public static class TsHost {
     for (int number = 1; ; number++) {
       string[] parts = frames.Take();
       if (parts.Length < 5) { Say("failed:frame"); Environment.Exit(4); }
-      IntPtr job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
       EXT limits = new EXT();
-      limits.Basic.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE, and no breakaway flag
-      if (job == IntPtr.Zero || !SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(EXT)))) { Say("failed:job"); Environment.Exit(4); }
+      IntPtr job = NewJob(ref limits);
       IntPtr nul = Open("NUL", 0x80000000), output = Open("\\\\.\\pipe\\" + parts[3], 0x40000000), error = Open("\\\\.\\pipe\\" + parts[4], 0x40000000);
       if (nul == bad || output == bad || error == bad) { Say("failed:streams"); Environment.Exit(4); }
       StringBuilder block = new StringBuilder();
@@ -168,6 +177,18 @@ public static class TsHost {
       bool made = CreateProcessW(parts[0], new StringBuilder("\"" + parts[0] + "\" " + parts[1]), IntPtr.Zero, IntPtr.Zero, true, 0x08080404,
         Encoding.Unicode.GetBytes(block.ToString()), parts[2], ref born, out pi);
       int problem = Marshal.GetLastWin32Error();
+      // Access denied: Windows refuses the job list for a program of an MSIX package (and for a job that it refuses at all).
+      // Such a task is made outside and then put in a new job (the first one refuses the assign). Only for it, a helper that
+      // ends between the two calls leaves a suspended process.
+      if (!made && problem == 5) {
+        CloseHandle(job);
+        job = NewJob(ref limits);
+        born.info.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+        made = CreateProcessW(parts[0], new StringBuilder("\"" + parts[0] + "\" " + parts[1]), IntPtr.Zero, IntPtr.Zero, true, 0x08000404,
+          Encoding.Unicode.GetBytes(block.ToString()), parts[2], ref born, out pi);
+        problem = Marshal.GetLastWin32Error();
+        if (made && !AssignProcessToJobObject(job, pi.hProcess)) { TerminateProcess(pi.hProcess, 1); Say("failed:assign"); Environment.Exit(4); }
+      }
       DeleteProcThreadAttributeList(list);
       Marshal.FreeHGlobal(list); Marshal.FreeHGlobal(jobs);
       CloseHandle(nul); CloseHandle(output); CloseHandle(error);
