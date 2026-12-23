@@ -1330,6 +1330,38 @@ describe('the source of the task module', () => {
 })
 
 describe('run_task: the warm helper of Windows', { skip: !win }, () => {
+  test('a helper that ends right after it made the task leaves no task process', async t => {
+    // A copy of the helper that ends on the line after CreateProcessW: what a hard kill of the server does when it lands
+    // there. No time window is involved. The task is suspended at that point, so only its job can end it.
+    const dir = folders(t)()
+    const pidFile = path.join(dir, 'pid')
+    const real = fs.readFileSync(path.join(import.meta.dirname, '..', 'runtime', 'task-job.ps1'), 'utf8')
+    const anchor = 'int problem = Marshal.GetLastWin32Error();'
+    assert.equal(real.split(anchor).length, 2, 'the line after CreateProcessW')
+    const script = path.join(dir, 'task-job-dies.ps1')
+    fs.writeFileSync(
+      script,
+      real.replace(
+        anchor,
+        () => `System.IO.File.WriteAllText(@"${pidFile}", pi.pid.ToString()); Environment.Exit(7); ${anchor}`,
+      ),
+    )
+    let pid: number | undefined
+    t.after(() => {
+      if (pid !== undefined && alive(pid)) process.kill(pid)
+    })
+    const runner = createTaskRunner(
+      { valid: [resolved(dir, 'out', ['exit', '0'])], invalid: [] },
+      { helper: { script }, note: () => {} },
+    )
+    t.after(() => runner.stop())
+    await runner.run('out', new AbortController().signal)
+    const made = Number(fs.readFileSync(pidFile, 'utf8'))
+    pid = made
+    assert.ok(made > 0, 'the helper made the task process')
+    assert.ok(await until(() => !alive(made), 5_000), 'the task process is gone with its helper')
+  })
+
   test('two tasks run on one helper, and the first one waits for the helper to be ready', async t => {
     const dir = folders(t)()
     const runner = createTaskRunner({ valid: [resolved(dir, 'out', ['exit', '0'])], invalid: [] })
