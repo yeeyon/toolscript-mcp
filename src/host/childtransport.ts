@@ -11,7 +11,7 @@ import { deserializeMessage } from './sdk/transport.ts'
 import { defaultEnvironment } from '../core/childenv.ts'
 import type { JSONRPCMessage, Transport } from './sdk/transport.ts'
 import crossSpawn from 'cross-spawn'
-import { STOP_WAIT_MS } from '../core/broker.ts'
+import { KILL_WAIT_MS, STOP_WAIT_MS } from '../core/broker.ts'
 import { FrameReader, frameOf } from '../core/codec.ts'
 import { spawnCode, spawnReason, trustedSpawnError } from '../core/spawn.ts'
 import { endTree } from './broker.ts'
@@ -28,12 +28,6 @@ const utf8 = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byte
  * with 300 ms here the stop of a direct child took 1.2 to 1.6 s: too near. Children stop in parallel.
  */
 export const HURRY_WAIT_MS = process.platform === 'win32' ? 100 : 300
-
-/**
- * The most that a close waits for the tree kill to end. One `taskkill` takes most of a second, and several run at once at
- * the end of a host. A host that exits before its kill ended loses the top of the tree and can leave the server.
- */
-const KILL_WAIT_MS = 5000
 
 /** Outside Windows, the wait between the SIGTERM to the group of a child and the end of its tree. */
 export const TERM_WAIT_MS = 200

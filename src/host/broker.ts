@@ -35,6 +35,7 @@ import {
   STDERR_TAIL,
   STDERR_WINDOW_MS,
   STOP_WAIT_MS,
+  KILL_WAIT_MS,
   UNSENT_MAX,
   type Entry,
 } from '../core/broker.ts'
@@ -424,6 +425,8 @@ export const startBroker = async ({
   const endpoint = endpointFor(home, key, buildId(file))
   if (process.platform !== 'win32') privateFolder(path.dirname(endpoint))
   const children = new Map<string, Child>()
+  /** The stops that have not ended: their keys are free already, and the broker does not leave before them. */
+  const stopping = new Set<Promise<void>>()
   /** The keys of `auto` entries whose child ended on the probe: they open with initialize, as a `legacy` entry does. */
   const legacyKeys = new Set<string>()
   const sockets = new Set<net.Socket>()
@@ -461,24 +464,37 @@ export const startBroker = async ({
     clearTimeout(child.idle)
     child.stopping = new Promise<void>(resolve => {
       if (child.dead) return resolve()
-      child.proc.once('exit', () => resolve())
+      // As `ChildTransport.close`: a child that left by itself needs no wait, and the exit of a killed one says nothing
+      // of a kill that still walks its tree. A broker that exits during the kill loses the top of the tree.
+      let killed = Promise.resolve()
+      child.proc.once('exit', code => {
+        if (code === 0) resolve()
+        else void killed.then(resolve)
+      })
       const timer = setTimeout(() => {
-        endTree(child.proc)
+        killed = endTree(child.proc)
         guard.remove(child.proc.pid)
-        setTimeout(resolve, 1000)
+        setTimeout(resolve, KILL_WAIT_MS).unref()
+        void killed.then(() => setTimeout(resolve, 1000).unref())
       }, STOP_WAIT_MS)
       child.proc.once('exit', () => clearTimeout(timer))
       try {
         child.proc.stdin?.end()
       } catch {}
     })
-    return child.stopping
+    const done = child.stopping
+    stopping.add(done)
+    void done.then(() => {
+      stopping.delete(done)
+      checkEmpty()
+    })
+    return done
   }
 
   /** The broker leaves when no socket and no child is left, after a short wait for a host that is about to attach. */
   const checkEmpty = (): void => {
     clearTimeout(emptyTimer)
-    if (sockets.size > 0 || children.size > 0 || exiting !== undefined) return
+    if (sockets.size > 0 || children.size > 0 || stopping.size > 0 || exiting !== undefined) return
     emptyTimer = setTimeout(() => void stop(), Math.min(idleMs, 2000))
   }
 
@@ -872,7 +888,7 @@ export const startBroker = async ({
   const idleStart = (child: Child): void => {
     clearTimeout(child.idle)
     if (child.dead || child.stopping !== undefined) return
-    child.idle = setTimeout(() => void stopChild(child).then(checkEmpty), idleMs)
+    child.idle = setTimeout(() => void stopChild(child), idleMs)
   }
 
   const server = net.createServer(onConnection)
@@ -938,7 +954,9 @@ export const startBroker = async ({
     (exiting ??= (async () => {
       clearTimeout(emptyTimer)
       closeServer()
-      await Promise.all([...children.values()].map(stopChild))
+      // Each stop of a child adds to `stopping`, so this waits for those of before too.
+      for (const child of [...children.values()]) void stopChild(child)
+      await Promise.all(stopping)
       guard.close()
       for (const socket of sockets) socket.destroy()
       log('exit')
