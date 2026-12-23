@@ -65,10 +65,17 @@ const rejectionLines = () => {
 }
 
 // The error result for a program that ended with a rejection still unhandled.
-const notAwaited = logs => {
+// `done` is the result that it would have had. Its value is a console line, so the
+// model sees what the program did and does not run finished writes again.
+const notAwaited = done => {
   const [first] = rejected.values()
   const more = rejected.size > 1 ? [`and ${rejected.size - 1} more`] : []
-  return { t: 'error', message: [String(rejectionError(first)), ...more, NOT_AWAITED].join('\n'), logs }
+  const returned = done.value === 'null' ? [] : [`the program returned: ${done.value.slice(0, 200)}`]
+  return {
+    t: 'error',
+    message: [String(rejectionError(first)), ...more, NOT_AWAITED].join('\n'),
+    logs: [...done.logs, ...returned],
+  }
 }
 
 // A pipe takes the line in the background. process.exit drops a write that is
@@ -81,7 +88,7 @@ const finish = msg => {
     let out = msg
     if (rejected.size > 0) {
       // A program with its own error keeps it: the rejections are console lines.
-      if (msg.t === 'done') out = notAwaited(msg.logs)
+      if (msg.t === 'done') out = notAwaited(msg)
       else msg.logs.push(...rejectionLines())
     }
     process.stdout.write(lineOf(out), () => process.exit(0))

@@ -260,10 +260,19 @@ const cases = {
       return 1`)
     assert.equal(r.outcome.t, 'error')
     assert.match(r.outcome.message, /^Error: lost 1\n {4}at code\.js:3:\d+\nand 4 more\nThe program did not wait /)
-    assert.deepEqual(r.outcome.logs, ['a'])
+    assert.deepEqual(r.outcome.logs, ['a', 'the program returned: 1'])
     const own = await run('Promise.reject(new Error("lost"))\nawait sleep(1)\nthrow new Error("own")')
     assert.match(own.outcome.message, /^Error: own\n/)
     assert.deepEqual(own.outcome.logs, ['unhandled rejection: Error: lost'])
+  },
+
+  'the value of a program that fails for a rejection is a console line, cut short': async () => {
+    const r = await run(`console.log("a")\nPromise.reject(new Error("lost"))\nreturn { done: 2, pad: "x".repeat(300) }`)
+    assert.equal(r.outcome.t, 'error')
+    const [first, value] = r.outcome.logs
+    assert.equal(first, 'a')
+    assert.match(value, /^the program returned: \{"done":2,"pad":"x+$/)
+    assert.equal(value.length, 'the program returned: '.length + 200)
   },
 
   'a program that can go no further after a rejection ends at once with it': async () => {

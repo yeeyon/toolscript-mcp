@@ -423,7 +423,7 @@ describe('run_code', () => {
     assert.equal(r.isError, true, r.text)
     assert.ok(r.text.includes('server error') && r.text.includes('and 1 more'), r.text)
     assert.ok(r.text.includes('did not wait'), r.text)
-    assert.ok(!r.text.includes('moved 2 issues'), r.text)
+    assert.ok(r.text.includes('the program returned: "moved 2 issues"'), r.text)
   })
 
   test('a promise that can never settle after a rejection ends the run at once', async () => {
