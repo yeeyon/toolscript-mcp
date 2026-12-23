@@ -361,6 +361,46 @@ Aliases change search only. The policy and approvals still apply to the real too
 - Search ignores case and spaces at the ends of a phrase. A server key takes priority.
 - A missing target gives a message. ToolScript never substitutes a similar tool.
 
+## Virtual servers
+
+A virtual server is a named set of the servers in your config. A client entry picks one, and the model sees no other server.
+Use one for each environment or account. There is nothing to run or host.
+
+```json
+{
+  "mcpServers": {
+    "grafana-sit": { "command": "npx", "args": ["-y", "grafana-mcp"] },
+    "grafana-uat": { "command": "npx", "args": ["-y", "grafana-mcp"] },
+    "tracker": { "type": "http", "url": "https://tracker.example.com/mcp" }
+  },
+  "virtual": {
+    "sit": { "servers": { "grafana-sit": {}, "tracker": {} } },
+    "uat": { "description": "Work, UAT", "servers": { "grafana-uat": {}, "tracker": {} } }
+  }
+}
+```
+
+The names and URLs are examples. Add the flag to the client entry, then restart the client:
+
+```json
+{ "command": "npx", "args": ["-y", "toolscript-mcp", "--virtual", "uat"] }
+```
+
+If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wins over the variable.
+
+- A name has 1 to 32 lower-case letters, digits and hyphens.
+- A view has `servers` and an optional `description`. A server entry is `{}`.
+- List `workspace` to keep the built-in [Workspace](workspace.md) in a view.
+- Only the servers of the view start. A call to another server gets the answer for a name that no server lists.
+- A saved function is in a view when each tool that it names is in the view.
+- The `policy` of the config applies as before. A view never lets a tool run with less approval.
+- A hint file that applies to a server of the view shows whole. Its text can name other servers.
+- An unknown name, or a fault in any view, stops the start.
+- Each [run log](#run-log) line of a view has `virtual`.
+- `run` and `functions try` do not take a view yet. With `TOOLSCRIPT_VIRTUAL` set, they stop.
+
+Before you add `virtual`, update each client entry that reads this config. 1.1.6 and older do not start with that key.
+
 ## The folder of a server
 
 - toolscript-mcp never changes its folder. Its folder is the folder where your client started it.

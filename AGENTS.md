@@ -34,7 +34,10 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   of a bridge or a change tool of Workspace only when its match starts with `mcp__<key>__` (`needs` and `counts` in
   `policy.ts`). `policy.ts` takes one `Guards` value: the bridges, and whether the built-in Workspace is on, so that
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
-  run and their text. `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
+  run and their text. `virtual.ts` (issue #203, `docs/adr/0203-virtual-mcp.md`) holds the views: `inView`, the one decision of what a view holds,
+  `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, and `functionsInView`, which the three
+  readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `parseVirtual` in `config.ts` reads the section. Tests: `tests/virtual.test.ts`,
+  `tests/virtual.e2e.mjs` (with `tests/virtual-server.mjs`). `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
   checks, such as `hiddenBy` (one glob covers another). `skills.ts` (issue #92, S1) is the pure mapping from hint files and saved
   functions to skill entries (`skillsOf`): which hint files apply, the name, the fixed description and the `SKILL.md` text of each
   skill, and the caps (8 skills, 1,000 characters of names and descriptions, `more-hints`). It reads no file and serves nothing. `usageHints` (the hint section of a `search_tools` result, with `USAGE_LINE`, the caps 1,200 and 4,000 and `usageCutLine`) is the same rule of `applies`, for the tools that a result shows (`catalog.ts` decides them in `rankedBlocks`, the one function of the full blocks). Each saved function that
@@ -284,6 +287,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
 - `npm run verify -- tasks` runs the MCP Tasks cases of `tests/mcp-tasks.e2e.mjs` (about 45 s) and writes the trace `verify-out/fast/tasks.jsonl`; `npm run verify -- tasks --real-time` runs the real 90 s cutoff case (about 100 s, `verify-out/real-time/tasks.jsonl`). Run `npm run build` first. CI runs the first in `e2e-a` and the second in the job `tasks real time` of `test.yml`, only on a manual run of `test.yml` and on `release.yml` (so `publish` waits for it); plain `node tests/mcp-tasks.e2e.mjs` still works and writes no trace.
 - `node tests/bridge.e2e.mjs` runs one program through the real `claude mcp serve` bridge (Grep, Read, Edit, a shell test run)
   and the missing-binary case. It needs `claude` on PATH, else it prints one line and exits 0. It is not in `npm test`.
+- `node tests/virtual.e2e.mjs [--old <built 1.1.6 dir>] [--old <1.1.5 package dir>]` runs the built server with a view on both eras. With no `--old`
+  it skips the older versions. Run `npm run build` first.
 - `node tests/workspace.e2e.mjs` runs the built server with the built-in Workspace and no Claude. Run `npm run build` first.
 - `node tests/onboard.e2e.mjs` runs `onboard` and `onboard verify` on the built host in separate processes, with a temp HOME and synthetic client files. Run `npm run build` first.
 - `node tests/protocol-flag.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto`: the same first message
