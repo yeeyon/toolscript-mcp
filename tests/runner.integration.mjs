@@ -293,6 +293,29 @@ const cases = {
     assert.equal(value(own), 'ignored on purpose')
   },
 
+  'a call that failed before the last answer is reported, also when its file came after the look for it': async () => {
+    // In the first pass with the answer of call 2, the look for the failure of call 1 comes too early.
+    const late = `const readFile = fs.readFileSync
+let tooEarly = true
+fs.readFileSync = (file, ...rest) => {
+  if (tooEarly && String(file).endsWith('r1.json')) {
+    const second = String(file).replace('r1.json', 'r2.json')
+    try { readFile(second) } catch { return readFile('') }
+    tooEarly = false
+    return readFile('')
+  }
+  return readFile(file, ...rest)
+}
+`
+    const source = fs.readFileSync(RUNNER, 'utf8')
+    const end = source.lastIndexOf('\nimport ')
+    const at = source.indexOf('\n', end + 1) + 1
+    const r = await withScript(source.slice(0, at) + late + source.slice(at), runner =>
+      run('call("mcp__s__fail")\nawait call("mcp__s__t")\nreturn "moved"', { runner }),
+    )
+    assert.match(r.outcome.message, /^Error: boom\nThe program did not wait /)
+  },
+
   'a missing bracket names the end of the code, not a line that the program does not have': async () => {
     const r = await run('const a = [1].map(v => {\n  return v')
     assert.match(r.outcome.message, /^SyntaxError: .* \(at the end of the code\)$/)
