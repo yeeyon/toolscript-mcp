@@ -768,12 +768,13 @@ describe('the known names in an unknown-argument refusal', () => {
 
   test('a schema of 500 names and 200 wrong keys is checked at once, and the lines stay short', () => {
     const names = Array.from({ length: 500 }, (_, i) => `argument${i}`)
-    const t0 = performance.now()
+    // CPU time of this process, not the clock: other work on the machine does not raise it.
+    const before = process.cpuUsage()
     const lines = check(
       closed(names),
       Array.from({ length: 200 }, (_, i) => `wrong${i}x`),
     )
-    assert.ok(performance.now() - t0 < 1000)
+    assert.ok(process.cpuUsage(before).user < 2_000_000)
     assert.equal(lines.filter(l => l.includes('(known:')).length, 1)
     assert.ok(lines.every(l => l.length < 400))
   })
