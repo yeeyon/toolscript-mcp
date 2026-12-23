@@ -8,3 +8,4 @@
   longer called "not a saved function".
 - A query word of `search_tools` with fewer than 4 letters matches only a whole word of a saved function, so "in" or
   "to" no longer lists each of them.
+- A server entry with a `url` and no `type` now says to add `"type": "http"`.

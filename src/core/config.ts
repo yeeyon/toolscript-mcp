@@ -799,6 +799,11 @@ const parseServer = (
     errors.push(`${path}: must be an object`)
     return undefined
   }
+  // Other clients need no "type" for a remote server, so an entry copied from one has none.
+  if (raw.type === undefined && typeof raw.url === 'string' && raw.command === undefined) {
+    errors.push(`${path}.type: add "type": "http" for a server with a url`)
+    return undefined
+  }
   const type = raw.type ?? 'stdio'
   if (type === 'stdio') {
     unknownKeys(raw, ['type', 'command', 'args', 'env', 'cwd', 'share', 'lazy', 'untrusted'], path, errors)

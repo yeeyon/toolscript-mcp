@@ -256,6 +256,22 @@ describe('the config', () => {
     })
   })
 
+  test('an entry with a url and no type is told to add "type": "http"', () => {
+    const config = ok({
+      mcpServers: {
+        linear: { url: 'https://mcp.example.com/mcp', headers: { 'X-Team': 'a' } },
+        both: { url: 'https://mcp.example.com/mcp', command: 'fake' },
+      },
+    })
+    assert.deepEqual(Object.fromEntries(config.servers), {
+      linear: { kind: 'invalid', errors: ['mcpServers.linear.type: add "type": "http" for a server with a url'] },
+      both: {
+        kind: 'invalid',
+        errors: ['mcpServers.both.url: unknown key (known: type, command, args, env, cwd, share, lazy, untrusted)'],
+      },
+    })
+  })
+
   test('"untrusted": true marks a stdio or http server, false is the default, and another value fails the entry', () => {
     const config = ok({
       mcpServers: {
