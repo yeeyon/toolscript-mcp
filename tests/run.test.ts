@@ -242,7 +242,11 @@ const SCHEMAS: Record<string, unknown> = {
  * One fake server `f` with the tools above, and the servers in `others`. `called` lists each call that reached a server.
  * The entries in `servers` with `"untrusted": true` are untrusted from the start, as in connectAll.
  */
-const fakeDownstream = (others: readonly ServerState[] = [], servers: Config['servers'] = new Map()) => {
+const fakeDownstream = (
+  others: readonly ServerState[] = [],
+  servers: Config['servers'] = new Map(),
+  hide = (text: string) => text,
+) => {
   const called: string[] = []
   const distrusted = new Set<ServerKey>()
   let inFlight = 0
@@ -294,7 +298,7 @@ const fakeDownstream = (others: readonly ServerState[] = [], servers: Config['se
     client: async (key: ServerKey) => {
       const state = states.find(s => s.key === key && s.status === 'connected')
       return state?.status === 'connected'
-        ? { ok: true, client, hide: (text: string) => text, tools: state.tools }
+        ? { ok: true, client, hide, tools: state.tools }
         : { ok: false, reason: `no MCP server "${key}" is connected` }
     },
     untrusted: (key: ServerKey) => {
@@ -326,6 +330,8 @@ type Options = {
   hintFiles?: RunContext['hintFiles']
   servers?: Config['servers']
   serialLimits?: RunContext['serialLimits']
+  /** What the link of the fake server hides in an error text. */
+  hide?: (text: string) => string
   /** The limit of one nested call, when it differs from `timeoutSeconds`. */
   callSeconds?: number
   /** An existing temp home, to start a second context on the files of a first one. */
@@ -344,7 +350,7 @@ const NO_WORKSPACE_REFUSAL =
   'readFile: X is not a file from saveFile in this session. Put the text in the program as a string literal'
 
 const setup = (o: Options = {}) => {
-  const fake = fakeDownstream(o.others, o.servers)
+  const fake = fakeDownstream(o.others, o.servers, o.hide)
   const asked: string[][] = []
   // The names of the saved functions of each prompt.
   const askedLibs: string[][] = []
@@ -1874,6 +1880,18 @@ describe('approval', () => {
 })
 
 // The fake server f stands for Claude Code with `claude mcp serve`: its tools skip the client's own checks.
+describe('the text of a failed tool result', () => {
+  const hide = (text: string) => text.replaceAll('server', '***')
+
+  test('the secrets of the server are hidden in it, for a program that catches it and for one that does not', async () => {
+    const caught = await setup({ hide }).run('try { await call("mcp__f__fail", {}) } catch (e) { return e.message }')
+    assert.ok(caught.text.startsWith('"*** error"'), caught.text)
+    const thrown = await setup({ hide }).run('return await call("mcp__f__fail", {})')
+    assert.match(thrown.text, /\*\*\* error/)
+    assert.doesNotMatch(thrown.text, /server error/)
+  })
+})
+
 describe('a tool of a bridge', () => {
   const all = rules(['*', 'allow'])
 

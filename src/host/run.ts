@@ -1027,7 +1027,11 @@ const execute = async (
       )
       if (mark.untrusted === true) downstream.distrust(server)
       const fromServer = fromUntrusted()
-      if (!reply.ok) return { ...reply, code: 'tool-error', cls: classifyCallError(reply.error), ...fromServer }
+      if (!reply.ok) {
+        // A server can echo a token of its own in the text of a failed result too.
+        const error = link.hide(reply.error)
+        return { ...reply, error, code: 'tool-error', cls: classifyCallError(error), ...fromServer }
+      }
       // After untrusted content, the program can have sent it to this tool, and the tool can send it back.
       if (fromServer.untrusted === true || untrusted)
         for (const { file } of files) ctx.untrustedFiles.add(path.basename(file).toLowerCase())
