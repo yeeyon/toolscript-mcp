@@ -154,9 +154,18 @@ const BOOTSTRAP = String.raw`
     try { return stringify(logs) } catch { return '[]' }
   }
   globalThis.__logs = logsText
+  // JSON alone gives {} for an Error, a Map and a Set, and nothing for undefined.
+  const errorText = e => e.name + ': ' + e.message
+  const plain = (_, v) =>
+    v instanceof Error ? errorText(v) : v instanceof Map || v instanceof Set ? [...v] : v
   const fmt = v => {
-    if (typeof v === 'string') return v
-    try { return JSON.stringify(v) } catch { return String(v) }
+    try {
+      if (typeof v === 'string') return v
+      if (v instanceof Error) return errorText(v)
+      try { return stringify(v, plain) ?? String(v) } catch { return String(v) }
+    } catch {
+      return '(the value cannot be read)'
+    }
   }
   const log = (...a) => { logs.push(a.map(fmt).join(' ')) }
   globalThis.console = { log, info: log, warn: log, error: log, debug: log }
@@ -263,16 +272,7 @@ const BOOTSTRAP = String.raw`
     else w.reject(new Error(r.error))
   }
 
-  const errorText = e => e.name + ': ' + e.message
-  globalThis.__rejection = reason => {
-    let text
-    try {
-      text = reason instanceof Error ? errorText(reason) : fmt(reason)
-    } catch {
-      text = '(the reason cannot be read)'
-    }
-    return 'unhandled rejection: ' + String(text).slice(0, 200)
-  }
+  globalThis.__rejection = reason => 'unhandled rejection: ' + fmt(reason).slice(0, 200)
 
   // The error and the script's own frames, not the bridge's.
   const describe = e => {

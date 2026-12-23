@@ -277,6 +277,23 @@ const cases = {
     assert.equal(thrown.outcome?.message, 'Error: the thrown value cannot be read')
   },
 
+  'console prints an Error, undefined, a Map and a Set as something to read': async () => {
+    const r = await run(`
+      try { await call("mcp__s__fail") } catch (e) { console.log("lookup failed:", e); console.error({ cause: e }) }
+      console.log("value:", undefined, new Map([["a", 1]]), new Set([2]))
+      const odd = Object.create(null)
+      odd.odd = odd
+      console.log(odd, { get x() { throw 1 } })
+      return 1`)
+    assert.equal(value(r), 1)
+    assert.deepEqual(r.outcome.logs, [
+      'lookup failed: Error: boom',
+      '{"cause":"Error: boom"}',
+      'value: undefined [["a",1]] [2]',
+      '(the value cannot be read) [object Object]',
+    ])
+  },
+
   'recall reads a kept result through the same bridge': async () => {
     const r = await run(`
       const kept = await recall(4)
