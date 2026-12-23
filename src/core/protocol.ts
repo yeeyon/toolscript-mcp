@@ -727,10 +727,11 @@ export const formatOutcome = (
   if (imageNote !== '') parts.push(imageNote)
   if (changes !== '') parts.push(changes)
   if (nonce !== undefined && notes !== '') parts.push(notes)
-  const footer =
+  const head =
     projection === undefined
       ? `--- ${calls} MCP call${calls === 1 ? '' : 's'} ---`
       : projectionFooter(projection, outcome)
+  const footer = projection?.saved ? `${head}\n${projection.saved}` : head
   const shown = parts.join('\n\n')
   const tail = hints === '' ? '' : `\n\n${hints}`
   if (nonce === undefined)
@@ -773,6 +774,8 @@ export type Projection = {
   serial?: { readonly calls: number; readonly ms: number; readonly tool?: string }
   /** Calls of the built-in Workspace `list` and `search` that stopped early: how many were cut, of how many that worked. */
   cut?: { readonly list?: CutCount; readonly search?: CutCount }
+  /** The line about the files that saveFile wrote (savedLine), or ''. It comes after the footer. */
+  saved?: string
 }
 
 /** `notStarted`: calls that left the queue for a walk slot before they began, counted apart from the cut ones. */
@@ -1127,6 +1130,54 @@ export const fileNameError = (name: string): string | undefined =>
   /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(name) && !name.includes('..')
     ? undefined
     : `saveFile: "${name.slice(0, 60)}" is not a file name; use a name with no folder, such as "issues.csv"`
+
+// State between programs (issue #90) is a file of saveFile, read back by its name. No file leaves by itself: past a
+// cap the write fails.
+export const SAVE_CAPS = { names: 256, chars: 268_435_456 } as const
+export type SavedCaps = { readonly names: number; readonly chars: number }
+
+/** What saveFile wrote in one session. `turn` ends when the write before it did: the counts are those of the disk. */
+export type SavedFiles = { readonly sizes: Map<string, number>; readonly caps: SavedCaps; turn: Promise<unknown> }
+
+export const savedFiles = (caps: SavedCaps = SAVE_CAPS): SavedFiles => ({
+  sizes: new Map(),
+  caps,
+  turn: Promise.resolve(),
+})
+
+/** Why saveFile cannot write `length` characters to `name` now, or undefined. */
+export const saveRefusal = ({ sizes, caps }: SavedFiles, name: string, length: number): string | undefined => {
+  if (!sizes.has(name) && sizes.size >= caps.names)
+    return `saveFile: this session already has ${caps.names} file names, the most it keeps; write over a name that you saved`
+  const total = [...sizes.values()].reduce((sum, n) => sum + n, length - (sizes.get(name) ?? 0))
+  return total > caps.chars
+    ? `saveFile: the files of this session would hold ${total} characters, more than ${caps.chars}; write over a name with less data`
+    : undefined
+}
+
+const SAVED_LINE_MAX = 120
+
+/**
+ * The footer line of a run that saved files, or ''. The footer is outside the wrapper of untrusted content, so after
+ * such content (`untrusted`) the line holds no name.
+ */
+export const savedLine = (names: readonly string[], untrusted: boolean): string => {
+  const n = names.length
+  if (n === 0) return ''
+  const line = (what: string, read = 'readFile(name)') =>
+    `[saved ${what}: a later program of this session reads ${n === 1 ? 'it' : 'one'} with await ${read}]`
+  const files = `${n} file${n === 1 ? '' : 's'}`
+  if (untrusted) return line(files)
+  const listed = [3, 2, 1]
+    .filter(k => k <= n)
+    .map(k => `${names.slice(0, k).join(', ')}${n > k ? ` and ${n - k} more` : ''}`)
+  const [first = ''] = names
+  const full = [...(n === 1 ? [line(first, `readFile("${first}")`)] : []), ...listed.map(l => line(l))]
+  const fits = full.find(l => l.length <= SAVED_LINE_MAX)
+  if (fits !== undefined) return fits
+  const room = SAVED_LINE_MAX - line(`${files}, ...`).length
+  return line(`${files}, ${first.slice(0, room)}...`)
+}
 
 const csvCell = (v: unknown): string => {
   const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)

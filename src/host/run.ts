@@ -96,6 +96,8 @@ import {
   recordWritten,
   returnedImages,
   runFiles,
+  savedLine,
+  saveRefusal,
   shapeOf,
   shownText,
   splitToolName,
@@ -105,6 +107,7 @@ import {
   type Kept,
   type PendingFile,
   type Reply,
+  type SavedFiles,
   type StoredShape,
   type RunnerDone,
   type RunnerError,
@@ -194,6 +197,8 @@ export type RunContext = {
    * that saveFile wrote after its run read untrusted content.
    */
   readonly untrustedFiles: Set<string>
+  /** The names and sizes of the files that saveFile wrote in the session, with its caps. */
+  readonly saved: SavedFiles
   /** The shape of each tool's result, by tool name, for search_tools. */
   readonly shapes: Map<string, string>
   /** The folder of saveFile in this session, as an absolute path. */
@@ -567,20 +572,37 @@ const isInside = (file: string, dir: string): boolean => {
 }
 
 // saveFile writes only a plain file name in the session's folder.
-const saveFile = async (dir: string, name: string, data: unknown): Promise<Reply> => {
+const saveFile = async (dir: string, saved: SavedFiles, name: string, data: unknown): Promise<Reply> => {
   const problem = fileNameError(name)
   if (problem !== undefined) return { ok: false, error: problem }
   const text = fileText(name, data)
   if (text.length > MAX_FILE_SIZE)
     return { ok: false, error: `saveFile: ${text.length} characters is more than ${MAX_FILE_SIZE}; save less data` }
-  // Only the person can read the saved data: a program can save what its calls returned.
-  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
-  const file = path.join(dir, name)
-  const old = await fs.promises.lstat(file).catch(() => undefined)
-  if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
-  // As for config files, publish a new private file by rename. Never open the old name for writing.
-  await writeConfig(file, text, true)
-  return { ok: true, value: file }
+  return inTurn(saved, async (): Promise<Reply> => {
+    const refusal = saveRefusal(saved, name, text.length)
+    if (refusal !== undefined) return { ok: false, error: refusal }
+    // Only the person can read the saved data: a program can save what its calls returned.
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
+    const file = path.join(dir, name)
+    const old = await fs.promises.lstat(file).catch(() => undefined)
+    if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
+    // As for config files, publish a new private file by rename. Never open the old name for writing. On Windows
+    // another program that holds the name open can block the rename for a moment.
+    await writeConfig(file, text, true, true)
+    saved.sizes.set(name, text.length)
+    return { ok: true, value: file }
+  })
+}
+
+/**
+ * Runs `op` after the file operations of saveFile and readFile that started before it in this session. So writes that
+ * run at once cannot pass a cap, the size kept for a name is that of the file, and no read holds a name while it is
+ * replaced (on Windows that fails the rename).
+ */
+const inTurn = <T>(saved: SavedFiles, op: () => Promise<T>): Promise<T> => {
+  const done = saved.turn.then(op)
+  saved.turn = done.catch(() => {})
+  return done
 }
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -820,6 +842,8 @@ const execute = async (
   let alone: number | undefined
   const recalled: { ref: number; ageMs: number }[] = []
   let recalls = 0
+  // The names that saveFile wrote in this run, for the footer.
+  const savedNames = new Set<string>()
   // Set before the program gets untrusted content, so a saveFile after it marks its file.
   let untrusted = false
   // Untrusted content of any source but a call of the built-in Workspace.
@@ -1380,7 +1404,9 @@ const execute = async (
           answerLocal(m.id, async () => {
             // Marked before the write: the program can read the file as soon as it is there.
             if (untrusted) ctx.untrustedFiles.add(m.name.toLowerCase())
-            return saveFile(ctx.filesDir, m.name, m.data)
+            const done = await saveFile(ctx.filesDir, ctx.saved, m.name, m.data)
+            if (done.ok) savedNames.add(m.name)
+            return done
           }),
           m.id,
         )
@@ -1388,7 +1414,12 @@ const execute = async (
       case 'read':
         answer(
           answerLocal(m.id, async () => {
-            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
+            const open = () => readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
+            // Only a path in the folder waits its turn: the lookup of another one, such as a network path, can take
+            // long, and every file operation of the session would wait for it.
+            const read = await (isInside(path.resolve(ctx.filesDir, m.path), ctx.filesDir)
+              ? inTurn(ctx.saved, open)
+              : open())
             if (read.untrusted) untrusted = foreign = true
             return read.reply
           }),
@@ -1527,6 +1558,7 @@ const execute = async (
       recalled,
       wholeRef,
       serial,
+      saved: savedLine([...savedNames], untrusted),
       ...(Object.values(cutCounts).some(c => c.cut + c.notStarted + c.unreachable > 0) && {
         cut: { list: cutCounts.list, search: cutCounts.search },
       }),

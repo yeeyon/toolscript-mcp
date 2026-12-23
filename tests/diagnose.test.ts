@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { NPX_LAUNCH, parseConfig } from '../src/core/config.ts'
 import { oldRunLogFile, runLogFile } from '../src/core/paths.ts'
-import { newKept } from '../src/core/protocol.ts'
+import { newKept, savedFiles } from '../src/core/protocol.ts'
 import { runLine, type RunRecord } from '../src/core/runlog.ts'
 import { runRuns, runTools, type CheckIo } from '../src/host/diagnose.ts'
 import { connectAll } from '../src/host/downstream.ts'
@@ -746,6 +746,7 @@ describe('the demo server', () => {
       kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
+      saved: savedFiles(),
       shapes: new Map(),
       filesDir: path.join(s.home, 'files'),
       policyNote: '',
@@ -844,6 +845,7 @@ describe('tools workspace', () => {
         kept: newKept(1),
         written: new Map(),
         untrustedFiles: new Set(),
+        saved: savedFiles(),
         shapes: new Map(),
         filesDir: path.join(s.home, 'files'),
         policyNote: '',

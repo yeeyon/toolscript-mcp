@@ -8,7 +8,7 @@ import { loginReason, protocolOf, type Config, type ServerEntry, type ServerKey 
 import { usedFunctions, type SavedFunction } from '../core/functions.ts'
 import { buildsNames, toolsNamed, writeTools } from '../core/functionstry.ts'
 import { printableText } from '../core/policy.ts'
-import { splitToolName, type RunnerDone, type RunnerError } from '../core/protocol.ts'
+import { savedFiles, splitToolName, type RunnerDone, type RunnerError } from '../core/protocol.ts'
 import type { CallLog, RunEnding } from '../core/runlog.ts'
 import type { Guard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
@@ -195,6 +195,7 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
         kept: sessionKept(),
         written: new Map(),
         untrustedFiles: new Set(),
+        saved: savedFiles(),
         shapes: new Map(),
         filesDir: o.filesDir,
         keepShapes: o.keepShapes,

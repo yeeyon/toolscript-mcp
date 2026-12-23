@@ -11,7 +11,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { parseConfig, type Config, type ServerConfig, type ServerKey } from '../src/core/config.ts'
-import { newKept } from '../src/core/protocol.ts'
+import { newKept, savedFiles } from '../src/core/protocol.ts'
 import { connectAll, type ConnectOptions, type Downstream } from '../src/host/downstream.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
@@ -112,6 +112,7 @@ const setup = (fake: Fake, entry: Record<string, unknown> = {}, env: Record<stri
       kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
+      saved: savedFiles(),
       shapes: new Map(),
       filesDir: path.join(home, 'files'),
       policyNote: '',
