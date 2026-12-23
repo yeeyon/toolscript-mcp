@@ -85,6 +85,8 @@ jobs:
           retention-days: 14
       - if: matrix.shard == 'e2e-a'
         run: node tests/skills-serve.e2e.mjs
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/virtual.e2e.mjs
       # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
       # runs in unit and the others in e2e-a.
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
