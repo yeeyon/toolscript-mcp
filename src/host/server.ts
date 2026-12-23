@@ -283,7 +283,10 @@ export const createHost = (
    * The session root of the built-in Workspace and the names of the tasks of its root entry, for the approval prompt
    * and the guard, when it is bound. It settles after the client roots (issue #150), so a run waits for it.
    */
-  workspace?: Promise<{ readonly root: string; readonly tasks: readonly string[] } | undefined>,
+  workspace?: Promise<
+    | { readonly root: string; readonly tasks: readonly string[]; readonly background?: readonly string[] | undefined }
+    | undefined
+  >,
   /** True when the config part of the Workspace bind failed (`bindStep`): the instructions say it is not available. */
   workspaceDown = false,
   hooks: HostHooks = {},
@@ -480,6 +483,7 @@ export const createHost = (
       const bound = noWorkspace ? undefined : await workspace
       const workspaceRoot = bound?.root
       const workspaceTasks = bound?.tasks
+      const workspaceBackground = bound?.background
       const stale = taskInput === undefined && background === undefined ? undefined : new AbortController()
       const currentPolicy = async (): Promise<boolean> => {
         // Do not resume a held request under a policy that changed while the person read the form.
@@ -511,6 +515,7 @@ export const createHost = (
               {
                 ...(workspaceRoot !== undefined && { root: workspaceRoot }),
                 ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
+                ...(workspaceBackground !== undefined && { background: workspaceBackground }),
               },
               libs,
             ),

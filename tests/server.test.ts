@@ -1636,6 +1636,31 @@ describe('the tasks of the workspace section', () => {
     assert.equal(high.workspace?.roots[0]?.tasks?.[0]?.timeoutSeconds, 299)
   })
 
+  test('a background task has 600 seconds, or up to 3600, whatever the call limit is', () => {
+    const sandbox = { sandbox: { callTimeoutSeconds: 20 } }
+    const tasks = {
+      plain: { command: 'node', background: true },
+      long: { command: 'node', background: true, timeoutSeconds: 3600 },
+      short: { command: 'node', background: false },
+    }
+    assert.deepEqual(
+      ok(withTasks(tasks, sandbox)).workspace?.roots[0]?.tasks?.map(t => [t.name, t.timeoutSeconds, t.background]),
+      [
+        ['plain', 600, true],
+        ['long', 3600, true],
+        ['short', 19, undefined],
+      ],
+    )
+    for (const [task, want] of [
+      [{ command: 'node', background: 'yes' }, /background: must be true or false/],
+      [{ command: 'node', background: true, timeoutSeconds: 3601 }, /timeoutSeconds: must be .* from 1 to 3600$/],
+    ] as const) {
+      const server = ok(withTasks({ t: task })).servers.get(key('workspace'))
+      assert.ok(server?.kind === 'invalid')
+      assert.match(server.errors.join('\n'), want)
+    }
+  })
+
   test('expands ${VAR} in the command, the arguments and the variables, and an unset one is an error that names it', () => {
     const config = ok(withTasks({ t: { command: '${TOOLS}/run', args: ['--k=${KEY}'], env: { TOKEN: '${KEY}' } } }), {
       TOOLS: '/opt/tools',
@@ -1657,7 +1682,7 @@ describe('the tasks of the workspace section', () => {
       [{ t: {} }, `${T}.t.command: must be a non-empty string`],
       [
         { t: { command: 'x', shell: true } },
-        `${T}.t.shell: unknown key (known: command, args, cwd, timeoutSeconds, env)`,
+        `${T}.t.shell: unknown key (known: command, args, cwd, timeoutSeconds, env, background)`,
       ],
       [{ t: { command: './run.sh' } }, `${T}.t.command: must be an absolute path, or a bare command name`],
       [{ t: { command: 'bin/run' } }, `${T}.t.command: must be an absolute path, or a bare command name`],

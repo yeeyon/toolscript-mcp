@@ -1,0 +1,1103 @@
+{
+  "readOnly": [
+    {
+      "name": "list",
+      "description": "List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. A .gitignore hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder, relative to the workspace root. Default \".\". Name the smallest folder that holds what you look for."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "How many levels to list. Default 1."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Globs over paths from the workspace root, also when path is set, such as \"src/**/*.ts\". * and ? stay inside a part, ** spans parts. A folder that no glob can reach is not read."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": ["file", "folder", "link", "other"]
+                },
+                "size": {
+                  "type": "integer"
+                }
+              },
+              "required": ["path", "type"]
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "notStarted": {
+            "type": "boolean"
+          },
+          "includeUnreachable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["entries", "truncated"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search",
+      "description": "Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode \"files\" lists each matching file once, \"count\" gives the matches in each file. A .gitignore hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "maxItems": 20
+              }
+            ],
+            "description": "The text to find, on one line. An array of texts is one walk for all of them."
+          },
+          "path": {
+            "type": "string",
+            "description": "A folder or one file to search, relative to the workspace root. Default \".\". Name the smallest folder or the file that holds what you look for."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Globs over paths from the workspace root, also when path is set, such as \"src/**/*.ts\". * and ? stay inside a part, ** spans parts."
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Default false."
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "Each query is a regular expression, matched on one line (flags g, and i with ignoreCase). A slow one fails the call. Default false."
+          },
+          "maxMatches": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "description": "matches: for each query, default 200, at most 2,000 divided by the queries. files and count: rows, default and most 5,000."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["matches", "files", "count"],
+            "description": "Default \"matches\"."
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer"
+                },
+                "column": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string",
+                  "description": "The query that matched, when query was an array."
+                }
+              },
+              "required": ["path", "line", "column", "text"]
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "required": ["path", "count"]
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "filesScanned": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "notStarted": {
+            "type": "boolean"
+          },
+          "includeUnreachable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["truncated", "filesScanned", "skipped"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read one text file whole, with its line ends as they are. Refuses a file over 4 MiB, a binary file, a link and an excluded path. The hash is of the bytes of the file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to the workspace root, with /."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": ["utf-8", "utf-8-bom"]
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": ["path", "content", "hash", "encoding", "size"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "stat",
+      "description": "Tell what a path is: file, folder, other or missing, and the size of a file. A link is refused.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The path, relative to the workspace root, with /. \".\" is the root."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "folder", "other", "missing"]
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": ["path", "type"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "run_task",
+      "description": "Run one named task of this project, such as its tests. The task is fixed in the config: you choose only the name. A non-zero exit code is a result, not an error. One task runs at a time. Tasks: test.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "enum": ["test"],
+            "description": "The name of the task."
+          }
+        },
+        "required": ["task"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "exitCode": {
+            "type": ["integer", "null"]
+          },
+          "signal": {
+            "type": ["string", "null"]
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "ms": {
+            "type": "integer"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdoutTruncated": {
+            "type": "boolean"
+          },
+          "stderrTruncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "task",
+          "exitCode",
+          "signal",
+          "timedOut",
+          "ms",
+          "stdout",
+          "stderr",
+          "stdoutTruncated",
+          "stderrTruncated"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "diff",
+      "description": "Preview a change to one file and write nothing. Give edits, as edit takes them, or content (a new file, or with expectedHash a whole replacement). Returns the unified diff, the counts and the hash the file would have.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to the workspace root, with /."
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "The hash that read returned. With content it selects a replacement of an existing file."
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "The replacements. Each old is matched against the file as it was read, so no edit sees another.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "old": {
+                  "type": "string",
+                  "description": "The exact text to replace, with its line ends and spaces."
+                },
+                "new": {
+                  "type": "string",
+                  "description": "The text that replaces it."
+                },
+                "all": {
+                  "type": "boolean",
+                  "description": "Replace each match, not only a single one. Default false."
+                }
+              },
+              "required": ["old", "new"],
+              "additionalProperties": false
+            }
+          },
+          "content": {
+            "type": "string",
+            "description": "The whole new text of the file."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "oldHash": {
+            "type": ["string", "null"]
+          },
+          "newHash": {
+            "type": "string"
+          },
+          "diff": {
+            "type": "string"
+          },
+          "diffTruncated": {
+            "type": "boolean"
+          },
+          "added": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "applied",
+          "created",
+          "changed",
+          "oldHash",
+          "newHash",
+          "diff",
+          "diffTruncated",
+          "added",
+          "removed",
+          "warnings"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ],
+  "write": [
+    {
+      "name": "list",
+      "description": "List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. A .gitignore hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The folder, relative to the workspace root. Default \".\". Name the smallest folder that holds what you look for."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "How many levels to list. Default 1."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Globs over paths from the workspace root, also when path is set, such as \"src/**/*.ts\". * and ? stay inside a part, ** spans parts. A folder that no glob can reach is not read."
+          }
+        },
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": ["file", "folder", "link", "other"]
+                },
+                "size": {
+                  "type": "integer"
+                }
+              },
+              "required": ["path", "type"]
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "notStarted": {
+            "type": "boolean"
+          },
+          "includeUnreachable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["entries", "truncated"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search",
+      "description": "Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode \"files\" lists each matching file once, \"count\" gives the matches in each file. A .gitignore hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "maxItems": 20
+              }
+            ],
+            "description": "The text to find, on one line. An array of texts is one walk for all of them."
+          },
+          "path": {
+            "type": "string",
+            "description": "A folder or one file to search, relative to the workspace root. Default \".\". Name the smallest folder or the file that holds what you look for."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Globs over paths from the workspace root, also when path is set, such as \"src/**/*.ts\". * and ? stay inside a part, ** spans parts."
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Default false."
+          },
+          "regex": {
+            "type": "boolean",
+            "description": "Each query is a regular expression, matched on one line (flags g, and i with ignoreCase). A slow one fails the call. Default false."
+          },
+          "maxMatches": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "description": "matches: for each query, default 200, at most 2,000 divided by the queries. files and count: rows, default and most 5,000."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["matches", "files", "count"],
+            "description": "Default \"matches\"."
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "integer"
+                },
+                "column": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string",
+                  "description": "The query that matched, when query was an array."
+                }
+              },
+              "required": ["path", "line", "column", "text"]
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "counts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "count": {
+                  "type": "integer"
+                },
+                "query": {
+                  "type": "string"
+                }
+              },
+              "required": ["path", "count"]
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "filesScanned": {
+            "type": "integer"
+          },
+          "skipped": {
+            "type": "integer"
+          },
+          "notStarted": {
+            "type": "boolean"
+          },
+          "includeUnreachable": {
+            "type": "boolean"
+          }
+        },
+        "required": ["truncated", "filesScanned", "skipped"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "read",
+      "description": "Read one text file whole, with its line ends as they are. Refuses a file over 4 MiB, a binary file, a link and an excluded path. The hash is of the bytes of the file.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to the workspace root, with /."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": ["utf-8", "utf-8-bom"]
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": ["path", "content", "hash", "encoding", "size"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "stat",
+      "description": "Tell what a path is: file, folder, other or missing, and the size of a file. A link is refused.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The path, relative to the workspace root, with /. \".\" is the root."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["file", "folder", "other", "missing"]
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": ["path", "type"]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "run_task",
+      "description": "Run one named task of this project, such as its tests. The task is fixed in the config: you choose only the name. A non-zero exit code is a result, not an error. One task runs at a time. Tasks: test.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "enum": ["test"],
+            "description": "The name of the task."
+          }
+        },
+        "required": ["task"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "exitCode": {
+            "type": ["integer", "null"]
+          },
+          "signal": {
+            "type": ["string", "null"]
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "ms": {
+            "type": "integer"
+          },
+          "stdout": {
+            "type": "string"
+          },
+          "stderr": {
+            "type": "string"
+          },
+          "stdoutTruncated": {
+            "type": "boolean"
+          },
+          "stderrTruncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "task",
+          "exitCode",
+          "signal",
+          "timedOut",
+          "ms",
+          "stdout",
+          "stderr",
+          "stdoutTruncated",
+          "stderrTruncated"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "diff",
+      "description": "Preview a change to one file and write nothing. Give edits, as edit takes them, or content (a new file, or with expectedHash a whole replacement). Returns the unified diff, the counts and the hash the file would have.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to the workspace root, with /."
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "The hash that read returned. With content it selects a replacement of an existing file."
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "The replacements. Each old is matched against the file as it was read, so no edit sees another.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "old": {
+                  "type": "string",
+                  "description": "The exact text to replace, with its line ends and spaces."
+                },
+                "new": {
+                  "type": "string",
+                  "description": "The text that replaces it."
+                },
+                "all": {
+                  "type": "boolean",
+                  "description": "Replace each match, not only a single one. Default false."
+                }
+              },
+              "required": ["old", "new"],
+              "additionalProperties": false
+            }
+          },
+          "content": {
+            "type": "string",
+            "description": "The whole new text of the file."
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "oldHash": {
+            "type": ["string", "null"]
+          },
+          "newHash": {
+            "type": "string"
+          },
+          "diff": {
+            "type": "string"
+          },
+          "diffTruncated": {
+            "type": "boolean"
+          },
+          "added": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "applied",
+          "created",
+          "changed",
+          "oldHash",
+          "newHash",
+          "diff",
+          "diffTruncated",
+          "added",
+          "removed",
+          "warnings"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "edit",
+      "description": "Replace exact text in one existing file. Each old is matched against the file as read and must occur once, unless all is true. Needs the hash from read: a changed file fails with stale. Keeps line ends, the byte order mark and the mode. Needs approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to the workspace root, with /."
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "The hash that read returned for this file."
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "The replacements. Each old is matched against the file as it was read, so no edit sees another.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "old": {
+                  "type": "string",
+                  "description": "The exact text to replace, with its line ends and spaces."
+                },
+                "new": {
+                  "type": "string",
+                  "description": "The text that replaces it."
+                },
+                "all": {
+                  "type": "boolean",
+                  "description": "Replace each match, not only a single one. Default false."
+                }
+              },
+              "required": ["old", "new"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["path", "expectedHash", "edits"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "oldHash": {
+            "type": ["string", "null"]
+          },
+          "newHash": {
+            "type": "string"
+          },
+          "diff": {
+            "type": "string"
+          },
+          "diffTruncated": {
+            "type": "boolean"
+          },
+          "added": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "applied",
+          "created",
+          "changed",
+          "oldHash",
+          "newHash",
+          "diff",
+          "diffTruncated",
+          "added",
+          "removed",
+          "warnings"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "write",
+      "description": "Make a new file, or with expectedHash replace a whole file. Without it, an existing path fails with exists. Makes missing folders. Needs approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file, relative to the workspace root, with /."
+          },
+          "content": {
+            "type": "string",
+            "description": "The whole text of the file."
+          },
+          "expectedHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "The hash that read returned, to replace an existing file."
+          }
+        },
+        "required": ["path", "content"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "created": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "oldHash": {
+            "type": ["string", "null"]
+          },
+          "newHash": {
+            "type": "string"
+          },
+          "diff": {
+            "type": "string"
+          },
+          "diffTruncated": {
+            "type": "boolean"
+          },
+          "added": {
+            "type": "integer"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "applied",
+          "created",
+          "changed",
+          "oldHash",
+          "newHash",
+          "diff",
+          "diffTruncated",
+          "added",
+          "removed",
+          "warnings"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}
