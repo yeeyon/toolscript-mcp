@@ -219,6 +219,33 @@ test('a tool of a server that the config does not hold is refused before any con
   assert.equal(r.runLog()[0]?.ending, 'refused')
 })
 
+test('an invalid entry is refused with the reason of the config, by run and by functions try', () => {
+  for (const [server, config] of [
+    ['workspace', { mcpServers: {}, workspace: { roots: ['C:/none'] } }],
+    ['ft', { mcpServers: { ft: { command: 5 } } }],
+  ]) {
+    const r = rig()
+    fs.writeFileSync(r.config, JSON.stringify(config))
+    const code = `return await call("mcp__${server}__read", { path: "a" })`
+    const draft = r.file('d.md', `---\nname: d\ndescription: d.\n---\n\n\`\`\`js\nasync () => { ${code} }\n\`\`\`\n`)
+    for (const args of [
+      ['run', r.file('p.js', code)],
+      ['functions', 'try', draft],
+    ]) {
+      const out = r.cli(...args)
+      assert.equal(out.code, 1, out.err)
+      assert.equal(out.out, '')
+      assert.match(out.err, /invalid entry in the toolscript-mcp config: /)
+      assert.equal(out.err.includes(' allow '), false, out.err)
+    }
+    assert.match(
+      r.cli('run', path.join(r.work, 'p.js')).err,
+      new RegExp(`^not run: the MCP server "${server}" is not connected`, 'm'),
+    )
+    assert.equal(r.connected(), false)
+  }
+})
+
 test('a server that cannot start is a failed run', () => {
   const r = rig()
   fs.writeFileSync(
