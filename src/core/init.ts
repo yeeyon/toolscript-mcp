@@ -297,6 +297,12 @@ const serversOf = (read: ClientRead, platform: string): { problem: string } | { 
   return isObject(list) ? { servers: Object.entries(list) } : { problem: '"mcpServers" is not an object' }
 }
 
+/** Why the entries of a client file that exists cannot be read, or undefined. */
+export const clientProblem = (read: ClientRead, platform: string): string | undefined => {
+  const found = serversOf(read, platform)
+  return 'problem' in found && found.problem !== NO_FILE ? found.problem : undefined
+}
+
 /** The stdio entries of a client file as they start: for the version pins that `onboard tasks --apply` looks for. */
 export const stdioLaunches = (
   read: ClientRead,

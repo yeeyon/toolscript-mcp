@@ -11,7 +11,8 @@ import { functionsOf } from '../src/core/functions.ts'
 import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
 import { describeSkills } from '../src/core/skills.ts'
 import { askedVirtual, unknownViewText, functionsInView, narrowConfig } from '../src/core/virtual.ts'
-import { oldPin } from '../src/core/onboardtasks.ts'
+import { oldPin, pinState } from '../src/core/onboardtasks.ts'
+import { clientLaunches } from '../src/host/onboardtasks.ts'
 import { selectedView, viewWarnings, VIRTUAL_SINCE } from '../src/core/virtualcommand.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
 import { runRun } from '../src/host/runcommand.ts'
@@ -297,4 +298,65 @@ test('a view is warned of a tool by its whole name, and a pin is old when no ver
   const pinned = (spec: string) => oldPin('npx', [`toolscript-mcp@${spec}`], VIRTUAL_SINCE)
   for (const spec of ['1.1.6', '~1.0.0', '1.0', '0.9.0']) assert.equal(pinned(spec), spec)
   for (const spec of ['1.1.7', '^1.1.0', '~1.1.0', '1', 'latest']) assert.equal(pinned(spec), undefined, spec)
+})
+
+test('the config of a client entry never touches a network path, and another program is not looked at', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-unc-'))
+  const file = path.join(home, 'config.json')
+  const UNC = '\\\\host.invalid\\s\\c.json'
+  const entry = (...args: string[]) => ({ command: 'npx', args })
+  const mcpServers = {
+    other: entry('x', '--config', UNC),
+    slashes: entry('toolscript-mcp', '--config', '//host.invalid/s/c.json'),
+    device: entry('toolscript-mcp', '--config', '\\\\?\\C:\\c.json'),
+    env: { ...entry('toolscript-mcp'), env: { TOOLSCRIPT_CONFIG: UNC } },
+    mine: entry('toolscript-mcp', '--config', file),
+  }
+  try {
+    fs.writeFileSync(path.join(home, '.mcp.json'), JSON.stringify({ mcpServers }))
+    const touched: string[] = []
+    const { launches } = await clientLaunches(
+      { root: home, file, home, platform: process.platform, env: { CODEX_HOME: path.join(home, '.codex') } },
+      p => {
+        touched.push(p)
+        return p
+      },
+    )
+    assert.deepEqual(
+      launches.map(l => l.launch.name),
+      ['mine'],
+    )
+    assert.ok(touched.includes(file))
+    assert.deepEqual(
+      touched.filter(p => p !== file),
+      [],
+    )
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a client entry of toolscript-mcp is known by its cmd form, and two --virtual flags are no view', () => {
+  const of = (command: string, args: string[]) => selectedView({ command, args, env: {} })
+  for (const command of ['toolscript-mcp.cmd', 'C:\\npm\\toolscript-mcp.ps1', '/usr/bin/toolscript-mcp.exe'])
+    assert.deepEqual(of(command, ['--virtual', 'uat']), { view: 'uat' })
+  assert.deepEqual(of('npx', ['--package=toolscript-mcp@1.1.7', 'x', '--virtual=uat']), { view: 'uat' })
+  assert.deepEqual(of('toolscript-mcp', ['--virtual=uat', '--virtual', 'down']), { twice: true })
+})
+
+test('a pin is old when no version of its range reaches the views, and a form that is not understood is not checked', () => {
+  const pin = (...args: string[]) => pinState('npx', args, VIRTUAL_SINCE)
+  const old = ['<1.1.7', '<=1.1.6', '>=1.0.0 <1.1.7', '>= 1.0.0 < 1.1.7', '1.0.0 - 1.1.6', '1.1.6 || <1.0', '<1.1']
+  for (const spec of old) {
+    assert.deepEqual(pin(`toolscript-mcp@${spec}`), { old: spec }, spec)
+    assert.deepEqual(pin(`--package=toolscript-mcp@${spec}`), { old: spec }, spec)
+  }
+  assert.deepEqual(pinState('cmd', ['/c', 'npx -y "toolscript-mcp@<1.1.7" --virtual uat'], VIRTUAL_SINCE), {
+    old: '<1.1.7',
+  })
+  assert.deepEqual(pin('toolscript-mcp@1.1.5 '), { old: '1.1.5' })
+  for (const spec of ['<=1.1.7', '<1.2', '>=1.0.0', '1.1.6 || 1.1.7', '>=1.1.0 <2', 'latest', '*'])
+    assert.equal(pin(`toolscript-mcp@${spec}`), undefined, spec)
+  for (const spec of ['next', 'file:../x', '${VERSION}', '1.1.7-rc.1', 'github:a/b'])
+    assert.equal(pin(`toolscript-mcp@${spec}`), 'unknown', spec)
 })

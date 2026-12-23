@@ -4,7 +4,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { functionsInView } from '../core/virtual.ts'
+import { functionsInView, type Virtual } from '../core/virtual.ts'
 import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
 import { loginReason, protocolOf, type Config, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { usedFunctions, type SavedFunction } from '../core/functions.ts'
@@ -117,6 +117,18 @@ export const missingServers = (
     return `not run: no server ${printableText(key)} in ${printableText(path.resolve(file))}${near === undefined ? '' : ` (did you mean ${printableText(near)}?)`}. No server was connected and no call was made.`
   })
   return { lines, tools: missing }
+}
+
+/** Why the view leaves the function `fn` out, for the person who asked for it by name. Undefined when the view has it. */
+export const leftOut = (fn: SavedFunction, view: Virtual | undefined, home: string): string | undefined => {
+  let why: string | undefined
+  const others = readFunctions(home, () => {}).filter(f => f.name !== fn.name)
+  functionsInView([fn, ...others], view, (name, key, holder) => {
+    if (name !== fn.name) return
+    const who = holder === name ? 'it' : `lib.${holder}, which it uses,`
+    why = `lib.${name} is left out of the virtual server ${view!.name}: ${who} names the server ${key}, which is outside it`
+  })
+  return why
 }
 
 export type OneShot = {

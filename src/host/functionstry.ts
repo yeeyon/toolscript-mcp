@@ -32,7 +32,7 @@ import {
 import { decide, printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import type { CheckIo } from './diagnose.ts'
-import { missingServers, planOne, readGiven, runOne } from './oneshot.ts'
+import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
 import { loadConfig, loadViewConfig } from './start.ts'
 import { readFunctionFiles } from './skills.ts'
 import { SKILL_MAX_FILES } from '../core/skills.ts'
@@ -199,6 +199,12 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   const missing = config.virtual && missingServers(plan.tools, config, file)
   if (missing) {
     io.print(missing.lines.join('\n'))
+    return 1
+  }
+  // And a draft that the view would leave out of a session does not run, so a trial says what a session does.
+  const out = leftOut(fn, config.virtual, io.home)
+  if (out !== undefined) {
+    io.print(out)
     return 1
   }
   // A name built at run time cannot be checked before the run, and the command cannot ask: it refuses the run, before any server is

@@ -131,10 +131,14 @@ if (refusal !== undefined) {
 }
 
 let flag: string | undefined
-let virtualFlag: string | undefined
+let virtualFlag: string[] | undefined
 try {
   const { values } = parseArgs({
-    options: { config: { type: 'string' }, virtual: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+    options: {
+      config: { type: 'string' },
+      virtual: { type: 'string', multiple: true },
+      help: { type: 'boolean', short: 'h' },
+    },
   })
   if (values.help) {
     for (const line of USAGE) console.error(line)

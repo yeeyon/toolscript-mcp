@@ -90,7 +90,11 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { config: { type: 'string' }, virtual: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: {
+        config: { type: 'string' },
+        virtual: { type: 'string', multiple: true },
+        help: { type: 'boolean', short: 'h' },
+      },
       allowPositionals: true,
     })
   } catch (err) {

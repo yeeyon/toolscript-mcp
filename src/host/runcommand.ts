@@ -2,7 +2,6 @@
 // model, in the sandbox of a session, under its policy and guard. stdout gets only the result, as one JSON value, and everything
 // else goes to stderr. Nobody can be asked, so what a session would ask about is not run.
 
-import { functionsInView } from '../core/virtual.ts'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -29,7 +28,7 @@ import {
 } from '../core/runcommand.ts'
 import { createGuard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
-import { missingServers, planOne, readGiven, runOne } from './oneshot.ts'
+import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
 import { appendRunLog } from './runlog.ts'
 import { readFunctions } from './skills.ts'
 import { loadViewConfig } from './start.ts'
@@ -70,7 +69,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       args: [...args],
       options: {
         config: { type: 'string' },
-        virtual: { type: 'string' },
+        virtual: { type: 'string', multiple: true },
         args: { type: 'string' },
         fn: { type: 'string' },
         writes: { type: 'boolean' },
@@ -126,12 +125,11 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
   let program: string
   if (values.fn !== undefined) {
     // In a view, a function that reaches outside it is a function that nobody saved, as for a session.
-    const saved = functionsInView(
-      readFunctions(io.home, () => {}),
-      config.virtual,
-    )
-    if (!saved.some(f => f.name === values.fn)) {
-      io.print(`no saved function is named ${printableText(values.fn)}`)
+    // The person asked for it by name, so a function that the view leaves out is told apart from one that nobody saved.
+    const fn = readFunctions(io.home, () => {}).find(f => f.name === values.fn)
+    const why = fn ? leftOut(fn, config.virtual, io.home) : `no saved function is named ${printableText(values.fn)}`
+    if (why !== undefined) {
+      io.print(why)
       return 1
     }
     program = tryProgram(values.fn, callArgs)

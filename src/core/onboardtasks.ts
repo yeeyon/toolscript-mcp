@@ -261,29 +261,93 @@ export const taskOf = ({ command, args, cwd }: Pick<Candidate, 'command' | 'args
 })
 
 /**
- * The version that `toolscript-mcp@<spec>` in a client entry pins, when that version is older than `since`: by default the
- * one that reads `background`. A tag such as `latest` and a range that reaches `since`, such as `^1.1.0` or `~1.1.0` for
- * 1.1.6, pin nothing.
+ * What `toolscript-mcp@<spec>` in a client entry says about `since`: `old` when no version that the spec can stand for
+ * reaches it, `unknown` when a spec is not understood (a tag other than `latest`, a path, a variable), else undefined.
  */
-export const oldPin = (command: string, args: readonly string[], since: string = KEY_SINCE): string | undefined => {
+export const pinState = (
+  command: string,
+  args: readonly string[],
+  since: string,
+): { readonly old: string } | 'unknown' | undefined => {
+  let unknown: 'unknown' | undefined
   for (const word of [command, ...args]) {
-    const spec = /(?:^|[\s/\\"'])toolscript-mcp@([0-9A-Za-z.^~*=<>-]{1,32})/u.exec(word)?.[1]
-    if (spec === undefined) continue
-    if (below(spec, since)) return spec
+    const at = /(?:^|[\s/\\"'=])toolscript-mcp@/u.exec(word)
+    if (at === null) continue
+    const rest = word.slice(at.index + at[0].length)
+    const quote = word[at.index]
+    // A word of its own holds the whole spec, spaces and all. In a command line it ends at its quote, else at a space.
+    const spec = (
+      quote === '"' || quote === "'"
+        ? rest.split(quote)[0]!
+        : /^(?:--package=|-p=)?toolscript-mcp@/u.test(word) && !/\s--?[a-z]/iu.test(rest)
+          ? rest
+          : rest.split(/\s/u)[0]!
+    ).trim()
+    const state = specState(spec, since)
+    if (state === 'old') return { old: spec }
+    unknown ??= state === 'unknown' ? state : undefined
   }
-  return undefined
+  return unknown
 }
 
-/** True when no version that `spec` can stand for reaches `since`. A part that is left out stands for any number. */
-const below = (spec: string, since: string): boolean => {
-  const found = /^([~^=v]*)(\d+)(?:\.(\d+))?(?:\.(\d+))?/u.exec(spec)
-  if (found === null) return false
-  const [, op, major, minor, patch] = found
-  const [wantMajor, wantMinor, wantPatch] = since.split('.').map(Number) as [number, number, number]
-  if (Number(major) !== wantMajor) return Number(major) < wantMajor
-  if (op!.includes('^') || minor === undefined) return false
-  if (Number(minor) !== wantMinor) return Number(minor) < wantMinor
-  return !op!.includes('~') && patch !== undefined && Number(patch) < wantPatch
+/** The pinned version of an entry that is older than the one that reads `background`, or than `since`. */
+export const oldPin = (command: string, args: readonly string[], since: string = KEY_SINCE): string | undefined => {
+  const state = pinState(command, args, since)
+  return typeof state === 'object' ? state.old : undefined
+}
+
+type SpecState = 'old' | 'new' | 'unknown'
+type Triple = readonly [number, number, number]
+
+const compare = (a: Triple, b: Triple): number => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+
+const specState = (spec: string, since: string): SpecState => {
+  if (spec === 'latest') return 'new'
+  if (spec === '' || spec.length > 64) return 'unknown'
+  const want = since.split('.').map(Number) as [number, number, number]
+  const states = spec.split('||').map((alternative): SpecState => {
+    // `1.0.0 - 1.1.6`: only the upper end can leave `since` out.
+    const text = alternative.trim().replace(/^\S+\s+-\s+(\S+)$/u, '<=$1')
+    const comparators = text
+      .replace(/([<>]=?|[~^=])\s+/gu, '$1')
+      .split(/\s+/u)
+      .map(c => comparatorState(c, want))
+    // The comparators of one alternative all hold, so one upper end below `since` is enough.
+    if (comparators.includes('old')) return 'old'
+    return comparators.includes('unknown') ? 'unknown' : 'new'
+  })
+  if (states.every(s => s === 'old')) return 'old'
+  return states.includes('new') ? 'new' : 'unknown'
+}
+
+const COMPARATOR =
+  /^(>=|<=|>|<|~>?|\^|=)?v?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u
+
+const comparatorState = (comparator: string, want: Triple): SpecState => {
+  const found = COMPARATOR.exec(comparator)
+  if (found === null) return 'unknown'
+  const [, op = '', ...parts] = found
+  if (op.startsWith('>')) return 'new'
+  // The numbers up to the first part that is left out or stands for any.
+  const known: number[] = []
+  for (const part of parts.slice(0, 3)) {
+    if (part === undefined || !/^\d/u.test(part)) break
+    known.push(Number(part))
+  }
+  const [major, minor, patch] = known
+  if (major === undefined) return 'new'
+  const full: Triple = [major, minor ?? 0, patch ?? 0]
+  // `1.1.7-rc.1` comes before 1.1.7.
+  if (parts[3] !== undefined && compare(full, want) === 0) return 'unknown'
+  if (op === '<') return compare(full, want) <= 0 ? 'old' : 'new'
+  // The first version that the comparator leaves out.
+  const end: Triple =
+    minor === undefined || (op === '^' && major > 0)
+      ? [major + 1, 0, 0]
+      : patch === undefined || op.startsWith('~') || op === '^'
+        ? [major, minor + 1, 0]
+        : [major, minor, patch + 1]
+  return compare(end, want) <= 0 ? 'old' : 'new'
 }
 
 /** The value of `--config` in the arguments of a client entry. */

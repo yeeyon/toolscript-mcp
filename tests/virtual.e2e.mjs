@@ -579,7 +579,7 @@ test('(4b) a program that names a server outside the view exits 1 and connects n
   assert.match(hidden.text, /no server grafana-sit in /)
   const fn = await cli(s, ['run', '--fn', 'sitThings', ...view])
   assert.equal(fn.code, 1, fn.text)
-  assert.match(fn.text, /no saved function is named sitThings/)
+  assert.match(fn.text, /lib\.sitThings is left out of the virtual server uat: it names the server grafana-sit/)
   const draft = path.join(s.tmp, 'draft.md')
   fs.writeFileSync(
     draft,
@@ -636,7 +636,7 @@ test('(4c) virtual list prints each view with counts and the client entries that
   })
   const before = await cli(s, ['virtual', 'list'])
   assert.equal(before.code, 0, before.text)
-  assert.match(before.text, /^uat {2}2 servers {2}\? tools {2}Work, UAT$/m)
+  assert.match(before.text, /^uat {2}2 servers {2}tools not counted {2}Work, UAT$/m)
   assert.deepEqual(started(s), [], 'a server started')
   // One session stores the tool lists of the lazy servers.
   const host = await open(s, 'legacy', { args: ['--virtual', 'uat'] })
@@ -650,7 +650,7 @@ test('(4c) virtual list prints each view with counts and the client entries that
   assert.equal(listed.code, 0, listed.text)
   const [uat, down] = listed.text.split(/^(?=down )/m)
   assert.match(uat, /^uat {2}2 servers {2}122 tools {2}Work, UAT$/m)
-  assert.match(down, /^down {2}3 servers {2}\? tools$/m)
+  assert.match(down, /^down {2}3 servers {2}61 tools, 2 servers not counted$/m)
   assert.match(uat, /the entry "ts-uat" of claude-code \(user scope\)/)
   assert.match(uat, /"ts-flag-wins"/)
   assert.doesNotMatch(uat, /ts-down|ts-flat|"other"/)
@@ -725,6 +725,161 @@ test('doctor without a view names virtual check when the config has views', asyn
   const s = setup()
   const doctor = await cli(s, ['doctor'])
   assert.match(doctor.text, /2 virtual servers.*virtual check/)
+})
+
+/** The client entries of the temp HOME, as they are written. */
+const rawClients = (s, mcpServers) =>
+  fs.writeFileSync(path.join(s.home, '.claude.json'), JSON.stringify({ mcpServers }))
+const starts = (s, ...words) => ({ command: 'npx', args: ['-y', 'toolscript-mcp', '--config', s.file, ...words] })
+const edit = (s, change) => {
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  change(config)
+  fs.writeFileSync(s.file, JSON.stringify(config))
+}
+
+test('virtual check reports a client entry that selects a view that the config does not have', async () => {
+  const s = setup()
+  rawClients(s, {
+    'by-flag': starts(s, '--virtual', 'prod'),
+    'by-variable': { ...starts(s), env: { TOOLSCRIPT_VIRTUAL: 'prod' } },
+    'by-empty': { ...starts(s), env: { TOOLSCRIPT_VIRTUAL: '' } },
+    'by-reference': { ...starts(s), env: { TOOLSCRIPT_VIRTUAL: '${VIEW}' } },
+    good: starts(s, '--virtual', 'uat'),
+  })
+  const got = await cli(s, ['virtual', 'check'])
+  assert.equal(got.code, 1, got.text)
+  for (const name of ['by-flag', 'by-variable', 'by-empty'])
+    assert.match(got.text, new RegExp(`"${name}".*selects a virtual server that the config does not have`))
+  assert.match(got.text, /^not checked: .*"by-reference"/m)
+  assert.doesNotMatch(got.text, /"good"|prod|\$\{VIEW\}/)
+  // With no view at all, an entry that selects one is refused too.
+  edit(s, c => delete c.virtual)
+  const none = await cli(s, ['virtual', 'check'])
+  assert.equal(none.code, 1, none.text)
+  assert.match(none.text, /"good"/)
+})
+
+test('virtual check names an old version of a range and of an installed copy, and says when it cannot tell', async () => {
+  const s = setup()
+  const copy = (version, ...folders) => {
+    const root = path.join(tempDir('copy'), ...folders, 'toolscript-mcp')
+    fs.mkdirSync(path.join(root, 'dist', 'host'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'toolscript-mcp', version }))
+    return path.join(root, 'dist', 'host', 'main.js')
+  }
+  const node = main => ({ command: 'node', args: [main, '--config', s.file] })
+  rawClients(s, {
+    ranged: { command: 'npx', args: ['--package=toolscript-mcp@>=1.0.0 <1.1.7', 'toolscript-mcp', '--config', s.file] },
+    'old-copy': node(copy('1.1.6', 'node_modules')),
+    'new-copy': node(copy('1.1.7')),
+    'no-copy': node(path.join(tempDir('gone'), 'toolscript-mcp', 'dist', 'host', 'main.js')),
+    global: { command: 'toolscript-mcp.cmd', args: ['--config', s.file] },
+    tagged: { command: 'npx', args: ['toolscript-mcp@next', '--config', s.file] },
+  })
+  const got = await cli(s, ['virtual', 'check'])
+  assert.equal(got.code, 1, got.text)
+  assert.match(got.text, /"ranged".*runs toolscript-mcp@>=1\.0\.0 <1\.1\.7, which refuses/)
+  assert.match(got.text, /"old-copy".*runs toolscript-mcp@1\.1\.6, which refuses/)
+  for (const name of ['no-copy', 'global', 'tagged'])
+    assert.match(got.text, new RegExp(`^not checked: .*"${name}"`, 'm'))
+  assert.doesNotMatch(got.text, /new-copy/)
+})
+
+test('virtual check says what it did not check', async () => {
+  const s = setup()
+  fs.writeFileSync(path.join(s.home, '.claude.json'), '{ not json')
+  const got = await cli(s, ['virtual', 'check', 'uat'])
+  assert.equal(got.code, 0, got.text)
+  assert.match(got.text, /^not checked: the client file .*\.claude\.json/m)
+  assert.match(got.text, /^not checked: the tools of grafana-uat: no stored tool list$/m)
+  assert.match(got.text, /: no problem found, 3 things not checked$/m)
+  // A view of which no server can start is refused by a start: it is a problem.
+  edit(s, c => (c.mcpServers['grafana-uat'] = { command: 5 }))
+  edit(s, c => (c.virtual.broken = { servers: { 'grafana-uat': {} } }))
+  const bad = await cli(s, ['virtual', 'check', 'broken'])
+  assert.equal(bad.code, 1, bad.text)
+  assert.match(bad.text, /^broken: its only server grafana-uat has errors in the config/m)
+  assert.doesNotMatch(bad.text, /no problem/)
+})
+
+test('the TOOLSCRIPT_CONFIG of the shell is not that of a client entry', async () => {
+  const s = setup()
+  rawClients(s, { 'usual-config': { command: 'npx', args: ['toolscript-mcp', '--virtual', 'uat'] } })
+  const got = await cli(s, ['virtual', 'list'], { TOOLSCRIPT_CONFIG: s.file })
+  assert.equal(got.code, 0, got.text)
+  assert.doesNotMatch(got.text, /usual-config/)
+})
+
+test('--virtual twice is refused by run, tools, the server and virtual check', async () => {
+  const s = setup()
+  const twice = ['--virtual', 'uat', '--virtual', 'down']
+  const program = path.join(s.tmp, 'program.js')
+  fs.writeFileSync(program, 'return 1\n')
+  for (const command of [['run', program], ['tools', 'tracker'], []]) {
+    const got = await cli(s, [...command, ...twice])
+    assert.notEqual(got.code, 0, got.text)
+    assert.match(got.text, /--virtual is given more than one time/)
+  }
+  rawClients(s, { doubled: starts(s, ...twice) })
+  const got = await cli(s, ['virtual', 'check'])
+  assert.equal(got.code, 1, got.text)
+  assert.match(got.text, /"doubled".*gives --virtual more than one time/)
+  assert.deepEqual(started(s), [], 'a server started')
+})
+
+test('functions try in a view refuses a draft that the view would leave out', async () => {
+  const s = setup()
+  const draft = path.join(s.tmp, 'draft.md')
+  const body = `async () => {\n  // like grafana-sit\n  return await call("mcp__grafana-uat__list_things", {})\n}`
+  fs.writeFileSync(draft, fn('draftNote', 'Lists.', body))
+  const tried = await cli(s, ['functions', 'try', draft], { TOOLSCRIPT_VIRTUAL: 'uat' })
+  assert.equal(tried.code, 1, tried.text)
+  assert.match(tried.text, /lib\.draftNote is left out of the virtual server uat: it names the server grafana-sit/)
+  assert.deepEqual(started(s), [], 'a server started')
+  const wrapped = await cli(s, ['run', '--fn', 'wrapsIt', '--virtual', 'uat'])
+  assert.match(wrapped.text, /lib\.wrapsIt is left out .*: lib\.sitThings, which it uses, names the server grafana-sit/)
+})
+
+test('a program in a view takes a hidden function as one that nobody saved, and a refused run keeps the view', async () => {
+  const s = setup()
+  const run = async name => {
+    const program = path.join(s.tmp, `${name}.js`)
+    fs.writeFileSync(program, `return await lib.${name}()\n`)
+    const got = await cli(s, ['run', program, '--virtual', 'uat'])
+    assert.equal(got.code, 1, got.text)
+    // The lines of stderr for the functions that the view leaves out are for the person.
+    return got.text
+      .replace(/^toolscript-mcp: .*\n/gm, '')
+      .replaceAll(name, '<f>')
+      .replace(/\d+ ms/g, '<ms>')
+  }
+  assert.equal(await run('sitThings'), await run('sitThingsNot'))
+  const refused = path.join(s.tmp, 'refused.js')
+  fs.writeFileSync(refused, 'return await call("mcp__grafana-sit__list_things", {})\n')
+  await cli(s, ['run', refused, '--virtual', 'uat'])
+  const last = fs
+    .readFileSync(path.join(s.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+    .at(-1)
+  assert.deepEqual([JSON.parse(last).ending, JSON.parse(last).virtual], ['refused', 'uat'])
+})
+
+test('virtual check warns of a stored tool of a view with the name of a shell', async () => {
+  const s = setup()
+  edit(s, c => {
+    c.mcpServers.tracker.lazy = true
+    c.mcpServers.tracker.env.EXTRA_TOOL = 'run_command'
+  })
+  const host = await open(s, 'legacy', { args: ['--virtual', 'uat'] })
+  try {
+    await host.run(`return await call("mcp__tracker__list_things", {})`)
+  } finally {
+    await host.close()
+  }
+  const got = await cli(s, ['virtual', 'check', 'uat'])
+  assert.match(got.text, /^warning: uat: tracker has tools .*: run_command$/m)
+  assert.match(got.text, /no problem found, 1 thing not checked, 1 warning$/m)
 })
 
 const versionOf = dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version

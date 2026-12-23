@@ -9,7 +9,8 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { allowCommand, commandStart } from '../core/commands.ts'
 import { configPath, parseConfig, type Config, type Env } from '../core/config.ts'
-import { scopedFiles, stdioLaunches } from '../core/init.ts'
+import { clientProblem, scopedFiles, stdioLaunches } from '../core/init.ts'
+import { isNetworkPath, isToolscriptEntry, type ClientEntry } from '../core/virtualcommand.ts'
 import {
   chooseTasks,
   configFlag,
@@ -430,35 +431,59 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, head, windows: o.platform === 'win32' })
 }
 
+/** A network path as text: one slash, and no case on Windows. It is never looked up. */
+const pathText = (file: string, platform: string): string => {
+  const text = file.replaceAll('\\', '/')
+  return platform === 'win32' ? text.toLowerCase() : text
+}
+
 /**
- * The stdio entries of the clients, of this machine and of the folder `root`, whose config is `file`. `who` names an entry
- * for a person: its name, client and scope, never an argument or a variable.
+ * The stdio entries of the clients that start toolscript-mcp with the config `file`, of this machine and of the folder
+ * `root`. `who` names an entry for a person: its name, client and scope, never an argument or a variable. `unread`: the
+ * client files whose entries cannot be read. A `.mcp.json` comes with a repository, so no path of another program is looked
+ * at, and a network or device path of any entry is compared as text: a look at one contacts its host.
  */
-export const clientLaunches = async ({
-  root,
-  file,
-  env,
-  platform,
-  home,
-}: Pick<DetectOptions, 'root' | 'file' | 'env' | 'platform' | 'home'>) => {
+export const clientLaunches = async (
+  { root, file, env, platform, home }: Pick<DetectOptions, 'root' | 'file' | 'env' | 'platform' | 'home'>,
+  real: (file: string) => string | undefined = realDir,
+) => {
   const project = await projectFolders(root)
   const reads = await Promise.all(
     scopedFiles(env, platform, home, project).map(f => readClient(f, env, home, project.start)),
   )
-  const config = realDir(file) ?? file
-  return reads.flatMap(read =>
-    stdioLaunches(read, platform).flatMap(launch => {
-      const theirs = path.resolve(configPath(configFlag(launch.args), { ...env, ...launch.env }, platform, home))
-      if ((realDir(theirs) ?? theirs) !== config) return []
-      const scope = read.scope === undefined ? '' : ' (' + read.scope + ' scope)'
-      return [{ launch, who: 'the entry ' + shown(launch.name) + ' of ' + read.client + scope }]
+  const config = isNetworkPath(file) ? file : (real(file) ?? file)
+  // A client does not get these from the shell of this command.
+  const theirEnv = { ...env, TOOLSCRIPT_CONFIG: undefined, TOOLSCRIPT_VIRTUAL: undefined }
+  const isConfig = (launch: ClientEntry): boolean => {
+    const named = configPath(configFlag(launch.args), { ...theirEnv, ...launch.env }, platform, home)
+    const theirs = path.resolve(named)
+    if (isNetworkPath(named) || isNetworkPath(theirs) || isNetworkPath(config))
+      return pathText(named, platform) === pathText(config, platform)
+    return (real(theirs) ?? theirs) === config
+  }
+  const launches = reads.flatMap(read =>
+    stdioLaunches(read, platform)
+      .filter(launch => isToolscriptEntry(launch) && isConfig(launch))
+      .map(launch => {
+        const scope = read.scope === undefined ? '' : ' (' + read.scope + ' scope)'
+        return { launch, who: 'the entry ' + shown(launch.name) + ' of ' + read.client + scope }
+      }),
+  )
+  // The local and the user scope of Claude Code are one file.
+  const unread = new Map(
+    reads.flatMap(read => {
+      const problem = clientProblem(read, platform)
+      return problem === undefined
+        ? []
+        : [[read.path, 'the client file ' + printableText(read.path) + ' (' + read.client + '): ' + problem] as const]
     }),
   )
+  return { launches, unread: [...unread.values()] }
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
 const oldEntries = async (options: DetectOptions): Promise<string[]> =>
-  (await clientLaunches(options)).flatMap(({ launch, who }) => {
+  (await clientLaunches(options)).launches.flatMap(({ launch, who }) => {
     const spec = oldPin(launch.command, launch.args)
     if (spec === undefined) return []
     return [
