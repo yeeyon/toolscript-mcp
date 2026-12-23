@@ -1195,14 +1195,16 @@ export const mergeArgNames = (
   return next
 }
 
-// A regular expression literal starts where a value can start, also after an operator, but not after `++` or `--`. A `)` or a `]` before a `/` reads as a division, so
-// after `if (x)` the text stays code. A `}` can end a block or an object: it opens a literal, as a statement after a block
+// A regular expression literal starts where a value can start, also after an operator, but not after `++` or `--`. A
+// `)` or a `]` before a `/` reads as a division, except the `)` of a statement head. A `}` can end a block or an object: it opens a literal, as a statement after a block
 // does, only when the literal also closes on its line.
 const REGEX_BEFORE = new Set(['', ...'(,=:[!&|?{};+-*%<>^~'])
 // After one of these words only a value can start, unless the word is a property name. `of` and `yield` can be names
-// of variables, so they are not here.
+// of variables, so they are not here; `of` is read in a for head.
 const REGEX_WORDS = new Set('await case delete do else in instanceof new return throw typeof void'.split(' '))
 const WORD = /[\p{ID_Continue}$\u200c\u200d]+/uy
+// The words whose `(…)` is the head of a statement: after its `)` a slash can only start a regular expression.
+const HEADS = new Set(['for', 'if', 'while', 'with'])
 
 /**
  * The code with the text of comments, strings, template literals and regular
@@ -1210,7 +1212,14 @@ const WORD = /[\p{ID_Continue}$\u200c\u200d]+/uy
  * commas left are the code's own. Quote characters stay, and so does the code
  * of each `${…}` of a template, with its braces.
  */
-export const maskCode = (code: string): string => {
+export const maskCode = (code: string): string => scanCode(code).masked
+
+// The masked text, and where the quotes of each string and of each template with no `${` are.
+const scanCode = (code: string): { masked: string; literals: [number, number][] } => {
+  const literals: [number, number][] = []
+  // The head word that waits for its `(`, and for each open `(` the head that it belongs to.
+  let head = ''
+  const parens: string[] = []
   const out = code.split('')
   const blank = (from: number, to: number) => {
     for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '
@@ -1224,6 +1233,8 @@ export const maskCode = (code: string): string => {
     while (k < code.length && code[k] !== '`' && !(code[k] === '$' && code[k + 1] === '{'))
       k += code[k] === '\\' ? 2 : 1
     if (code[k] !== '$') {
+      // From the opening backtick, not from the `}` of an expression.
+      if (code[k] === '`' && code[from - 1] === '`') literals.push([from - 1, k])
       blank(from, Math.min(k, code.length))
       last = '`'
       return k + 1
@@ -1255,6 +1266,7 @@ export const maskCode = (code: string): string => {
     } else if (c === '"' || c === "'") {
       let k = i + 1
       while (k < code.length && code[k] !== c && code[k] !== '\n') k += code[k] === '\\' ? 2 : 1
+      if (code[k] === c) literals.push([i, k])
       blank(i + 1, Math.min(k, code.length))
       last = c
       i = k + 1
@@ -1280,7 +1292,12 @@ export const maskCode = (code: string): string => {
       const word = WORD.exec(code)?.[0]
       if (word !== undefined) {
         // `''` is in REGEX_BEFORE: a value can start here.
-        last = REGEX_WORDS.has(word) && last !== '.' && last !== '#' ? '' : 'a'
+        const named = last !== '.' && last !== '#'
+        if (named && HEADS.has(word)) head = word
+        else if (word !== 'await') head = ''
+        // `of` is the keyword only in a for head, after what it loops over. Elsewhere it can be a variable.
+        const isOf = word === 'of' && parens.at(-1) === 'for' && (last === 'a' || last === ']' || last === '}')
+        last = (REGEX_WORDS.has(word) && named) || isOf ? '' : 'a'
         i += word.length
         continue
       }
@@ -1290,10 +1307,14 @@ export const maskCode = (code: string): string => {
       while ((c === '+' || c === '-') && code[i - run] === c) run++
       if ((c === '+' || c === '-') && run % 2 === 0) last = 'a'
       else if (!/\s/.test(c)) last = c
+      if (c === '(') parens.push(head)
+      // `''`: after `if (x)` a value starts.
+      else if (c === ')' && parens.pop()) last = ''
+      if (!/\s/.test(c)) head = ''
       i++
     }
   }
-  return out.join('')
+  return { masked: out.join(''), literals }
 }
 
 // The ranges of the parts between top-level separators of the bracket that
@@ -1373,24 +1394,10 @@ export const literalCalls = (code: string): LiteralCall[] => {
  * program may pass it to `call` by a variable. A name that the program builds at run time is not found.
  */
 export const mentionedTools = (code: string, known: ReadonlySet<string>): string[] => {
-  const masked = maskCode(code)
   const found = new Set<string>()
-  let i = 0
-  while (i < masked.length) {
-    const q = masked[i]!
-    if (q !== '"' && q !== "'" && q !== '`') {
-      i++
-      continue
-    }
-    const end = masked.indexOf(q, i + 1)
-    const text = end < 0 ? '' : code.slice(i + 1, end)
-    // A string that the mask left open (no closing quote before the line ends) has no pair: its quote stands alone.
-    if (end < 0 || (q !== '`' && text.includes('\n'))) {
-      i++
-      continue
-    }
-    if (known.has(text) && !(q === '`' && text.includes('${'))) found.add(text)
-    i = end + 1
+  for (const [open, close] of scanCode(code).literals) {
+    const text = code.slice(open + 1, close)
+    if (known.has(text) && !(code[open] === '`' && text.includes('${'))) found.add(text)
   }
   return [...found]
 }

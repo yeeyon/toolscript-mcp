@@ -615,6 +615,13 @@ describe('protocol', () => {
       'const t = `\\`${v.replace(/`/g, "")}\\``',
       'const t = `${v.replace(/`/g, "")}`',
       "const t = `a ${b ? `c ${/'/.source}` : {}} d`",
+      // After the condition of a statement and after `of` in a for head.
+      'if (x) /\\/\\*/.test(s)',
+      'while (f(x)) /`/.test(s)',
+      'for (;;) /`/.test(s)',
+      'for await (const a of b) /`/.test(s)',
+      'for (const a of /`/.source) {}',
+      'for (const [a] of /`/.source) {}',
       'const t = `${x + /`/.source} ${y / 2}`',
     ]
     for (const before of regexes) {
@@ -628,6 +635,10 @@ describe('protocol', () => {
     }
     const divisions = [
       '(total) / 2',
+      'if (x) y((total) / 2)',
+      'f(if_ / 2, o.if(a) / 2)',
+      'for (let i = of / 2; ; ) {}',
+      'return of / 2',
       'a[0] / 2',
       'total / 2',
       '4 / 2',
@@ -674,6 +685,13 @@ describe('protocol', () => {
       literalCalls(`const n = {} / 2; ${tail}`).map(c => c.tool),
       ['mcp__f__post'],
     )
+  })
+
+  test('mentionedTools finds a name inside a template expression', () => {
+    const known = new Set(['mcp__f__post', 'mcp__f__read'])
+    const code = '`a ${await get("mcp__f__post")} b ${c ? `${call(`mcp__f__read`)}` : ""}`'
+    assert.deepEqual(mentionedTools(code, known), ['mcp__f__post', 'mcp__f__read'])
+    assert.deepEqual(mentionedTools('`mcp__f__post ${"x"} mcp__f__read`', known), [])
   })
 
   test('literalCalls finds the argument names of each literal call', () => {
