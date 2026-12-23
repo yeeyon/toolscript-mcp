@@ -1,0 +1,42 @@
+// The tools shown up front (1.1.7): what the server and `doctor` both give the pure decision (`inlineCatalog`).
+
+import { inlineCatalog, shownShapes, type Inline, type InlineClient, type ServerState } from '../core/catalog.ts'
+import type { Config } from '../core/config.ts'
+import { decide, type Policy } from '../core/policy.ts'
+import { INSTRUCTIONS_MAX, type Shapes } from '../core/protocol.ts'
+import type { SkillHintFile } from '../core/skills.ts'
+import { schemaHash } from './shapes.ts'
+
+/** The longest wait of the first `tools/list` or instructions of a gated client for the servers and the stored shapes. */
+export const INLINE_WAIT_MS = 1000
+
+export type InlineSources = {
+  readonly config: Config
+  readonly states: readonly ServerState[]
+  /** The policy in force at this moment. */
+  readonly policy: Policy
+  /** The shapes of this session, and the ones of the shapes file. */
+  readonly learned: ReadonlyMap<string, string>
+  readonly stored: Shapes
+  readonly canAsk: boolean
+  readonly hints: () => readonly SkillHintFile[]
+}
+
+const untrusted = (config: Config, key: string): boolean => {
+  const entry = [...config.servers].find(([k]) => k === key)?.[1]
+  return entry !== undefined && entry.kind !== 'invalid' && entry.untrusted === true
+}
+
+/** The text for one client. In the instructions it also fits what Claude Code reads after `base`, the server's own text. */
+export const inlineFor = (from: InlineSources, client: InlineClient, base: string): Inline =>
+  inlineCatalog({
+    states: from.states,
+    shapes: shownShapes(from.states, from.learned, from.stored, schemaHash),
+    // The shapes file holds the newest change last.
+    recent: Object.keys(from.stored).reverse(),
+    untrusted: key => untrusted(from.config, key),
+    denied: name => decide(from.policy, from.config.guards, name).action === 'deny',
+    canAsk: from.canAsk,
+    hints: from.hints,
+    ...(client === 'instructions' && { room: INSTRUCTIONS_MAX - base.length - 2 }),
+  })
