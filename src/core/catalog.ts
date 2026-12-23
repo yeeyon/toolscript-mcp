@@ -635,7 +635,8 @@ const detailBlock = (t: CatalogEntry, shapes: ReadonlyMap<string, string>, canAs
 const summaryBlock = (t: CatalogEntry, canAsk: boolean): string =>
   [
     `### ${t.name}`,
-    oneLine(t.description.split('\n')[0] ?? '', 300),
+    // A server can start its description on the next line.
+    oneLine(t.description.trim().split(/\r?\n/)[0]!, 300),
     ...personNote(t, canAsk),
     `args: ${argsText(t.inputSchema)}`,
   ].join('\n')

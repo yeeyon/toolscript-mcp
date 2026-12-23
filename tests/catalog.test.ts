@@ -37,6 +37,17 @@ describe('why a call cannot reach a server', () => {
   })
 })
 
+describe('a summary of a tool', () => {
+  test('shows the first line of a description that starts with a line break', () => {
+    for (const description of ['\n  Search issues.\n  By JQL.\n', '\r\n\r\nSearch issues.']) {
+      // A query of a server key lists each tool of that server, and past 3 tools each is a summary.
+      const tools = ['find', 'b', 'c', 'd'].map(name => ({ name, description }))
+      const text = searchResult(server(tools), 'mcp__x__', 15)
+      assert.ok(text.includes('### mcp__x__find\nSearch issues.\nargs: '), text)
+    }
+  })
+})
+
 describe('search_tools with no match', () => {
   const tools = [{ name: 'grant', description: 'Grant access.' }]
 
