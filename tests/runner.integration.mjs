@@ -294,6 +294,22 @@ const cases = {
     ])
   },
 
+  'an error gives the line of the program, and a thrown object its content': async () => {
+    const r = await run('const a = 1\nconst b = 2\nnull.x')
+    assert.match(r.outcome.message, /^TypeError: .*\n {4}at code\.js:3:6$/)
+    const later = await run('await sleep(1)\n\nthrow new Error("boom")')
+    assert.match(later.outcome.message, /^Error: boom\n {4}at code\.js:3:7$/)
+    const inLib = await run('await lib.f()', { lib: { f: 'async () => {\n  null.x\n}' } })
+    assert.match(inLib.outcome.message, /\(lib\/f\.js:2:8\)\n {4}at code\.js:1:11$/)
+    const thrown = await run('throw { code: 404, message: "no such issue" }')
+    assert.equal(thrown.outcome.message, '{"code":404,"message":"no such issue"}')
+  },
+
+  'a syntax error gives the line of the program and no frame of the runner': async () => {
+    const r = await run('const a = 1\nconst b = = 2\nreturn a')
+    assert.equal(r.outcome.message, "code.js:2\nconst b = = 2\n          ^\n\nSyntaxError: Unexpected token '='")
+  },
+
   'recall reads a kept result through the same bridge': async () => {
     const r = await run(`
       const kept = await recall(4)

@@ -276,7 +276,7 @@ const BOOTSTRAP = String.raw`
 
   // The error and the script's own frames, not the bridge's.
   const describe = e => {
-    if (!(e instanceof Error)) return String(e)
+    if (!(e instanceof Error)) return fmt(e)
     const frames = String(e.stack || '').split('\n').filter(l => l.includes('code.js') || l.includes('lib/'))
     return [errorText(e), ...frames].join('\n')
   }
@@ -302,7 +302,20 @@ const BOOTSTRAP = String.raw`
 })()
 `
 
-const runSync = (src, filename) => new vm.Script(src, { filename }).runInContext(context, { timeout: timeoutMs })
+const runSync = (src, filename, lineOffset = 0) =>
+  new vm.Script(src, { filename, lineOffset }).runInContext(context, { timeout: timeoutMs })
+
+// The program as an async function. The wrapper adds a first line, so lineOffset
+// keeps the line numbers those of the program.
+const compileProgram = code => {
+  try {
+    return runSync(`(async () => {\n${code}\n})`, 'code.js', -1)
+  } catch (err) {
+    // The stack of a syntax error ends in frames of this file and of Node.
+    if (typeof err?.stack === 'string') err.stack = err.stack.split(/\n {4}at /)[0]
+    throw err
+  }
+}
 
 try {
   runSync(BOOTSTRAP, 'code-mode-bootstrap.js')
@@ -334,8 +347,7 @@ try {
     }
   }
 
-  const main = runSync(`(async () => {\n${input.code}\n})`, 'code.js')
-  start(main)
+  start(compileProgram(input.code))
 
   // Answer delivery: poll the exchange dir for the host's result files.
   const timer = setInterval(() => {
