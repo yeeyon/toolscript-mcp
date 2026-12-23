@@ -435,16 +435,19 @@ export const toValue = (result: unknown, text: string | undefined): unknown => {
   if (raw === undefined) return result ?? null
   try {
     const parsed = parseToolJson(raw)
-    // A bare number that prints another way is a version or a hash, such as 1.10 or 12e4567: it stays text.
-    if (typeof parsed === 'number' && !printsBack(parsed, raw.trim())) return raw
+    if (typeof parsed === 'number' && isNoFloat(parsed, raw.trim())) return raw
     return parsed
   } catch {
     return raw
   }
 }
 
-/** True when a number prints as the text that it came from. */
-const printsBack = (n: number, text: string): boolean => (Object.is(n, -0) ? '-0' : String(n)) === text
+/**
+ * True when a bare number is clearly no float that a program printed, so it stays text: it is not finite (12e4567), it is
+ * digits, e, digits (a short hash, 1234e56), or its decimals are two or more and end in 0 (the version 1.10).
+ */
+const isNoFloat = (n: number, text: string): boolean =>
+  !Number.isFinite(n) || /^\d+[eE]\d+$/.test(text) || /\.\d+0(?![\d])/.test(text)
 
 /**
  * A tool result Claude Code saved to a file because it was too large: the
