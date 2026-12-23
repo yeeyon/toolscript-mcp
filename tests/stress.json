@@ -231,52 +231,10 @@
     "differs": [
       {
         "row": "dist/host/broker.js sha256",
-        "reason": "the broker checks and rotates the log through one file descriptor",
-        "pr": 349,
-        "fromSha256": "85e8c4c94da94e21f29ebddaab8150cd27fb0f86a5f4b830a6d0e5df2d7d5bcb",
-        "toSha256": "ee14a0d6e1fd2bc52c00d004f9da5f14f3ffdd6e2596f7110b2ba727a8f75187"
-      },
-      {
-        "row": "tools/list sha256 (empty config, protocol legacy)",
-        "reason": "1.1.5 distinguishes inline text from binary paths in run_code (#378, 636636d)",
-        "pr": 380,
-        "fromSha256": "d4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca",
-        "toSha256": "db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba"
-      },
-      {
-        "row": "tools/list sha256 (empty config, protocol unset)",
-        "reason": "1.1.5 distinguishes inline text from binary paths in run_code (#378, 636636d)",
-        "pr": 380,
-        "fromSha256": "d4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca",
-        "toSha256": "db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba"
-      },
-      {
-        "row": "tools/list sha256 (demo config, protocol legacy)",
-        "reason": "1.1.5 distinguishes inline text from binary paths in run_code (#378, 636636d)",
-        "pr": 380,
-        "fromSha256": "d4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca",
-        "toSha256": "db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba"
-      },
-      {
-        "row": "tools/list sha256 (demo config, protocol unset)",
-        "reason": "1.1.5 distinguishes inline text from binary paths in run_code (#378, 636636d)",
-        "pr": 380,
-        "fromSha256": "d4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca",
-        "toSha256": "db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba"
-      },
-      {
-        "row": "tools/list sha256 (bench config, protocol legacy)",
-        "reason": "1.1.5 distinguishes inline text from binary paths in run_code (#378, 636636d)",
-        "pr": 380,
-        "fromSha256": "d4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca",
-        "toSha256": "db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba"
-      },
-      {
-        "row": "tools/list sha256 (bench config, protocol unset)",
-        "reason": "1.1.5 distinguishes inline text from binary paths in run_code (#378, 636636d)",
-        "pr": 380,
-        "fromSha256": "d4b1abefb9271f53f10b4c9f757e5c3eb15fb7d0b36652131408ee5e4fb2a4ca",
-        "toSha256": "db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba"
+        "reason": "a close waits for the end of the tree kill, and the broker waits for each stopping child",
+        "pr": 389,
+        "fromSha256": "ee14a0d6e1fd2bc52c00d004f9da5f14f3ffdd6e2596f7110b2ba727a8f75187",
+        "toSha256": "9202d74af40f5e53335ab064fcf41bafd07cc49eeb5c541bd18ccb19cefb2df9"
       }
     ]
   }

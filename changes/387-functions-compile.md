@@ -1,2 +1,0 @@
-- `functions check` and `functions try` now exit 1 for a saved function that does not compile, with the line in the file.
-- The run error of such a function now gives the line of its code block and that source line.

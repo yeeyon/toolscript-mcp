@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.1.6
+
+Run a saved program with no model, and give a long build or test run its own task.
+
+- **Run without a model.** [`toolscript-mcp run <file.js>`](docs/cli.md#run) and `run --fn <name>` run a program or a saved function from a shell, a git hook or CI.
+  The run keeps the sandbox and the policy of a session. stdout holds only the result, as one JSON value.
+  Nobody can be asked, so a tool that needs an approval refuses the run before any call. A tool that is not read-only needs `--writes`.
+  Use `--timeout <seconds>` to wait for a build for up to one hour. An error in the program gives exit code 1.
+- **Long tasks.** A named task of Workspace can set [`"background": true`](docs/workspace.md#background-tasks), with a time of up to 3600 s.
+  `start_task` starts it and returns at once. `read_task` reads its state and output in a later program, so a client with a 60-second tool limit can wait for it.
+  `start_task` asks first. Only an allow rule with its exact name skips the prompt.
+- **Setup of long tasks.** `toolscript-mcp onboard tasks` finds the build and test commands of the current folder: npm scripts, `.sln` and `.slnx` files.
+  The dry run starts nothing and writes nothing. `--apply --take <names> --plan <hash>` writes the tasks that you choose, and refuses when the files or the config changed.
+  `/toolscript:workspace` guides you through it (plugin 0.1.21).
+- **MCP Tasks.** Set `TOOLSCRIPT_TASKS=auto` to follow a long background task of Workspace, or a command of a trusted `TOOLSCRIPT_BACKGROUND_SERVER`, as an MCP Task.
+  `tasks/cancel` ends the process tree of a Workspace task. MCP Tasks stays experimental and off by default.
+- **Connections.** A stdio server that writes a banner or a log line on stdout now connects. toolscript-mcp skips the line and names the server one time in the log.
+  A call to an HTTP server whose answer stream drops now fails at once. Before, it waited for the call limit.
+  An idle socket to an https server stays open for 30 s (it was 4 s), so a call after a short pause needs no new connection.
+- **Processes on Windows.** A server behind a `.cmd` or `npx` wrapper no longer stays alive after a close.
+  A hard kill of toolscript-mcp just after a task started no longer leaves a suspended process.
+- **Errors of a program.** An error names the line of your own code. A promise that rejects before the program awaits it no longer ends the run.
+  A promise that is still rejected and unhandled at the end is the error of the run. `functions check` and `run_code` name the line of a saved function that does not compile.
+- **Values.** `console.log` shows an `Error`, `undefined`, a `Map` and a `Set`. A result such as `1.10` or `1e3` stays text.
+- **Check before a run.** A regular expression or a `${}` in a template no longer hides a tool call from the check before a run.
+- **Secrets.** toolscript-mcp also hides the secrets of a server entry in the text of a failed tool result.
+- **Search.** A refused run shows why a server is not connected. A short query word matches the start of a word of a saved function.
+- **Workspace.** `list` and `search` also leave out what `.git/info/exclude` ignores. Name such a folder in `path` to reach it.
+- **Config.** A config file with a byte order mark is read. `init` leaves out an entry with a form such as `${VAR:-default}` and says why.
+  An entry with a `url` and no `type` says to add `"type": "http"`.
+- **Smaller.** Recall numbers start at 9 digits, not 15. `hints approve --replace` takes the nested bullets with it.
+  `/toolscript:functions` puts the shape of the result into the description of a function.
+- **Compatibility.** `tools/list` has the same bytes as 1.1.5, so an update adds no tokens to the start of a session.
+  Codex CLI 0.180.0 gives no roots. Set [`TOOLSCRIPT_PROTOCOL=legacy`](docs/install.md#client-setup) there to use Workspace.
+
 ## 1.1.5
 
 Track estimated token savings over time and use server hints to recover from failed calls.
