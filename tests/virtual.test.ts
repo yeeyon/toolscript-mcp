@@ -127,6 +127,32 @@ const named = (code: string, hidden = ['grafana-sit', 'workspace']) => {
   return kept.length === 0
 }
 
+test('a hidden key joined to mcp__ or __ hides a function too', () => {
+  for (const code of [
+    'async () => { const P = "mcp__grafana-sit"; return call(P + "__list_things", {}) }',
+    'async () => { const P = "x"; return call(`${P}__list_things` + "grafana-sit__list_things") }',
+    'async () => ["grafana-sit__list_things"].map(n => call("mcp__" + n, {}))',
+    'async () => call("mcp" + "__grafana-sit__list_things", {})',
+    'async () => "grafana-sit__"',
+  ])
+    assert.ok(named(code), code)
+  // Only the server part of a name: a tool may be called as a hidden key is.
+  assert.ok(!named('async () => call("mcp__a__search", {})', ['search']))
+})
+
+test('a dropped function comes with the key that hid it and the function that holds it', () => {
+  const why: string[][] = []
+  functionsInView(
+    functionsOf([file('sit', 'async () => "grafana-sit"'), file('wrap', 'async () => lib.sit()')]),
+    viewOf(['a'], ['grafana-sit']),
+    (name, key, holder) => why.push([name, key, holder]),
+  )
+  assert.deepEqual(why.sort(), [
+    ['sit', 'grafana-sit', 'sit'],
+    ['wrap', 'grafana-sit', 'sit'],
+  ])
+})
+
 test('a function whose code holds the key of a hidden server as a word is not in the view', () => {
   for (const code of [
     `async () => { const g = tools["grafana-sit"]; return await g.list_things({}) }`,

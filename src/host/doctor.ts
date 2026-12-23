@@ -300,7 +300,11 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const entry = loaded.config.servers.get(WORKSPACE_KEY as ServerKey)
     if (entry?.kind === 'invalid') return []
     const bound = await workspace
-    if (bound === undefined) return [info('off: the config has no "workspace" section')]
+    const { virtual } = loaded.config
+    if (bound === undefined)
+      return virtual?.hidden.has(WORKSPACE_KEY as ServerKey)
+        ? [info(`off: the virtual server ${virtual.name} leaves it out`)]
+        : [info('off: the config has no "workspace" section')]
     if (!bound.ok) return [fail(`unavailable: ${bound.reason}`)]
     const { root, write, method, tasks } = bound.bound
     return [
@@ -462,10 +466,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   policy: async ({ loaded, states }) => {
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
     const { policy, guards, virtual } = loaded.config
-    // In a view, a rule for a server outside it matches no tool here and is not stale.
-    const outside = [...(virtual?.hidden ?? [])].map(key => `mcp__${key}__`)
-    const rules = policy.filter(rule => !outside.some(prefix => rule.match.startsWith(prefix)))
-    return policyFindings(rules, guards, await states)
+    return policyFindings(policy, guards, await states, virtual?.hidden)
   },
 
   sandbox: async ({ loaded }) => [
