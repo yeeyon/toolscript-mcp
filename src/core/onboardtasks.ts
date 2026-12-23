@@ -365,7 +365,12 @@ export const withTasks = (
 }
 
 /** What the config adds to the dry run: `perTask` holds why apply would not add a task, `tail` the lines before the plan. */
-export type Report = { readonly perTask: ReadonlyMap<string, string>; readonly tail: readonly string[] }
+export type Report = {
+  readonly perTask: ReadonlyMap<string, string>
+  readonly tail: readonly string[]
+  /** Paths of Windows: `\\` only separates there, so it prints as `/`, and the quoted text doubles nothing. */
+  readonly windows?: boolean
+}
 
 /** A path or a name for a printed line. */
 export const shown = (text: string): string => short(text)
@@ -380,15 +385,16 @@ export const taskLines = (
   stopped: readonly string[],
   plan: string,
   report: Report = { perTask: new Map(), tail: [] },
-): string[] =>
-  [
+): string[] => {
+  const path = (text: string) => (report.windows ? text.replaceAll('\\', '/') : text)
+  return [
     'toolscript-mcp onboard tasks: a dry run. It ran no command and wrote nothing.',
-    'folder: ' + short(root),
+    'folder: ' + short(path(root)),
     'tasks found: ' + candidates.length,
     ...candidates.flatMap(c => [
       '- ' + c.name,
       '    cwd: ' + short(c.cwd),
-      '    command: [' + [c.command, ...c.args].map(quoted).join(', ') + ']',
+      '    command: [' + [c.command, ...c.args].map(word => quoted(path(word))).join(', ') + ']',
       ...(c.scripts ?? []).map(([name, body]) => '    script ' + name + ': ' + short(body)),
       '    "background": ' + LONG_TASK.background + ', "timeoutSeconds": ' + LONG_TASK.timeoutSeconds,
       ...(report.perTask.has(c.name) ? ['    ' + report.perTask.get(c.name)!] : []),
@@ -399,3 +405,4 @@ export const taskLines = (
     ...report.tail,
     'plan: ' + plan,
   ].map(printableText)
+}

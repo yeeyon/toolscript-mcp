@@ -176,7 +176,8 @@ describe('onboard tasks: npm on each system (criterion 17)', () => {
       fs.symlinkSync(node, link, 'junction')
       const found = await run(root, { platform: 'win32', execPath: path.join(link, 'node.exe') })
       const command = [path.join(node, 'node.exe'), path.join(node, 'node_modules', 'npm', 'bin', 'npm-cli.js')]
-      assert.ok(found.includes(`command: [${command.map(w => JSON.stringify(w)).join(', ')}, "run", "test"]`), found)
+      const words = command.map(w => JSON.stringify(w.replaceAll('\\', '/'))).join(', ')
+      assert.ok(found.includes(`command: [${words}, "run", "test"]`), found)
     },
   )
 
@@ -371,6 +372,22 @@ describe('onboard tasks: review findings', () => {
     assert.deepEqual(found.skipped, [
       { path: 'package.json', reason: 'the script "test" is the placeholder of npm init' },
     ])
+  })
+})
+
+describe('onboard tasks: Windows paths in the dry run', () => {
+  const found = choose([input('package.json', pkg({ build: 'x' }))], WIN_NPM, 'win32')
+
+  test('the folder and command lines have / and no doubled backslash', () => {
+    const lines = taskLines('C:\\work\\app', found, [], 'abcd', { perTask: new Map(), tail: [], windows: true })
+    assert.ok(lines.includes('folder: "C:/work/app"'), lines.join('\n'))
+    const command = [NODE, CLI, 'run', 'build'].map(w => JSON.stringify(w.replaceAll('\\', '/'))).join(', ')
+    assert.ok(lines.includes('    command: [' + command + ']'), lines.join('\n'))
+  })
+
+  test('elsewhere a backslash is a letter of a name and stays', () => {
+    const lines = taskLines('/work/a\\b', found, [], 'abcd')
+    assert.ok(lines.includes('folder: "/work/a\\\\b"'), lines.join('\n'))
   })
 })
 
