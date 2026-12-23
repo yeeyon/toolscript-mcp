@@ -149,7 +149,7 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
     return 1
   }
 
-  if (sub === 'try' && io.env.TOOLSCRIPT_VIRTUAL) {
+  if (sub === 'try' && io.env.TOOLSCRIPT_VIRTUAL !== undefined) {
     io.print(noViewText('functions try'))
     return 1
   }

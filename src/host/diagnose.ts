@@ -27,7 +27,7 @@ import { errorText } from '../core/protocol.ts'
 import { parseRunLine, parseSince, runsReport, runsSummary, type LogEntry } from '../core/runlog.ts'
 import { connectAll } from './downstream.ts'
 import { readLog } from './runlog.ts'
-import { loadConfig, loginFor, otherConfig } from './start.ts'
+import { loadConfig, loadViewConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
 export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--config <path>] [--help]'
@@ -107,7 +107,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
     return 2
   }
   const file = configPath(parsed.values.config, io.env, io.platform, io.home)
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform)
   if (!loaded.ok) {
     io.print(loaded.lines.join('\n'))
     return 1

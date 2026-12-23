@@ -98,7 +98,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     return 2
   }
 
-  if (io.env.TOOLSCRIPT_VIRTUAL) {
+  if (io.env.TOOLSCRIPT_VIRTUAL !== undefined) {
     io.print(noViewText('run'))
     return 1
   }

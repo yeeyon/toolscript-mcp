@@ -5,10 +5,18 @@
 
 import type { Config, ServerKey } from './config.ts'
 import { usedFunctions, type SavedFunction } from './functions.ts'
+import { printable } from './policy.ts'
 import { WORKSPACE_KEY } from './workspace.ts'
 
-/** A view: its name and the keys of the servers that it holds. Read one time, at the start. */
-export type Virtual = { readonly name: string; readonly servers: ReadonlySet<ServerKey> }
+/**
+ * A view: its name, the keys of the servers that it holds, and every other key of the config, `workspace` among them when the
+ * config has the section. Read one time, at the start.
+ */
+export type Virtual = {
+  readonly name: string
+  readonly servers: ReadonlySet<ServerKey>
+  readonly hidden: ReadonlySet<ServerKey>
+}
 
 const NAME = /^[a-z0-9-]{1,32}$/
 
@@ -18,14 +26,29 @@ export const isVirtualName = (name: unknown): name is string => typeof name === 
 export const inView = (view: Virtual | undefined, key: string): boolean =>
   view === undefined || (view.servers as ReadonlySet<string>).has(key)
 
-/** The view that a process asks for: `--virtual`, else `TOOLSCRIPT_VIRTUAL`. An empty variable asks for none. */
+/** The view that a process asks for: `--virtual`, else `TOOLSCRIPT_VIRTUAL`. A variable that is set but empty asks too. */
 export const askedVirtual = (
   flag: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): { readonly name: string; readonly from: '--virtual' | 'TOOLSCRIPT_VIRTUAL' } | undefined => {
   if (flag !== undefined) return { name: flag, from: '--virtual' }
   const name = env.TOOLSCRIPT_VIRTUAL
-  return name ? { name, from: 'TOOLSCRIPT_VIRTUAL' } : undefined
+  return name === undefined ? undefined : { name, from: 'TOOLSCRIPT_VIRTUAL' }
+}
+
+const SHOWN_VIEWS = 10
+
+/** Why no view can be served, for the person on stderr. `names` are the views of the config: names only, and at most 10. */
+export const unknownViewText = (
+  asked: NonNullable<ReturnType<typeof askedVirtual>>,
+  file: string,
+  names: readonly string[],
+): string => {
+  if (asked.name === '' && asked.from === 'TOOLSCRIPT_VIRTUAL')
+    return 'TOOLSCRIPT_VIRTUAL is set but empty: unset it, or name a virtual server'
+  const more = names.length - SHOWN_VIEWS
+  const listed = names.length === 0 ? 'It has none' : `Its virtual servers: ${names.slice(0, SHOWN_VIEWS).join(', ')}`
+  return `${asked.from}: the config ${file} has no virtual server ${printable(JSON.stringify(asked.name))}. ${listed}${more > 0 ? `, and ${more} more` : ''}`
 }
 
 /** Why a command that runs a program without the server refuses while the environment asks for a view: it would run wider. */
@@ -55,21 +78,35 @@ export const narrowConfig = (config: Config, name: string): Config | undefined =
   }
 }
 
-// The server of each tool name that a text writes: `mcp__<key>__`, and `tools.<key>.` or `tools["<key>"]` of the runner.
+// The server of each tool name that a description writes. Its plain words are the person's own prose, and stay.
 const FULL_NAME = /mcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__/g
-const TOOLS_OBJECT = /(?<![\w$.])tools(?:\??\.([A-Za-z_$][\w$]*)|\[\s*["'`]([^"'`\]]+)["'`]\s*\])\s*(?:\??\.|\[)/g
 
-const writesOnly = (view: Virtual, f: SavedFunction): boolean =>
-  [...`${f.description}\n${f.code}`.matchAll(FULL_NAME), ...f.code.matchAll(TOOLS_OBJECT)].every(m =>
-    inView(view, m[1] ?? m[2]!),
-  )
+// The code is served as it is, in a skill and in the sandbox, so it is read as text, comments too: the key of a hidden server as a
+// whole word, in the characters of a key, or in a full tool name. This covers each way to reach the key: `tools[k]` through another
+// name, a default of a parameter, a template.
+const holdsKey = (code: string, keys: ReadonlySet<string>): boolean => {
+  const words = new Set(code.match(/[A-Za-z0-9_-]+/g))
+  return [...keys].some(key => words.has(key) || code.includes(`mcp__${key}__`))
+}
+
+const showable = (view: Virtual, f: SavedFunction): boolean =>
+  !holdsKey(f.code, view.hidden) && [...f.description.matchAll(FULL_NAME)].every(m => inView(view, m[1]!))
 
 /**
- * The saved functions that a view has: those whose description and code, and those of each function that they take from `lib`,
- * write tools of its servers only. A name that the code builds at run time is not seen here: the call itself is then refused.
+ * The saved functions that a view has: those where neither the function nor one that it takes from `lib` holds the key of a hidden
+ * server in its code, or a tool of one in its description. `dropped` gets the name of each other one. A name that the code builds
+ * from parts is not seen here: the call itself is then refused.
  */
-export const functionsInView = (functions: SavedFunction[], view: Virtual | undefined): SavedFunction[] => {
+export const functionsInView = (
+  functions: SavedFunction[],
+  view: Virtual | undefined,
+  dropped: (name: string) => void = () => {},
+): SavedFunction[] => {
   if (view === undefined) return functions
   const all = new Map(functions.map(f => [f.name, f]))
-  return functions.filter(f => [f.name, ...usedFunctions(f.code, all)].every(name => writesOnly(view, all.get(name)!)))
+  return functions.filter(f => {
+    const has = [f.name, ...usedFunctions(f.code, all)].every(name => showable(view, all.get(name)!))
+    if (!has) dropped(f.name)
+    return has
+  })
 }

@@ -37,7 +37,7 @@ import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { CONNECT_TIMEOUT_MS, listAll, serverFetch } from './downstream.ts'
 import { isLoopbackHttp, oauthProvider, readStore, storeFile, type Stored } from './oauth.ts'
-import { loadConfig } from './start.ts'
+import { loadViewConfig } from './start.ts'
 
 export const LOGIN_USAGE = 'usage: toolscript-mcp login <server> [--config <path>] [--help]'
 
@@ -251,7 +251,7 @@ type Found = { readonly key: ServerKey; readonly server: HttpServer; readonly oa
 
 /** The HTTP server `name` of the config and its OAuth entry, or why it cannot log in. */
 const serverOf = (name: string, file: string, io: LoginIo): Found | string => {
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform)
   if (!loaded.ok) return loaded.lines.join('\n')
   const key = serverKey(name)
   const entry = key === undefined ? undefined : loaded.config.servers.get(key)

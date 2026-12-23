@@ -142,7 +142,7 @@ import { RUNNER, launch, makeExchangeDir, removeExchangeDir, type Ending } from 
 import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
-import { readFunctions } from './skills.ts'
+import { noteDropped, readFunctions } from './skills.ts'
 import { functionsInView } from '../core/virtual.ts'
 
 // A random 9-digit start: above old one-based handles, and after a restart a stale
@@ -549,7 +549,7 @@ const failedLibNames = (
 type Source = { readonly text: string; readonly lib?: string }
 
 const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
-  const saved = functionsInView(readFunctions(ctx.home, ctx.log), ctx.config.virtual)
+  const saved = functionsInView(readFunctions(ctx.home, ctx.log), ctx.config.virtual, noteDropped)
   const all = new Map(saved.map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
   return all

@@ -974,12 +974,13 @@ const parseVirtual = (
     for (const [key, entry] of listed) {
       const place = at(`${path}.servers`, key)
       const server = serverKey(key)
-      if (server === undefined || !servers.has(server)) errors.push(`${place}: mcpServers has no server of this key`)
-      else keys.add(server)
+      if (server !== undefined && servers.has(server)) keys.add(server)
+      else if (key === WORKSPACE_KEY) errors.push(`${place}: the config has no "workspace" section`)
+      else errors.push(`${place}: mcpServers has no server of this key`)
       if (!isObject(entry)) errors.push(`${place}: must be an object`)
       else for (const option of Object.keys(entry)) errors.push(`${at(place, option)}: unknown key`)
     }
-    views.set(name, { name, servers: keys })
+    views.set(name, { name, servers: keys, hidden: new Set([...servers.keys()].filter(key => !keys.has(key))) })
   }
   return views
 }
