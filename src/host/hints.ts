@@ -267,7 +267,7 @@ const approve = async (
         lines: [
           'hints approve, a dry run: nothing is written',
           ...proposalLines(proposal),
-          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : plan.changed ? 'appended' : 'it holds the hint already'}${replace === undefined || !plan.changed ? '' : `, replaces hint ${replace.n}`})`,
+          `goes to ${target} (${searchOnly ? 'search_tools only' : `skill ${skillName}`}, ${plan.created ? 'new file' : !plan.changed ? 'it holds the hint already' : replace === undefined ? 'appended' : `replaces hint ${replace.n}`})`,
           ...(others.length > 0
             ? [`These files reach ${proposal.server} too: ${others.join(', ')}. The first one is used.`]
             : []),

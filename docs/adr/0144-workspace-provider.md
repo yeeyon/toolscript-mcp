@@ -457,7 +457,11 @@ of the error, as the open for writing does on Windows and macOS.
     the `Microsoft.CSharp.CSharpCodeProvider` that the `Add-Type` cmdlet calls (a .NET call: the helper runs no cmdlet,
     because the first cmdlet took 20 to 30 s to look up on a runner that starts several PowerShell processes at once;
     no `Reflection.Emit`, no precompiled binary), with a `PSModulePath` of the system folder only. For each task it makes
-    a new Job Object (`KILL_ON_JOB_CLOSE`, no breakaway), starts the task suspended, puts it in the job, then resumes it.
+    a new Job Object (`KILL_ON_JOB_CLOSE`, no breakaway) and makes the task process in it, suspended (the
+    `PROC_THREAD_ATTRIBUTE_JOB_LIST` attribute, Windows 10 and later), then resumes it: a helper that ends at any point
+    leaves no process outside its job. Windows refuses that attribute with access denied for a program of an MSIX package.
+    Such a task is made suspended and then assigned to a new job, so for it alone a helper that ends between the two
+    calls, a few milliseconds, leaves a suspended process.
     A stop is a frame of length 0: the helper ends the job, waits until no process is alive (2 s at most), reports
     `left:<n>` if some stay and `exit`, and stays warm. Not in the job: a process that a service, the Task Scheduler or WMI
     starts. The values of a task are frames on the standard input of the helper, never source or a command line. The
