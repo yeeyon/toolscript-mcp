@@ -66,11 +66,13 @@ type FileRead = { kind: 'text'; text: string } | { kind: 'missing' } | { kind: '
  * A file of a client, read only when it is a regular file. `.mcp.json` comes from each folder up to the root, and a
  * FIFO there blocks a plain read: the open does not wait, and the check runs on the open file.
  *
- * `ofProject`: the file comes with a repository. On Windows it is then not opened when it, or a link on its way, leads to
- * another computer (netpath.ts). The files of the person's home can be on a share for good reason.
+ * `projectStart`: the start folder, given for a file that comes with a repository. On Windows such a file is then not
+ * opened when it, or a link on its way, leads to another computer and the start folder does not (netpath.ts): a person who
+ * works on a share chose that computer. The files of the person's home can be on a share for good reason.
  */
-const readRegular = async (file: string, ofProject = false): Promise<FileRead> => {
-  if (ofProject && process.platform === 'win32' && reachesNetwork(file))
+const readRegular = async (file: string, projectStart?: string): Promise<FileRead> => {
+  const ofRepo = projectStart !== undefined && process.platform === 'win32'
+  if (ofRepo && reachesNetwork(file) && !reachesNetwork(projectStart))
     return { kind: 'unreadable', error: 'it leads to another computer, which is not contacted' }
   let handle: fs.promises.FileHandle | undefined
   try {
@@ -89,12 +91,12 @@ const readRegular = async (file: string, ofProject = false): Promise<FileRead> =
 export const readClient = async (file: ClientFile, env: Env, home: string, start: string): Promise<ClientRead> => {
   if (file.client === 'codex') return readCodexClient(file, env, home, start, readRegular)
   const at = { ...file, path: path.resolve(file.path) }
-  return { ...at, ...(await readRegular(at.path, at.scope === 'project')) }
+  return { ...at, ...(await readRegular(at.path, at.scope === 'project' ? start : undefined)) }
 }
 
 /** The text of a settings file, or undefined when init cannot read it. */
-const settingsText = async (file: string, ofProject = false): Promise<string | undefined> => {
-  const read = await readRegular(path.resolve(file), ofProject)
+const settingsText = async (file: string, projectStart?: string): Promise<string | undefined> => {
+  const read = await readRegular(path.resolve(file), projectStart)
   return read.kind === 'text' ? read.text : undefined
 }
 
@@ -195,8 +197,8 @@ const pick = async (
     {
       claudeJson: local?.kind === 'text' ? local.text : undefined,
       user: await settingsText(settings.user),
-      shared: await settingsText(settings.shared, true),
-      local: await settingsText(settings.local, true),
+      shared: await settingsText(settings.shared, project.start),
+      local: await settingsText(settings.local, project.start),
     },
     project,
     platform,

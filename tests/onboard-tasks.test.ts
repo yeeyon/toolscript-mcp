@@ -380,6 +380,33 @@ describe('onboard tasks: review findings', () => {
     )
   })
 
+  test(
+    'a project that is on a share itself is read, also the folders up from it',
+    { skip: process.platform !== 'win32' },
+    async t => {
+      const outside = temp({ 'x.json': '{}' })
+      const root = temp({ '.mcp.json': '{"mcpServers":{}}' })
+      const up = temp()
+      fs.symlinkSync(outside, path.join(up, '.mcp.json'), 'junction')
+      // The start folder of the person: a local link of theirs to a share.
+      fs.symlinkSync(root, path.join(up, 'mine'), 'junction')
+      fs.mkdirSync(path.join(up, 'local'))
+      t.mock.method(fs, 'readlinkSync', () => '\\\\host.invalid\\share')
+      const read = async (dir: string, start: string) => {
+        const file = { client: 'claude-code', scope: 'project', path: `${dir}/.mcp.json`, project: dir } as const
+        const got = await readClient(file, {}, outside, start)
+        return got.kind === 'unreadable' ? got.error : got.kind
+      }
+      const refused = 'it leads to another computer, which is not contacted'
+      // A folder up is judged by the start folder.
+      assert.equal(await read(up, path.join(up, 'local')), refused)
+      assert.equal(await read(up, path.join(up, 'mine')), 'not a regular file')
+      assert.equal(await read(up, '\\\\host.invalid\\share\\project'), 'not a regular file')
+      // The file of the start folder, reached through the person's link.
+      assert.equal(await read(path.join(up, 'mine'), path.join(up, 'mine')), 'text')
+    },
+  )
+
   test('a link to another computer is reported and never opened', { skip: process.platform !== 'win32' }, async t => {
     // A link to a share needs a right on Windows, so junctions stand in and only the read of the link is changed.
     const outside = temp()
