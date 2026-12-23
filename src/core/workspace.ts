@@ -851,6 +851,19 @@ export type WorkspaceToolName = keyof typeof WORKSPACE_TOOLS
 
 export const WORKSPACE_TOOL_NAMES = Object.keys(WORKSPACE_TOOLS) as WorkspaceToolName[]
 
+/** The full names of the tools that the Workspace of this section can list: a change tool and a task tool need a grant. */
+export const workspaceNames = ({ roots }: WorkspaceConfig): string[] => {
+  const tasks = roots.flatMap(r => r.tasks ?? [])
+  const has: Partial<Record<WorkspaceToolName, boolean>> = {
+    edit: roots.some(r => r.write),
+    write: roots.some(r => r.write),
+    run_task: tasks.some(t => !t.background),
+    start_task: tasks.some(t => t.background),
+    read_task: tasks.some(t => t.background),
+  }
+  return WORKSPACE_TOOL_NAMES.filter(name => has[name] ?? true).map(name => `mcp__${WORKSPACE_KEY}__${name}`)
+}
+
 /** The full names of the tools of one class, as a program calls them. */
 export const toolsOfClass = (toolClass: ToolClass): string[] =>
   WORKSPACE_TOOL_NAMES.filter(name => WORKSPACE_TOOLS[name].class === toolClass).map(

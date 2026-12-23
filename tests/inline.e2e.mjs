@@ -34,10 +34,15 @@ const tempDir = name => {
   return dir
 }
 
-const setup = ({ servers = ['shop'], hang = false, policy = [], extra = {} } = {}) => {
+const setup = ({ servers = ['shop'], hang = false, big = false, lazy = false, policy = [], extra = {} } = {}) => {
   const home = tempDir('home')
   fs.mkdirSync(path.join(home, 'AppData', 'Roaming'), { recursive: true })
-  const mcpServers = Object.fromEntries(servers.map(k => [k, { command: process.execPath, args: [SERVER] }]))
+  const mcpServers = Object.fromEntries(
+    servers.map(k => [
+      k,
+      { command: process.execPath, args: [SERVER, ...(big ? ['big'] : [])], ...(lazy && { lazy }) },
+    ]),
+  )
   if (hang) mcpServers.slow = { command: process.execPath, args: [SERVER, 'hang'] }
   const hints = path.join(home, '.toolscript-mcp', 'hints')
   fs.mkdirSync(hints, { recursive: true })
@@ -67,9 +72,10 @@ const envOf = (s, extra) => {
 }
 
 /** One host process and one client of the name `name` on one era. */
-const open = async (s, era, name, { env = {}, args = [] } = {}) => {
+const open = async (s, era, name, { env = {}, args = [], cwd } = {}) => {
   const child = spawn(process.execPath, [MAIN, '--config', s.file, ...args], {
     env: envOf(s, { TOOLSCRIPT_PROTOCOL: era, ...env }),
+    cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -115,6 +121,26 @@ const read = async (s, era, name, options) => {
   }
 }
 const descriptionOf = seen => JSON.parse(seen.tools).find(t => t.name === 'run_code').description
+
+/** The shown part of the `run_code` description of Codex. */
+const shownOf = description =>
+  description.slice(description.indexOf('Find tools and their argument types'), description.indexOf('\n\nExamples:'))
+const rest = (k, n) => `Find tools and their argument types with search_tools first, except for these ${k} of ${n}:\n\n`
+
+/** The `inline` lines of `doctor`. */
+const doctor = async (s, env) => {
+  const child = spawn(process.execPath, [MAIN, 'doctor', '--config', s.file], {
+    env: envOf(s, env),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
+  children.add(child)
+  let out = ''
+  child.stdout.on('data', d => (out += d))
+  child.stderr.on('data', d => (out += d))
+  await within(new Promise(resolve => child.once('close', resolve)), 60_000, 'doctor')
+  return out.split('\n').filter(l => /^\w+\s+inline\s/.test(l))
+}
 
 const cases = []
 const test = (name, fn) => cases.push([name, fn])
@@ -181,13 +207,13 @@ for (const era of ['legacy', 'auto']) {
     const ms = performance.now() - from
     await codex.close()
     console.log(`     first tools/list: ${Math.round(ms)} ms for Codex, ${Math.round(plainMs)} ms for another client`)
-    assert.ok(cold.includes(FIND) && !cold.includes('no other'), cold)
+    assert.ok(cold.includes(rest(2, 2)) && !cold.includes('no other'), cold)
     // The wait is at most 1,000 ms; the rest is the slack of a busy runner.
     assert.ok(ms < plainMs + 3000, `${ms} ms against ${plainMs} ms`)
   })
 
-  test(`${era}: with a server missing, only a tool that a program called shows`, async () => {
-    const s = setup({ hang: true })
+  test(`${era}: with a big catalog, only a tool that a program called shows`, async () => {
+    const s = setup({ big: true })
     const first = await open(s, era, OTHER)
     await first.run(`return await call("mcp__shop__get_items", {})`)
     await first.close()
@@ -206,32 +232,43 @@ for (const era of ['legacy', 'auto']) {
     const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
     config.mcpServers.other.untrusted = true
     fs.writeFileSync(s.file, JSON.stringify(config))
-    assert.ok(descriptionOf(await read(s, era, CODEX)).includes(FIND))
+    assert.ok(descriptionOf(await read(s, era, CODEX)).includes(rest(2, 4)))
+  })
+
+  test(`${era}: with the Workspace on, the other tools show and n counts its tools`, async () => {
+    const root = tempDir('root')
+    const s = setup({ extra: { workspace: { roots: [{ path: root }] } } })
+    const after = descriptionOf(await read(s, era, CODEX, { cwd: root }))
+    // list, search, read, stat and diff, and the two of the shop.
+    assert.ok(after.includes(`${rest(2, 7)}mcp__shop__get_orders\n`), after)
+    assert.ok(!after.includes('mcp__workspace__read\n'))
+  })
+
+  test(`${era}: an asleep server shows from its stored list, and doctor counts what the session shows`, async () => {
+    const s = setup({ lazy: true })
+    // The first process has no stored list, so it connects and writes one.
+    const first = await open(s, era, CODEX)
+    await first.tools()
+    await first.close()
+    const after = descriptionOf(await read(s, era, CODEX))
+    assert.ok(after.includes(`${rest(2, 2)}mcp__shop__get_orders\n`), after)
+    const line = (await doctor(s, {}))[0]
+    assert.ok(
+      line.includes(`codex-mcp-client: 2 tools, ${shownOf(after).length} characters`),
+      `${line}\n${shownOf(after).length}`,
+    )
   })
 }
 
 test('doctor says what shows, or why nothing', async () => {
   const s = setup()
-  const doctor = async env => {
-    const child = spawn(process.execPath, [MAIN, 'doctor', '--config', s.file], {
-      env: envOf(s, env),
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    })
-    children.add(child)
-    let out = ''
-    child.stdout.on('data', d => (out += d))
-    child.stderr.on('data', d => (out += d))
-    await within(new Promise(resolve => child.once('close', resolve)), 60_000, 'doctor')
-    return out.split('\n').filter(l => /^\w+\s+inline\s/.test(l))
-  }
-  const on = await doctor({})
+  const on = await doctor(s, {})
   assert.equal(on.length, 1, on.join('\n'))
   assert.match(
     on[0],
     /claude-code: 2 tools, \d+ characters in the server instructions; codex-mcp-client: 2 tools, \d+ characters in the run_code description/,
   )
-  assert.match((await doctor({ TOOLSCRIPT_INLINE: '0' }))[0], /off by TOOLSCRIPT_INLINE=0/)
+  assert.match((await doctor(s, { TOOLSCRIPT_INLINE: '0' }))[0], /off by TOOLSCRIPT_INLINE=0/)
 })
 
 let failed = 0

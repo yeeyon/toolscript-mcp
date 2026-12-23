@@ -1,14 +1,16 @@
 // A fake MCP server (stdio, JSON-RPC lines) for tests/inline.e2e.mjs. Its two tools answer with JSON, so a run learns a result
-// shape. With the argument `hang` it reads its input and never answers.
+// shape. With the argument `hang` it reads its input and never answers,
+// and with `big` its descriptions are too long for every tool to show.
 //
-//   node tests/inline-server.mjs [hang]
+//   node tests/inline-server.mjs [hang|big]
 
 import readline from 'node:readline'
 
 const HANG = process.argv[2] === 'hang'
+const BIG = process.argv[2] === 'big' ? ' x'.repeat(1000) : ''
 const TOOLS = ['get_orders', 'get_items'].map(name => ({
   name,
-  description: `Read the ${name.slice(4)} of the shop.`,
+  description: `Read the ${name.slice(4)} of the shop.${BIG}`,
   inputSchema: { type: 'object', properties: { day: { type: 'string' } } },
   annotations: { readOnlyHint: true },
 }))

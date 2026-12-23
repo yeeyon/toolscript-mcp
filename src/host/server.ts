@@ -436,12 +436,12 @@ export const createHost = (
   const inlineText = (client: InlineClient, view: Downstream, capabilities: unknown, base: string): Promise<string> => {
     const known = inlined.get(client)
     if (known !== undefined) return known
-    // Only a server that can show is waited for: the Workspace binds after the first call of a modern connection.
-    const trusted = [...config.servers].flatMap(([key, entry]) =>
-      entry.kind !== 'invalid' && entry.untrusted !== true ? [key] : [],
+    // Each server counts in "k of n". The Workspace binds after the first call of a modern connection, and counts from the config.
+    const waited = [...config.servers].flatMap(([key, entry]) =>
+      entry.kind !== 'invalid' && entry.kind !== 'workspace' ? [key] : [],
     )
     const made = Promise.all([
-      within(view.settledFor(trusted), INLINE_WAIT_MS, undefined),
+      within(view.settledFor(waited), INLINE_WAIT_MS, undefined),
       within(stored, INLINE_WAIT_MS, {}),
     ])
       .then(([, shapesFile]) => {

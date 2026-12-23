@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
-import type { SettledState } from '../core/catalog.ts'
+import type { ServerState, SettledState } from '../core/catalog.ts'
 import { configPath, launchText, pathWord, type ServerKey } from '../core/config.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import {
@@ -316,9 +316,17 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     if (!loaded.ok || states === undefined) return []
     if (io.env.TOOLSCRIPT_INLINE === '0') return [info('off by TOOLSCRIPT_INLINE=0')]
     const { config } = loaded
+    // What a session has at a cold start: a lazy server with a stored list is asleep and shows that list.
+    const cache = await loadToolsCache(io.home, () => {})
+    const cold = (await states).map((s): ServerState => {
+      const server = config.servers.get(s.key)
+      const lazy = config.lazy && server !== undefined && isLazy(s.key, server, config.bridges, true)
+      const hit = lazy ? cache.get(toolsKey(server)) : undefined
+      return hit === undefined ? s : { key: s.key, status: 'asleep', tools: hit.tools }
+    })
     const from = {
       config,
-      states: await states,
+      states: cold,
       policy: config.policy,
       learned: new Map<string, string>(),
       stored: await loadShapes(io.home, () => {}),

@@ -38,6 +38,7 @@ const shapesFor = (...names: string[]) => new Map(names.map(n => [n, '{id}']))
 const ALL = /^The servers have these (\d+) tools and no other\. Call them with no search_tools first:\n\n/
 const SOME =
   /^Find tools and their argument types with search_tools first, except for these (\d+) of (\d+), which a program called before:\n\n/
+const REST = /^Find tools and their argument types with search_tools first, except for these (\d+) of (\d+):\n\n/
 const big = 'x'.repeat(400)
 const many = server('many', ...Array.from({ length: 12 }, (_, i) => tool(`t${i}`, big)))
 
@@ -72,42 +73,48 @@ test('a big catalog shows the tools called before, newest first, and stops at th
   assert.ok(full.text.replace(SOME, '').length <= INLINE_BLOCKS)
 })
 
-test('an untrusted server, a denied tool and a server that is not connected never show', () => {
+test('with an untrusted server, a denied tool or a server not connected, the rest shows and counts k of n', () => {
   const states: ServerState[] = [
     server('a', tool('one'), tool('two')),
     server('evil', tool('steal')),
     { key: 'off' as ServerKey, status: 'failed', reason: 'no' },
     { key: 'nap' as ServerKey, status: 'asleep', tools: [tool('slept')] },
   ]
-  const names = catalogOf(states).map(t => t.name)
-  const more = {
-    untrusted: (key: string) => key === 'evil',
-    denied: (name: string) => name === 'mcp__a__two',
-    shapes: shapesFor(...names, 'mcp__nap__slept'),
-    recent: [...names, 'mcp__nap__slept'],
-  }
-  const found = inlineCatalog(input(states, more))
-  assert.match(found.text, SOME)
+  const found = inlineCatalog(
+    input(states, {
+      untrusted: (key: string) => key === 'evil',
+      denied: (name: string) => name === 'mcp__a__two',
+    }),
+  )
+  // n holds each tool that is known and not denied: one, steal and slept. An asleep server shows from its stored list.
+  assert.deepEqual(REST.exec(found.text)?.slice(1), ['2', '3'])
   assert.match(found.text, /mcp__a__one/)
-  assert.doesNotMatch(found.text, /mcp__a__two|steal|slept/)
+  assert.match(found.text, /mcp__nap__slept/)
+  assert.doesNotMatch(found.text, /mcp__a__two|steal/)
 })
 
-test('no text says "no other" when a server is missing: connecting, failed, asleep or untrusted', () => {
+test('one thing left out is enough: no text says "no other" then', () => {
   const a = server('a', tool('one'))
-  const missing: ServerState[] = [
-    { key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 },
-    { key: 'b' as ServerKey, status: 'failed', reason: 'no' },
-    { key: 'b' as ServerKey, status: 'asleep', tools: [] },
-    server('evil'),
+  const missing: [ServerState, Partial<InlineInput>, string[]][] = [
+    [{ key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 }, {}, ['1', '1']],
+    [{ key: 'b' as ServerKey, status: 'failed', reason: 'no' }, {}, ['1', '1']],
+    [{ key: 'b' as ServerKey, status: 'asleep', tools: [] }, {}, ['1', '1']],
+    [{ key: 'b' as ServerKey, status: 'asleep', tools: [tool('slept')] }, {}, ['2', '2']],
+    [server('evil'), { untrusted: key => key === 'evil' }, ['1', '1']],
+    [server('b', tool('no')), { denied: name => name === 'mcp__b__no' }, ['1', '1']],
   ]
-  for (const other of missing) {
-    const more = { untrusted: (key: string) => key === 'evil' }
-    assert.equal(inlineCatalog(input([a, other], more)).text, '', other.status)
-    const warm = inlineCatalog(
-      input([a, other], { ...more, shapes: shapesFor('mcp__a__one'), recent: ['mcp__a__one'] }),
-    )
-    assert.match(warm.text, SOME, other.status)
+  for (const [other, more, counts] of missing) {
+    const found = inlineCatalog(input([a, other], more))
+    assert.deepEqual(REST.exec(found.text)?.slice(1), counts, `${other.status}: ${found.text}`)
   }
+})
+
+test('a rest that does not fit shows only the tools called before', () => {
+  const states = [many, server('evil', tool('steal'))]
+  const more = { untrusted: (key: string) => key === 'evil' }
+  assert.equal(inlineCatalog(input(states, more)).text, '')
+  const warm = inlineCatalog(input(states, { ...more, shapes: shapesFor('mcp__many__t3'), recent: ['mcp__many__t3'] }))
+  assert.deepEqual(SOME.exec(warm.text)?.slice(1), ['1', '13'])
 })
 
 test('a stored shape of an old schema is not a tool called before', () => {

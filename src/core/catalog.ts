@@ -1017,15 +1017,20 @@ const everyHead = (n: number): string =>
 const someHead = (k: number, n: number): string =>
   `Find tools and their argument types with search_tools first, except for these ${k} of ${n}, which a program called before:`
 
+const restHead = (k: number, n: number): string =>
+  `Find tools and their argument types with search_tools first, except for these ${k} of ${n}:`
+
 /**
- * The tools to show up front. A catalog whose blocks all fit, with every server connected and trusted, shows all of them.
- * Else only the tools that a program called before, newest first, while they fit. A tool of an untrusted server or one that
- * the policy denies never shows. A block is whole or absent.
+ * The tools to show up front. A tool of an untrusted server or one that the policy denies never shows; an asleep server
+ * shows from its stored list, as in `search_tools`. The others all show when their blocks fit, and only with nothing left
+ * out does the text say "no other". Else only the tools that a program called before show, newest first, while they fit. A
+ * block is whole or absent. `n` of "k of n" is each known tool that the policy does not deny.
  */
 export const inlineCatalog = (input: InlineInput): Inline => {
   const { states, shapes, canAsk, room = Infinity } = input
-  const all = catalogOf(states)
-  const open = all.filter(t => !input.untrusted(t.server) && !input.denied(t.name))
+  const all = catalogOf(shownStates(states))
+  const known = all.filter(t => !input.denied(t.name))
+  const open = known.filter(t => !input.untrusted(t.server))
   const nothing = (why: string): Inline => ({ text: '', shown: 0, why })
   if (open.length === 0)
     return nothing(all.length === 0 ? 'no server lists a tool' : 'each tool is denied or of an untrusted server')
@@ -1038,22 +1043,21 @@ export const inlineCatalog = (input: InlineInput): Inline => {
     const fits = section.length <= cap && section.includes('\n[')
     return { text: fits ? `${text}\n\n${section}` : text, shown: shown.length }
   }
-  if (states.every(s => s.status === 'connected' && !input.untrusted(s.key))) {
-    const body = open.map(block).join('\n\n')
-    const head = everyHead(open.length)
-    if (body.length <= INLINE_BLOCKS && head.length + 2 + body.length <= room) return withHints(head, body, open)
-  }
+  const whole = open.length === all.length && states.every(s => s.status === 'connected' && !input.untrusted(s.key))
+  const every = open.map(block).join('\n\n')
+  const first = whole ? everyHead(open.length) : restHead(open.length, known.length)
+  if (every.length <= INLINE_BLOCKS && first.length + 2 + every.length <= room) return withHints(first, every, open)
   const shown: CatalogEntry[] = []
   let body = ''
   for (const name of input.recent) {
     const t = shapes.has(name) ? open.find(o => o.name === name) : undefined
     if (t === undefined) continue
     const next = shown.length === 0 ? block(t) : `${body}\n\n${block(t)}`
-    if (next.length > INLINE_BLOCKS || someHead(shown.length + 1, all.length).length + 2 + next.length > room) break
+    if (next.length > INLINE_BLOCKS || someHead(shown.length + 1, known.length).length + 2 + next.length > room) break
     body = next
     shown.push(t)
   }
   return shown.length === 0
-    ? nothing('the tools do not fit, or a server is not connected, and no tool was called before')
-    : withHints(someHead(shown.length, all.length), body, shown)
+    ? nothing('the tools do not fit, and no tool was called before')
+    : withHints(someHead(shown.length, known.length), body, shown)
 }
