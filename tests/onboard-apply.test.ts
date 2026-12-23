@@ -396,6 +396,8 @@ describe('onboard tasks --apply: a client entry that pins an old version (criter
         true,
       )
       assert.equal(isConfig(remote, w.file, w.file, 'win32'), false)
+      // The long form of a local path is the local file.
+      assert.equal(isConfig('\\\\?\\' + w.file, w.file, real(w.file), 'win32'), true)
       assert.deepEqual(asked, [])
     },
   )

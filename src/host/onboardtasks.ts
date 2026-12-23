@@ -435,8 +435,10 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
  * hold that entry. On Windows the real path of `\\\\host\\share` would connect to that host, so such a path is compared as text only.
  */
 export const isConfig = (theirs: string, file: string, config: string, platform: string): boolean => {
-  if (platform !== 'win32' || !/^[\\/]{2}/.test(theirs)) return (realDir(theirs) ?? theirs) === config
-  return [path.resolve(file), config].some(same => same.toLowerCase() === theirs.toLowerCase())
+  // `\\?\C:\x` is the local path `C:\x`, as in guard.ts.
+  const named = platform === 'win32' ? theirs.replace(/^[\\/]{2}[?.][\\/](?=[A-Za-z]:)/, '') : theirs
+  if (platform !== 'win32' || !/^[\\/]{2}/.test(named)) return (realDir(named) ?? named) === config
+  return [path.resolve(file), config].some(same => same.toLowerCase() === named.toLowerCase())
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
