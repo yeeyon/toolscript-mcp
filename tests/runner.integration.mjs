@@ -243,6 +243,115 @@ const cases = {
     assert.equal(r.calls, 2)
   },
 
+  'a rejection that the program awaits later reaches its catch, and the run goes on': async () => {
+    const r = await run(`
+      const job = async () => { await sleep(10); throw new Error("early failure") }
+      const p = job()
+      await sleep(100)
+      try { await p } catch (e) { return "caught: " + e.message }`)
+    assert.equal(value(r), 'caught: early failure')
+    assert.deepEqual(r.outcome.logs, [])
+  },
+
+  'a rejection that is still unhandled when the program ends is the error of the run': async () => {
+    const r = await run(`
+      console.log("a")
+      for (let i = 1; i <= 5; i++) Promise.reject(new Error("lost " + i))
+      return 1`)
+    assert.equal(r.outcome.t, 'error')
+    assert.match(r.outcome.message, /^Error: lost 1\n {4}at code\.js:3:\d+\nand 4 more\nThe program did not wait /)
+    assert.deepEqual(r.outcome.logs, ['a', 'the program returned: 1'])
+    const own = await run('Promise.reject(new Error("lost"))\nawait sleep(1)\nthrow new Error("own")')
+    assert.match(own.outcome.message, /^Error: own\n/)
+    assert.deepEqual(own.outcome.logs, ['unhandled rejection: Error: lost'])
+  },
+
+  'the value of a program that fails for a rejection is a console line, cut short': async () => {
+    const r = await run(`console.log("a")\nPromise.reject(new Error("lost"))\nreturn { done: 2, pad: "x".repeat(300) }`)
+    assert.equal(r.outcome.t, 'error')
+    const [first, value] = r.outcome.logs
+    assert.equal(first, 'a')
+    assert.match(value, /^the program returned: \{"done":2,"pad":"x+$/)
+    assert.equal(value.length, 'the program returned: '.length + 200)
+  },
+
+  'a program that can go no further after a rejection ends at once with it': async () => {
+    const r = await run(`return await new Promise(async done => done(await call("mcp__s__fail")))`, {
+      timeoutMs: 30000,
+    })
+    // The reason, not the time limit: the run ended before it.
+    assert.match(r.outcome.message, /^Error: boom\nThe program did not wait /)
+  },
+
+  'a handler that comes after the last answer, in the same turn, is in time': async () => {
+    const r = await run(`
+      const p = Promise.reject(new Error("later"))
+      await call("mcp__s__t")
+      return await p.catch(e => e.message)`)
+    assert.equal(value(r), 'later')
+  },
+
+  'a reason or a thrown value that cannot be read does not end the runner': async () => {
+    const r = await run(`
+      Promise.reject({ toJSON() { throw 1 }, toString() { throw 2 } })
+      Promise.reject(new Proxy({}, { getPrototypeOf() { throw 3 }, get() { throw 4 } }))
+      return 1`)
+    assert.match(r.outcome.message, /^\(the value cannot be read\)\nand 1 more\n/)
+    const thrown = await run(
+      'const e = new Error(); Object.defineProperty(e, "message", { get() { throw 1 } }); throw e',
+    )
+    assert.equal(thrown.outcome?.message, 'Error: the thrown value cannot be read')
+    const lost = await run(
+      'const e = new Error(); Object.defineProperty(e, "message", { get() { throw 1 } }); Promise.reject(e)',
+    )
+    assert.match(lost.outcome?.message, /^Error: the thrown value cannot be read\n/)
+  },
+
+  'console prints an Error, undefined, a Map and a Set as something to read': async () => {
+    const r = await run(`
+      try { await call("mcp__s__fail") } catch (e) { console.log("lookup failed:", e); console.error({ cause: e }) }
+      console.log("value:", undefined, new Map([["a", 1]]), new Set([2]))
+      const odd = Object.create(null)
+      odd.odd = odd
+      console.log(odd, { get x() { throw 1 } })
+      return 1`)
+    assert.equal(value(r), 1)
+    assert.deepEqual(r.outcome.logs, [
+      'lookup failed: Error: boom',
+      '{"cause":"Error: boom"}',
+      'value: undefined [["a",1]] [2]',
+      '(the value cannot be read) [object Object]',
+    ])
+  },
+
+  'an error gives the line of the program, and a thrown object its content': async () => {
+    const r = await run('const a = 1\nconst b = 2\nnull.x')
+    assert.match(r.outcome.message, /^TypeError: .*\n {4}at code\.js:3:6$/)
+    const later = await run('await sleep(1)\n\nthrow new Error("boom")')
+    assert.match(later.outcome.message, /^Error: boom\n {4}at code\.js:3:7$/)
+    const inLib = await run('await lib.f()', { lib: { f: 'async () => {\n  null.x\n}' } })
+    assert.match(inLib.outcome.message, /\(lib\/f\.js:2:8\)\n {4}at code\.js:1:11$/)
+    const thrown = await run('throw { code: 404, message: "no such issue" }')
+    assert.equal(thrown.outcome.message, '{"code":404,"message":"no such issue"}')
+  },
+
+  'a syntax error gives the line of the program and no frame of the runner': async () => {
+    const r = await run('const a = 1\nconst b = = 2\nreturn a')
+    assert.equal(r.outcome.message, "code.js:2\nconst b = = 2\n          ^\n\nSyntaxError: Unexpected token '='")
+  },
+
+  'a saved function that does not compile names the line of its code': async () => {
+    const lib = { two: 'async () => {\n  const a = 1  const b = 2\n}', open: 'async () => {\n  return 1' }
+    const two = await run('await lib.two()', { lib })
+    assert.match(
+      two.outcome.message,
+      /^SyntaxError: lib\.two does not compile: Unexpected token 'const' \(line 2 of the code: const a = 1  const b = 2\)\n/,
+    )
+    const open = await run('await lib.open()', { lib })
+    assert.match(open.outcome.message, /^SyntaxError: lib\.open does not compile: .*\(at the end of the code\)\n/)
+    assert.equal(open.outcome.message.split('does not compile').length, 2)
+  },
+
   'recall reads a kept result through the same bridge': async () => {
     const r = await run(`
       const kept = await recall(4)

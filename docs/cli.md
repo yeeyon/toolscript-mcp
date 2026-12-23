@@ -480,7 +480,7 @@ On a login that shows MCP skills, an exported skill shows twice, as `toolscript:
 `toolscript-mcp hints` is how you read, approve or discard a hint that the model proposed with `add_hint` (see [Hint proposals](skills.md#hint-proposals)). It prints to stderr, also the list and the dry runs. A command with no file name prints the usage line. It reads `~/.toolscript-mcp/hints/pending/`. For an approval it also reads the hint files, the person's and the bundled ones, to find the target. It reads no config, no client file, no server and no network.
 
 - `toolscript-mcp hints list` shows at most 32 proposals in name order, then `and N more`. Each has the file name, the server, the tools, the hint, the why and the flags. Then it prints one example pair of dry-run commands, for the first proposal. Use the same two commands with the file name of any other proposal.
-- `toolscript-mcp hints approve <file> [--as <name>] [--replace <n>:<hash>] [--apply]` adds the hint to a hint file of the person. By default that is the file that already reaches the server of the proposal by its `servers` or `identify` line: the person's files first, then the bundled ones, each in name order. So a proposal for `atlassian` goes to `jira.md`, which is the skill `jira-hints`. When no file reaches the server, it is `<server>.md`, with the front matter `servers: ["<server>"]`. The tools go into the text of the bullet, as `- (getJiraIssue, searchJiraIssuesUsingJql) text`. They are never in a file name or in the front matter. So the hint reaches the whole server. `--as <name>` picks the file: a plain name of 1 to 40 characters from `a-z`, `0-9` and `-`, with no extension, never a path and not `pending`. A new file is an exclusive create. An existing file gets one more bullet through a temp file and a rename. Every other line stays, its front matter too, unless you pass `--replace`. When the proposal names tools, the dry run lists the bullets of the target file that name the same tools, as `1. may conflict: ...`. The first line of the body is 1. A server that changed an argument leaves an old bullet that the new one contradicts. Each listed line ends with its `--replace <n>:<hash>`, where the hash is 8 hex characters of the SHA-256 of that bullet. `--replace <n>:<hash>` is yours to choose on the run with `--apply`: the new bullet takes the place of bullet `n`. Only that bullet's line and the indented lines under it change. Every other line stays byte for byte: headings, blank lines and the line ends of the file. The proposal never picks the line, because it is untrusted text. The command exits 2 and changes nothing in these cases. `n` is not a bullet of the file. The hash is missing, or no longer matches because the file changed since the dry run. The bullet has a line under it that is not indented, such as a heading. A hand-typed `--replace 2` with no hash is refused. When the file holds the new bullet already, an approve that runs again changes nothing and only removes the proposal. The write is the same temp file and rename, under the same lock. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal. The dry run says `goes to jira.md (skill jira-hints, new file)` or `appended`, names the other files that reach the server, and says `use --as <name> for another file`.
+- `toolscript-mcp hints approve <file> [--as <name>] [--replace <n>:<hash>] [--apply]` adds the hint to a hint file of the person. By default that is the file that already reaches the server of the proposal by its `servers` or `identify` line: the person's files first, then the bundled ones, each in name order. So a proposal for `atlassian` goes to `jira.md`, which is the skill `jira-hints`. When no file reaches the server, it is `<server>.md`, with the front matter `servers: ["<server>"]`. The tools go into the text of the bullet, as `- (getJiraIssue, searchJiraIssuesUsingJql) text`. They are never in a file name or in the front matter. So the hint reaches the whole server. `--as <name>` picks the file: a plain name of 1 to 40 characters from `a-z`, `0-9` and `-`, with no extension, never a path and not `pending`. A new file is an exclusive create. An existing file gets one more bullet through a temp file and a rename. Every other line stays, its front matter too, unless you pass `--replace`. When the proposal names tools, the dry run lists the bullets of the target file that name the same tools, as `1. may conflict: ...`. The first line of the body is 1. A bullet that is indented under another bullet has no number of its own: it belongs to the hint above it. A server that changed an argument leaves an old bullet that the new one contradicts. Each listed line ends with its `--replace <n>:<hash>`, where the hash is 8 hex characters of the SHA-256 of that bullet. `--replace <n>:<hash>` is yours to choose on the run with `--apply`: the new bullet takes the place of bullet `n`. Only that bullet's line and the indented lines under it change. Every other line stays byte for byte: headings, blank lines and the line ends of the file. The proposal never picks the line, because it is untrusted text. The command exits 2 and changes nothing in these cases. `n` is not a bullet of the file. The hash is missing, or no longer matches because the file changed since the dry run. The bullet has a line under it that is not indented, such as a heading. A heading that has a number cannot be replaced. A hand-typed `--replace 2` with no hash is refused. When the file holds the new bullet already, an approve that runs again changes nothing and only removes the proposal. The write is the same temp file and rename, under the same lock. The file has no `why`, flag, `kind` or `seen` line. Then the command removes the proposal. The dry run says `goes to jira.md (skill jira-hints, new file)` or `appended`, names the other files that reach the server, and says `use --as <name> for another file`.
 - `toolscript-mcp hints discard <file> [--apply]` removes that one proposal file.
 
 `<file>` is the file name that `list` shows, and nothing else. A separator, `..`, a drive or a path is exit 2. Without `--apply`, a command changes no byte and prints the command with `--apply`. An approved hint loads as a skill at the next start of toolscript-mcp.
@@ -512,7 +512,7 @@ The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a r
 - `toolscript-mcp functions check <file> [--config <path>]` reads the file and prints what it finds. It starts no server.
 - `toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]` runs `return await lib.<name>(<args>)` once in the real sandbox, with the function taken from the file.
 
-The file is read as untrusted text. It must be a regular file, never a link, of at most 65,536 bytes of UTF-8. A `\r\n` is read as `\n`. The file is a function file with the format of [Saved functions](configuration.md#saved-functions). A file that is not exits 1 with the reason.
+The file is read as untrusted text. It must be a regular file, never a link, of at most 65,536 bytes of UTF-8. A `\r\n` is read as `\n`. The file is a function file with the format of [Saved functions](configuration.md#saved-functions). A file that is not exits 1 with the reason. So does code that does not compile: both commands parse it, never run it, and give the message and the line in the file, with no source line.
 
 `check` prints these lines:
 
@@ -544,6 +544,109 @@ Without `--writes`, a function that names a tool that its server does not mark r
 `try` connects only the servers whose tools the code names as literals. A server that needs an OAuth login prints the login command and exits 1. It starts no login.
 
 The output is `ok` or `failed` with the seconds, the calls for each tool, the result and the SHA-256 of the file. The result is shown as printable text and cut at 2,000 characters. A failure in the function gives the error text of a run. The output never holds the code, an argument value, an `env` value, a header or a token. The exit code is 0 for `ok` and 2 for a usage error. It is 1 for a check that failed, a run that failed or a run that was not made.
+
+## run
+
+`toolscript-mcp run` runs a program that you have, with no model. It costs no tokens. It needs package 1.1.6 or later.
+
+- `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
+- `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
+
+In a program file, `args` holds the object of `--args`, or `{}` without the flag. A saved function gets the object as its argument. The file of `--args` holds one JSON object of at most 4,096 bytes. A program file is a regular file, never a link, of at most 65,536 bytes of UTF-8.
+
+### The output
+
+- stdout holds only the result: one JSON value and a line end. A program that returns nothing prints `null`.
+- stderr gets the console lines of the program, the calls of each tool, the folder of `saveFile` and the error text.
+- The result is never cut. Past 16,777,216 characters of JSON, the run prints nothing on stdout and exits 1.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The program returned a result. |
+| 1 | The program failed, the run was refused, or a server did not connect. |
+| 2 | The command line is wrong. |
+| 129, 130, 143 | `SIGHUP`, `SIGINT` (Ctrl+C) or `SIGTERM` stopped the run. |
+
+### What runs
+
+The program runs in the sandbox of a session, with the check before a run, the policy and the guard. The command cannot ask you. So these refuse the run:
+
+- A tool under an `ask` rule or a `deny` rule. No server connects.
+- A name of a tool that the program builds at run time. No server connects.
+- A tool that needs a person at each run. No call is made.
+
+For a tool that `allow` can permit, the refusal prints the `allow` command. That command shows the change, and prints the command that writes it.
+
+Without `--writes`, a program that names a tool that its server does not mark read-only does not run. `--writes` does not change the policy.
+
+The command connects only the servers whose tools the code names as literals. It starts no login. A server with OAuth needs `toolscript-mcp login <server>` on the same machine first. A run writes one line to the run log, so `runs` and `gain` count it. `"log": false` turns this off. The files of `saveFile` stay in `~/.toolscript-mcp/files/`, as in a session.
+
+A program has the time limit of a session, `sandbox.timeoutSeconds`. `--timeout` sets another limit for the whole program, from 1 to 3600 seconds. At the limit, the run exits 1. The limit covers the program. The connect to the servers comes before it and takes at most 30 seconds. The limit of a single call, `sandbox.callTimeoutSeconds`, does not change. The built-in Workspace takes its root from the folder where you run the command.
+
+### In a shell
+
+```sh
+npx -y toolscript-mcp run open-issues.js --args release.json | jq -r '.issues[].title'
+```
+
+### Wait for a build
+
+A program can wait with no model. It reads the state, sleeps and reads again. To make the command exit 1, throw an error.
+
+```js
+// wait-for-build.js
+for (;;) {
+  const build = await call("mcp__ci__get_build", { id: args.id })
+  if (build.status === "completed") {
+    if (build.result !== "succeeded") throw new Error("the build ended " + build.result)
+    return build
+  }
+  await sleep(30000)
+}
+```
+
+The file `build.json` holds `{"id": 1234}`. The shell stops when the build fails or the wait is longer than 30 minutes.
+
+```sh
+npx -y toolscript-mcp run wait-for-build.js --args build.json --timeout 1800 > result.json || exit 1
+```
+
+The names of the server, the tool and the fields are examples. Use those of your server.
+
+### In a git hook
+
+Put this in `.git/hooks/pre-commit` and make the file executable. A commit stops when the check fails. `check.js` returns an object with the field `ok`.
+
+```sh
+#!/bin/sh
+out=$(npx -y toolscript-mcp run tools/check.js) || exit 1
+printf '%s' "$out" | jq -e '.ok' >/dev/null
+```
+
+### In a scheduled job
+
+This `crontab` line runs each day at 07:00. It keeps the old report when the run fails.
+
+```text
+0 7 * * * cd "$HOME/reports" && npx -y toolscript-mcp run report.js > report.tmp 2>> report.log && mv report.tmp report.json
+```
+
+`cron` has a short `PATH`. If it does not find `npx`, give the full path of `npx`.
+
+### In GitHub Actions
+
+Commit the program and a config file. Put each secret in the repository settings, and name it in the config as `${NAME}`. A hosted runner is new for each job, so it has no OAuth login. Use a server that takes its token from a variable.
+
+```yaml
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-node@v4
+    with:
+      node-version: 24
+  - run: npx -y toolscript-mcp run ci/report.js --config ci/toolscript.json > report.json
+    env:
+      TRACKER_TOKEN: ${{ secrets.TRACKER_TOKEN }}
+```
 
 ## gain
 

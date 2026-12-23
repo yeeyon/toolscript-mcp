@@ -225,6 +225,12 @@ describe('the config', () => {
     assert.deepEqual(Object.keys(server.env), ['__proto__', 'A'])
   })
 
+  test('a byte order mark at the start of the file is not a part of it', () => {
+    const parsed = parseConfig('\uFEFF{"mcpServers":{}}', {}, NODE, 'linux')
+    assert.equal(parsed.ok, true)
+    assert.equal(policyOf('\uFEFF{"policy":[]}').ok, true)
+  })
+
   test('invalid JSON names where, not the text near it', () => {
     const [error] = errors('{"mcpServers": {"s": {"command": "x", "env": {"T": fake-secret}}}}')
     assert.match(error!, /^the config is not valid JSON/)
@@ -253,6 +259,22 @@ describe('the config', () => {
       ),
       d: invalid('mcpServers.d.args[0]: must be a string', 'mcpServers.d.env.N: must be a string'),
       e: invalid('mcpServers.e: must be an object'),
+    })
+  })
+
+  test('an entry with a url and no type is told to add "type": "http"', () => {
+    const config = ok({
+      mcpServers: {
+        linear: { url: 'https://mcp.example.com/mcp', headers: { 'X-Team': 'a' } },
+        both: { url: 'https://mcp.example.com/mcp', command: 'fake' },
+      },
+    })
+    assert.deepEqual(Object.fromEntries(config.servers), {
+      linear: { kind: 'invalid', errors: ['mcpServers.linear.type: add "type": "http" for a server with a url'] },
+      both: {
+        kind: 'invalid',
+        errors: ['mcpServers.both.url: unknown key (known: type, command, args, env, cwd, share, lazy, untrusted)'],
+      },
     })
   })
 

@@ -98,6 +98,38 @@ const noSecret = (text: string) => {
   for (const secret of SECRETS) assert.ok(!text.includes(secret), `${secret} is shown:\n${text}`)
 }
 
+describe('a ${...} form that toolscript-mcp does not expand', () => {
+  test('init leaves out the entry, says which key holds it, and prints no value', async () => {
+    const form = '${FAKE_VAR:-fake-secret-default}'
+    const home = homeWith({
+      '.claude.json': {
+        mcpServers: {
+          inargs: { command: 'node', args: ['srv.js', form] },
+          inenv: { command: 'node', env: { LEVEL: form } },
+          incommand: { command: form },
+          incwd: { command: 'node', cwd: form },
+          inurl: { type: 'http', url: form },
+          inheaders: { type: 'http', url: 'https://mcp.example.com/mcp', headers: { 'X-Team': form } },
+          plain: { command: 'node', args: ['${HOME}'] },
+        },
+      },
+    })
+    const { code, out, file } = await init(home)
+    assert.equal(code, 0, out)
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).mcpServers), ['plain'])
+    for (const [name, key] of [
+      ['inargs', 'args'],
+      ['inenv', 'env'],
+      ['incommand', 'command'],
+      ['incwd', 'cwd'],
+      ['inurl', 'url'],
+      ['inheaders', 'headers'],
+    ])
+      assert.ok(out.includes(`"${name}": "${key}" has a \${...} form that toolscript-mcp does not expand`), out)
+    assert.doesNotMatch(out, /fake-secret-default|FAKE_VAR/)
+  })
+})
+
 describe('toolscript-mcp init', () => {
   test('imports the user-scope servers of each client into a config that toolscript-mcp reads', async () => {
     const home = homeWith(CLIENTS)

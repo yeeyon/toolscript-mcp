@@ -296,6 +296,9 @@ export const configPath = (flag: string | undefined, env: Env, platform: string,
 const VAR = /\$\{([^}]*)\}/g
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+/** True when a text holds a `${…}` that is not `${NAME}`, so that `expand` refuses it. */
+export const hasOtherForm = (text: string): boolean => [...text.matchAll(VAR)].some(m => !NAME.test(m[1]!))
+
 /** `${NAME}` replaced from `env`. A variable that is not set is an error that names it, never a value. */
 const expand = (text: string, env: Env, where: string, errors: string[]): string =>
   text.replace(VAR, (whole, name: string) => {
@@ -829,6 +832,11 @@ const parseServer = (
     errors.push(`${path}: must be an object`)
     return undefined
   }
+  // Other clients need no "type" for a remote server, so an entry copied from one has none.
+  if (raw.type === undefined && typeof raw.url === 'string' && raw.command === undefined) {
+    errors.push(`${path}.type: add "type": "http" for a server with a url`)
+    return undefined
+  }
   const type = raw.type ?? 'stdio'
   if (type === 'stdio') {
     unknownKeys(raw, ['type', 'command', 'args', 'env', 'cwd', 'share', 'lazy', 'untrusted'], path, errors)
@@ -994,7 +1002,8 @@ const isBridge = (key: ServerKey, server: ServerEntry): boolean => {
 /** The JSON in `text`, or where it breaks. V8 quotes the text near the error, which can hold a token: only the place is kept. */
 export const parseJson = (text: string): { ok: true; value: unknown } | { ok: false; where: string } => {
   try {
-    return { ok: true, value: JSON.parse(text) }
+    // Windows PowerShell 5.1 and Notepad put a byte order mark at the start of a file. It is not a part of the JSON.
+    return { ok: true, value: JSON.parse(text.replace(/^\uFEFF/, '')) }
   } catch (err) {
     const where = /line \d+ column \d+|position \d+/.exec(err instanceof Error ? err.message : '')
     return { ok: false, where: where ? ` (${where[0]})` : '' }

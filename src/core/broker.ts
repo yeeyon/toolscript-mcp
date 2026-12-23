@@ -22,6 +22,12 @@ export const DISCOVER_MS = 3_000
 export const CHILD_IDLE_MS = 600_000
 /** After the end of stdin, the wait before the tree is ended. */
 export const STOP_WAIT_MS = 2_000
+/**
+ * The most that a stop waits for the tree kill to end. One `taskkill` takes most of a second, and several run at once at
+ * the end of a host or a broker. A process that exits before its kill ended loses the top of the tree and can leave the
+ * server.
+ */
+export const KILL_WAIT_MS = 5_000
 /** The longest socket path: `sun_path` holds about 104 bytes on macOS and 108 on Linux. */
 export const SOCKET_MAX_BYTES = 100
 

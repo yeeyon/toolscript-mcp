@@ -45,6 +45,8 @@ import {
   functionFixNudge,
   libTooLong,
   mentionsLib,
+  reachesLib,
+  unloadedStub,
   usedFunctions,
   type SavedFunction,
 } from '../core/functions.ts'
@@ -269,8 +271,14 @@ export type RunContext = {
    * list, so a tool that a relist added, or that lost its read-only mark, is judged as the dispatch sees it. Absent: no limit.
    */
   readonly approvedLive?: (tool: string, hint: ToolHint) => string | undefined
-  /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
-  readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
+  /** False: the run saves no learned shape, as `run` of the command line, which changes no learned file. */
+  readonly keepShapes?: boolean
+  /** Called once per run with the nested calls, how the run ended and what the sandbox sent, for `functions try` and `run`. */
+  readonly onRan?: (ran: {
+    readonly calls: readonly CallLog[]
+    readonly ending: RunEnding
+    readonly outcome?: RunnerDone | RunnerError
+  }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -294,6 +302,8 @@ type Slot = { release?: () => void }
 
 /** A result with what the run log needs to know about it. */
 type Ran = {
+  /** What the sandbox sent: the value or the error. */
+  readonly outcome?: RunnerDone | RunnerError
   /** Present when the program started a background command that the host follows: the wait, run after the sandbox is gone. */
   readonly follow?: {
     readonly reader: string
@@ -344,6 +354,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     changes,
     functions,
     downstreamBytes,
+    outcome,
     known: before,
     follow,
   } = await attempt(ctx, code)
@@ -382,7 +393,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
       reads: shown.reads,
     }
   }
-  ctx.onRan?.({ calls, ending })
+  ctx.onRan?.({ calls, ending, ...(outcome !== undefined && { outcome }) })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
     const record = runRecord({
@@ -535,10 +546,15 @@ const failedLibNames = (
 /** A text that the check of a run reads: the program, or the code of a saved function that it uses. */
 type Source = { readonly text: string; readonly lib?: string }
 
-/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
-const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
   const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
+  return all
+}
+
+/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
+const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+  const all = savedFunctions(ctx)
   return usedFunctions(code, all)
     .sort()
     .map(name => all.get(name)!)
@@ -772,6 +788,11 @@ const execute = async (
   const workspaceOn =
     config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' && ctx.workspaceRoot !== undefined
   const limitSeconds = config.sandbox.timeoutSeconds
+  // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
+  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+    ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
+    : []
+  const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
   const timeoutMs = limitSeconds * 1000
   const callSeconds = config.sandbox.callTimeoutSeconds
   const startedAt = performance.now()
@@ -1045,7 +1066,11 @@ const execute = async (
       )
       if (mark.untrusted === true) downstream.distrust(server)
       const fromServer = fromUntrusted()
-      if (!reply.ok) return { ...reply, code: 'tool-error', cls: classifyCallError(reply.error), ...fromServer }
+      if (!reply.ok) {
+        // A server can echo a token of its own in the text of a failed result too.
+        const error = link.hide(reply.error)
+        return { ...reply, error, code: 'tool-error', cls: classifyCallError(error), ...fromServer }
+      }
       // After untrusted content, the program can have sent it to this tool, and the tool can send it back.
       if (fromServer.untrusted === true || untrusted)
         for (const { file } of files) ctx.untrustedFiles.add(path.basename(file).toLowerCase())
@@ -1394,7 +1419,7 @@ const execute = async (
       xdir,
       timeoutMs,
       code,
-      ...(lib.length > 0 && { lib: Object.fromEntries(lib.map(f => [f.name, f.code])) }),
+      ...(sandboxLib.length > 0 && { lib: Object.fromEntries(sandboxLib) }),
     })
     kill = () => {
       killedByUs = true
@@ -1515,13 +1540,14 @@ const execute = async (
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
   ctx.log(`run_code: ${calls.length} calls, ${seconds} s, ${outcome?.t ?? (ending?.kind || 'no ending')}`)
   // A run that read untrusted content at any point saves no shape, also from its calls before that content.
-  if (!untrusted && learned.size > 0) await saveShapes(ctx.home, learned, ctx.log)
+  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false) await saveShapes(ctx.home, learned, ctx.log)
   const result = { text, isError: outcome?.t !== 'done', images: shown.images }
   const follow = makeFollow()
   return {
     result,
     ...(follow !== undefined && { follow }),
     ending: endingOf(outcome, ctx.signal.aborted),
+    ...(outcome !== undefined && { outcome }),
     ...(measuredCalls > 0 &&
       measuredCalls === calls.length &&
       recalls === 0 &&
