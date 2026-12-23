@@ -238,7 +238,9 @@ const { make, stopRuns } = createHost(
   file,
   version,
   log,
-  workspace?.then(w => (w.ok ? { root: w.bound.root, tasks: w.bound.tasks.names } : undefined)),
+  workspace?.then(w =>
+    w.ok ? { root: w.bound.root, tasks: w.bound.tasks.names, background: w.bound.tasks.background } : undefined,
+  ),
   workspaceDown,
   // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
   // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.

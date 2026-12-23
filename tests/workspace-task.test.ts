@@ -1487,37 +1487,39 @@ describe('run_task: the helper of Linux and macOS', { skip: win }, () => {
 })
 
 describe('run_task: the server is killed hard', () => {
-  test('the task and its orphan are gone inside 10 s of a SIGKILL of the host', async t => {
-    const dir = folders(t)()
-    // Node 22.13 needs the flag to run a .ts file. The stderr of the host shows why it did not get ready.
-    const host = spawn(
-      process.execPath,
-      [
-        '--experimental-strip-types',
-        '--no-warnings',
-        path.join(import.meta.dirname, 'task-host-child.ts'),
-        dir,
-        'stay',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
-    )
-    let stderr = ''
-    host.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk).slice(-2000)))
-    t.after(() => host.kill('SIGKILL'))
-    assert.ok(
-      await until(() => fs.existsSync(path.join(dir, 'ready'))),
-      `the orphan case is ready; the host said: ${stderr || '(nothing)'}`,
-    )
-    const top = Number(fs.readFileSync(path.join(dir, 'top.pid'), 'utf8'))
-    const grand = Number(fs.readFileSync(path.join(dir, 'grand.pid'), 'utf8'))
-    t.after(() => {
-      for (const pid of [top, grand])
-        try {
-          process.kill(pid, 'SIGKILL')
-        } catch {}
+  for (const kind of ['run', 'background'])
+    test(`the task and its orphan are gone inside 10 s of a SIGKILL of the host (${kind})`, async t => {
+      const dir = folders(t)()
+      // Node 22.13 needs the flag to run a .ts file. The stderr of the host shows why it did not get ready.
+      const host = spawn(
+        process.execPath,
+        [
+          '--experimental-strip-types',
+          '--no-warnings',
+          path.join(import.meta.dirname, 'task-host-child.ts'),
+          dir,
+          'stay',
+          kind,
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
+      )
+      let stderr = ''
+      host.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk).slice(-2000)))
+      t.after(() => host.kill('SIGKILL'))
+      assert.ok(
+        await until(() => fs.existsSync(path.join(dir, 'ready'))),
+        `the orphan case is ready; the host said: ${stderr || '(nothing)'}`,
+      )
+      const top = Number(fs.readFileSync(path.join(dir, 'top.pid'), 'utf8'))
+      const grand = Number(fs.readFileSync(path.join(dir, 'grand.pid'), 'utf8'))
+      t.after(() => {
+        for (const pid of [top, grand])
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch {}
+      })
+      assert.ok(alive(top) && alive(grand), 'both run before the kill')
+      host.kill('SIGKILL')
+      assert.ok(await gone(top, grand), `top ${alive(top)}, grandchild ${alive(grand)}`)
     })
-    assert.ok(alive(top) && alive(grand), 'both run before the kill')
-    host.kill('SIGKILL')
-    assert.ok(await gone(top, grand), `top ${alive(top)}, grandchild ${alive(grand)}`)
-  })
 })

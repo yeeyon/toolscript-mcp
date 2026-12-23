@@ -534,12 +534,13 @@ const skipProblem = (name: unknown): string | undefined =>
     ? undefined
     : 'must be a folder name with no / or \\'
 
-const TASK_KEYS = ['command', 'args', 'cwd', 'timeoutSeconds', 'env']
+const TASK_KEYS = ['command', 'args', 'cwd', 'timeoutSeconds', 'env', 'background']
 
 /**
  * The tasks of one root entry (issue #144, pull request C). Only text is checked here: a command is an absolute path
  * or a bare name, and a folder is a relative path. The host looks them up at the start and marks a task invalid with a
- * reason when it cannot run. `callTimeout` is `sandbox.callTimeoutSeconds`: no task may run longer than one call.
+ * reason when it cannot run. `callTimeout` is `sandbox.callTimeoutSeconds`: no task may run longer than one call, but a
+ * `background` task, which lives after the call that started it.
  */
 const parseTasks = (
   raw: unknown,
@@ -596,14 +597,19 @@ const parseTasks = (
       if (typeof parts === 'string') errors.push(`${here}.cwd: ${parts}`)
       else cwd = parts
     }
-    const limit = Math.min(callTimeout, TASK_LIMITS.defaultSeconds)
-    let timeoutSeconds = limit
+    if (task.background !== undefined && typeof task.background !== 'boolean')
+      errors.push(`${here}.background: must be true or false`)
+    const background = task.background === true
+    const most = background ? TASK_LIMITS.backgroundMaxSeconds : callTimeout
+    let timeoutSeconds = background ? TASK_LIMITS.backgroundSeconds : Math.min(callTimeout, TASK_LIMITS.defaultSeconds)
     const t = task.timeoutSeconds
     if (t !== undefined) {
-      if (typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= callTimeout) timeoutSeconds = t
+      if (typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= most) timeoutSeconds = t
       else
         errors.push(
-          `${here}.timeoutSeconds: must be a whole number of seconds from 1 to ${Math.max(1, callTimeout - 1)}, one second under sandbox.callTimeoutSeconds`,
+          background
+            ? `${here}.timeoutSeconds: must be a whole number of seconds from 1 to ${most}`
+            : `${here}.timeoutSeconds: must be a whole number of seconds from 1 to ${Math.max(1, callTimeout - 1)}, one second under sandbox.callTimeoutSeconds`,
         )
     }
     const variables = stringMap(task.env, `${here}.env`, env, errors)
@@ -616,8 +622,10 @@ const parseTasks = (
           `${at(`${here}.env`, key)}: the name must have letters, digits and underscores, and the value at most ${TASK_LIMITS.envChars} characters and no NUL character`,
         )
     // The timer of the task fires one second before the call limit, so the program sees `timedOut`, not a cancel.
-    timeoutSeconds = Math.max(1, Math.min(timeoutSeconds, callTimeout - 1))
-    return errors.length > found ? [] : [{ name, command, args, cwd, timeoutSeconds, env: variables }]
+    if (!background) timeoutSeconds = Math.max(1, Math.min(timeoutSeconds, callTimeout - 1))
+    return errors.length > found
+      ? []
+      : [{ name, command, args, cwd, timeoutSeconds, env: variables, ...(background && { background }) }]
   })
 }
 

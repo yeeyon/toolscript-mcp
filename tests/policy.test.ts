@@ -494,6 +494,21 @@ describe('the decision before a run', () => {
         'was not asked about mcp__workspace__edit for this run',
       ),
     )
+    const start = text('mcp__workspace__start_task', guardsOf(new Set(), true))
+    assert.ok(start.includes('must name it exactly'), start)
+    for (const match of ['*', 'mcp__*', 'mcp__workspace__*'])
+      assert.equal(
+        decide(policy([match, 'allow']), guardsOf(new Set(), true), 'mcp__workspace__start_task').action,
+        'ask',
+        match,
+      )
+    assert.equal(
+      decide(policy(['mcp__workspace__start_task', 'allow']), guardsOf(new Set(), true), 'mcp__workspace__start_task')
+        .action,
+      'allow',
+    )
+    // read_task only reads: it runs with no rule, as the other read tools of the built-in.
+    assert.equal(decide(none, guardsOf(new Set(), true), 'mcp__workspace__read_task').action, 'allow')
     const exec = text('mcp__workspace__run_task', guardsOf(new Set(), true))
     assert.ok(exec.includes('must name it exactly'), exec)
     assert.ok(exec.endsWith('and the person was not asked about mcp__workspace__run_task for this run'), exec)

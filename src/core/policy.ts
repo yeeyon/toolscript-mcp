@@ -461,18 +461,32 @@ export type Refusal = 'decline' | 'unsupported'
 const these = (tools: readonly unknown[]): string => (tools.length === 1 ? 'this tool' : 'these tools')
 
 /**
- * What the prompt says of the built-in Workspace: the session root, and the names of the tasks of its entry. Both come
- * from the config and the start of the server, never from the program.
+ * What the prompt says of the built-in Workspace: the session root, and the names of the tasks of its entry, with the
+ * background ones also in `background`. All come from the config and the start of the server, never from the program.
  */
-export type Scope = { readonly root?: string; readonly tasks?: readonly string[] }
+export type Scope = {
+  readonly root?: string
+  readonly tasks?: readonly string[]
+  readonly background?: readonly string[]
+}
 
 /** The lines for a tool of the exec class that is asked: what it runs, where, and that nothing contains it. */
 const execLines = (ask: readonly string[], guards: Guards, scope: Scope): string[] => {
   if (!ask.some(t => execOf(t, guards))) return []
-  const tasks = scope.tasks ?? []
+  const background = scope.background ?? []
+  const foreground = (scope.tasks ?? []).filter(t => !background.includes(t))
+  const asked = (name: string): boolean => ask.includes(`mcp__${WORKSPACE_KEY}__${name}`)
+  const line = (label: string, tasks: readonly string[]): string[] =>
+    tasks.length > 0 ? [`${label}: ${tasks.map(shownName).join(', ')}.`] : []
   return [
     'A task runs project code with your rights. Nothing contains it.',
-    ...(tasks.length > 0 ? [`Tasks: ${tasks.map(shownName).join(', ')}.`] : []),
+    ...(asked('run_task') ? line('Tasks', foreground) : []),
+    ...(asked('start_task')
+      ? [
+          ...line('Background tasks', background),
+          'A background task keeps running after the program ends, until its time limit or the end of the session.',
+        ]
+      : []),
     ...(scope.root !== undefined ? [`Workspace root: ${printableText(scope.root)}`] : []),
   ]
 }

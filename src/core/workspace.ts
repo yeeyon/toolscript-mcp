@@ -741,6 +741,59 @@ export const WORKSPACE_TOOLS = {
       ],
     },
   },
+  // Both are listed only when the root entry of the session has a valid background task.
+  start_task: {
+    class: 'exec',
+    description:
+      'Start one named long task of this project, such as a full build, and return at once with its run. The task is fixed in the config: you choose only the name. Read its state with read_task. It keeps running after this program ends. One task runs at a time.',
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string', description: 'The name of the task.' } },
+      required: ['task'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string' }, run: { type: 'string' } },
+      required: ['task', 'run'],
+    },
+  },
+  read_task: {
+    class: 'read',
+    description:
+      'Read the state of a task that start_task started. status is working or exited. While it works, output is its newest 2,000 characters. When it exited, output is stdout, then stderr. A finished run is kept for 10 minutes, and only the newest 4.',
+    inputSchema: {
+      type: 'object',
+      properties: { run: { type: 'string', description: 'The run that start_task returned.' } },
+      required: ['run'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string' },
+        status: { type: 'string', enum: ['working', 'exited'] },
+        exitCode: { type: ['integer', 'null'] },
+        signal: { type: ['string', 'null'] },
+        timedOut: { type: 'boolean' },
+        ms: { type: 'integer' },
+        output: { type: 'string' },
+        stdoutTruncated: { type: 'boolean' },
+        stderrTruncated: { type: 'boolean' },
+      },
+      required: [
+        'task',
+        'status',
+        'exitCode',
+        'signal',
+        'timedOut',
+        'ms',
+        'output',
+        'stdoutTruncated',
+        'stderrTruncated',
+      ],
+    },
+  },
   diff: {
     class: 'read',
     description:
@@ -952,6 +1005,11 @@ export type TaskInput = { task: string }
 export const parseTaskInput = (args: unknown): TaskInput => {
   const o = asObject(args, ['task'])
   return { task: text(o, 'task') }
+}
+
+export const parseReadTaskInput = (args: unknown): { run: string } => {
+  const o = asObject(args, ['run'])
+  return { run: text(o, 'run') }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

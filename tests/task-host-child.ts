@@ -3,7 +3,8 @@
 import path from 'node:path'
 import { createTaskRunner } from '../src/host/workspace/task.ts'
 
-const [dir, mode] = process.argv.slice(2) as [string, string]
+// A third argument `background` starts the task as `start_task` does.
+const [dir, mode, kind] = process.argv.slice(2) as [string, string, string | undefined]
 const runner = createTaskRunner({
   valid: [
     {
@@ -14,11 +15,13 @@ const runner = createTaskRunner({
       timeoutMs: 120_000,
       env: { ...process.env } as Record<string, string>,
       proveCwd: async () => {},
+      ...(kind === 'background' && { background: true }),
     },
   ],
   invalid: [],
 })
-runner
-  .run('x', new AbortController().signal)
-  .catch(error => process.stderr.write(`run failed: ${(error as Error).message}\n`))
+const signal = new AbortController().signal
+;(kind === 'background' ? runner.start('x', signal) : runner.run('x', signal)).catch(error =>
+  process.stderr.write(`run failed: ${(error as Error).message}\n`),
+)
 setTimeout(() => process.exit(0), 120_000)

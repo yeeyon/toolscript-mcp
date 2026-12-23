@@ -30,7 +30,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   its folder, with git's precedence: `decide` says what one file decides, and the walk of `provider.ts` reads the file
   of each folder it enters. `provider.ts` reads `.git/info/exclude` of the root with the same parser, as the lowest layer), `childenv.ts` (the variables that a stdio child inherits: the
   list of the first SDK, as our own constant) and `issuer.ts` (the texts of the two issuer checks of a login). An allow
-  rule allows a tool of the exec class (`run_task`) only when its match is the exact name. An allow rule allows a tool
+  rule allows a tool of the exec class (`run_task`, `start_task`) only when its match is the exact name. An allow rule allows a tool
   of a bridge or a change tool of Workspace only when its match starts with `mcp__<key>__` (`needs` and `counts` in
   `policy.ts`). `policy.ts` takes one `Guards` value: the bridges, and whether the built-in Workspace is on, so that
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
@@ -159,7 +159,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     initialized, settles on the answer, an error or `ROOTS_WAIT_MS`, and `bindWorkspace` takes the settled list
     (`clientRoots`), so the provider exists only after the settle. `main.ts` hands `server.ts` and `downstream.ts` the
     bind as a promise. Tests: `tests/workspace-roots-fs.test.ts`, `tests/workspace-ignore-fs.test.ts`. `task.ts`: `resolveTasks` finds each task once at the start (`PATH`
-    lookup, the `.exe` rule of Windows, the proof of the folder), and `createTaskRunner` runs one task at a time with
+    lookup, the `.exe` rule of Windows, the proof of the folder), and `createTaskRunner` runs one task at a time (`run`
+    for `run_task`; `start` and `read` for a `background` task, issue #384: the runner owns the process, no call limit ends
+    it, and 4 finished runs stay for 10 minutes) with
     `node:child_process` (no shell, no `cross-spawn`), the caps, the time limit and the end of the process tree
     (the helper of the OS, with `endTree` of `broker.ts` as the fallback of the direct spawn).
     `src/host/taskjob.ts` (beside `launch.ts`) runs the helpers: `createJobHost`, the one warm Windows PowerShell process

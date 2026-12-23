@@ -67,6 +67,8 @@ in its `cwd` under the entry, which can be outside a smaller root. The prompt an
 | `read` | Reads one text file with its line ends as they are. It returns the text, its encoding and the `sha256` of its bytes. |
 | `stat` | Tells if a path is a file, a folder, something else or missing. |
 | `run_task` | Runs one [named task](#named-tasks) from the config. It exists only when the entry of the root has a valid task. It asks first. |
+| `start_task` | Starts one [background task](#background-tasks) and returns at once. It exists only when the entry of the root has a valid background task. It asks first. |
+| `read_task` | Reads the state and the output of a task that `start_task` started. It exists with `start_task`. |
 | `diff` | Previews a change and writes nothing. It takes the arguments of `edit` or of `write`, and returns the unified diff. |
 | `edit` | Replaces exact text in one file. It is listed only with `"write": true`. |
 | `write` | Makes a new file, or replaces a whole file. It is listed only with `"write": true`. |
@@ -90,7 +92,7 @@ tools add `stale`, `busy`, `exists`, `no-match`, `many-matches` and `read-only`.
 - `list` and `search` leave out the names that a `.gitignore` ignores: the file in the root, and the file in each folder that the walk enters, which hides the names below its folder. A deeper file decides over a higher one, as in git, and nothing is read below an ignored folder. For a `path` below the root, the files of the folders from the root down to it count too. Each call reads the files again, through the same proven open as any file, and reads at most 200: past that, the rest give no rules. A listing that a limit of the call cuts can drop the `.gitignore` of a folder. Then the ignored names of that folder show, and `truncated` is set. The global ignore file counts for nothing.
 - `list` and `search` also leave out the names that `.git/info/exclude` of the root ignores. A `!` rule of a `.gitignore` wins over it, as in git. The file passes the same proofs and limits as a `.gitignore`, and no tool shows its text.
 - A root with no `.git` folder takes no rule from it. A linked worktree and a subfolder of a repository are such roots.
-- The rules are discovery only. `read`, `stat`, `diff`, `edit`, `write` and `run_task` never use them, so an ignored file reads and changes as before.
+- The rules are discovery only. `read`, `stat`, `diff`, `edit`, `write`, `run_task` and `start_task` never use them, so an ignored file reads and changes as before.
 - A `path` that a `.gitignore` ignores, or that is inside such a folder, applies no rule.
 - If only `.git/info/exclude` ignores a `path`, the call applies no rule of that file. The `.gitignore` rules stay.
 - The rules never look at the git index. A tracked file that a rule matches is hidden too, which git does not do.
@@ -125,6 +127,8 @@ its own change, for example after it edits a file.
 - A task name has 1 to 32 characters from `a-z`, `0-9`, `-` and `_`. An entry has at most 32 tasks.
 - `command` is needed. It is an absolute path, or a bare name that toolscript-mcp looks up on its `PATH` one time, at the start.
 - `args` is a list of strings. `cwd` is a folder relative to the `path` of the entry, `.` by default. It must exist, and it can have no link on the way.
+- `background` is `false` by default. `true` makes a [background task](#background-tasks), and the two bullets about time
+  below do not apply to it.
 - `timeoutSeconds` is 60 by default. A value over `sandbox.callTimeoutSeconds` is a config error. The limit that applies
   is at most one second under `sandbox.callTimeoutSeconds`, which is 59 seconds with the default call limit. So the
   program usually sees `timedOut` and not a cancel. A process that keeps the output open after the task ends can hold
@@ -141,7 +145,8 @@ How a task runs:
 - There is no shell. The program starts with the arguments as you wrote them, and standard input is closed. `a && echo x` is one argument.
 - Each stream keeps the first 64 KiB and the last 192 KiB, and the result sets `stdoutTruncated` or `stderrTruncated`.
 - A non-zero exit code is a result, not an error. At the time limit, `timedOut` is `true`.
-- One task runs at a time in a session. A second call waits for the first.
+- One task runs at a time in a session. A second `run_task` call waits for the first. A background task is different:
+  see [background tasks](#background-tasks).
 - A task ends with its process tree, however it ends: at its own exit, at the time limit, at a cancel, at a shutdown and
   when the server is killed. Whatever the task started in the background ends with it, and there is no switch to keep it.
   A build server that the task starts ends with it, so the next build starts cold. Examples are the MSBuild node reuse,
@@ -165,10 +170,44 @@ How a task runs:
   the task ends with the `taskkill /T` tree, elsewhere with its process group, so a process that left either can stay.
   toolscript-mcp writes one line to its stderr about it, one time for each process.
 
+### Background tasks
+
+A full build or a full test run can take more time than one call. Set `"background": true` on such a task.
+
+```json
+{ "build": { "command": "node", "args": ["scripts/build.mjs"], "background": true, "timeoutSeconds": 1800 } }
+```
+
+- `timeoutSeconds` is 600 by default, and at most 3600. The limit of a call does not apply.
+- `start_task` takes `{ "task": "build" }` and returns `{ "task", "run" }` at once. The task runs after the program ends.
+  A later program reads it with `read_task` and `{ "run" }`.
+- `read_task` returns `status`, `exitCode`, `signal`, `timedOut`, `ms`, `output`, `stdoutTruncated` and `stderrTruncated`.
+  `status` is `working` or `exited`. While the task works, `output` is the newest 2,000 characters of the two streams.
+  After the end, `output` is stdout, then a line `[stderr]` and stderr. Each stream has the limits of `run_task`.
+- A background task runs alone. While it runs, `start_task` and `run_task` fail at once with `busy` and the name of the
+  task. `start_task` also fails with `busy` while a `run_task` call runs. For a background task, the text of `busy` also
+  holds its `run`, so a program that lost the run can read it.
+- `run_task` refuses a background task, and `start_task` refuses any other task. toolscript-mcp does not list `run_task`
+  when each valid task is a background task.
+- A cancel of the call that started it does not end the task. It ends at its own exit, at its time limit, at a shutdown
+  and when the server is killed. The rules above about the process tree apply.
+- The server keeps the newest 4 finished runs in memory, each for 10 minutes. A restart discards them. A run belongs to
+  one session: another session gets `bad-input`.
+
+```js
+const { run } = await call("mcp__workspace__start_task", { task: "build" })
+return run
+```
+
+```js
+const state = await call("mcp__workspace__read_task", { run: "<the run>" })
+return state
+```
+
 ### Set a task up safely
 
 - A task runs project code with your rights. Nothing contains it. The prompt says so each time, and this page does not claim more.
-- By default each program that calls `run_task` asks you first. Only an `allow` rule with the exact name `mcp__workspace__run_task` skips the prompt. The rules `*`, `mcp__*` and `mcp__workspace__*` do not allow it. A client that cannot ask gets no task without that rule.
+- By default each program that calls `run_task` or `start_task` asks you first. Only an `allow` rule with the exact name, such as `mcp__workspace__run_task`, skips the prompt. The rules `*`, `mcp__*` and `mcp__workspace__*` do not allow them. A client that cannot ask gets no task without that rule. `read_task` needs no rule.
 - Write only commands that you trust. A test command runs the code of the project, and that code can read, change and send what your account can reach.
 - On Windows, a `.cmd`, `.bat` or `.ps1` file cannot be a command: a shell must parse it. Set `command` to `node` and give the script as the first argument.
 

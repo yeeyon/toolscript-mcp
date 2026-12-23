@@ -43,7 +43,12 @@ export type Bound = {
   readonly method: Method
   readonly provider: Provider
   /** The tasks of the entry that the root is in: the names that can run, and the ones that cannot, with the reason. */
-  readonly tasks: { readonly names: readonly string[]; readonly invalid: readonly InvalidTask[] }
+  readonly tasks: {
+    readonly names: readonly string[]
+    /** The names among them that are background tasks. Absent when none is. */
+    readonly background?: readonly string[]
+    readonly invalid: readonly InvalidTask[]
+  }
 }
 
 export type Binding = { readonly ok: true; readonly bound: Bound } | { readonly ok: false; readonly reason: string }
@@ -292,7 +297,11 @@ export const bindWorkspace = async ({
         write: entry.write,
         method: confined.method,
         provider,
-        tasks: { names: set.valid.map(t => t.name), invalid: set.invalid },
+        tasks: {
+          names: set.valid.map(t => t.name),
+          ...(tasks !== undefined && tasks.background.length > 0 && { background: tasks.background }),
+          invalid: set.invalid,
+        },
       },
     }
   } catch (err) {
