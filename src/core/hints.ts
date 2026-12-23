@@ -615,10 +615,18 @@ export const appendItems = (text: string, items: readonly string[]): string => {
 /** The hints of a hint file's body, in file order: what `--replace <n>` of `hints approve` counts (the first is 1). */
 export const fileItems = (text: string): string[] => itemSpans(text).spans.map(s => s.text)
 
+const BULLET = /^\s*[-*]\s+/
+
+/** The columns of blanks that a line starts with, a tab as 4. */
+const indentOf = (line: string): number => /^\s*/.exec(line)![0].replaceAll('\t', '    ').length
+
+/** True when the bullet `line` is under the hint `item`: its first line is a bullet, and `line` is indented past its mark. */
+const isNested = (line: string, item: string): boolean => BULLET.test(item) && indentOf(line) >= indentOf(item) + 2
+
 /**
- * The hints of a file by position: for each, its text (as `hintItems` gives it), the first and last line of it in `lines` (which
- * keep their line ends), and `stray` when a line after its first is neither blank nor indented (a heading or prose that
- * `hintItems` folds into it), or when it starts inside the closing line of the front matter. The head is found by the rule of
+ * The hints of a file by position: for each, its text, the first and last line of it in `lines` (which keep their line ends),
+ * and `stray` when its first line is no bullet, when a line after it is neither blank nor indented (a heading or prose), or
+ * when it starts inside the closing line of the front matter. A bullet that is indented under a bullet goes with that hint. The head is found by the rule of
  * `splitFile`, so the numbers are those of `fileItems`, the hash and the may-conflict list.
  */
 export const itemSpans = (
@@ -642,7 +650,9 @@ export const itemSpans = (
       .replace(/\r?\n$/, '')
     if (line.trim() === '') continue
     const last = spans[spans.length - 1]
-    if (last === undefined || /^\s*[-*]\s+/.test(line)) spans.push({ start: k, end: k, stray: partial, text: line })
+    const bullet = BULLET.test(line)
+    if (last === undefined || (bullet && !isNested(line, last.text)))
+      spans.push({ start: k, end: k, stray: partial || !bullet, text: line })
     else {
       last.end = k
       last.text += `\n${line}`
