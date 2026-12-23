@@ -430,8 +430,17 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, head, windows: o.platform === 'win32' })
 }
 
-/** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
-const oldEntries = async ({ root, file, env, platform, home }: DetectOptions): Promise<string[]> => {
+/**
+ * The stdio entries of the clients, of this machine and of the folder `root`, whose config is `file`. `who` names an entry
+ * for a person: its name, client and scope, never an argument or a variable.
+ */
+export const clientLaunches = async ({
+  root,
+  file,
+  env,
+  platform,
+  home,
+}: Pick<DetectOptions, 'root' | 'file' | 'env' | 'platform' | 'home'>) => {
   const project = await projectFolders(root)
   const reads = await Promise.all(
     scopedFiles(env, platform, home, project).map(f => readClient(f, env, home, project.start)),
@@ -439,25 +448,28 @@ const oldEntries = async ({ root, file, env, platform, home }: DetectOptions): P
   const config = realDir(file) ?? file
   return reads.flatMap(read =>
     stdioLaunches(read, platform).flatMap(launch => {
-      const spec = oldPin(launch.command, launch.args)
-      if (spec === undefined) return []
       const theirs = path.resolve(configPath(configFlag(launch.args), { ...env, ...launch.env }, platform, home))
       if ((realDir(theirs) ?? theirs) !== config) return []
-      return [
-        'the entry ' +
-          shown(launch.name) +
-          ' of ' +
-          read.client +
-          (read.scope === undefined ? '' : ' (' + read.scope + ' scope)') +
-          ' runs toolscript-mcp@' +
-          spec +
-          ', which refuses a config with "background". Change it to ' +
-          KEY_SINCE +
-          ' or later, or to no version, then run apply again',
-      ]
+      const scope = read.scope === undefined ? '' : ' (' + read.scope + ' scope)'
+      return [{ launch, who: 'the entry ' + shown(launch.name) + ' of ' + read.client + scope }]
     }),
   )
 }
+
+/** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
+const oldEntries = async (options: DetectOptions): Promise<string[]> =>
+  (await clientLaunches(options)).flatMap(({ launch, who }) => {
+    const spec = oldPin(launch.command, launch.args)
+    if (spec === undefined) return []
+    return [
+      who +
+        ' runs toolscript-mcp@' +
+        spec +
+        ', which refuses a config with "background". Change it to ' +
+        KEY_SINCE +
+        ' or later, or to no version, then run apply again',
+    ]
+  })
 
 type Decision =
   | { readonly code: 0 | 2; readonly lines: string[] }

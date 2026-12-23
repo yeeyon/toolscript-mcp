@@ -261,25 +261,25 @@ export const taskOf = ({ command, args, cwd }: Pick<Candidate, 'command' | 'args
 })
 
 /**
- * The version that `toolscript-mcp@<spec>` in a client entry pins, when that version cannot read `background`. A tag such
- * as `latest` and a range that reaches 1.1.6, such as `^1.1.0` or `~1.1.0`, pin
- * nothing.
+ * The version that `toolscript-mcp@<spec>` in a client entry pins, when that version is older than `since`: by default the
+ * one that reads `background`. A tag such as `latest` and a range that reaches `since`, such as `^1.1.0` or `~1.1.0` for
+ * 1.1.6, pin nothing.
  */
-export const oldPin = (command: string, args: readonly string[]): string | undefined => {
+export const oldPin = (command: string, args: readonly string[], since: string = KEY_SINCE): string | undefined => {
   for (const word of [command, ...args]) {
     const spec = /(?:^|[\s/\\"'])toolscript-mcp@([0-9A-Za-z.^~*=<>-]{1,32})/u.exec(word)?.[1]
     if (spec === undefined) continue
-    if (belowKey(spec)) return spec
+    if (below(spec, since)) return spec
   }
   return undefined
 }
 
-/** True when no version that `spec` can stand for reads `background`. A part that is left out stands for any number. */
-const belowKey = (spec: string): boolean => {
+/** True when no version that `spec` can stand for reaches `since`. A part that is left out stands for any number. */
+const below = (spec: string, since: string): boolean => {
   const found = /^([~^=v]*)(\d+)(?:\.(\d+))?(?:\.(\d+))?/u.exec(spec)
   if (found === null) return false
   const [, op, major, minor, patch] = found
-  const [wantMajor, wantMinor, wantPatch] = KEY_SINCE.split('.').map(Number) as [number, number, number]
+  const [wantMajor, wantMinor, wantPatch] = since.split('.').map(Number) as [number, number, number]
   if (Number(major) !== wantMajor) return Number(major) < wantMajor
   if (op!.includes('^') || minor === undefined) return false
   if (Number(minor) !== wantMinor) return Number(minor) < wantMinor
