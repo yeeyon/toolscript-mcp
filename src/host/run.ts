@@ -44,8 +44,8 @@ import {
   functionFixNudge,
   libTooLong,
   mentionsLib,
-  saysNotSaved,
-  unloadedText,
+  reachesLib,
+  unloadedStub,
   usedFunctions,
   type SavedFunction,
 } from '../core/functions.ts'
@@ -763,6 +763,11 @@ const execute = async (
   const workspaceOn =
     config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' && ctx.workspaceRoot !== undefined
   const limitSeconds = config.sandbox.timeoutSeconds
+  // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
+  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+    ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
+    : []
+  const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
   const timeoutMs = limitSeconds * 1000
   const callSeconds = config.sandbox.callTimeoutSeconds
   const startedAt = performance.now()
@@ -1374,7 +1379,7 @@ const execute = async (
       xdir,
       timeoutMs,
       code,
-      ...(lib.length > 0 && { lib: Object.fromEntries(lib.map(f => [f.name, f.code])) }),
+      ...(sandboxLib.length > 0 && { lib: Object.fromEntries(sandboxLib) }),
     })
     kill = () => {
       killedByUs = true
@@ -1412,8 +1417,6 @@ const execute = async (
     outcome = stoppedOutcome(ending, limitSeconds, ranMs, killedByUs)
     if (outcome === undefined) stderr = `${stderr}\n${endingText(ending, config.sandbox.node)}`
   }
-  if (outcome?.t === 'error' && saysNotSaved(outcome.message))
-    outcome = { ...outcome, message: unloadedText(outcome.message, new Set(savedFunctions(ctx).keys())) }
   // A call can have its audit entry and no record: its reply was still being written at the end.
   for (const [id, tool] of started) {
     if (!records.has(id)) records.set(id, { tool, status: 'unfinished', chars: 0 })

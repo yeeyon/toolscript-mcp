@@ -6,6 +6,7 @@
 // then one js code block with an async function expression.
 
 import { oneLine, transferBlock } from './hints.ts'
+import { maskCode } from './protocol.ts'
 import { SKILL_REASON, skillDirective } from './skilloptions.ts'
 
 export { SKILL_REASON } from './skilloptions.ts'
@@ -174,18 +175,21 @@ export const usedFunctions = (code: string, functions: ReadonlyMap<string, Saved
   return [...used]
 }
 
-const NOT_SAVED = /lib\.([A-Za-z_$][\w$]*) is not a saved function: search_tools lists them/g
+// `lib` with no name after it, as in `const f = lib` or `lib[name]`. Read in masked code. A list of `lib`, as
+// `Object.keys(lib)`, stays the list of the loaded functions.
+const BARE_LIB = /(?<![.\w$])(?<!\b(?:keys|values|entries)\(\s*)lib(?![\w$])(?!\s*(?:\??\.\s*[A-Za-z_$]|\[\s*["']))/
 
-/** True when the runner said that a name of lib is not a saved function: it says so of each name that it did not load. */
-export const saysNotSaved = (message: string): boolean => new RegExp(NOT_SAVED.source).test(message)
+/** True when a text can reach a name of lib that it does not spell. */
+export const reachesLib = (code: string): boolean => BARE_LIB.test(maskCode(code))
 
-/** The runner's message with the true reason for a name that is saved: the program did not name it, so it was not loaded. */
-export const unloadedText = (message: string, saved: ReadonlySet<string>): string =>
-  message.replace(NOT_SAVED, (said, name: string) =>
-    saved.has(name)
-      ? `lib.${name} is saved, but this program did not load it: write lib.${name}(…) in the program. A saved function is loaded only when the program names it so`
-      : said,
-  )
+/**
+ * What the sandbox holds for a saved function that the program did not name, so that it is not called "not saved": a
+ * function that throws the true reason. The program can catch it.
+ */
+export const unloadedStub = (name: string): string => {
+  const why = `lib.${name} is saved, but this program did not load it: write lib.${name}(…) in the program. A saved function is loaded only when the program names it so`
+  return `async () => { throw new Error(${JSON.stringify(why)}) }`
+}
 
 // One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places
 // of its top-level commas in that text, and where the match is. Null for anything that is not sure: a regular expression (a `/`
@@ -282,19 +286,19 @@ export const signatureOf = (code: string): string => {
 
 // Words that say nothing about which function a query wants.
 const FILLER_WORDS: ReadonlySet<string> = new Set('an and at by for in is it me my of on or the to'.split(' '))
-// The words of a name or a description, `lastCiRun` as last, ci and run.
+// The words of a name or a description, `lastCiRun` as last, ci and run, and `openPRs` as open and prs.
 const wordsOf = (text: string): string[] =>
   text
-    .replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])/g, '$1$3 $2$4')
+    .replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z](?!s(?![a-z]))[a-z])/g, '$1$2 ')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
 
-// A short word is a part of many words ("in" of "window"), so it matches only a whole word.
+// A short word is a part of many words ("in" of "window"), so it matches only the start of a word.
 const holds = (f: SavedFunction, word: string): boolean => {
   const name = f.name.toLowerCase()
   if (name === word) return true
   if (FILLER_WORDS.has(word)) return false
-  if (word.length < 4) return [...wordsOf(f.name), ...wordsOf(f.description)].includes(word)
+  if (word.length < 4) return [...wordsOf(f.name), ...wordsOf(f.description)].some(w => w.startsWith(word))
   return name.includes(word) || f.description.toLowerCase().includes(word)
 }
 

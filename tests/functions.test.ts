@@ -98,15 +98,27 @@ describe('function files', () => {
       fn('pr', 'async () => 1', 'Open a review.'),
       fn('lastCiRun', 'async () => 1', 'The newest pipeline.'),
       fn('on', 'async () => 1', 'Switches a light.'),
+      fn('openPRs', 'async () => 1'),
+      fn('failedJobs', 'async () => 1'),
+      fn('sprintBugs', 'async () => 1'),
+      fn('podLogs', 'async () => 1'),
+      fn('getURLs', 'async () => 1'),
     ]
     const found = (query: string) => functionsFor(all, [], query).map(f => f.name)
     assert.deepEqual(found('list issues in jira'), [])
     assert.deepEqual(found('to my or of by'), [])
     assert.deepEqual(found('build failure'), ['buildFailure'])
     assert.deepEqual(found('builds'), [])
-    assert.deepEqual(found('fail'), ['buildFailure'])
-    assert.deepEqual(found('pr'), ['pr'])
-    assert.deepEqual(found('ci'), ['lastCiRun'])
+    assert.deepEqual(found('fail'), ['buildFailure', 'failedJobs'])
+    // A short word matches the start of a word, so it finds a plural, and also "city".
+    assert.deepEqual(found('pr'), ['pr', 'openPRs'])
+    assert.deepEqual(found('my pr'), ['pr', 'openPRs'])
+    assert.deepEqual(found('job'), ['failedJobs'])
+    assert.deepEqual(found('bug'), ['sprintBugs'])
+    assert.deepEqual(found('log'), ['podLogs'])
+    assert.deepEqual(found('url'), ['getURLs'])
+    assert.deepEqual(found('rs'), [])
+    assert.deepEqual(found('ci'), ['weather', 'lastCiRun'])
     assert.deepEqual(found('on'), ['on'])
   })
 

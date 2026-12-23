@@ -4549,6 +4549,17 @@ describe('saved functions', () => {
     assert.doesNotMatch(r.text, /not a saved function/)
   })
 
+  test('a program that catches the error of a saved function that it did not name gets the same reason', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const r = await setup({ home: h }).run(
+      'const all = lib\nconst said = []\nfor (const n of ["add", "nope"]) try { await all[n]({}) } catch (e) { said.push(e.message) }\nreturn said',
+    )
+    const said = JSON.parse(r.text.slice(0, r.text.indexOf('\n\n---'))) as string[]
+    assert.match(said[0]!, /^lib\.add is saved, but this program did not load it/)
+    assert.equal(said[1], 'lib.nope is not a saved function: search_tools lists them')
+  })
+
   test('an unknown name keeps the error of the runner', async () => {
     const h = home()
     put(h, 'add', ADD)
