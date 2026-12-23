@@ -158,6 +158,10 @@ return issues.issues.map(issue => ({ key: issue.key, title: issue.fields.summary
 `call()` returns the server's structured content when present. Otherwise, it returns parsed JSON or text.
 A tool error throws an error that the program can catch.
 
+A program can await a promise after it rejected: it gets the error at its `await`. A promise that is still rejected
+and unhandled when the program ends is the error of the run, also when the program returned a value. When nothing is
+left to wait for, the run ends with that error at once.
+
 ## Non-text results
 
 A tool result can hold images, audio and resources. A program value never holds their base64 data.

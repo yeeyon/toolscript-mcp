@@ -147,12 +147,9 @@ describe('protocol', () => {
       '-1.5',
       '0.1',
       '1.0',
-      '1e21',
       '1e+21',
       '-1.5e2',
       '1E-2',
-      '1e309',
-      '9007199254740993e0',
       '9007199254740993.0',
       '"12345678901234567890"',
       '"id 1234567890123456789"',
@@ -172,6 +169,19 @@ describe('protocol', () => {
     })
     assert.deepEqual(mismatches, [])
     assert.equal(Object.is(toValue(undefined, '-0'), -0), true)
+  })
+
+  test('toValue keeps the text of a bare number only when it is clearly no float', () => {
+    // Not finite, digits e digits (a hash), and a decimal part of two or more digits that ends in 0.
+    for (const text of ['12e4567', '1e309', '1234e56', '1e3', '1e21', '1.10', '1.30', '12.50', '-1.10', '1.10\n']) {
+      assert.equal(toValue(undefined, text), text)
+      assert.deepEqual(savedOf('text', text), { ok: true, value: text })
+    }
+    // A float as a server prints it stays a number.
+    for (const text of ['1.0', '2.0', '1e+21', '1e-05', '-1.5e2', ' 42\n', '-0', '0.0', '10', '0.1234567890123456789'])
+      assert.equal(Object.is(toValue(undefined, text), JSON.parse(text)), true, text)
+    // Inside a JSON document a number is a number.
+    assert.deepEqual(toValue(undefined, '{"v":1.10}'), { v: 1.1 })
   })
 
   test('make it fail: invalid JSON with a long integer stays the original text', () => {

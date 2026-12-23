@@ -112,6 +112,18 @@ const rig = (
 const cases = []
 const test = (name, fn) => cases.push([name, fn])
 
+test('a draft that does not compile is exit 1 with the line in the file, no source line and no server', async () => {
+  const r = rig(undefined, { down: true })
+  const file = r.draft('add', fileText('add', 'Adds.', 'async () => {\n  const a = 1  const b = 2\n}'))
+  for (const sub of ['check', 'try']) {
+    const out = r.run(sub, file)
+    assert.equal(out.code, 1, out.text)
+    assert.match(out.text, /lib\.add does not compile: Unexpected token 'const', at line 8 of the file/)
+    assert.doesNotMatch(out.text, /const b|cannot connect/)
+  }
+  assert.equal(r.calls(), 0)
+})
+
 test('a draft outside the function folder returns its value, with the hash of the file', async () => {
   const r = rig()
   const file = r.draft('add', ADD)

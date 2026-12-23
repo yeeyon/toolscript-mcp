@@ -434,11 +434,20 @@ export const toValue = (result: unknown, text: string | undefined): unknown => {
   const raw = text ?? (typeof result === 'string' ? result : undefined)
   if (raw === undefined) return result ?? null
   try {
-    return parseToolJson(raw)
+    const parsed = parseToolJson(raw)
+    if (typeof parsed === 'number' && isNoFloat(parsed, raw.trim())) return raw
+    return parsed
   } catch {
     return raw
   }
 }
+
+/**
+ * True when a bare number is clearly no float that a program printed, so it stays text: it is not finite (12e4567), it is
+ * digits, e, digits (a short hash, 1234e56), or its decimals are two or more and end in 0 (the version 1.10).
+ */
+const isNoFloat = (n: number, text: string): boolean =>
+  !Number.isFinite(n) || /^\d+[eE]\d+$/.test(text) || /\.\d+0(?![\d])/.test(text)
 
 /**
  * A tool result Claude Code saved to a file because it was too large: the

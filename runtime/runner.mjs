@@ -44,12 +44,48 @@ const emit = msg => {
   process.stdout.write(lineOf(msg))
 }
 
+// A promise can reject before the program awaits it: without these two, Node ends
+// the process. The program still gets the error at its await ('rejectionHandled').
+// One that is still unhandled when the program ends is the error of the run.
+const rejected = new Map()
+process.on('unhandledRejection', (reason, promise) => rejected.set(promise, reason))
+process.on('rejectionHandled', promise => rejected.delete(promise))
+const REJECTION_LINES = 3
+const NOT_AWAITED = 'The program did not wait for this promise: await each promise, or catch its error.'
+// The context's texts of a reason: a console line, and the error of the run. The
+// reason is the program's value: only the context reads it.
+let rejectionLine
+let rejectionError
+
+const rejectionLines = () => {
+  const lines = [...rejected.values()].slice(0, REJECTION_LINES).map(reason => String(rejectionLine(reason)))
+  const more = rejected.size - lines.length
+  if (more > 0) lines.push(`unhandled rejections: ${more} more`)
+  return lines
+}
+
+// The error result for a program that ended with a rejection still unhandled.
+const notAwaited = logs => {
+  const [first] = rejected.values()
+  const more = rejected.size > 1 ? [`and ${rejected.size - 1} more`] : []
+  return { t: 'error', message: [String(rejectionError(first)), ...more, NOT_AWAITED].join('\n'), logs }
+}
+
 // A pipe takes the line in the background. process.exit drops a write that is
 // still queued, so a line larger than the pipe buffer never reaches the host.
 const finish = msg => {
   if (finished) return
   finished = true
-  process.stdout.write(lineOf(msg), () => process.exit(0))
+  // Node reports a rejection after the microtasks, so the last ones show one turn later.
+  setImmediate(() => {
+    let out = msg
+    if (rejected.size > 0) {
+      // A program with its own error keeps it: the rejections are console lines.
+      if (msg.t === 'done') out = notAwaited(msg.logs)
+      else msg.logs.push(...rejectionLines())
+    }
+    process.stdout.write(lineOf(out), () => process.exit(0))
+  })
 }
 
 // The console lines from their JSON text. A program that changes
@@ -67,6 +103,7 @@ const linesOf = text => {
 // Host side of the bridge: the context calls post(kind, a, b, c) with strings.
 // `deliver` is the context's answer function, set after the bootstrap runs.
 const waiting = new Set()
+let sleeping = 0
 let deliver
 const post = (kind, a, b, c) => {
   try {
@@ -97,7 +134,14 @@ const post = (kind, a, b, c) => {
     } else if (kind === 'sleep') {
       // No longer than the run can last: the wall-clock timer ends it first.
       const id = Number(a)
-      setTimeout(() => deliver(id, '{"ok":true,"value":null}'), Math.min(Number(b), timeoutMs))
+      sleeping++
+      setTimeout(
+        () => {
+          sleeping--
+          deliver(id, '{"ok":true,"value":null}')
+        },
+        Math.min(Number(b), timeoutMs),
+      )
     } else if (kind === 'done') {
       finish({ t: 'done', value: String(a), logs: linesOf(String(b)) })
     } else if (kind === 'error') {
@@ -133,9 +177,18 @@ const BOOTSTRAP = String.raw`
     try { return stringify(logs) } catch { return '[]' }
   }
   globalThis.__logs = logsText
+  // JSON alone gives {} for an Error, a Map and a Set, and nothing for undefined.
+  const errorText = e => e.name + ': ' + e.message
+  const plain = (_, v) =>
+    v instanceof Error ? errorText(v) : v instanceof Map || v instanceof Set ? [...v] : v
   const fmt = v => {
-    if (typeof v === 'string') return v
-    try { return JSON.stringify(v) } catch { return String(v) }
+    try {
+      if (typeof v === 'string') return v
+      if (v instanceof Error) return errorText(v)
+      try { return stringify(v, plain) ?? String(v) } catch { return String(v) }
+    } catch {
+      return '(the value cannot be read)'
+    }
   }
   const log = (...a) => { logs.push(a.map(fmt).join(' ')) }
   globalThis.console = { log, info: log, warn: log, error: log, debug: log }
@@ -242,11 +295,17 @@ const BOOTSTRAP = String.raw`
     else w.reject(new Error(r.error))
   }
 
+  globalThis.__rejection = reason => 'unhandled rejection: ' + fmt(reason).slice(0, 200)
+
   // The error and the script's own frames, not the bridge's.
   const describe = e => {
-    if (!(e instanceof Error)) return String(e)
-    const frames = String(e.stack || '').split('\n').filter(l => l.includes('code.js') || l.includes('lib/'))
-    return [e.name + ': ' + e.message, ...frames].join('\n')
+    if (!(e instanceof Error)) return fmt(e)
+    const frames = String(e.stack || '').split('\n').filter(l => /^ {4}at .*(code\.js|lib\/)/.test(l))
+    return [errorText(e), ...frames].join('\n')
+  }
+
+  globalThis.__unhandled = reason => {
+    try { return describe(reason) } catch { return 'Error: the thrown value cannot be read' }
   }
 
   globalThis.__start = main => {
@@ -264,11 +323,39 @@ const BOOTSTRAP = String.raw`
       },
       e => post('error', describe(e), logsText()),
     )
+      // A getter of the thrown value, or of an error of the return value, can throw above.
+      .catch(() => post('error', 'Error: the thrown value cannot be read', logsText()))
   }
 })()
 `
 
-const runSync = (src, filename) => new vm.Script(src, { filename }).runInContext(context, { timeout: timeoutMs })
+const runSync = (src, filename, lineOffset = 0) =>
+  new vm.Script(src, { filename, lineOffset }).runInContext(context, { timeout: timeoutMs })
+
+// The program as an async function. The wrapper adds a first line, so lineOffset
+// keeps the line numbers those of the program.
+const compileProgram = code => {
+  try {
+    return runSync(`(async () => {\n${code}\n})`, 'code.js', -1)
+  } catch (err) {
+    // The stack of a syntax error ends in frames of this file and of Node.
+    if (typeof err?.stack === 'string') err.stack = err.stack.split(/\n {4}at /)[0]
+    throw err
+  }
+}
+
+// The line of a saved function's code that does not compile, from the first line
+// of the stack of the error. The wrapper adds a last line.
+const faultyLine = (err, name, src) => {
+  const first = String(err?.stack).split('\n')[0]
+  const prefix = `lib/${name}.js:`
+  const line = first.startsWith(prefix) ? Number(first.slice(prefix.length)) : NaN
+  if (!(line >= 1)) return ''
+  const lines = src.split('\n')
+  return line > lines.length
+    ? ' (at the end of the code)'
+    : ` (line ${line} of the code: ${lines[line - 1].trim().slice(0, 120)})`
+}
 
 try {
   runSync(BOOTSTRAP, 'code-mode-bootstrap.js')
@@ -284,7 +371,10 @@ try {
   runSync('delete globalThis.__install; delete globalThis.__broken', 'x.js')
   const start = runSync('globalThis.__start', 'x.js')
   const logsOf = runSync('globalThis.__logs', 'x.js')
-  runSync('delete globalThis.__deliver; delete globalThis.__start; delete globalThis.__logs', 'x.js')
+  rejectionLine = runSync('globalThis.__rejection', 'x.js')
+  rejectionError = runSync('globalThis.__unhandled', 'x.js')
+  runSync('delete globalThis.__deliver; delete globalThis.__start', 'x.js')
+  runSync('delete globalThis.__logs; delete globalThis.__rejection; delete globalThis.__unhandled', 'x.js')
 
   // The saved functions, each compiled in the context as its own file. One
   // that does not compile throws its error when the program calls it, and its
@@ -294,15 +384,21 @@ try {
     try {
       install(name, runSync(`(${src}\n)`, `lib/${name}.js`))
     } catch (err) {
-      broken(name, `lib.${name} does not compile: ${err?.message ?? err}`, String(src))
+      const why = `${err?.message ?? err}${faultyLine(err, name, String(src))}`
+      broken(name, `lib.${name} does not compile: ${why}`, String(src))
     }
   }
 
-  const main = runSync(`(async () => {\n${input.code}\n})`, 'code.js')
-  start(main)
+  start(compileProgram(input.code))
 
   // Answer delivery: poll the exchange dir for the host's result files.
+  // With a rejection unhandled and nothing pending, no code of the program runs
+  // again: its handler cannot come. One full turn passes before the run ends.
+  let wasStuck = false
   const timer = setInterval(() => {
+    const stuck = rejected.size > 0 && waiting.size === 0 && sleeping === 0
+    if (stuck && wasStuck) finish({ t: 'done', value: 'null', logs: linesOf(String(logsOf())) })
+    wasStuck = stuck
     for (const id of waiting) {
       const file = path.join(xdir, `r${id}.json`)
       let text

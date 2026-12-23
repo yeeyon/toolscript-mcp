@@ -4,7 +4,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hintsCommand } from '../src/core/commands.ts'
-import { hintFileName, parseHint } from '../src/core/hints.ts'
+import { fileItems, hintFileName, parseHint, replaceItemAt } from '../src/core/hints.ts'
 import {
   PENDING_FULL,
   PENDING_MAX,
@@ -347,6 +347,23 @@ describe('--replace and the may-conflict list of an approval (issue #350)', () =
       plan.text,
       '---\nservers: ["atlassian"]\n---\n# a heading\n- (transitionJiraIssue) transitionJiraIssue takes `transition: {id}`.\n- getJiraIssue needs cloudId.\n',
     )
+  })
+
+  test('nested bullets go with their hint, and a heading is not a hint that a replace takes', () => {
+    const p = proposal({ text: 'new', tools: ['x'] })
+    const file =
+      '# Jira\n\n- (x) search with JQL\n  - example: status = Open\n\t* and more\n\n - (x) dates are ISO 8601\n'
+    assert.deepEqual(fileItems(file).length, 3)
+    assert.deepEqual(
+      conflictBullets(p, file).map(c => c.n),
+      [2, 3],
+    )
+    const plan = planApprove(p, 'atlassian.md', { kind: 'file', text: file }, 1, 2)
+    assert.ok(plan.ok)
+    assert.equal(plan.text, '# Jira\n\n- (x) new\n\n - (x) dates are ISO 8601\n')
+    assert.deepEqual(replaceItemAt(file, 1, 'new'), { error: 'stray' })
+    // A bullet that is indented under a heading is no part of the heading.
+    assert.equal(fileItems('# h\n  - a\n').length, 2)
   })
 
   test('--replace refuses a number out of range, a heading, a missing file and a link', () => {

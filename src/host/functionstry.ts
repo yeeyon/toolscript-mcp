@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { parseArgs } from 'node:util'
+import vm from 'node:vm'
 import { configPath } from '../core/config.ts'
 import { functionsFolder } from '../core/paths.ts'
 import { functionsOf } from '../core/functions.ts'
@@ -19,6 +20,8 @@ import {
   argsFrom,
   buildsNames,
   checkLines,
+  codeStartLine,
+  compileReason,
   explainDraft,
   notRun,
   resultLines,
@@ -39,6 +42,17 @@ const notApproved = (name: string): string =>
 
 export const FUNCTIONS_USAGE =
   'usage: toolscript-mcp functions check <file> [--config <path>]\n       toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]'
+
+/** The syntax error of the code, parsed as the runner compiles it and never run, with its line of the code; else undefined. */
+const syntaxError = (code: string): { readonly message: string; readonly line: number } | undefined => {
+  try {
+    new vm.Script(`(${code}\n)`, { filename: 'draft.js' })
+    return undefined
+  } catch (err) {
+    const { message, stack } = err as Error
+    return { message, line: Number(/^draft\.js:(\d+)/.exec(String(stack))?.[1]) }
+  }
+}
 
 const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -104,6 +118,12 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
     return 1
   }
   const fn = draft.fn
+  const broken = syntaxError(fn.code)
+  if (broken !== undefined) {
+    const reason = compileReason(broken.message, broken.line, fn.code, codeStartLine(text, fn.code))
+    io.print(`the function file ${printableText(given)}: lib.${printableText(fn.name)} does not compile: ${reason}`)
+    return 1
+  }
   const hash = sha(read.bytes)
 
   // A name that a function of the folder holds is taken, unless the draft is the file that a session runs for it: the first file in name
