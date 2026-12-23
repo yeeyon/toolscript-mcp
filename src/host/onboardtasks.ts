@@ -213,7 +213,7 @@ type Survey = {
   /** The tasks of the entry that is this folder. */
   readonly existing: readonly TaskConfig[]
   readonly notes: readonly string[]
-  /** What the policy does with \`start_task\`, once Workspace is on. */
+  /** What the policy does with `start_task`, once Workspace is on. */
   readonly start: Verdict['action']
   /** All of the config that decides what the dry run says: it is part of the plan. */
   readonly basis: unknown
@@ -360,7 +360,7 @@ const slashed = (file: string, platform: string): string =>
 
 const START_TASK = 'mcp__workspace__start_task'
 
-/** What to say when a policy rule decides \`start_task\`, so that it does not ask. */
+/** What to say when a policy rule decides `start_task`, so that it does not ask. */
 const PROMPT: Readonly<Record<Exclude<Verdict['action'], 'ask'>, string>> = {
   allow: 'A policy rule allows start_task, so these tasks start with no prompt. No rule was changed.',
   deny: 'A policy rule denies start_task, so no task starts until that rule changes. No rule was changed.',

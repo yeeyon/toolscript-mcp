@@ -231,7 +231,10 @@ export const bindWorkspace = async ({
     try {
       const uris = await clientRoots().catch(() => [])
       // A modern connection has no roots/list: no Workspace, and never the bound root that no client root narrowed.
-      if (uris === 'modern') return refuse('the client of a 2026-07-28 connection gives no roots')
+      if (uris === 'modern')
+        return refuse(
+          'the client of a 2026-07-28 connection gives no roots. To use the configured root with this client, the person sets TOOLSCRIPT_PROTOCOL=legacy in the env of toolscript in the client',
+        )
       root = await narrowed(bound.root, uris, homeReal, platform, log, hidden, entry.folds)
     } catch {
       root = bound.root
