@@ -461,3 +461,73 @@ describe('onboard tasks --apply: a second apply, names, the cap and dotnet (crit
     assert.equal((await apply(w, 'build', plan)).code, 0)
   })
 })
+
+describe('onboard tasks --apply: the plan holds what the person was shown', () => {
+  /** An entry for the repository, or for the folder that holds it, with the other parts of the section. */
+  const section = (w: World, at: string, more: Record<string, unknown> = {}) => ({
+    ...base(),
+    workspace: { roots: [{ path: slashes(at) }], exclude: ['secret'], ...more },
+  })
+
+  test('an entry that the person removed after the dry run is not written again', async () => {
+    const w = world()
+    config(w, section(w, w.repo))
+    const { text, plan } = await planOf(w)
+    assert.match(text, /^target: the root entry of this folder/mu)
+    fs.mkdirSync(path.join(w.home, 'other'))
+    config(w, { ...base(), workspace: { roots: [{ path: slashes(path.join(w.home, 'other')) }] } })
+    const before = read(w.file)
+    const r = await apply(w, 'build', plan)
+    assert.equal(r.code, 2, r.text)
+    assert.match(r.text, /the plan is not/u)
+    assert.equal(read(w.file), before)
+  })
+
+  test('a changed exclude, other root, covering entry or grant is exit 2 and no write', async () => {
+    const other = (w: World) => ({ path: slashes(path.join(w.home, 'other')) })
+    for (const [from, to] of [
+      [(w: World) => section(w, w.repo), (w: World) => section(w, w.repo, { exclude: [] })],
+      [(w: World) => section(w, w.repo), (w: World) => section(w, w.repo, { gitignore: false })],
+      [(w: World) => section(w, w.repo), (w: World) => section(w, w.repo, { skip: [] })],
+      [
+        (w: World) => section(w, w.repo),
+        (w: World) => section(w, w.repo, { roots: [{ path: slashes(w.repo) }, other(w)] }),
+      ],
+      [(w: World) => section(w, path.dirname(w.repo)), (w: World) => section(w, w.home)],
+      [(w: World) => section(w, path.dirname(w.repo)), (w: World) => ({ ...base(), workspace: { roots: [other(w)] } })],
+      [
+        (w: World) => section(w, w.repo),
+        (w: World) => section(w, w.repo, { roots: [{ path: slashes(w.repo), write: true }] }),
+      ],
+    ] as const) {
+      const w = world()
+      fs.mkdirSync(path.join(w.home, 'other'))
+      config(w, from(w))
+      const { plan } = await planOf(w)
+      config(w, to(w))
+      const before = read(w.file)
+      const r = await apply(w, 'build', plan)
+      assert.equal(r.code, 2, r.text + JSON.stringify(to(w)))
+      assert.equal(read(w.file), before)
+    }
+  })
+
+  test('the same plan adds more only to the entry that it made itself', async () => {
+    const w = world()
+    const { plan } = await planOf(w)
+    assert.equal((await apply(w, 'build', plan)).code, 0)
+    assert.equal((await apply(w, 'test', plan)).code, 0)
+    assert.deepEqual(Object.keys(json(w).workspace.roots[0].tasks), ['build', 'test'])
+    const changed = json(w)
+    changed.workspace.exclude = ['secret']
+    config(w, changed)
+    assert.equal((await apply(w, 'app-test', plan)).code, 2)
+
+    const kept = world()
+    config(kept, section(kept, kept.repo))
+    const old = await planOf(kept)
+    assert.equal((await apply(kept, 'build', old.plan)).code, 0)
+    const second = await apply(kept, 'test', old.plan)
+    assert.equal(second.code, 2, second.text)
+  })
+})

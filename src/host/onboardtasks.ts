@@ -212,6 +212,10 @@ type Survey = {
   /** The tasks of the entry that is this folder. */
   readonly existing: readonly TaskConfig[]
   readonly notes: readonly string[]
+  /** All of the config that decides what the dry run says: it is part of the plan. */
+  readonly basis: unknown
+  /** The basis as it was before the entry of this folder, when that entry can be the work of an earlier apply. */
+  readonly without?: { readonly basis: unknown; readonly tasks: readonly TaskConfig[] }
 }
 
 const NEW_CONFIG = JSON.stringify({ mcpServers: {}, policy: [] })
@@ -230,7 +234,7 @@ const survey = async ({ root, file, env, platform, home }: DetectOptions): Promi
   const exists = loaded.ok || !loaded.missing
   const text = loaded.ok ? loaded.text : NEW_CONFIG
   const rootPath = platform === 'win32' ? root.replaceAll('\\', '/') : root
-  const none = { text, exists, rootPath, spot: { write: false }, existing: [], notes: [] }
+  const none = { text, exists, rootPath, spot: { write: false }, existing: [], notes: [], basis: null }
   if (!loaded.ok && !loaded.missing) return { ...none, refusals: loaded.lines }
   const parsed = loaded.ok ? loaded : parseConfig(text, env, process.execPath, platform)
   if (!parsed.ok) return { ...none, refusals: parsed.errors }
@@ -292,12 +296,45 @@ const survey = async ({ root, file, env, platform, home }: DetectOptions): Promi
     )
   if (added && roots.length === 0)
     notes.push('note: with one entry, a session that starts in any folder gets this folder and its tasks')
-  return { refusals, text, exists, rootPath, spot, existing, notes }
+  const section = config.workspace
+  const basisOf = (at: Spot, skipped?: number) => ({
+    entry: at.index === undefined ? 'new' : 'there',
+    write: at.write,
+    cover: at.cover === undefined ? null : roots[at.cover]!.path,
+    roots: roots.flatMap((r, i) =>
+      i === skipped
+        ? []
+        : [[r.path, entries[i]!.path ?? null, r.write, i === at.index || i === at.cover ? (r.tasks ?? []) : []]],
+    ),
+    exclude: section?.exclude ?? [],
+    skip: section?.skip ?? DEFAULT_SKIP,
+    gitignore: section?.gitignore ?? true,
+  })
+  // Apply appends a new entry, so only the last entry can be one that it made.
+  let without: Survey['without']
+  if (spot.index === roots.length - 1 && roots[spot.index]!.path === rootPath && existing.length > 0) {
+    const before = spotFor(entries.slice(0, -1), root, platform)
+    if (before.write === spot.write) without = { basis: basisOf(before, spot.index), tasks: existing }
+  }
+  return { refusals, text, exists, rootPath, spot, existing, notes, basis: basisOf(spot), without }
 }
 
-/** The hash that apply needs: the detected files and tasks, the config file and the grant of the entry. */
-const planOf = (o: DetectOptions, d: Found, s: Survey): string =>
-  digest(JSON.stringify([planText(o.root, d.inputs, d.found, digest), o.file, s.spot.write])).slice(0, 16)
+/** The hash that apply needs: the detected files and tasks, the config file and the basis of the config. */
+const planOf = (o: DetectOptions, d: Found, basis: unknown): string =>
+  digest(JSON.stringify([planText(o.root, d.inputs, d.found, digest), o.file, basis])).slice(0, 16)
+
+/**
+ * True when `plan` is that of the config now. It is also true for a config that differs only by the entry of this folder
+ * with tasks of this plan: an earlier apply of the same plan made it, so a second one can add more.
+ */
+const planHolds = (o: DetectOptions, d: Found, s: Survey, plan: string): boolean =>
+  planOf(o, d, s.basis) === plan ||
+  (s.without !== undefined &&
+    s.without.tasks.every(t => {
+      const c = d.found.candidates.find(c => c.name === t.name)
+      return c !== undefined && stateOf(s.without!.tasks, c).is === 'there'
+    }) &&
+    planOf(o, d, s.without.basis) === plan)
 
 /** Why a task could not start: its command is looked up as the server looks it up at its start. */
 const programProblem = (c: Candidate, { env, platform }: DetectOptions): string | undefined => {
@@ -323,7 +360,7 @@ const targetLine = (s: Survey): string =>
 export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): Promise<string[]> => {
   const d = detect(o)
   const s = await survey(o)
-  const plan = planOf(o, d, s)
+  const plan = planOf(o, d, s.basis)
   const perTask = new Map<string, string>()
   const take: string[] = []
   for (const c of d.found.candidates) {
@@ -411,7 +448,7 @@ const decide = async (
   const d = detect(o)
   const s = await survey(o)
   if (s.refusals.length > 0) return refuse(...s.refusals)
-  if (planOf(o, d, s) !== plan)
+  if (!planHolds(o, d, s, plan))
     return refuse(
       'the plan is not ' +
         shown(plan) +
