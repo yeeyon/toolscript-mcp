@@ -1,5 +1,5 @@
 - A program that awaits a promise after it rejected gets the error at its `await`, and no longer loses the whole run. A
-  rejection that it never handles is a console line.
+  promise that is still rejected and unhandled when the program ends is the error of the run.
 - `console.log` shows the name and message of an `Error`, `undefined`, and the entries of a `Map` and a `Set`.
 - The line numbers of a program error are those of the program, a syntax error shows no frame of the runner, and a
   thrown object shows its content.

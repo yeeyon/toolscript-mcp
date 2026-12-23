@@ -253,14 +253,33 @@ const cases = {
     assert.deepEqual(r.outcome.logs, [])
   },
 
-  'a rejection that the program never handles is a console line': async () => {
+  'a rejection that is still unhandled when the program ends is the error of the run': async () => {
     const r = await run(`
       console.log("a")
       for (let i = 1; i <= 5; i++) Promise.reject(new Error("lost " + i))
       return 1`)
-    assert.equal(value(r), 1)
-    const line = i => `unhandled rejection: Error: lost ${i}`
-    assert.deepEqual(r.outcome.logs, ['a', line(1), line(2), line(3), 'unhandled rejections: 2 more'])
+    assert.equal(r.outcome.t, 'error')
+    assert.match(r.outcome.message, /^Error: lost 1\n {4}at code\.js:3:\d+\nand 4 more\nThe program did not wait /)
+    assert.deepEqual(r.outcome.logs, ['a'])
+    const own = await run('Promise.reject(new Error("lost"))\nawait sleep(1)\nthrow new Error("own")')
+    assert.match(own.outcome.message, /^Error: own\n/)
+    assert.deepEqual(own.outcome.logs, ['unhandled rejection: Error: lost'])
+  },
+
+  'a program that can go no further after a rejection ends at once with it': async () => {
+    const r = await run(`return await new Promise(async done => done(await call("mcp__s__fail")))`, {
+      timeoutMs: 30000,
+    })
+    // The reason, not the time limit: the run ended before it.
+    assert.match(r.outcome.message, /^Error: boom\nThe program did not wait /)
+  },
+
+  'a handler that comes after the last answer, in the same turn, is in time': async () => {
+    const r = await run(`
+      const p = Promise.reject(new Error("later"))
+      await call("mcp__s__t")
+      return await p.catch(e => e.message)`)
+    assert.equal(value(r), 'later')
   },
 
   'a reason or a thrown value that cannot be read does not end the runner': async () => {
@@ -268,13 +287,15 @@ const cases = {
       Promise.reject({ toJSON() { throw 1 }, toString() { throw 2 } })
       Promise.reject(new Proxy({}, { getPrototypeOf() { throw 3 }, get() { throw 4 } }))
       return 1`)
-    assert.equal(value(r), 1)
-    assert.equal(r.outcome.logs.length, 2)
-    for (const line of r.outcome.logs) assert.match(line, /^unhandled rejection: /)
+    assert.match(r.outcome.message, /^\(the value cannot be read\)\nand 1 more\n/)
     const thrown = await run(
       'const e = new Error(); Object.defineProperty(e, "message", { get() { throw 1 } }); throw e',
     )
     assert.equal(thrown.outcome?.message, 'Error: the thrown value cannot be read')
+    const lost = await run(
+      'const e = new Error(); Object.defineProperty(e, "message", { get() { throw 1 } }); Promise.reject(e)',
+    )
+    assert.match(lost.outcome?.message, /^Error: the thrown value cannot be read\n/)
   },
 
   'console prints an Error, undefined, a Map and a Set as something to read': async () => {

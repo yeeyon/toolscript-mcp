@@ -415,6 +415,27 @@ describe('run_code', () => {
     assert.deepEqual(leftDirs(), [], 'the exchange dir is removed')
   })
 
+  test('failed writes that nothing awaits are the error of the run, not its success', async () => {
+    const { run } = setup()
+    const r = await run(
+      'const move = async key => { await call("mcp__f__fail", { key }) }\n;["A-1", "A-2"].forEach(move)\nawait call("mcp__f__slow", {})\nreturn "moved 2 issues"',
+    )
+    assert.equal(r.isError, true, r.text)
+    assert.ok(r.text.includes('server error') && r.text.includes('and 1 more'), r.text)
+    assert.ok(r.text.includes('did not wait'), r.text)
+    assert.ok(!r.text.includes('moved 2 issues'), r.text)
+  })
+
+  test('a promise that can never settle after a rejection ends the run at once', async () => {
+    const { run } = setup()
+    const r = await run(
+      'const v = await new Promise(async done => {\n  const r = await call("mcp__f__fail", {})\n  done(r)\n})\nreturn v',
+    )
+    assert.equal(r.isError, true, r.text)
+    assert.ok(r.text.includes('server error') && r.text.includes('did not wait'), r.text)
+    assert.ok(!r.text.includes('timeout'), 'the time limit did not end it: ' + r.text)
+  })
+
   test('a later search shows the shape of a result the session saw', async () => {
     const { run, ctx, downstream } = setup()
     const r = await run('return await call("mcp__f__echo", { n: 1 })')

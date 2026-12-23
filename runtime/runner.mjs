@@ -45,20 +45,30 @@ const emit = msg => {
 }
 
 // A promise can reject before the program awaits it: without these two, Node ends
-// the process. The program still gets the error at its await ('rejectionHandled'),
-// and one that it never handles is a console line of the result.
+// the process. The program still gets the error at its await ('rejectionHandled').
+// One that is still unhandled when the program ends is the error of the run.
 const rejected = new Map()
 process.on('unhandledRejection', (reason, promise) => rejected.set(promise, reason))
 process.on('rejectionHandled', promise => rejected.delete(promise))
 const REJECTION_LINES = 3
-// The context's text of a reason. The reason is the program's value: only the context reads it.
+const NOT_AWAITED = 'The program did not wait for this promise: await each promise, or catch its error.'
+// The context's texts of a reason: a console line, and the error of the run. The
+// reason is the program's value: only the context reads it.
 let rejectionLine
+let rejectionError
 
 const rejectionLines = () => {
   const lines = [...rejected.values()].slice(0, REJECTION_LINES).map(reason => String(rejectionLine(reason)))
   const more = rejected.size - lines.length
   if (more > 0) lines.push(`unhandled rejections: ${more} more`)
   return lines
+}
+
+// The error result for a program that ended with a rejection still unhandled.
+const notAwaited = logs => {
+  const [first] = rejected.values()
+  const more = rejected.size > 1 ? [`and ${rejected.size - 1} more`] : []
+  return { t: 'error', message: [String(rejectionError(first)), ...more, NOT_AWAITED].join('\n'), logs }
 }
 
 // A pipe takes the line in the background. process.exit drops a write that is
@@ -68,8 +78,13 @@ const finish = msg => {
   finished = true
   // Node reports a rejection after the microtasks, so the last ones show one turn later.
   setImmediate(() => {
-    msg.logs.push(...rejectionLines())
-    process.stdout.write(lineOf(msg), () => process.exit(0))
+    let out = msg
+    if (rejected.size > 0) {
+      // A program with its own error keeps it: the rejections are console lines.
+      if (msg.t === 'done') out = notAwaited(msg.logs)
+      else msg.logs.push(...rejectionLines())
+    }
+    process.stdout.write(lineOf(out), () => process.exit(0))
   })
 }
 
@@ -88,6 +103,7 @@ const linesOf = text => {
 // Host side of the bridge: the context calls post(kind, a, b, c) with strings.
 // `deliver` is the context's answer function, set after the bootstrap runs.
 const waiting = new Set()
+let sleeping = 0
 let deliver
 const post = (kind, a, b, c) => {
   try {
@@ -118,7 +134,14 @@ const post = (kind, a, b, c) => {
     } else if (kind === 'sleep') {
       // No longer than the run can last: the wall-clock timer ends it first.
       const id = Number(a)
-      setTimeout(() => deliver(id, '{"ok":true,"value":null}'), Math.min(Number(b), timeoutMs))
+      sleeping++
+      setTimeout(
+        () => {
+          sleeping--
+          deliver(id, '{"ok":true,"value":null}')
+        },
+        Math.min(Number(b), timeoutMs),
+      )
     } else if (kind === 'done') {
       finish({ t: 'done', value: String(a), logs: linesOf(String(b)) })
     } else if (kind === 'error') {
@@ -281,6 +304,10 @@ const BOOTSTRAP = String.raw`
     return [errorText(e), ...frames].join('\n')
   }
 
+  globalThis.__unhandled = reason => {
+    try { return describe(reason) } catch { return 'Error: the thrown value cannot be read' }
+  }
+
   globalThis.__start = main => {
     Promise.resolve().then(main).then(
       v => {
@@ -345,8 +372,9 @@ try {
   const start = runSync('globalThis.__start', 'x.js')
   const logsOf = runSync('globalThis.__logs', 'x.js')
   rejectionLine = runSync('globalThis.__rejection', 'x.js')
+  rejectionError = runSync('globalThis.__unhandled', 'x.js')
   runSync('delete globalThis.__deliver; delete globalThis.__start', 'x.js')
-  runSync('delete globalThis.__logs; delete globalThis.__rejection', 'x.js')
+  runSync('delete globalThis.__logs; delete globalThis.__rejection; delete globalThis.__unhandled', 'x.js')
 
   // The saved functions, each compiled in the context as its own file. One
   // that does not compile throws its error when the program calls it, and its
@@ -364,7 +392,13 @@ try {
   start(compileProgram(input.code))
 
   // Answer delivery: poll the exchange dir for the host's result files.
+  // With a rejection unhandled and nothing pending, no code of the program runs
+  // again: its handler cannot come. One full turn passes before the run ends.
+  let wasStuck = false
   const timer = setInterval(() => {
+    const stuck = rejected.size > 0 && waiting.size === 0 && sleeping === 0
+    if (stuck && wasStuck) finish({ t: 'done', value: 'null', logs: linesOf(String(logsOf())) })
+    wasStuck = stuck
     for (const id of waiting) {
       const file = path.join(xdir, `r${id}.json`)
       let text
