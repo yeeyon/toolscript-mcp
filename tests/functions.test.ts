@@ -90,6 +90,26 @@ describe('function files', () => {
     }
   })
 
+  test('functionsFor matches a short word of the query only as a whole word, and no filler word', () => {
+    const all = [
+      fn('buildFailure', 'async () => 1', 'Why an Azure DevOps build failed, in one call.'),
+      fn('desktop', 'async () => 1', 'Bind one desktop window and get checked helpers.'),
+      fn('weather', 'async () => 1', 'Get the weather of one city.'),
+      fn('pr', 'async () => 1', 'Open a review.'),
+      fn('lastCiRun', 'async () => 1', 'The newest pipeline.'),
+      fn('on', 'async () => 1', 'Switches a light.'),
+    ]
+    const found = (query: string) => functionsFor(all, [], query).map(f => f.name)
+    assert.deepEqual(found('list issues in jira'), [])
+    assert.deepEqual(found('to my or of by'), [])
+    assert.deepEqual(found('build failure'), ['buildFailure'])
+    assert.deepEqual(found('builds'), [])
+    assert.deepEqual(found('fail'), ['buildFailure'])
+    assert.deepEqual(found('pr'), ['pr'])
+    assert.deepEqual(found('ci'), ['lastCiRun'])
+    assert.deepEqual(found('on'), ['on'])
+  })
+
   test('signatureOf shows the parameters', () => {
     assert.equal(signatureOf(CODE), '({ cloudId, jql })')
     assert.equal(signatureOf('async args => args'), '(args)')

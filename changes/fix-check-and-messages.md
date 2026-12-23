@@ -6,3 +6,5 @@
 - A short entry of `search_tools` shows the description of a tool that starts on its second line.
 - `const { name } = lib` and `lib?.name` load the saved function. A saved function that a program does not name is no
   longer called "not a saved function".
+- A query word of `search_tools` with fewer than 4 letters matches only a whole word of a saved function, so "in" or
+  "to" no longer lists each of them.

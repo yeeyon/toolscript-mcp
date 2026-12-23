@@ -280,6 +280,24 @@ export const signatureOf = (code: string): string => {
   return oneLine(params.startsWith('(') ? params : `(${params})`)
 }
 
+// Words that say nothing about which function a query wants.
+const FILLER_WORDS: ReadonlySet<string> = new Set('an and at by for in is it me my of on or the to'.split(' '))
+// The words of a name or a description, `lastCiRun` as last, ci and run.
+const wordsOf = (text: string): string[] =>
+  text
+    .replace(/([a-z0-9])([A-Z])|([A-Z])([A-Z][a-z])/g, '$1$3 $2$4')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+
+// A short word is a part of many words ("in" of "window"), so it matches only a whole word.
+const holds = (f: SavedFunction, word: string): boolean => {
+  const name = f.name.toLowerCase()
+  if (name === word) return true
+  if (FILLER_WORDS.has(word)) return false
+  if (word.length < 4) return [...wordsOf(f.name), ...wordsOf(f.description)].includes(word)
+  return name.includes(word) || f.description.toLowerCase().includes(word)
+}
+
 /**
  * The functions for a search_tools result: those whose code names one of
  * the found tools, and those whose name or description holds a word of the
@@ -295,10 +313,7 @@ export const functionsFor = (
     .split(/[^a-z0-9]+/)
     .filter(w => w.length > 1)
   return functions.filter(
-    f =>
-      wanted.length === 0 ||
-      tools.some(t => f.code.includes(t)) ||
-      wanted.some(w => f.name.toLowerCase().includes(w) || f.description.toLowerCase().includes(w)),
+    f => wanted.length === 0 || tools.some(t => f.code.includes(t)) || wanted.some(w => holds(f, w)),
   )
 }
 
