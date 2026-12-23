@@ -118,6 +118,7 @@ import {
   changesText,
   classifyCallError,
   runLine,
+  markView,
   runRecord,
   type CallClass,
   type CallDecision,
@@ -410,7 +411,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
         result.images.length === 0 && {
           gain: { downstreamBytes, returnedBytes: Buffer.byteLength(result.text) },
         }),
-      calls,
+      calls: calls.map(c => markView(c, ctx.config.policy, ctx.config.guards)),
       known,
       ...(changes !== undefined && { changes }),
       ...(functions !== undefined && { functions }),

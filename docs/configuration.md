@@ -413,7 +413,8 @@ A variable that is set but empty stops the start: unset it, or name a view.
   server's own. Such text can name other servers and tools.
 - An unknown name, or a fault in any view, stops the start. The error lists the views that you have.
 - With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only.
-- Each [run log](#run-log) line of a view has `virtual`.
+- Each [run log](#run-log) line of a view has `virtual`. A call that a rule of the view stopped has `view`, and `runs`
+  says so.
 - `run` and `functions try` do not take a view yet. With `TOOLSCRIPT_VIRTUAL` set, they stop.
 
 Before you add `virtual`, update each client entry that reads this config. 1.1.6 and older do not start with that key.

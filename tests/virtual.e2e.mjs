@@ -20,6 +20,7 @@ import { CLAUDE_CODE_CAPABILITIES, createClient, streamTransport, within } from 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const MAIN = process.env.TOOLSCRIPT_E2E_MAIN || path.join(ROOT, 'dist', 'host', 'main.js')
 const SERVER = path.join(ROOT, 'tests', 'virtual-server.mjs')
+const TASK_CHILD = path.join(ROOT, 'tests', 'task-child.mjs')
 const OLD = process.argv.flatMap((a, i) => (a === '--old' ? [path.resolve(process.argv[i + 1])] : []))
 
 const folders = []
@@ -152,8 +153,9 @@ const envOf = (s, extra) => {
   }
 }
 
-const spawnHost = (s, { main = MAIN, args = [], env = {} } = {}) => {
+const spawnHost = (s, { main = MAIN, args = [], env = {}, cwd } = {}) => {
   const child = spawn(process.execPath, [main, '--config', s.file, ...args], {
+    ...(cwd && { cwd }),
     env: envOf(s, env),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -631,6 +633,94 @@ test('tools and doctor follow the tool globs and the rules of a view, with the s
   assert.match(doctor.text, /tracker: connected, 62 tools/)
   assert.doesNotMatch(doctor.text, /secret_/)
   assert.doesNotMatch(doctor.text, /matches no tool/)
+})
+
+test('a lazy server in a view: the stored list shows no hidden tool, and a call of a shown one starts it', async () => {
+  const s = setup({ extra: true })
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.mcpServers.tracker.lazy = true
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  // With no view first: it starts the server and stores its whole tool list.
+  const flat = await open(s, 'legacy')
+  try {
+    assert.match(await flat.search('mcp__tracker__secret_export'), /secret_export/)
+  } finally {
+    await flat.close()
+  }
+  const stored = fs.readFileSync(path.join(s.home, '.toolscript-mcp', 'learned', 'tools.json'), 'utf8')
+  assert.match(stored, /secret_export/)
+  const first = path.join(s.logs, 'tracker.first')
+  fs.rmSync(first)
+  const host = await open(s, 'legacy', NARROW)
+  try {
+    const texts = []
+    for (const query of ['', 'tracker', 'export', 'get thing']) texts.push(await host.search(query))
+    assert.match(texts.join('\n'), /get_thing_1/)
+    assert.doesNotMatch(texts.join('\n'), /secret_/)
+    assert.ok(!fs.existsSync(first), 'a search started the server')
+    assert.match(await host.run(`return await call("mcp__tracker__get_thing_1", {})`), /get_thing_1/)
+    assert.ok(fs.existsSync(first), 'the call did not start the server')
+    const hidden = await host.run(`const n = "secret_export"; return await call("mcp__tracker__" + n, {})`)
+    assert.match(hidden, /no tool \\?"mcp__tracker__secret_export/)
+  } finally {
+    await host.close()
+  }
+  assert.deepEqual(callsOf(s, 'tracker'), ['get_thing_1'])
+})
+
+/** One run_code of a 2026-07-28 client with Tasks and roots. It answers the roots request with no root. */
+const taskRun = async (host, code) => {
+  const params = { name: 'run_code', arguments: { code } }
+  const first = await host.ask('tools/call', params)
+  if (first.resultType !== 'input_required') return first
+  return host.ask('tools/call', {
+    ...params,
+    requestState: first.requestState,
+    inputResponses: { roots: { roots: [] } },
+  })
+}
+
+test('TOOLSCRIPT_TASKS=auto in a view without read_task: the program gets the plain result of start_task, and no task', async () => {
+  const s = setup()
+  const project = tempDir('project')
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  const build = { command: process.execPath, args: [TASK_CHILD, 'gate', 'build', '23'], background: true }
+  config.workspace = { roots: [{ path: project, tasks: { build } }] }
+  config.policy = [{ match: 'mcp__workspace__start_task', action: 'allow' }, ...config.policy]
+  config.virtual.blind = { servers: { workspace: { tools: ['start_task'] } } }
+  config.virtual.sighted = { servers: { workspace: { tools: ['start_task', 'read_task'] } } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const capabilities = { extensions: { 'io.modelcontextprotocol/tasks': {} }, roots: {} }
+  const session = view =>
+    openWith(
+      s,
+      'auto',
+      {
+        args: ['--virtual', view],
+        cwd: project,
+        env: { TOOLSCRIPT_TASKS: 'auto', TOOLSCRIPT_BACKGROUND_PROMOTE_MS: '200' },
+      },
+      capabilities,
+    )
+  const start = 'return await call("mcp__workspace__start_task", {task: "build"})'
+  // The control: with the reader in the view, the host follows the command as a task.
+  const sighted = await session('sighted')
+  try {
+    assert.equal((await taskRun(sighted, start)).resultType, 'task')
+  } finally {
+    await sighted.close()
+  }
+  const blind = await session('blind')
+  try {
+    const result = await taskRun(blind, start)
+    assert.equal(result.resultType, 'complete', JSON.stringify(result))
+    assert.equal(result.isError, false, result.content[0].text)
+    assert.match(result.content[0].text, /"run"/)
+    const read = await taskRun(blind, 'return await call("mcp__workspace__read_task", {run: "0"})')
+    assert.match(read.content[0].text, /no (MCP )?tool \\?"mcp__workspace__read_task/)
+  } finally {
+    await blind.close()
+  }
 })
 
 test('a function that a view drops is one line on stderr for the process, and no text of the model', async () => {

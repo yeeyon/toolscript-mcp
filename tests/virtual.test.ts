@@ -10,7 +10,7 @@ import { parseConfig, type Config, type ServerKey } from '../src/core/config.ts'
 import { askText, checkCall, decide, refusedReport } from '../src/core/policy.ts'
 import { narrowDownstream, type Downstream } from '../src/host/downstream.ts'
 import { functionsOf } from '../src/core/functions.ts'
-import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
+import { markView, parseRunLine, runLine, runRecord, runsReport } from '../src/core/runlog.ts'
 import { describeSkills } from '../src/core/skills.ts'
 import { askedVirtual, unknownViewText, functionsInView, inViewTool, narrowConfig } from '../src/core/virtual.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
@@ -369,4 +369,38 @@ test('the servers of a view list its tools only, in every state and in each link
   )
   assert.equal(narrowDownstream(downstream, undefined), downstream)
   assert.equal(narrowDownstream(downstream, narrow({ servers: { a: {} } }).virtual), downstream)
+})
+
+test('runs says that a rule of the view decided a call, and never advises an allow rule for it', () => {
+  const c = narrow(
+    {
+      servers: { a: {} },
+      policy: [
+        { match: 'mcp__a__x', action: 'ask' },
+        { match: 'mcp__a__y', action: 'deny' },
+      ],
+    },
+    { policy: [{ match: 'mcp__a__z', action: 'deny' }] },
+  )
+  const call = (tool: string, decision: 'unapproved' | 'denied') =>
+    markView({ tool, decision, ms: 0, ok: false, error: decision }, c.policy, c.guards)
+  const calls = [call('mcp__a__x', 'unapproved'), call('mcp__a__y', 'denied'), call('mcp__a__z', 'denied')]
+  assert.deepEqual(
+    calls.map(l => l.view),
+    [true, true, undefined],
+  )
+  // A tool that only the config asks for keeps the advice of the config.
+  assert.equal(call('mcp__a__w', 'unapproved').view, undefined)
+  const now = new Date(1000)
+  const lines = (calls_: typeof calls) => {
+    const known = new Set(calls_.map(l => l.tool))
+    const record = runRecord({ now, id: '1', ms: 1, ending: 'refused', chars: 1, calls: calls_, known, virtual: 'one' })
+    const read = parseRunLine(runLine(record).trim())
+    return runsReport([read], { last: 1, now }, () => 'tools').lines.join('\n')
+  }
+  const view = lines(calls.slice(0, 2))
+  assert.match(view, /unapproved: an ask rule of the virtual server/)
+  assert.match(view, /denied: a deny rule of the virtual server/)
+  assert.doesNotMatch(view, /add an allow rule/)
+  assert.match(lines([call('mcp__a__w', 'unapproved')]), /add an allow rule/)
 })
