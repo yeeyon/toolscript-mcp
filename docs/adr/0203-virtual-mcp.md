@@ -7,7 +7,8 @@ This record covers slice 1, a named view of servers, and slice 3, tools and rule
 
 A virtual server is a named, smaller view of the one config. The key `virtual` of the config file holds the views.
 A process serves one of them: `--virtual <name>`, else `TOOLSCRIPT_VIRTUAL`. The flag wins. With neither, it serves the whole
-config, as before. An empty variable is no variable.
+config, as before. A variable that is set but empty stops the start: a client entry such as `"${VIEW:-}"` must not
+become the whole config.
 
 ```json
 "virtual": { "uat": { "description": "Work, UAT", "servers": { "grafana-uat": {}, "tracker": {} } } }
@@ -26,11 +27,20 @@ The config does not hold the tool names, so the filter is at the one source of e
 only. The catalog, ranking, suggestions, the check before a run, Skills targets, hint proposals and each call read those
 lists. So a tool that a server adds later, also during a run, passes the same test. `run_code` also tests the name first:
 a name outside the view is not denied, asked or guarded by name, and a connected server gets no request for it. A saved
-function is in the view when each tool name that it writes is in it.
+function that holds the full name of a hidden tool (`mcp__<key>__<tool>`, or `tools.<key>.<tool>`) is left out. A bare
+tool name is a common word, and leaves nothing out: the call is refused.
 
 A name outside the view gets the answer of a name that no server lists, also when a `deny` rule of the config matches it.
 The other order would answer for a hidden tool in a way that a name that does not exist gets too, and say which rule
 names it.
+A function is served as its text, so the text is what the rule reads: a function is left out when its code, or the code of one that
+it takes from `lib`, holds the key of a hidden server as a whole word (the characters of a key, `[A-Za-z0-9_-]`, are the word) or
+`mcp__<key>__`. Comments count. This also drops a function that only mentions such a key, on purpose: a key as a word is cheap to
+avoid, and a rule that follows how code reaches a server misses a form. Each dropped name is one line on stderr, never text for a
+model.
+
+The server, `doctor`, `tools` and `login` read their config through one step (`loadViewConfig` in `src/host/start.ts`), so none of
+them starts a server outside the view. The commands that only edit files read the whole config.
 
 ## One rule
 
@@ -60,7 +70,7 @@ The attacker is the program that the model writes, and the text that it reads. T
 | Read a hidden name from `search_tools`, a suggestion, the instructions or a skill | Hidden servers are not in the config that these read, and hidden tools are not in the lists |
 | Wait for a server to add a hidden tool during a run | Each list passes the filter |
 | Run a tool that the view asks for under an `allow` rule, or with a name built at run time | Refused. Only the prompt before the run approves it |
-| Reach a hidden tool through a saved function | A function that writes a hidden tool is not loaded, listed or served. A name that it builds is refused at the call |
+| Reach a hidden tool through a saved function | A function whose code holds a hidden key as a word, or the full name of a hidden tool, is not loaded, listed or served. A name that it builds from parts is refused at the call |
 | Pick another view by an argument, a header, the roots or a project file | Nothing reads them. The view is fixed at the start of the process |
 | Read a kept result or a saved file of another view | They belong to one process, and a process has one view |
 | Reach a hidden server through the shared broker | The broker decides no policy. A host links only the servers of its config |

@@ -13,6 +13,7 @@ import {
   type ServerKey,
 } from '../core/config.ts'
 import { errorText } from '../core/protocol.ts'
+import { askedVirtual, narrowConfig, unknownViewText } from '../core/virtual.ts'
 
 // The package folder or its bin shim, inside node_modules: an npx cache or an npm install.
 const FROM_NPM = /[\\/]node_modules[\\/](\.bin[\\/])?toolscript-mcp([\\/]|$)/i
@@ -26,7 +27,13 @@ export const detectLaunch = (script: string): Launch =>
  * file does not exist.
  */
 export type Loaded =
-  | { readonly ok: true; readonly config: Config; readonly text: string }
+  | {
+      readonly ok: true
+      readonly config: Config
+      readonly text: string
+      /** The whole config, when `config` is a view of it. */
+      readonly flat?: Config
+    }
   | { readonly ok: false; readonly lines: readonly string[]; readonly missing: boolean }
 
 /** The config in `file`, or the lines that say why it cannot be read. */
@@ -45,6 +52,21 @@ export const loadConfig = (file: string, env: Env, platform: string): Loaded => 
   return parsed.ok
     ? { ...parsed, text }
     : { ok: false, lines: [`the config ${file} has errors:`, ...parsed.errors.map(e => `  ${e}`)], missing: false }
+}
+
+/**
+ * `loadConfig`, then the view that the process asks for (`--virtual` as `flag`, else `TOOLSCRIPT_VIRTUAL`). The server and each
+ * command that starts or calls a server read their config here, so none of them sees a server outside the view. A view that the
+ * config does not have is an error: there is no way back to the whole config.
+ */
+export const loadViewConfig = (file: string, env: Env, platform: string, flag?: string): Loaded => {
+  const loaded = loadConfig(file, env, platform)
+  const asked = askedVirtual(flag, env)
+  if (!loaded.ok || asked === undefined) return loaded
+  const config = narrowConfig(loaded.config, asked.name)
+  if (config === undefined)
+    return { ok: false, lines: [unknownViewText(asked, file, [...loaded.config.virtuals!.keys()])], missing: false }
+  return { ...loaded, config, flat: loaded.config }
 }
 
 /**

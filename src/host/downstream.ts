@@ -668,19 +668,25 @@ export type ShareOptions = {
   readonly protocol?: (key: ServerKey) => Protocol
 }
 
+const shownTools = (view: Virtual | undefined, key: string, tools: readonly DownstreamTool[]) =>
+  tools.filter(t => inViewTool(view, key, t.name))
+
+/** The states with the tools of the view only. */
+export const narrowStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>
+  states.map(s => ('tools' in s ? { ...s, tools: shownTools(view, s.key, s.tools) } : s))
+
 /**
  * The downstream of a virtual server with tool globs (issue #203): each list of tools holds the tools of the view only, so
  * the catalog, the search, the suggestions, the check before a run, hints, Skills and each call see no other name.
  */
 export const narrowDownstream = (downstream: Downstream, view: Virtual | undefined): Downstream => {
   if (view === undefined || [...view.servers.values()].every(globs => globs === undefined)) return downstream
-  const shown = (key: string, tools: readonly DownstreamTool[]) => tools.filter(t => inViewTool(view, key, t.name))
   return {
     ...downstream,
-    states: () => downstream.states().map(s => ('tools' in s ? { ...s, tools: shown(s.key, s.tools) } : s)),
+    states: () => narrowStates(downstream.states(), view),
     client: async (key, signal) => {
       const link = await downstream.client(key, signal)
-      return link.ok ? { ...link, tools: shown(key, link.tools) } : link
+      return link.ok ? { ...link, tools: shownTools(view, key, link.tools) } : link
     },
   }
 }

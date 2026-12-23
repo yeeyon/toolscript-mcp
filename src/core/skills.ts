@@ -44,6 +44,8 @@ export type SkillInput = {
   readonly caps?: SkillCaps | undefined
   /** The view of this process (issue #203): a function that writes a tool outside it has no skill. */
   readonly view?: Virtual | undefined
+  /** The name of each function that the view leaves out. */
+  readonly dropped?: ((name: string) => void) | undefined
 }
 
 /** The reader limits of the host: files in a folder (in name order), and bytes in a file. */
@@ -436,10 +438,11 @@ const functionParts = (
   files: readonly SkillFunctionFile[],
   taken: ReadonlySet<string>,
   view?: Virtual,
+  dropped?: (name: string) => void,
 ): FunctionPart[] => {
   const used = new Set(taken)
   // A function with `skill: off` has no skill, no entry of `more-hints` and no share of a cap; it is in no part.
-  return functionsInView(functionsOf(files), view)
+  return functionsInView(functionsOf(files), view, dropped)
     .filter(f => f.skill !== 'off')
     .sort((a, b) => compare(a.name, b.name))
     .map((f): FunctionPart => {
@@ -520,7 +523,12 @@ type Plan = { readonly list: readonly Part[]; readonly functions: readonly Funct
 const planOf = (input: SkillInput): Plan => {
   const { max, chars } = input.caps ?? { max: SKILLS_MAX, chars: SKILLS_LIST_CHARS }
   const hints = hintSkills(input.hints, input.targets)
-  const functions = functionParts(input.functions, new Set([MORE_HINTS, ...hints.map(h => h.name)]), input.view)
+  const functions = functionParts(
+    input.functions,
+    new Set([MORE_HINTS, ...hints.map(h => h.name)]),
+    input.view,
+    input.dropped,
+  )
   const own = functions.filter(p => p.own).sort((a, b) => compare(a.name, b.name))
   const plain = functions.filter(p => !p.own)
   const all = [...own, ...hints]

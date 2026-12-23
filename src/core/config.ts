@@ -985,17 +985,20 @@ const parseVirtual = (
     for (const [key, entry] of listed) {
       const place = at(`${path}.servers`, key)
       const server = serverKey(key)
-      if (server === undefined || !servers.has(server)) errors.push(`${place}: mcpServers has no server of this key`)
+      const known = server !== undefined && servers.has(server)
+      if (!known && key === WORKSPACE_KEY) errors.push(`${place}: the config has no "workspace" section`)
+      else if (!known) errors.push(`${place}: mcpServers has no server of this key`)
       if (!isObject(entry)) {
         errors.push(`${place}: must be an object`)
         continue
       }
       unknownKeys(entry, ['tools'], place, errors)
       const tools = parseViewTools(entry.tools, `${place}.tools`, errors)
-      if (server !== undefined) keys.set(server, tools)
+      if (known) keys.set(server, tools)
     }
     const policy = parsePolicy(view.policy, errors, `${path}.policy`)
-    views.set(name, { name, servers: keys, policy })
+    const hidden = new Set([...servers.keys()].filter(key => !keys.has(key)))
+    views.set(name, { name, servers: keys, hidden, policy })
   }
   return views
 }

@@ -392,6 +392,7 @@ The names and URLs are examples. Add the flag to the client entry, then restart 
 ```
 
 If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wins over the variable.
+A variable that is set but empty stops the start: unset it, or name a view.
 
 - A name has 1 to 32 lower-case letters, digits and hyphens.
 - A view has `servers`, and an optional `description` and `policy`. A server entry is `{}`, or `{ "tools": [...] }`.
@@ -402,11 +403,16 @@ If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wi
   rule lifts an `ask` of a view: the person is asked before the run, for a name that the program writes as a string.
 - List `workspace` to keep the built-in [Workspace](workspace.md) in a view.
 - Only the servers of the view start. A call to another server gets the answer for a name that no server lists.
-- A saved function is in a view when each tool that it names is in the view.
+- A saved function is left out when its code holds the key of a server outside the view as a word. Comments count.
+  The same holds for a function that it takes from `lib`. One line on stderr names it.
+- A `mcp__<key>__` name of such a server in its description leaves it out too. Plain words there do not.
+- A saved function that writes the full name of a hidden tool (`mcp__<key>__<tool>`) is left out too. A bare tool name
+  does not: the call itself is refused.
 - The `policy` of the config applies as before. A view never lets a tool run with less approval.
 - Text is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
   server's own. Such text can name other servers and tools.
-- An unknown name, or a fault in any view, stops the start.
+- An unknown name, or a fault in any view, stops the start. The error lists the views that you have.
+- With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only.
 - Each [run log](#run-log) line of a view has `virtual`.
 - `run` and `functions try` do not take a view yet. With `TOOLSCRIPT_VIRTUAL` set, they stop.
 

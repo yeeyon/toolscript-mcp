@@ -21,9 +21,7 @@ import os from 'node:os'
 import { parseArgs } from 'node:util'
 import { configPath, nestedStart, protocolOf, unknownLegacyLine } from '../core/config.ts'
 import { errorText } from '../core/protocol.ts'
-import { askedVirtual, narrowConfig } from '../core/virtual.ts'
 import { ALLOW_USAGE, runAllow } from './allow.ts'
-import { printable } from '../core/policy.ts'
 import { gainDays } from '../core/gain.ts'
 import { GAIN_USAGE, runGain, terminalAsk } from './gain.ts'
 import { RUNS_USAGE, runRuns, runTools, TOOLS_USAGE } from './diagnose.ts'
@@ -45,7 +43,7 @@ import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
 import { promoteAfter, waitCap } from '../core/background.ts'
-import { detectLaunch, loadConfig, loginFor } from './start.ts'
+import { detectLaunch, loadViewConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
 import { bindStep, bindWorkspace, linkOf, type Binding, type Step } from './workspace/bind.ts'
@@ -145,15 +143,10 @@ try {
 }
 
 const file = configPath(flag, process.env, process.platform, os.homedir())
-const loaded = loadConfig(file, process.env, process.platform)
+// The view is picked here and never again (issue #203).
+const loaded = loadViewConfig(file, process.env, process.platform, virtualFlag)
 if (!loaded.ok) fail(loaded.lines)
-// The view is picked here and never again (issue #203). A name that the config does not have stops the start: there is no
-// way back to the flat config.
-const asked = askedVirtual(virtualFlag, process.env)
-const narrowed = asked === undefined ? loaded.config : narrowConfig(loaded.config, asked.name)
-if (narrowed === undefined)
-  fail([`${asked!.from}: the config ${file} has no virtual server ${printable(JSON.stringify(asked!.name))}`])
-const config = narrowed
+const { config } = loaded
 // An invalid TOOLSCRIPT_GAIN_DAYS is said once at the start, not at the first rotation of the run log.
 const gainNote = gainDays(process.env.TOOLSCRIPT_GAIN_DAYS).note
 if (gainNote !== undefined) log(gainNote)

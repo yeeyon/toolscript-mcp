@@ -37,7 +37,8 @@ import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { CONNECT_TIMEOUT_MS, listAll, serverFetch } from './downstream.ts'
 import { isLoopbackHttp, oauthProvider, readStore, storeFile, type Stored } from './oauth.ts'
-import { loadConfig } from './start.ts'
+import { loadViewConfig } from './start.ts'
+import { inViewTool } from '../core/virtual.ts'
 
 export const LOGIN_USAGE = 'usage: toolscript-mcp login <server> [--config <path>] [--help]'
 
@@ -247,11 +248,16 @@ const takesOAuth = async (url: string, fetchFn: FetchLike): Promise<boolean> => 
   }
 }
 
-type Found = { readonly key: ServerKey; readonly server: HttpServer; readonly oauth: OAuth }
+type Found = {
+  readonly key: ServerKey
+  readonly server: HttpServer
+  readonly oauth: OAuth
+  readonly shown: (tools: readonly { readonly name: string }[]) => readonly unknown[]
+}
 
 /** The HTTP server `name` of the config and its OAuth entry, or why it cannot log in. */
 const serverOf = (name: string, file: string, io: LoginIo): Found | string => {
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform)
   if (!loaded.ok) return loaded.lines.join('\n')
   const key = serverKey(name)
   const entry = key === undefined ? undefined : loaded.config.servers.get(key)
@@ -263,7 +269,10 @@ const serverOf = (name: string, file: string, io: LoginIo): Found | string => {
     return `${name} signs its requests with AWS credentials (SigV4), so it needs no login. For an SSO profile, run: aws sso login --profile ${entry.sigv4.profile}`
   if (entry.oauth === undefined)
     return `${name} does not log in with OAuth: it has headers, or "oauth": false. To log in, remove an Authorization header and set "oauth": true.`
-  return { key, server: entry, oauth: entry.oauth }
+  // The count that login prints is of the tools that the view has.
+  const view = loaded.config.virtual
+  const shown = (tools: readonly { readonly name: string }[]) => tools.filter(t => inViewTool(view, key, t.name))
+  return { key, server: entry, oauth: entry.oauth, shown }
 }
 
 /** Runs login with these arguments and returns the exit code. */
@@ -294,7 +303,7 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
     io.print(found)
     return 1
   }
-  const { key, server, oauth } = found
+  const { key, server, oauth, shown } = found
   const store = storeFile(io.home, key, server.url)
   const state = randomBytes(32).toString('base64url')
   const kept = portOf((await readStore(store).catch(() => ({}) as Stored)).client?.redirectUrl)
@@ -386,7 +395,7 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
     await client?.close()
     client = undefined
     if (listed !== undefined) {
-      const tools = plural(listed.length)
+      const tools = plural(shown(listed).length)
       // These steps run outside a connect, so they share one time limit: a stalled well-known URL ends the login.
       const fetchFn = within(plain, limitMs, 'the login did not start')
       try {
@@ -442,7 +451,7 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
     if (client === undefined) throw new Error(STILL_ASKS)
     const tools = await listAll(client)
     const mode = io.platform === 'win32' ? '' : ' (mode 0600)'
-    io.print(`Logged in to ${key}. It has ${plural(tools.length)}. The tokens are in ${store}${mode}.`)
+    io.print(`Logged in to ${key}. It has ${plural(shown(tools).length)}. The tokens are in ${store}${mode}.`)
     return 0
   } catch (err) {
     io.print(`login to ${key} failed: ${hide(failure(err))}`)

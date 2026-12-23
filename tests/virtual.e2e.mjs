@@ -564,7 +564,7 @@ test('the built-in Workspace is in a view only when the view names it', async ()
   }
 })
 
-test('the flag wins over TOOLSCRIPT_VIRTUAL, and an empty variable selects no view', async () => {
+test('the flag wins over TOOLSCRIPT_VIRTUAL', async () => {
   const s = setup()
   const both = await open(s, 'legacy', { args: ['--virtual', 'uat'], env: { TOOLSCRIPT_VIRTUAL: 'down' } })
   try {
@@ -572,12 +572,86 @@ test('the flag wins over TOOLSCRIPT_VIRTUAL, and an empty variable selects no vi
   } finally {
     await both.close()
   }
-  const empty = await open(s, 'legacy', { env: { TOOLSCRIPT_VIRTUAL: '' } })
-  try {
-    assert.match(await empty.search(''), /grafana-sit/)
-  } finally {
-    await empty.close()
+})
+
+/** One command of the CLI, to its end. */
+const cli = async (s, args, env = {}) => {
+  const child = spawn(process.execPath, [MAIN, ...args, '--config', s.file], {
+    env: envOf(s, env),
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
+  children.add(child)
+  let text = ''
+  child.stdout.on('data', d => (text += d))
+  child.stderr.on('data', d => (text += d))
+  const code = await within(new Promise(resolve => child.once('close', resolve)), 90_000, args[0])
+  return { code, text }
+}
+
+test('doctor, tools and login follow TOOLSCRIPT_VIRTUAL: only the servers of the view start', async () => {
+  const s = setup()
+  const env = { TOOLSCRIPT_VIRTUAL: 'uat' }
+  const doctor = await cli(s, ['doctor'], env)
+  assert.match(doctor.text, /virtual server uat/)
+  assert.doesNotMatch(doctor.text, HIDDEN_WORD)
+  assert.deepEqual(started(s), IN_UAT)
+  for (const command of ['tools', 'login']) {
+    const hidden = await cli(s, [command, 'grafana-sit'], env)
+    assert.equal(hidden.code, 1, hidden.text)
+    assert.match(hidden.text, /has no server "grafana-sit"/)
   }
+  assert.deepEqual(started(s), IN_UAT)
+  for (const command of [['doctor'], ['tools', 'tracker'], ['login', 'locked']])
+    for (const [value, expected] of [
+      ['prod', /has no virtual server "prod"\. Its virtual servers: narrow, uat, down/],
+      ['', /TOOLSCRIPT_VIRTUAL is set but empty/],
+    ]) {
+      const bad = await cli(s, command, { TOOLSCRIPT_VIRTUAL: value })
+      assert.notEqual(bad.code, 0, bad.text)
+      assert.match(bad.text, expected)
+    }
+  assert.deepEqual(started(s), IN_UAT)
+})
+
+test('tools and doctor follow the tool globs and the rules of a view, with the stricter decision', async () => {
+  const s = setup({ extra: true })
+  const env = { TOOLSCRIPT_VIRTUAL: 'narrow' }
+  const listed = await cli(s, ['tools', 'tracker'], env)
+  assert.equal(listed.code, 0, listed.text)
+  assert.doesNotMatch(listed.text, /secret/i)
+  assert.match(listed.text, /mcp__tracker__get_thing_1 read-only allow/)
+  assert.match(listed.text, /mcp__tracker__get_thing_2 read-only ask/)
+  assert.match(listed.text, /mcp__tracker__get_thing_3 read-only deny/)
+  assert.match(listed.text, /tracker: connected, 62 tools/)
+  // No command loosens a rule of the view.
+  assert.match(listed.text, /virtual\.narrow\.policy\[0\] .*no allow rule lifts it/)
+  assert.doesNotMatch(listed.text, /allow mcp__tracker__get_thing_2/)
+  const doctor = await cli(s, ['doctor'], env)
+  assert.match(doctor.text, /tracker: connected, 62 tools/)
+  assert.doesNotMatch(doctor.text, /secret_/)
+  assert.doesNotMatch(doctor.text, /matches no tool/)
+})
+
+test('a function that a view drops is one line on stderr for the process, and no text of the model', async () => {
+  const s = setup()
+  const host = await open(s, 'auto', { args: ['--virtual', 'uat'] })
+  try {
+    await host.search('things')
+    await host.search('things')
+    await host.run(`return await lib.seenThings()`)
+    assert.doesNotMatch(host.seen.join('\n'), /is left out/)
+  } finally {
+    await host.close()
+  }
+  const lines = host
+    .stderr()
+    .split('\n')
+    .filter(line => line.includes('is left out'))
+  assert.deepEqual(
+    lines.sort().map(line => /function (\w+)/.exec(line)?.[1]),
+    ['byObject', 'sitThings', 'wrapsIt'],
+  )
 })
 
 /** A start that must end at once with one error that names the place. */
@@ -602,6 +676,8 @@ test('(d) an unknown name, bad grammar, an allow rule and an unknown key inside 
   await refused(none, { args: ['--virtual', 'prod'] }, 'no virtual server "prod"')
   await refused(none, { env: { TOOLSCRIPT_VIRTUAL: 'prod' } }, 'no virtual server "prod"')
   await refused(none, { args: ['--virtual', ''] }, 'no virtual server ""')
+  await refused(none, { env: { TOOLSCRIPT_VIRTUAL: '' } }, 'TOOLSCRIPT_VIRTUAL is set but empty: unset it')
+  await refused(none, { args: ['--virtual', 'prod'] }, 'Its virtual servers: narrow, uat, down')
   await refused(c => (c.virtual.UAT = c.virtual.uat), {}, 'virtual.UAT: a name is')
   await refused(
     c => (c.virtual.uat.policy = [{ match: 'mcp__tracker__*', action: 'allow' }]),
