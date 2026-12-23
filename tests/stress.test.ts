@@ -311,9 +311,9 @@ describe('the profiles', () => {
     const entries = parseDiffers(config)
     assert.deepEqual(
       entries.map(e => e.row),
-      [BROKER_METRIC, ...HASH_CONFIGS.flatMap(c => HASH_MODES.map(m => hashMetric('tools/list', c, m)))],
+      [BROKER_METRIC],
     )
-    assert.equal(entries[0].pr, 349)
+    assert.equal(entries[0].pr, 389)
     assert.ok(entries[0].fromSha256 && entries[0].toSha256)
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
@@ -1288,32 +1288,32 @@ describe('the hash rows of the upgrade gate', () => {
     assert.equal(rowOf(judgeHashes(same(), withRow(instruction, to), [entry]), instruction).ok, false)
   })
 
-  test('only the reviewed attachment description changes in the six tools/list rows', () => {
-    const config = JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'stress.json'), 'utf8'))
-    const entries = parseDiffers(config)
-    const golden = JSON.parse(fs.readFileSync(path.join(REPO, 'tests/fixtures/upstream-golden.json'), 'utf8'))
-    const { result } = JSON.parse(golden.beforeInit)
-    const current = sha256(JSON.stringify(result))
-    const run = result.tools.find((t: { name: string }) => t.name === 'run_code')
-    run.description = run.description.replace(
-      'Non-text blocks yield { value, attachments }. Text resources use attachment.text. Binary paths use attachment.file.',
-      'A result with images, audio or binary resources is { value, attachments }: each attachment has a file path, not the data.',
+  test('the six tools/list rows have no exception: the text is the one of 1.1.5', () => {
+    const entries = parseDiffers(JSON.parse(fs.readFileSync(path.join(REPO, 'tests', 'stress.json'), 'utf8')))
+    assert.deepEqual(
+      entries.filter(e => e.row.startsWith('tools/list')),
+      [],
     )
-    const previous = sha256(JSON.stringify(result))
-    assert.notEqual(previous, current)
+    const golden = JSON.parse(fs.readFileSync(path.join(REPO, 'tests/fixtures/upstream-golden.json'), 'utf8'))
+    const current = sha256(JSON.stringify(JSON.parse(golden.beforeInit).result))
+    assert.equal(current, 'db6d7078c349197f0c98d173a710eb8a9906e8001ae3ecce23c4dc2cf27189ba')
+  })
+
+  test('a tools/list row that differs passes only for the reviewed pair', () => {
+    const [from, to] = [sha256('the old text'), sha256('the new text')]
     for (const c of HASH_CONFIGS) {
       for (const m of HASH_MODES) {
         const row = hashMetric('tools/list', c, m)
-        const entry = entries.find(e => e.row === row)!
-        assert.equal(entry.fromSha256, previous)
-        assert.equal(entry.toSha256, current)
+        const entries = parseDiffers({
+          baseline: { differs: [{ row, reason: 'r', pr: 1, fromSha256: from, toSha256: to }] },
+        })
         const verdict = (a: string, b: string) => rowOf(judgeHashes(withRow(row, a), withRow(row, b), entries), row).ok
-        assert.equal(verdict(previous, current), true)
-        assert.equal(verdict(current, previous), false)
-        assert.equal(verdict(previous, sha256('other schema')), false)
-        assert.equal(verdict(sha256('other base'), current), false)
-        assert.equal(verdict(current, current), true)
-        assert.equal(verdict(current, sha256('next')), false)
+        assert.equal(verdict(from, to), true)
+        assert.equal(verdict(to, from), false)
+        assert.equal(verdict(from, sha256('other schema')), false)
+        assert.equal(verdict(sha256('other base'), to), false)
+        assert.equal(verdict(to, to), true)
+        assert.equal(verdict(to, sha256('next')), false)
         assert.throws(() => parseDiffers({ baseline: { differs: [{ row, reason: 'r', pr: 1 }] } }), /two distinct/)
       }
     }

@@ -296,6 +296,9 @@ export const configPath = (flag: string | undefined, env: Env, platform: string,
 const VAR = /\$\{([^}]*)\}/g
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
+/** True when a text holds a `${…}` that is not `${NAME}`, so that `expand` refuses it. */
+export const hasOtherForm = (text: string): boolean => [...text.matchAll(VAR)].some(m => !NAME.test(m[1]!))
+
 /** `${NAME}` replaced from `env`. A variable that is not set is an error that names it, never a value. */
 const expand = (text: string, env: Env, where: string, errors: string[]): string =>
   text.replace(VAR, (whole, name: string) => {
@@ -534,12 +537,13 @@ const skipProblem = (name: unknown): string | undefined =>
     ? undefined
     : 'must be a folder name with no / or \\'
 
-const TASK_KEYS = ['command', 'args', 'cwd', 'timeoutSeconds', 'env']
+const TASK_KEYS = ['command', 'args', 'cwd', 'timeoutSeconds', 'env', 'background']
 
 /**
  * The tasks of one root entry (issue #144, pull request C). Only text is checked here: a command is an absolute path
  * or a bare name, and a folder is a relative path. The host looks them up at the start and marks a task invalid with a
- * reason when it cannot run. `callTimeout` is `sandbox.callTimeoutSeconds`: no task may run longer than one call.
+ * reason when it cannot run. `callTimeout` is `sandbox.callTimeoutSeconds`: no task may run longer than one call, but a
+ * `background` task, which lives after the call that started it.
  */
 const parseTasks = (
   raw: unknown,
@@ -596,14 +600,19 @@ const parseTasks = (
       if (typeof parts === 'string') errors.push(`${here}.cwd: ${parts}`)
       else cwd = parts
     }
-    const limit = Math.min(callTimeout, TASK_LIMITS.defaultSeconds)
-    let timeoutSeconds = limit
+    if (task.background !== undefined && typeof task.background !== 'boolean')
+      errors.push(`${here}.background: must be true or false`)
+    const background = task.background === true
+    const most = background ? TASK_LIMITS.backgroundMaxSeconds : callTimeout
+    let timeoutSeconds = background ? TASK_LIMITS.backgroundSeconds : Math.min(callTimeout, TASK_LIMITS.defaultSeconds)
     const t = task.timeoutSeconds
     if (t !== undefined) {
-      if (typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= callTimeout) timeoutSeconds = t
+      if (typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= most) timeoutSeconds = t
       else
         errors.push(
-          `${here}.timeoutSeconds: must be a whole number of seconds from 1 to ${Math.max(1, callTimeout - 1)}, one second under sandbox.callTimeoutSeconds`,
+          background
+            ? `${here}.timeoutSeconds: must be a whole number of seconds from 1 to ${most}`
+            : `${here}.timeoutSeconds: must be a whole number of seconds from 1 to ${Math.max(1, callTimeout - 1)}, one second under sandbox.callTimeoutSeconds`,
         )
     }
     const variables = stringMap(task.env, `${here}.env`, env, errors)
@@ -616,9 +625,33 @@ const parseTasks = (
           `${at(`${here}.env`, key)}: the name must have letters, digits and underscores, and the value at most ${TASK_LIMITS.envChars} characters and no NUL character`,
         )
     // The timer of the task fires one second before the call limit, so the program sees `timedOut`, not a cancel.
-    timeoutSeconds = Math.max(1, Math.min(timeoutSeconds, callTimeout - 1))
-    return errors.length > found ? [] : [{ name, command, args, cwd, timeoutSeconds, env: variables }]
+    if (!background) timeoutSeconds = Math.max(1, Math.min(timeoutSeconds, callTimeout - 1))
+    return errors.length > found
+      ? []
+      : [{ name, command, args, cwd, timeoutSeconds, env: variables, ...(background && { background }) }]
   })
+}
+
+/**
+ * Why the config refuses this task, or keeps another command than the one given (it expands `${NAME}`), or undefined.
+ * The check of a task that `onboard tasks` proposes.
+ */
+export const taskProblem = (
+  name: string,
+  task: {
+    readonly command: string
+    readonly args: readonly string[]
+    readonly cwd?: string
+    readonly background?: boolean
+    readonly timeoutSeconds?: number
+  },
+  platform: string,
+): string | undefined => {
+  const errors: string[] = []
+  const [kept] = parseTasks({ [name]: task }, 'tasks', {}, platform, TASK_LIMITS.defaultSeconds, errors)
+  if (kept === undefined) return errors[0] ?? 'the config does not take this task'
+  const same = kept.command === task.command && JSON.stringify(kept.args) === JSON.stringify(task.args)
+  return same ? undefined : 'the config would read a ${...} in it as a variable'
 }
 
 /**
@@ -799,6 +832,11 @@ const parseServer = (
     errors.push(`${path}: must be an object`)
     return undefined
   }
+  // Other clients need no "type" for a remote server, so an entry copied from one has none.
+  if (raw.type === undefined && typeof raw.url === 'string' && raw.command === undefined) {
+    errors.push(`${path}.type: add "type": "http" for a server with a url`)
+    return undefined
+  }
   const type = raw.type ?? 'stdio'
   if (type === 'stdio') {
     unknownKeys(raw, ['type', 'command', 'args', 'env', 'cwd', 'share', 'lazy', 'untrusted'], path, errors)
@@ -964,7 +1002,8 @@ const isBridge = (key: ServerKey, server: ServerEntry): boolean => {
 /** The JSON in `text`, or where it breaks. V8 quotes the text near the error, which can hold a token: only the place is kept. */
 export const parseJson = (text: string): { ok: true; value: unknown } | { ok: false; where: string } => {
   try {
-    return { ok: true, value: JSON.parse(text) }
+    // Windows PowerShell 5.1 and Notepad put a byte order mark at the start of a file. It is not a part of the JSON.
+    return { ok: true, value: JSON.parse(text.replace(/^\uFEFF/, '')) }
   } catch (err) {
     const where = /line \d+ column \d+|position \d+/.exec(err instanceof Error ? err.message : '')
     return { ok: false, where: where ? ` (${where[0]})` : '' }

@@ -6,13 +6,14 @@ import { callClientTool, isInputRequired, protocolOfClient } from './sdk/client.
 import { beginTiming } from './telemetry.ts'
 import {
   acceptsReceipt,
-  backgroundPath,
   backgroundReport,
   hasReceiptKey,
   notFollowedLine,
   programNote,
+  receiptOf,
   waitForExit,
   type NotFollowed,
+  type Pair,
   type Status,
   type Waited,
 } from '../core/background.ts'
@@ -20,7 +21,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { formOf, type AskForm } from './mcptasks.ts'
 import type { RunProgress } from './progress.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { writeConfig } from './configfile.ts'
 import fs from 'node:fs'
 import { sameId } from './fileid.ts'
@@ -44,6 +45,8 @@ import {
   functionFixNudge,
   libTooLong,
   mentionsLib,
+  reachesLib,
+  unloadedStub,
   usedFunctions,
   type SavedFunction,
 } from '../core/functions.ts'
@@ -141,9 +144,9 @@ import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 import { readFunctions } from './skills.ts'
 
-// A fresh 48-bit start puts the numbers above old one-based handles. Consecutive
-// calls still have short ranges in the footer and stay well below the safe integer limit.
-export const sessionKept = (): Kept => newKept(2 ** 48 + randomBytes(6).readUIntBE(0, 6))
+// A random 9-digit start: above old one-based handles, and after a restart a stale
+// handle rarely names a kept result. Each footer line prints it, so keep it short.
+export const sessionKept = (): Kept => newKept(randomInt(100_000_000, 1_000_000_000))
 
 const MAX_RESULT_CHARS = 20_000
 // Nested calls of one run that wait for a reply at one time: a program that
@@ -214,6 +217,15 @@ export type RunContext = {
   readonly background?: {
     readonly auto?: boolean
     readonly server: string
+    /** The start and the reader of the owner, and the shape of its receipt. */
+    readonly pair: Pair
+    /**
+     * The owner is the built-in Workspace, whose receipt and status the host makes itself. Each of its results is untrusted
+     * content, so only content of another source stops the follow.
+     */
+    readonly builtIn?: boolean
+    /** Ends the command of a receipt when the client cancels its task. Absent: a cancel ends only the follow. */
+    readonly end?: (receipt: string) => void
     /** Turns the run into a task. False when no task can be made. */
     readonly promote: () => boolean
     readonly currentPolicy: () => Promise<boolean>
@@ -259,8 +271,14 @@ export type RunContext = {
    * list, so a tool that a relist added, or that lost its read-only mark, is judged as the dispatch sees it. Absent: no limit.
    */
   readonly approvedLive?: (tool: string, hint: ToolHint) => string | undefined
-  /** Called once per run with the nested calls of the run and how it ended, for `functions try`. */
-  readonly onRan?: (ran: { readonly calls: readonly CallLog[]; readonly ending: RunEnding }) => void
+  /** False: the run saves no learned shape, as `run` of the command line, which changes no learned file. */
+  readonly keepShapes?: boolean
+  /** Called once per run with the nested calls, how the run ended and what the sandbox sent, for `functions try` and `run`. */
+  readonly onRan?: (ran: {
+    readonly calls: readonly CallLog[]
+    readonly ending: RunEnding
+    readonly outcome?: RunnerDone | RunnerError
+  }) => void
   /** Tests only: lower limits of the note on calls that ran one after another, so a test stays short. */
   readonly serialLimits?: SerialLimits
 }
@@ -284,8 +302,15 @@ type Slot = { release?: () => void }
 
 /** A result with what the run log needs to know about it. */
 type Ran = {
+  /** What the sandbox sent: the value or the error. */
+  readonly outcome?: RunnerDone | RunnerError
   /** Present when the program started a background command that the host follows: the wait, run after the sandbox is gone. */
-  readonly follow?: { readonly reader: string; readonly path: string; readonly run: () => Promise<Followed> }
+  readonly follow?: {
+    readonly reader: string
+    readonly key: string
+    readonly path: string
+    readonly run: () => Promise<Followed>
+  }
   readonly downstreamBytes?: number
   readonly result: RunResult
   readonly ending: RunEnding
@@ -329,6 +354,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     changes,
     functions,
     downstreamBytes,
+    outcome,
     known: before,
     follow,
   } = await attempt(ctx, code)
@@ -342,6 +368,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     const report = backgroundReport({
       waited: shown,
       reader: follow.reader,
+      key: follow.key,
       path: follow.path,
       nonce: randomBytes(16).toString('hex'),
     })
@@ -349,24 +376,24 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     // and the model then starts the command again or re-reads the log. The result is an error only when no exit was verified.
     // The exit is the command's result whatever the program did after the receipt: a program that ended badly while it waited
     // gets a note and its own text, and the task is no error. Only an exit that was not verified is.
-    const verified = shown.kind === 'exit'
+    // A task that its own time limit ended is a verified end too: it failed, as a command with a non-zero exit code did.
+    const verified = shown.kind === 'exit' || shown.kind === 'timedOut'
     const note = verified && result.isError ? programNote(ending === 'timeout') : ''
     result = { ...result, text: [report, note, result.text].filter(t => t !== '').join('\n\n'), isError: !verified }
     if (followed?.refusal !== undefined) calls = [...calls, followed.refusal]
     background = {
-      outcome:
-        shown.kind === 'exit'
-          ? 'exit'
-          : shown.kind === 'limit'
-            ? 'limit'
-            : shown.kind === 'aborted' && ctx.background?.why() !== undefined
-              ? ctx.background.why()!
-              : 'stopped',
+      outcome: verified
+        ? 'exit'
+        : shown.kind === 'limit'
+          ? 'limit'
+          : shown.kind === 'aborted' && ctx.background?.why() !== undefined
+            ? ctx.background.why()!
+            : 'stopped',
       waitMs: shown.ms,
       reads: shown.reads,
     }
   }
-  ctx.onRan?.({ calls, ending })
+  ctx.onRan?.({ calls, ending, ...(outcome !== undefined && { outcome }) })
   if (ctx.config.log) {
     const known = new Set([...before, ...catalogOf(ctx.downstream.states()).map(t => t.name)])
     const record = runRecord({
@@ -519,10 +546,15 @@ const failedLibNames = (
 /** A text that the check of a run reads: the program, or the code of a saved function that it uses. */
 type Source = { readonly text: string; readonly lib?: string }
 
-/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
-const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
   const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
+  return all
+}
+
+/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
+const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+  const all = savedFunctions(ctx)
   return usedFunctions(code, all)
     .sort()
     .map(name => all.get(name)!)
@@ -756,6 +788,11 @@ const execute = async (
   const workspaceOn =
     config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' && ctx.workspaceRoot !== undefined
   const limitSeconds = config.sandbox.timeoutSeconds
+  // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
+  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+    ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
+    : []
+  const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
   const timeoutMs = limitSeconds * 1000
   const callSeconds = config.sandbox.callTimeoutSeconds
   const startedAt = performance.now()
@@ -785,6 +822,8 @@ const execute = async (
   let recalls = 0
   // Set before the program gets untrusted content, so a saveFile after it marks its file.
   let untrusted = false
+  // Untrusted content of any source but a call of the built-in Workspace.
+  let foreign = false
   // The shape that the session holds for each tool whose result worked in this run, for the shapes file.
   const learned = new Map<string, StoredShape>()
   const answers: Promise<void>[] = []
@@ -1027,7 +1066,11 @@ const execute = async (
       )
       if (mark.untrusted === true) downstream.distrust(server)
       const fromServer = fromUntrusted()
-      if (!reply.ok) return { ...reply, code: 'tool-error', cls: classifyCallError(reply.error), ...fromServer }
+      if (!reply.ok) {
+        // A server can echo a token of its own in the text of a failed result too.
+        const error = link.hide(reply.error)
+        return { ...reply, error, code: 'tool-error', cls: classifyCallError(error), ...fromServer }
+      }
       // After untrusted content, the program can have sent it to this tool, and the tool can send it back.
       if (fromServer.untrusted === true || untrusted)
         for (const { file } of files) ctx.untrustedFiles.add(path.basename(file).toLowerCase())
@@ -1105,24 +1148,27 @@ const execute = async (
     else if (shown.truncated === true) count.cut++
   }
 
-  // Note the configured process owner's first valid start_command receipt (issue #91).
+  /** True when the run holds content that stops the follow of this owner. */
+  const tainted = (adapter: NonNullable<RunContext['background']>): boolean => (adapter.builtIn ? foreign : untrusted)
+
+  // Note the first valid receipt of the command owner (issue #91).
   // The program gets an ordinary reply. The host follows after the sandbox ends and promotes only if a slow command is still working.
   const noteReceipt = (tool: string, r: Reply): void => {
     const adapter = ctx.background
-    if (adapter === undefined || tool !== `mcp__${adapter.server}__start_command` || !r.ok) return
+    if (adapter === undefined || tool !== `mcp__${adapter.server}__${adapter.pair.start}` || !r.ok) return
     if (adapter.auto) {
       // Never select a server by tool name or use the display-only list of a sleeping server.
       // Each actual read still goes through callTool with fresh permissions and path checks.
       const owner = downstream.states().find(s => s.key === adapter.server)
-      if (owner?.status !== 'connected' || untrusted) return
-      const reader = owner.tools.find(t => t.name === 'read_command_output')
-      if (!acceptsReceipt(reader?.inputSchema)) return
-      const name = `mcp__${adapter.server}__read_command_output`
+      if (owner?.status !== 'connected' || tainted(adapter)) return
+      const reader = owner.tools.find(t => t.name === adapter.pair.read)
+      if (!acceptsReceipt(reader?.inputSchema, adapter.pair.key)) return
+      const name = `mcp__${adapter.server}__${adapter.pair.read}`
       if (!checkCall(config.policy, config.guards, approved, name, interactiveTools([owner])).ok) return
     }
-    const path = backgroundPath(r.value)
+    const path = receiptOf(r.value, adapter.pair.key)
     if (path === undefined) {
-      if (hasReceiptKey(r.value)) notFollowed ??= 'receipt'
+      if (hasReceiptKey(r.value, adapter.pair.key)) notFollowed ??= 'receipt'
       return
     }
     if (receiptSeen) {
@@ -1130,7 +1176,7 @@ const execute = async (
       return
     }
     receiptSeen = true
-    if (untrusted) {
+    if (tainted(adapter)) {
       notFollowed = 'untrusted'
       return
     }
@@ -1151,7 +1197,8 @@ const execute = async (
     const adapter = ctx.background
     if (adapter === undefined || receipt === undefined) return undefined
     const { path: outputPath, at } = receipt
-    const reader = `mcp__${adapter.server}__read_command_output`
+    const reader = `mcp__${adapter.server}__${adapter.pair.read}`
+    const { key } = adapter.pair
     let refusal: CallLog | undefined
     // One timer for the whole wait: it aborts every read that is out at the cap. It is cleared when the wait ends.
     const cap = new AbortController()
@@ -1161,11 +1208,11 @@ const execute = async (
       if (ctx.signal.aborted) return { ok: false, end: 'aborted' }
       const left = adapter.capMs - (performance.now() - at)
       if (left <= 0) return { ok: false, end: 'limit' }
-      if (untrusted) return { ok: false, reason: 'content' }
+      if (tainted(adapter)) return { ok: false, reason: 'content' }
       // One read cannot outlast the wait: the call limit can be longer than what is left of the cap.
       const readSignal = AbortSignal.any([ctx.signal, cap.signal])
       const began = performance.now()
-      const r = await callTool(FOLLOW_READ, reader, { backgroundOutputPath: outputPath }, readSignal)
+      const r = await callTool(FOLLOW_READ, reader, { [key]: outputPath }, readSignal)
       if (!r.ok) {
         if (ctx.signal.aborted) return { ok: false, end: 'aborted' }
         if (readSignal.aborted) return { ok: false, end: 'limit' }
@@ -1178,7 +1225,10 @@ const execute = async (
         }
         return { ok: false, reason: 'refused' }
       }
-      return r.untrusted === true ? { ok: false, reason: 'untrusted' } : { ok: true, value: r.value }
+      // A Workspace status is always untrusted text: the report puts its output in the wrapper, as for each owner.
+      return r.untrusted === true && !adapter.builtIn
+        ? { ok: false, reason: 'untrusted' }
+        : { ok: true, value: r.value }
     }
     const run = async (): Promise<Followed> => {
       // The sandbox has exited. Keep the wait alive even when a pending reader has no event-loop handle.
@@ -1195,15 +1245,18 @@ const execute = async (
           signal: ctx.signal,
           capMs: adapter.capMs,
           since: at,
+          ownLimit: adapter.builtIn,
           promotion: { afterMs: adapter.promoteAfterMs, promote: adapter.promote },
         })
         return { waited, reader, path: outputPath, ...(refusal !== undefined && { refusal }) }
       } finally {
+        // A cancel of the task ends the command too. The cap, an expiry and a shutdown end only the follow.
+        if (adapter.why() === 'cancelled') adapter.end?.(outputPath)
         clearTimeout(timer)
         slot.release?.()
       }
     }
-    return { reader, path: outputPath, run }
+    return { reader, key, path: outputPath, run }
   }
 
   const unreached = new Set<number>()
@@ -1219,10 +1272,13 @@ const execute = async (
     // A failure to write an attachment is of this machine, not of the server: no hint helps with it.
     if (local === true) unreached.add(id)
     if (closed) return
-    if (fromTool === true) untrusted = true
+    if (fromTool === true) {
+      untrusted = true
+      if (!inWorkspace(tool)) foreign = true
+    }
     noteReceipt(tool, r)
     // A call that returns after untrusted content can hold it: the program can have sent it to the tool.
-    const tainted = untrusted
+    const held = untrusted
     audits.set(id, {
       tool,
       decision: decided.get(id)!,
@@ -1245,10 +1301,10 @@ const execute = async (
     // A repeat is a call equal to an earlier one that worked. A failed call is
     // not kept: a new call is the only way to retry it.
     const repeatOf = kept.seen.get(key)
-    const ref = r.ok ? keep(kept, json, Date.now(), tainted) : undefined
+    const ref = r.ok ? keep(kept, json, Date.now(), held) : undefined
     if (r.ok && repeatOf === undefined && kept.seen.size < MAX_SEEN) kept.seen.set(key, ref ?? 0)
     // The key names of untrusted content are its text: the footer and search_tools are outside the wrapper.
-    if (r.ok && !tainted) {
+    if (r.ok && !held) {
       learnShape(ctx.shapes, tool, r.value)
       // The file gets the shape of this result alone, with the hash of the schema listed now. The session's own
       // shape can be an older one that an empty array kept, from before the schema changed.
@@ -1264,7 +1320,7 @@ const execute = async (
       status: r.ok ? 'ok' : 'failed',
       chars: json.length,
       data: r.ok && !isEmpty(r.value),
-      shape: r.ok ? shapeOf(r.value, !tainted) : undefined,
+      shape: r.ok ? shapeOf(r.value, !held) : undefined,
       repeatOf,
     })
   }
@@ -1274,7 +1330,7 @@ const execute = async (
   const answerRecall = async (id: number, ref: number): Promise<void> => {
     recalls++
     const found = kept.results.get(ref)
-    if (found?.untrusted === true) untrusted = true
+    if (found?.untrusted === true) untrusted = foreign = true
     await reply(id, recallReply(kept, ref))
     if (found !== undefined) recalled.push({ ref, ageMs: Date.now() - found.at })
   }
@@ -1333,7 +1389,7 @@ const execute = async (
         answer(
           answerLocal(m.id, async () => {
             const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
-            if (read.untrusted) untrusted = true
+            if (read.untrusted) untrusted = foreign = true
             return read.reply
           }),
           m.id,
@@ -1363,7 +1419,7 @@ const execute = async (
       xdir,
       timeoutMs,
       code,
-      ...(lib.length > 0 && { lib: Object.fromEntries(lib.map(f => [f.name, f.code])) }),
+      ...(sandboxLib.length > 0 && { lib: Object.fromEntries(sandboxLib) }),
     })
     kill = () => {
       killedByUs = true
@@ -1484,13 +1540,14 @@ const execute = async (
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
   ctx.log(`run_code: ${calls.length} calls, ${seconds} s, ${outcome?.t ?? (ending?.kind || 'no ending')}`)
   // A run that read untrusted content at any point saves no shape, also from its calls before that content.
-  if (!untrusted && learned.size > 0) await saveShapes(ctx.home, learned, ctx.log)
+  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false) await saveShapes(ctx.home, learned, ctx.log)
   const result = { text, isError: outcome?.t !== 'done', images: shown.images }
   const follow = makeFollow()
   return {
     result,
     ...(follow !== undefined && { follow }),
     ending: endingOf(outcome, ctx.signal.aborted),
+    ...(outcome !== undefined && { outcome }),
     ...(measuredCalls > 0 &&
       measuredCalls === calls.length &&
       recalls === 0 &&

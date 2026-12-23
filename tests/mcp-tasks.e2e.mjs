@@ -16,6 +16,7 @@ const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const MAIN = path.join(ROOT, 'dist', 'host', 'main.js')
 const FIXTURE = path.join(ROOT, 'bench', 'task-input-server.mjs')
 const COMMANDS = path.join(ROOT, 'bench', 'background-command-server.mjs')
+const TASK_CHILD = path.join(ROOT, 'tests', 'task-child.mjs')
 const ID = 'io.modelcontextprotocol/tasks'
 const CAP = 'io.modelcontextprotocol/clientCapabilities'
 const capabilities = { extensions: { [ID]: {} }, elicitation: { form: {} } }
@@ -40,6 +41,10 @@ const start = (
     promoteMs = 100,
     fixture = {},
     restart,
+    // The arguments of the child of the one background task `build` of a Workspace on the folder `project`.
+    workspace,
+    // The time limit of that task.
+    taskSeconds = 600,
   } = {},
 ) => {
   const home = restart ?? fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-mcp-tasks-'))
@@ -47,6 +52,11 @@ const start = (
   const calls = path.join(home, 'calls.jsonl')
   const release = path.join(home, 'progress-seen')
   if (!restart) fs.writeFileSync(calls, '')
+  const project = path.join(home, 'project')
+  if (workspace) {
+    fs.mkdirSync(project, { recursive: true })
+    fs.writeFileSync(path.join(project, 'readme.txt'), 'hello\n')
+  }
   const setPolicy = action =>
     fs.writeFileSync(
       config,
@@ -61,7 +71,29 @@ const start = (
           },
         },
         ...(limit !== undefined && { sandbox: { timeoutSeconds: limit } }),
+        ...(workspace && {
+          // With `untrusted`, a second server whose results are untrusted stays beside the Workspace.
+          mcpServers: untrusted
+            ? { bench: { command: process.execPath, args: [FIXTURE, calls], untrusted: true } }
+            : {},
+          workspace: {
+            roots: [
+              {
+                path: project,
+                tasks: {
+                  build: {
+                    command: process.execPath,
+                    args: [TASK_CHILD, ...workspace],
+                    background: true,
+                    timeoutSeconds: taskSeconds,
+                  },
+                },
+              },
+            ],
+          },
+        }),
         policy: [
+          ...(workspace ? [{ match: 'mcp__workspace__start_task', action }] : []),
           ...(denyReader ? [{ match: 'mcp__bench__read_command_output', action: 'deny' }] : []),
           { match: 'mcp__bench__*', action },
         ],
@@ -70,6 +102,7 @@ const start = (
   setPolicy(ask ? 'ask' : 'allow')
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('TOOLSCRIPT_')))
   const child = spawn(process.execPath, [MAIN, '--config', config], {
+    ...(workspace && { cwd: project }),
     env: {
       ...env,
       HOME: home,
@@ -83,7 +116,9 @@ const start = (
       ...(mode !== null && { TOOLSCRIPT_TASKS: mode }),
       ...(waitMs !== undefined && { TOOLSCRIPT_BACKGROUND_WAIT_MS: String(waitMs) }),
       ...(promoteMs !== null && { TOOLSCRIPT_BACKGROUND_PROMOTE_MS: String(promoteMs) }),
-      ...(background ? { TOOLSCRIPT_BACKGROUND_SERVER: owner } : { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
+      ...(background
+        ? { TOOLSCRIPT_BACKGROUND_SERVER: owner }
+        : !workspace && { TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' }),
     },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
@@ -122,6 +157,7 @@ const start = (
   return {
     client,
     home,
+    project,
     restart: async () => {
       client.close()
       assert.equal((await within(exit, 4000, 'host exit while paused'))[0], 0)
@@ -862,6 +898,187 @@ test('auto tracks a compatible command once and returns its terminal status on r
   assert.deepEqual(replay.result, final.result)
   assert.equal(count(host.events(), 'start'), 1)
   assert.equal(count(host.events(), 'exit'), 1)
+})
+
+// The built-in Workspace as the command owner (issue #384, slice 2): start_task is the start, read_task the reader.
+const wsMeta = { [CAP]: { extensions: { [ID]: {} }, roots: {} } }
+const START_TASK = 'return await call("mcp__workspace__start_task", {task: "build"})'
+/** One run_code call of a modern client. It answers the roots request of the first call with no root: the bound root stays. */
+const wsRun = async (host, code, meta = wsMeta) => {
+  const params = { name: 'run_code', arguments: { code } }
+  const first = await host.request('tools/call', params, { meta })
+  if (first.resultType !== 'input_required') return first
+  return host.request(
+    'tools/call',
+    { ...params, requestState: first.requestState, inputResponses: { roots: { roots: [] } } },
+    { meta },
+  )
+}
+const workspaceHost = async (t, options = {}) => {
+  const host = start(t, { mode: 'auto', workspace: ['gate', 'build', '23'], ...options })
+  await host.request('server/discover')
+  return host
+}
+const inProject = (host, name) => path.join(host.project, name)
+const go = host => fs.writeFileSync(inProject(host, 'build.go'), '')
+const pidsOf = (host, name) => fs.readFileSync(inProject(host, name), 'utf8').trim().split('\n').map(Number)
+const alive = pid => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+const appears = (host, name) => until(() => fs.existsSync(inProject(host, name)), `${name} appears`)
+
+test(titleOf('workspace-follow'), async t => {
+  const host = await workspaceHost(t)
+  const clk = clock()
+  const handle = await wsRun(host, START_TASK)
+  clk.mark('tools/call', handle.resultType)
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  // The job waits on its gate, so it cannot end before the handle.
+  go(host)
+  const terminal = await host.poll(handle.taskId)
+  clk.mark('tasks/get', terminal.status)
+  assert.equal(terminal.status, 'completed')
+  const text = textOf(terminal.result)
+  assert.match(text, /^Background command finished: FAILED, exit code 23,/)
+  assert.match(text, /read_task\(\{"run": "[0-9a-f]{32}"\}\)/)
+  assert.equal(pidsOf(host, 'build.starts').length, 1)
+  trace('workspace-follow', {
+    elapsedMs: clk.elapsedMs(),
+    steps: clk.steps,
+    task: terminal.status,
+    command: commandOf(text),
+    exitCode: exitOf(text),
+    isError: terminal.result.isError === true,
+    starts: pidsOf(host, 'build.starts').length,
+  })
+})
+
+test('a Workspace task that exits before the cutoff answers inline', async t => {
+  const host = await workspaceHost(t, { workspace: ['exit', '23'], promoteMs: null })
+  // The first task of a host also starts the job helper of Windows, which takes seconds. So one task runs and ends before the
+  // timed call. A client without Tasks gets its receipt at once, and each read answers at once, so neither waits for the
+  // helper. The loop needs no deadline of its own: the Workspace ends each background task.
+  const receipt = textOf(await wsRun(host, START_TASK, { [CAP]: { roots: {} } }))
+  const [, first] = /"run":\s*"([0-9a-f]{32})"/.exec(receipt)
+  const status = `return (await call("mcp__workspace__read_task", {run: "${first}"})).status`
+  for (;;) {
+    const read = await wsRun(host, status)
+    assert.notEqual(read.isError, true, textOf(read))
+    if (/exited/.test(textOf(read))) break
+    await delay(100)
+  }
+  const result = await wsRun(host, START_TASK)
+  assert.equal(result.resultType, 'complete')
+  assert.match(textOf(result), /^Background command finished: FAILED, exit code 23,/)
+})
+
+test('a followed Workspace task that reaches its own time limit reports the limit as a failure', async t => {
+  const host = await workspaceHost(t, { workspace: ['sleep'], taskSeconds: 1 })
+  const handle = await wsRun(host, START_TASK)
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  // No count of polls: the limit of the task ends it.
+  let terminal = await host.request('tasks/get', { taskId: handle.taskId })
+  while (terminal.status === 'working') {
+    await delay(100)
+    terminal = await host.request('tasks/get', { taskId: handle.taskId })
+  }
+  assert.equal(terminal.status, 'completed')
+  assert.match(
+    textOf(terminal.result),
+    /^Background command finished: FAILED, the task reached its own time limit after \d+ s\./,
+  )
+  assert.notEqual(terminal.result.isError, true)
+})
+
+test('a client without Tasks, a legacy connection and a host without the opt-in get the receipt only', async t => {
+  const plain = { [CAP]: { roots: {} } }
+  const shape = text => text.replace(/[0-9a-f]{32}/g, 'RUN').replace(/(#|recall\()\d+/g, '$1N')
+  const off = await workspaceHost(t, { mode: null })
+  const base = await wsRun(off, START_TASK)
+  assert.equal(base.resultType, 'complete')
+  assert.match(textOf(base), /"run"/)
+  assert.doesNotMatch(textOf(base), /Background command/)
+  const noTask = await workspaceHost(t)
+  const same = await wsRun(noTask, START_TASK, plain)
+  assert.equal(same.resultType, 'complete')
+  assert.equal(shape(textOf(same)), shape(textOf(base)))
+  // A set variable wins over the Workspace pair, also when it names no server.
+  const named = await workspaceHost(t, { background: true, workspace: ['gate', 'build', '23'], owner: 'absent' })
+  const kept = await wsRun(named, START_TASK)
+  assert.equal(kept.resultType, 'complete')
+  assert.equal(shape(textOf(kept)), shape(textOf(base)))
+  const legacy = start(t, { mode: 'auto', workspace: ['gate', 'build', '23'] })
+  assert.equal((await legacy.client.legacyOpen()).error, undefined)
+  const old = (await legacy.client.legacyRequest('tools/call', { name: 'run_code', arguments: { code: START_TASK } }))
+    .result
+  assert.match(textOf(old), /"run"/)
+  assert.doesNotMatch(textOf(old), /Background command/)
+  for (const host of [off, noTask, named, legacy]) go(host)
+})
+
+test('a program that reads a Workspace file and then starts the task is followed', async t => {
+  const host = await workspaceHost(t)
+  const handle = await wsRun(host, `await call("mcp__workspace__read", {path: "readme.txt"}); ${START_TASK}`)
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  go(host)
+  const terminal = await host.poll(handle.taskId)
+  assert.match(textOf(terminal.result), /exit code 23,/)
+})
+
+test('a program that read untrusted content of another server is not followed', async t => {
+  const host = await workspaceHost(t, { untrusted: true })
+  const result = await wsRun(host, `await call("mcp__bench__prepare", {}); ${START_TASK}`)
+  assert.equal(result.resultType, 'complete')
+  assert.match(textOf(result), /"run"/)
+  assert.doesNotMatch(textOf(result), /Background command finished/)
+  go(host)
+})
+
+test('tasks/cancel of a followed Workspace task ends its process tree', async t => {
+  const host = await workspaceHost(t, { workspace: ['tree', '.'] })
+  const handle = await wsRun(host, START_TASK)
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  await appears(host, 'ready')
+  const pids = [...pidsOf(host, 'child.pid'), ...pidsOf(host, 'grand.pid')]
+  t.after(() => {
+    for (const pid of pids) if (alive(pid)) process.kill(pid)
+  })
+  assert.deepEqual(pids.map(alive), [true, true])
+  await host.request('tasks/cancel', { taskId: handle.taskId })
+  await until(() => !pids.some(alive), 'the process tree ended')
+  assert.equal((await host.request('tasks/get', { taskId: handle.taskId })).status, 'cancelled')
+})
+
+test('the end of the follow cap ends the follow and not the Workspace task', async t => {
+  const host = await workspaceHost(t, { waitMs: 1000 })
+  const handle = await wsRun(host, START_TASK)
+  assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+  const terminal = await host.poll(handle.taskId)
+  assert.equal(terminal.status, 'completed')
+  assert.match(textOf(terminal.result), /^Background command NOT FINISHED/)
+  await appears(host, 'build.ready')
+  const [pid] = pidsOf(host, 'build.starts')
+  assert.ok(alive(pid))
+  go(host)
+  await until(() => !alive(pid), 'the task ended by itself')
+})
+
+test('the line to end the turn shows only for a client with Tasks while the Workspace can be followed', async t => {
+  const described = async (options, meta) => {
+    const host = await workspaceHost(t, options)
+    const { tools } = await host.request('tools/list', {}, { meta })
+    return tools.find(tool => tool.name === 'run_code').description.includes('end your turn')
+  }
+  assert.equal(await described({}, wsMeta), true)
+  assert.equal(await described({}, { [CAP]: { roots: {} } }), false)
+  assert.equal(await described({}, { [CAP]: { extensions: { [ID]: {} } } }), false)
+  assert.equal(await described({ mode: null }, wsMeta), false)
+  assert.equal(await described({ background: true, owner: 'absent' }, wsMeta), false)
 })
 
 test('auto keeps forms off and requires an eligible owner, a permitted reader and a capable request', async t => {

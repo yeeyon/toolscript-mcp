@@ -52,7 +52,9 @@ const end = reason => {
   process.exit(0)
 }
 server.listen(0, '127.0.0.1', () => {
-  fs.writeFileSync(file, JSON.stringify({ port: server.address().port, pid: process.pid }))
+  // A rename, so a reader that finds the file finds the whole text.
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify({ port: server.address().port, pid: process.pid }))
+  fs.renameSync(`${file}.tmp`, file)
   jobLog('keeper-start', { port: server.address().port })
 })
 setInterval(() => {

@@ -162,7 +162,8 @@ export const notConnected = (s: ServerState): string | undefined =>
     ? undefined
     : `the MCP server "${s.key}" is not connected: ${
         s.status === 'failed'
-          ? s.reason
+          ? // The reason can hold the whole answer of a server, as the HTML page of a proxy.
+            oneLine(s.reason, 500)
           : s.status === 'asleep'
             ? 'it is asleep and did not start. After 3 starts in 60 s a wait applies, and then it starts on the next call that names it'
             : `it is still connecting (${Math.floor(Math.max(0, s.elapsedMs ?? 0) / 1000)} s so far). Run the program again in a moment.`
@@ -634,7 +635,8 @@ const detailBlock = (t: CatalogEntry, shapes: ReadonlyMap<string, string>, canAs
 const summaryBlock = (t: CatalogEntry, canAsk: boolean): string =>
   [
     `### ${t.name}`,
-    oneLine(t.description.split('\n')[0] ?? '', 300),
+    // A server can start its description on the next line.
+    oneLine(t.description.trim().split(/\r?\n/)[0]!, 300),
     ...personNote(t, canAsk),
     `args: ${argsText(t.inputSchema)}`,
   ].join('\n')

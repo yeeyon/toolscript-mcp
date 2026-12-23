@@ -36,17 +36,20 @@ export const blockedRetry = async <T>(
  * read, and `file` never holds a part of a config. Without `replace`, the link fails with EEXIST when `file` exists.
  * A file system without hard links (vfat, exFAT, some SMB and FUSE mounts) gets an exclusive copy, which also fails
  * with EEXIST. With `retryBlocked`, the rename onto an existing file is tried again for 2 s when another process blocks it; the
- * write of the temp file and the removal of it are never repeated.
+ * write of the temp file and the removal of it are never repeated. `mode`: the mode of the file that `file` replaces,
+ * for a command that must keep it.
  */
 export const writeConfig = async (
   file: string,
   text: string | Uint8Array,
   replace: boolean,
   retryBlocked = false,
+  mode?: number,
 ): Promise<void> => {
   const temp = `${file}.${randomUUID()}.tmp`
   try {
     await fs.promises.writeFile(temp, text, { mode: 0o600, flag: 'wx' })
+    if (mode !== undefined) await fs.promises.chmod(temp, mode)
     if (replace) {
       const rename = () => fs.promises.rename(temp, file)
       await (retryBlocked ? blockedRetry(rename) : rename())

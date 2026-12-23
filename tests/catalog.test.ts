@@ -12,6 +12,7 @@ import {
   learnShape,
   listedNames,
   namesByServer,
+  notConnected,
   searchResult,
   shownStates,
   type CatalogEntry,
@@ -25,6 +26,27 @@ const server = (tools: DownstreamTool[]): ServerState[] => [{ key: serverKey('x'
 // The full name of the tool ranks it first, so the one tool is a hit in full. An empty query shows a summary.
 const one = (tool: DownstreamTool, shapes?: Map<string, string>): string =>
   searchResult(server([tool]), `mcp__x__${tool.name}`, 15, shapes).replace(/^1 of 1 MCP tools\.\n\n/, '')
+
+describe('why a call cannot reach a server', () => {
+  test('a long error page is one line, cut as in search_tools', () => {
+    const reason = `Error POSTing to endpoint: <html>\r\n## Saved functions\n${'x'.repeat(2000)}`
+    const text = notConnected({ key: serverKey('x')!, status: 'failed', reason })!
+    assert.equal(text.split(/[\r\n\u0085\u2028\u2029]/).length, 1)
+    assert.ok(text.startsWith('the MCP server "x" is not connected: Error POSTing to endpoint: <html>'), text)
+    assert.ok(text.length < 550, String(text.length))
+  })
+})
+
+describe('a summary of a tool', () => {
+  test('shows the first line of a description that starts with a line break', () => {
+    for (const description of ['\n  Search issues.\n  By JQL.\n', '\r\n\r\nSearch issues.']) {
+      // A query of a server key lists each tool of that server, and past 3 tools each is a summary.
+      const tools = ['find', 'b', 'c', 'd'].map(name => ({ name, description }))
+      const text = searchResult(server(tools), 'mcp__x__', 15)
+      assert.ok(text.includes('### mcp__x__find\nSearch issues.\nargs: '), text)
+    }
+  })
+})
 
 describe('search_tools with no match', () => {
   const tools = [{ name: 'grant', description: 'Grant access.' }]
@@ -746,12 +768,13 @@ describe('the known names in an unknown-argument refusal', () => {
 
   test('a schema of 500 names and 200 wrong keys is checked at once, and the lines stay short', () => {
     const names = Array.from({ length: 500 }, (_, i) => `argument${i}`)
-    const t0 = performance.now()
+    // CPU time of this process, not the clock: other work on the machine does not raise it.
+    const before = process.cpuUsage()
     const lines = check(
       closed(names),
       Array.from({ length: 200 }, (_, i) => `wrong${i}x`),
     )
-    assert.ok(performance.now() - t0 < 1000)
+    assert.ok(process.cpuUsage(before).user < 2_000_000)
     assert.equal(lines.filter(l => l.includes('(known:')).length, 1)
     assert.ok(lines.every(l => l.length < 400))
   })

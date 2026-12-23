@@ -6,11 +6,12 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { PassThrough } from 'node:stream'
+import { connectionClosed } from './sdk/errors.ts'
 import { deserializeMessage } from './sdk/transport.ts'
 import { defaultEnvironment } from '../core/childenv.ts'
 import type { JSONRPCMessage, Transport } from './sdk/transport.ts'
 import crossSpawn from 'cross-spawn'
-import { STOP_WAIT_MS } from '../core/broker.ts'
+import { KILL_WAIT_MS, STOP_WAIT_MS } from '../core/broker.ts'
 import { FrameReader, frameOf } from '../core/codec.ts'
 import { spawnCode, spawnReason, trustedSpawnError } from '../core/spawn.ts'
 import { endTree } from './broker.ts'
@@ -41,6 +42,8 @@ export type ChildParams = {
   readonly guard?: Guard
   /** The look for a command on the failure path of a Windows start: a test gives a fake. */
   readonly find?: FindCommand
+  /** Ends the tree of the child: a test holds it back. */
+  readonly kill?: typeof endTree
 }
 
 /** The env that the child gets. The cache key of a launch does not hash it: it holds the inherited PATH. */
@@ -55,10 +58,25 @@ export class ChildTransport implements Transport {
   onmessage?: (message: JSONRPCMessage) => void
   /** Called at each message that goes or comes: the host sets the idle clock back. */
   onactivity?: () => void
+  /** Called with each line of stdout that is no MCP message and not empty. */
+  onnoise?: (line: string) => void
+  #noisy = false
   readonly #params: ChildParams
-  readonly #buffer = new FrameReader<JSONRPCMessage>(deserializeMessage, utf8)
+  // A banner or a log line on stdout is skipped, as the SDK transport and the broker do: it never ends the child.
+  readonly #buffer = new FrameReader<JSONRPCMessage | undefined>(line => {
+    try {
+      return deserializeMessage(line)
+    } catch {
+      if (line.trim() === '') return undefined
+      this.#noisy = true
+      this.onnoise?.(line)
+      return undefined
+    }
+  }, utf8)
   readonly #stderr = new PassThrough()
   readonly #open = new Set<string | number>()
+  /** The sends that wait for stdin: one pair of listeners settles them all, in the order of the sends. */
+  #waiting: (() => void)[] = []
   #proc: ChildProcess | undefined
   #stopping: Promise<void> | undefined
   #grace = STOP_WAIT_MS
@@ -82,6 +100,11 @@ export class ChildTransport implements Transport {
    */
   get spawnReason(): string | undefined {
     return this.#spawnReason
+  }
+
+  /** True when the child wrote a line on stdout that is no MCP message. */
+  get noisy(): boolean {
+    return this.#noisy
   }
 
   /** The requests that wait for an answer. */
@@ -122,6 +145,11 @@ export class ChildTransport implements Transport {
         this.onclose?.()
       })
       proc.stdin?.on('error', error => this.onerror?.(error))
+      const settle = () => {
+        for (const waiting of this.#waiting.splice(0)) waiting()
+      }
+      proc.stdin?.on('drain', settle)
+      proc.stdin?.on('close', settle)
       proc.stdout?.on('error', error => this.onerror?.(error))
       proc.stderr?.on('error', () => {})
       proc.stderr?.pipe(this.#stderr)
@@ -131,6 +159,7 @@ export class ChildTransport implements Transport {
           for (;;) {
             const message = this.#buffer.read()
             if (message === null) break
+            if (message === undefined) continue
             this.#seen(message)
             this.onmessage?.(message)
           }
@@ -154,9 +183,10 @@ export class ChildTransport implements Transport {
   }
 
   send(message: JSONRPCMessage): Promise<void> {
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       const stdin = this.#proc?.stdin
-      if (stdin === undefined || stdin === null) throw new Error('Not connected')
+      // An ended stdin takes no byte and drains never: without this, the send would not settle.
+      if (!stdin || stdin.writableEnded || stdin.destroyed) throw new Error('Not connected')
       if ('method' in message) {
         // The one `subscriptions/listen` stream of a modern link stays open for as long as the link lives: it is no request that
         // waits for an answer, so it must not keep the idle clock of a lazy server from ending.
@@ -170,8 +200,9 @@ export class ChildTransport implements Transport {
         }
       }
       this.onactivity?.()
-      if (stdin.write(frameOf(message))) resolve()
-      else stdin.once('drain', resolve)
+      if (stdin.write(frameOf(message))) return resolve()
+      // Part of the message can be with the server by then, so a closed stdin is a closed connection.
+      this.#waiting.push(() => (stdin.destroyed ? reject(connectionClosed()) : resolve()))
     })
   }
 
@@ -195,11 +226,14 @@ export class ChildTransport implements Transport {
         this.#params.guard?.remove(proc.pid)
         return resolve()
       }
+      // Settles when the tree kill ended. A child that leaves on EOF has none.
+      let killed: Promise<void> = Promise.resolve()
       const end = () => {
-        endTree(proc)
+        killed = (this.#params.kill ?? endTree)(proc)
         this.#params.guard?.remove(proc.pid)
-        // The close event follows the kill. Do not wait for it longer than a second.
-        setTimeout(resolve, 1000).unref()
+        setTimeout(resolve, KILL_WAIT_MS).unref()
+        // The close event follows the kill. Do not wait for it longer than a second after that.
+        void killed.then(() => setTimeout(resolve, 1000).unref())
       }
       // Outside Windows a child that ignores EOF first gets SIGTERM for its group, so it can clean up (a server that
       // removes a temp file or a lock). Windows has no such signal: its tree ends at once.
@@ -211,10 +245,13 @@ export class ChildTransport implements Transport {
         this.#term = setTimeout(end, TERM_WAIT_MS)
       }
       this.#timer = setTimeout(this.#kill, this.#grace)
-      proc.once('close', () => {
+      proc.once('close', code => {
         clearTimeout(this.#timer)
         clearTimeout(this.#term)
-        resolve()
+        // A child that left by itself on EOF, a moment after the grace, needs no wait: the detached kill ends on its own.
+        // Else the close of the top process says nothing of a kill that still walks the tree.
+        if (code === 0) resolve()
+        else void killed.then(resolve)
       })
       try {
         proc.stdin?.end()

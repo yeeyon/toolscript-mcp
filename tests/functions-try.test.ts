@@ -11,6 +11,8 @@ import {
   argsFrom,
   buildsNames,
   checkLines,
+  codeStartLine,
+  compileReason,
   explainDraft,
   notRun,
   resultLines,
@@ -60,6 +62,27 @@ describe('reading a draft', () => {
       parseFunction(draft('add', ADD), 'x.md'),
       (parseFunctionWhy(draft('add', ADD), 'x.md') as { fn: unknown }).fn,
     )
+  })
+})
+
+describe('a draft that does not compile', () => {
+  const code = 'async () => {\n  const a = 1  const b = 2\n}'
+
+  test('the code starts at its own line of the file, also with CRLF, blank lines and a fence in the description', () => {
+    const file = draft('add', code, 'Adds. ```js')
+    assert.equal(codeStartLine(file, code), 7)
+    assert.equal(codeStartLine(file.replace(/\n/g, '\r\n'), code), 7)
+    assert.equal(codeStartLine(file.replace('```js\nasync', '```js\n\n\nasync'), code), 9)
+  })
+
+  test('the line is that of the file, and past the code it is the end of the code', () => {
+    assert.equal(compileReason('Unexpected token', 2, code, 7), 'Unexpected token, at line 8 of the file')
+    assert.equal(
+      compileReason('Unexpected token', 4, code, 7),
+      'Unexpected token, at the end of the code, line 9 of the file',
+    )
+    assert.equal(compileReason('bad\u001b[31m', Number.NaN, code, 7).includes('\u001b'), false)
+    assert.ok(compileReason('x'.repeat(5000), 1, code, 7).length < 300)
   })
 })
 
@@ -207,6 +230,11 @@ describe('the arguments of a trial', () => {
   test('one object of at most 4,096 bytes', () => {
     assert.deepEqual(argsFrom('{"a":1,"b":"x"}'), { ok: true, value: { a: 1, b: 'x' } })
     assert.deepEqual(argsFrom('{}'), { ok: true, value: {} })
+    assert.deepEqual(
+      argsFrom('\uFEFF{"a":1}'),
+      { ok: true, value: { a: 1 } },
+      'a byte order mark is no part of the text',
+    )
   })
   const bad: [string, string, RegExp][] = [
     ['an array', '[1,2]', /one JSON object/],

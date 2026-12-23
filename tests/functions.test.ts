@@ -72,6 +72,56 @@ describe('function files', () => {
     assert.deepEqual(usedFunctions('return lib.missing()', all), [])
   })
 
+  test('usedFunctions counts a destructuring of lib and lib?.name', () => {
+    const all = new Map(['a', 'b', 'c'].map(name => [name, fn(name, 'async () => 1')]))
+    for (const code of [
+      'const { a } = lib',
+      'const {\n  a, // the first\n} = lib',
+      'const { a: first = 1, ...rest } = lib',
+      'return lib?.a()',
+      'return lib?.["a"]()',
+    ]) {
+      assert.deepEqual(usedFunctions(code, all), ['a'], code)
+      assert.equal(mentionsLib(code), true, code)
+    }
+    assert.deepEqual(usedFunctions('const { b, c } = lib', all).sort(), ['b', 'c'])
+    for (const code of ['const { a } = lib.a2', 'if (x == lib) {}', 'const { a } = library']) {
+      assert.deepEqual(usedFunctions(code, all), [], code)
+    }
+  })
+
+  test('functionsFor matches a short word of the query only as a whole word, and no filler word', () => {
+    const all = [
+      fn('buildFailure', 'async () => 1', 'Why an Azure DevOps build failed, in one call.'),
+      fn('desktop', 'async () => 1', 'Bind one desktop window and get checked helpers.'),
+      fn('weather', 'async () => 1', 'Get the weather of one city.'),
+      fn('pr', 'async () => 1', 'Open a review.'),
+      fn('lastCiRun', 'async () => 1', 'The newest pipeline.'),
+      fn('on', 'async () => 1', 'Switches a light.'),
+      fn('openPRs', 'async () => 1'),
+      fn('failedJobs', 'async () => 1'),
+      fn('sprintBugs', 'async () => 1'),
+      fn('podLogs', 'async () => 1'),
+      fn('getURLs', 'async () => 1'),
+    ]
+    const found = (query: string) => functionsFor(all, [], query).map(f => f.name)
+    assert.deepEqual(found('list issues in jira'), [])
+    assert.deepEqual(found('to my or of by'), [])
+    assert.deepEqual(found('build failure'), ['buildFailure'])
+    assert.deepEqual(found('builds'), [])
+    assert.deepEqual(found('fail'), ['buildFailure', 'failedJobs'])
+    // A short word matches the start of a word, so it finds a plural, and also "city".
+    assert.deepEqual(found('pr'), ['pr', 'openPRs'])
+    assert.deepEqual(found('my pr'), ['pr', 'openPRs'])
+    assert.deepEqual(found('job'), ['failedJobs'])
+    assert.deepEqual(found('bug'), ['sprintBugs'])
+    assert.deepEqual(found('log'), ['podLogs'])
+    assert.deepEqual(found('url'), ['getURLs'])
+    assert.deepEqual(found('rs'), [])
+    assert.deepEqual(found('ci'), ['weather', 'lastCiRun'])
+    assert.deepEqual(found('on'), ['on'])
+  })
+
   test('signatureOf shows the parameters', () => {
     assert.equal(signatureOf(CODE), '({ cloudId, jql })')
     assert.equal(signatureOf('async args => args'), '(args)')

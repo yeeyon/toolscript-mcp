@@ -17,7 +17,14 @@ import { StreamableHTTPClientTransport } from './sdk.mjs'
 import { Server, McpServer, StreamableHTTPServerTransport, ListToolsRequestSchema } from './sdk-v1.mjs'
 import { getEventListeners } from 'node:events'
 import type { ServerConfig, ServerKey } from '../src/core/config.ts'
-import { connectAll, serverFetch, startLists, type Downstream } from '../src/host/downstream.ts'
+import {
+  connectAll,
+  serverFetch,
+  startLists,
+  type ConnectOptions,
+  type Downstream,
+  type LazyOptions,
+} from '../src/host/downstream.ts'
 
 const PROBE = path.join(import.meta.dirname, 'probe-server.mjs')
 const V1_STDIO = path.join(import.meta.dirname, 'v1-stdio-server.mjs')
@@ -996,6 +1003,190 @@ describe('a connect that never finishes', () => {
     } finally {
       await downstream.close()
       await fake.close()
+    }
+  })
+})
+
+describe('a stdio server that writes other text on stdout', () => {
+  const NOISY = path.join(import.meta.dirname, 'noisy-server.mjs')
+  const start = (mode: string, options: ConnectOptions = {}) => {
+    const server: ServerConfig = { kind: 'stdio', command: process.execPath, args: [NOISY, mode], env: {} }
+    const lines: string[] = []
+    let stderr = ''
+    const downstream = connectAll(new Map([[KEY, server]]), '0', line => lines.push(line), {
+      childStderr: chunk => void (stderr += chunk.toString()),
+      ...options,
+    })
+    opened.push(downstream)
+    const pid = async (): Promise<string> => {
+      const link = await downstream.client(KEY)
+      if (!link.ok) throw new Error(link.reason)
+      const result = await link.client.callTool({ name: 'pid', arguments: {} })
+      return (result.content as { text: string }[])[0]!.text
+    }
+    return { downstream, lines, pid, stderr: () => stderr }
+  }
+  const cache: LazyOptions = {
+    bridges: new Set(),
+    idleMs: 600_000,
+    cache: { key: () => 'k', load: async () => new Map(), save: async () => {} },
+  }
+  const links: [string, ConnectOptions][] = [
+    ['direct', {}],
+    ['lazy', { lazy: cache }],
+    ['auto', { protocol: () => 'auto' }],
+  ]
+  for (const [name, options] of links)
+    test(`the ${name} link connects, keeps one child for every call and says it one time`, async () => {
+      const { downstream, lines, pid, stderr } = start('noise', options)
+      await downstream.settled
+      assert.equal(downstream.states()[0]?.status, 'connected')
+      const pids = [await pid(), await pid(), await pid(), await pid()]
+      assert.equal(new Set(pids).size, 1)
+      assert.equal(lines.filter(line => line.includes('no MCP message')).length, 1)
+      assert.equal(stderr(), 'p: stdout: "> fake@1.0.0 start"\n')
+    })
+
+  test('a server that writes only other text fails at the connect limit, and the reason says so', async () => {
+    const { downstream } = start('only', { connectTimeoutMs: 1500 })
+    await downstream.settled
+    const link = await downstream.client(KEY)
+    assert.equal(link.ok, false)
+    assert.match(
+      link.ok ? '' : link.reason,
+      /the connect did not finish within 1\.5 s\. It writes text on stdout that is no MCP message/,
+    )
+    assert.doesNotMatch(link.ok ? '' : link.reason, /fake@1\.0\.0/)
+  })
+})
+
+/**
+ * A raw stateless HTTP server. A tools/call answers with an event stream that ends with no answer: `drop` cuts the
+ * connection, `end` closes it cleanly, and `resume` gives the stream an event id, closes it, and sends the answer on the
+ * GET that carries that id in Last-Event-ID.
+ */
+const startCut = async () => {
+  let calls = 0
+  let pending: unknown
+  const resumedFrom: unknown[] = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => (body += chunk))
+    req.on('end', () => {
+      const sse = () => res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const last = req.headers['last-event-id']
+      if (req.method === 'GET' && last !== undefined) {
+        resumedFrom.push(last)
+        sse()
+        const result = { content: [{ type: 'text', text: 'resumed' }] }
+        return void res.end(`id: e2\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: pending, result })}\n\n`)
+      }
+      if (req.method !== 'POST') return void res.writeHead(405).end()
+      const { id, method, params } = JSON.parse(body)
+      if (id === undefined) return void res.writeHead(202).end()
+      const answer = (reply: object) =>
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, ...reply }))
+      if (method === 'initialize')
+        return void answer({
+          result: {
+            protocolVersion: params.protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'cut', version: '1' },
+          },
+        })
+      if (method === 'tools/list')
+        return void answer({
+          result: { tools: ['drop', 'end', 'resume'].map(name => ({ name, inputSchema: { type: 'object' } })) },
+        })
+      if (method !== 'tools/call') return void answer({ error: { code: -32601, message: 'Method not found' } })
+      calls++
+      sse()
+      if (params.name === 'resume') {
+        pending = id
+        return void res.end('retry: 10\nid: e1\ndata:\n\n')
+      }
+      // The write reaches the client before the stream ends.
+      res.write(': working\n\n', () => (params.name === 'drop' ? res.socket!.destroy() : res.end()))
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
+    calls: () => calls,
+    resumedFrom,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+describe('an HTTP answer stream that ends before the answer', () => {
+  const start = async () => {
+    const fake = await startCut()
+    const downstream = connectAll(
+      new Map([[KEY, { kind: 'http', url: fake.url, headers: {} } as const]]),
+      '0',
+      () => {},
+    )
+    opened.push(downstream)
+    await downstream.settled
+    const call = async (name: string) => {
+      const link = await downstream.client(KEY)
+      if (!link.ok) throw new Error(link.reason)
+      // With no fix the call ends only at this limit, with another text.
+      return link.client.callTool({ name, arguments: {} }, { timeout: 5_000 })
+    }
+    return { fake, downstream, call }
+  }
+
+  for (const name of ['drop', 'end'])
+    test(`a stream that the server ${name}s fails the call at once, with no second try`, async () => {
+      const { fake, downstream, call } = await start()
+      try {
+        await assert.rejects(call(name), /the connection ended before the answer\. The call may have run/)
+        assert.equal(fake.calls(), 1)
+        assert.equal(downstream.states()[0]?.status, 'connected')
+      } finally {
+        await downstream.close()
+        await fake.close()
+      }
+    })
+
+  test('a stream with an event id is resumed with Last-Event-ID, and the call gets its answer', async () => {
+    const { fake, downstream, call } = await start()
+    try {
+      assert.deepEqual((await call('resume')).content, [{ type: 'text', text: 'resumed' }])
+      assert.deepEqual(fake.resumedFrom, ['e1'])
+      assert.equal(fake.calls(), 1)
+    } finally {
+      await downstream.close()
+      await fake.close()
+    }
+  })
+})
+
+describe('the wait between two lists', () => {
+  test('asks for no negative delay when the list before started longer ago than the floor', async () => {
+    const lists = startLists(
+      [],
+      async () => [],
+      () => {},
+      0,
+      () => {},
+    )
+    await new Promise(r => setTimeout(r, 20))
+    const timers = mock.method(globalThis, 'setTimeout')
+    try {
+      assert.ok(await lists.until({ at: performance.now() + 5_000, signal: undefined }, lists.miss()))
+      const delays = timers.mock.calls.map(call => Number(call.arguments[1]))
+      assert.ok(delays.length > 0)
+      assert.deepEqual(
+        delays.filter(ms => ms < 0),
+        [],
+      )
+    } finally {
+      timers.mock.restore()
     }
   })
 })

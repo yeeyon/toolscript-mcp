@@ -76,7 +76,9 @@ MCP Tasks are experimental and off by default. Use a client that supports Tasks 
 Select a trusted local stdio server for each feature that you need. A bridge or an untrusted server cannot serve this role.
 
 1. For automatic command tracking, set `TOOLSCRIPT_TASKS=auto` in the host environment.
-2. Set `TOOLSCRIPT_BACKGROUND_SERVER` to the key of the trusted command server.
+2. Choose the command owner. The built-in Workspace needs no setting. Its session root needs a
+   [background task](workspace.md#background-tasks). For another owner, set `TOOLSCRIPT_BACKGROUND_SERVER` to the key of
+   the trusted command server. A set variable wins over Workspace.
 3. Restart the client.
 
 In `auto` mode, ToolScript checks the client capability and the status reader on that server.
@@ -104,21 +106,34 @@ The host accepts one form per round and up to four rounds per nested call.
 
 ### Follow a background command
 
-Set `TOOLSCRIPT_BACKGROUND_SERVER` to the key of the server that owns the command.
-The policy must permit both tools below.
+The owner of a command is one of the two below. The policy must permit both of its tools.
 
-- `start_command` returns a receipt with a `backgroundOutputPath`.
-- `read_command_output` takes that path and returns `{"status":"working"}` or a result such as `{"status":"exited","exitCode":23,"output":"check failed"}`.
+| Owner | Start and receipt | Reader |
+| --- | --- | --- |
+| The server of `TOOLSCRIPT_BACKGROUND_SERVER` | `start_command` returns a `backgroundOutputPath` | `read_command_output` takes that path |
+| Workspace, with no variable | `start_task` returns a `run` | `read_task` takes that `run` |
+
+A reader returns a status such as `{"status":"working"}`, or a result such as `{"status":"exited","exitCode":23,"output":"check failed"}`.
 
 After the program ends, the host checks the first receipt with the process owner.
 An early exit returns the result in the original call. If the owner still reports work after 90 seconds, the host can return a task ID.
 Check the exit code in the result. A completed task can report a command failure.
+A Workspace task that reaches its own time limit has no exit code. The report says that it failed at that limit, with the time since the call that started it. That time includes the start of the task helper, which can take a few seconds.
+
+A program that read untrusted content gets the receipt only. For Workspace, its own results do not count:
+each one is untrusted text, and the report puts the output of the task in the wrapper. Content of any other server, a
+kept result and a saved file still count.
+
+For Workspace, `run_code` asks the client to end its turn only in one case. The client declares Tasks and roots,
+and the session root has a background task. A client without roots has no Workspace on a 2026-07-28 connection. A task whose command
+cannot run does not remove that line.
 
 The host follows up to eight commands at once. The wait ends after nine minutes from the receipt.
 To shorten the wait, set `TOOLSCRIPT_BACKGROUND_WAIT_MS` to 1,000 through 540,000 milliseconds.
 To shorten the time before a task starts, set `TOOLSCRIPT_BACKGROUND_PROMOTE_MS` to 1 through 90,000 milliseconds.
 
-Cancellation stops the status checks. The process owner controls the command and can keep it alive.
+For a command server, cancellation stops the status checks. The server controls the command and can keep it alive.
+For Workspace, `tasks/cancel` also ends the process tree of the task. The end of the wait does not end it.
 If the status is unknown, check with the owner before you start the command again.
 See the [example client](../demo/command-watch.mjs) and [background tests](../bench/RESULTS-background-events.md).
 

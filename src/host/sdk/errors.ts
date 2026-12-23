@@ -39,6 +39,9 @@ export const protocolFailure = (err: unknown): ProtocolFailure | undefined => {
   return undefined
 }
 
+/** The error that the SDK gives to a request whose connection closed. */
+export const connectionClosed = (): Error => new SdkError(SdkErrorCode.ConnectionClosed, 'Connection closed')
+
 const RESULT_PREFIX = /^Invalid result for [^:\s]+: /u
 
 /** The HTTP status that an answer of the server gave to a request, or undefined for any other error. */

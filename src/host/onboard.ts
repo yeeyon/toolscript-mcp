@@ -35,6 +35,7 @@ import { writeConfig } from './configfile.ts'
 import { readRunLog, type CheckIo } from './diagnose.ts'
 import { dropLock, takeLock } from './oauthlock.ts'
 import { projectFolders, readClient } from './init.ts'
+import { runOnboardTasks } from './onboardtasks.ts'
 import { loadConfig } from './start.ts'
 
 export { ONBOARD_USAGE }
@@ -276,8 +277,10 @@ const options = {
   help: { type: 'boolean', short: 'h' },
 } as const
 
-/** Runs `onboard`, `onboard verify` or `onboard reset` and returns the exit code. */
+/** Runs `onboard`, `onboard verify`, `onboard reset` or `onboard tasks` and returns the exit code. */
 export const runOnboard = async (args: readonly string[], io: CheckIo): Promise<number> => {
+  // `tasks` takes its own flags and reads no checkpoint.
+  if (args[0] === 'tasks') return runOnboardTasks(args.slice(1), io)
   let values: { config?: string; server?: string; help?: boolean }
   let positionals: string[]
   try {

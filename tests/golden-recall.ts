@@ -6,6 +6,6 @@ export const goldenRecall = (text: string): string => {
   const match = footer.exec(text)
   assert.ok(match, 'the accepted call must show the same number in its label and recall example')
   const first = Number(match[1])
-  assert.ok(Number.isSafeInteger(first) && first >= 2 ** 48 && first < 2 ** 49)
+  assert.ok(Number.isSafeInteger(first) && first >= 100_000_000 && first < 1_000_000_000)
   return text.replace(footer, (_, _ref, middle) => `\n#1${middle}1)`)
 }

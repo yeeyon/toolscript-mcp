@@ -97,6 +97,7 @@ const keeperBackend = dir => {
     new Promise((resolve, reject) => {
       const socket = net.connect(port, '127.0.0.1', () => socket.write(text))
       socket.on('error', reject)
+      socket.on('close', () => reject(new Error('the keeper closed the connection')))
       readline.createInterface({ input: socket }).on('line', line => {
         socket.end()
         resolve(JSON.parse(line))
@@ -117,11 +118,15 @@ const keeperBackend = dir => {
       windowsHide: true,
     })
     child.unref()
-    for (let i = 0; i < 50; i++) {
+    let ended = false
+    child.on('error', () => (ended = true))
+    child.on('exit', () => (ended = true))
+    // It ends with the file or with the end of the keeper, not at a time: a busy machine starts a process slowly.
+    while (!fs.existsSync(file)) {
+      if (ended) throw new Error('the keeper did not start')
       await new Promise(r => setTimeout(r, 100))
-      if (fs.existsSync(file)) return send1(port(), text)
     }
-    throw new Error('the keeper did not start')
+    return send1(port(), text)
   }
   const taskOf = async q => (await ask(q)).task
   return {

@@ -9,6 +9,7 @@ import {
   hideUrlSecrets,
   launchArgv,
   parseJson,
+  hasOtherForm,
   serverKey,
   urlOrigin,
   type Env,
@@ -228,6 +229,16 @@ const nonEmpty = (map: Record<string, string> | undefined): StringMap | undefine
 const toEntry = (raw: unknown): { entry: Entry; dropped: string[] } | { why: string } => {
   if (!isObject(raw)) return { why: 'not an object' }
   if (raw.disabled === true) return { why: 'disabled in this client' }
+  // Claude Code takes `${VAR:-default}`. The config does not, so the entry would load as invalid. No value is shown.
+  const other = ['command', 'args', 'env', 'cwd', 'url', 'headers'].find(key => {
+    const value = raw[key]
+    const texts = Array.isArray(value) ? value : isObject(value) ? Object.values(value) : [value]
+    return texts.some(text => typeof text === 'string' && hasOtherForm(text))
+  })
+  if (other !== undefined)
+    return {
+      why: `"${other}" has a \${...} form that toolscript-mcp does not expand, such as a default: write \${NAME} or the value in the client file, then run init again`,
+    }
   const type = raw.type ?? (raw.command === undefined && raw.url !== undefined ? 'http' : 'stdio')
   if (type === 'stdio') {
     const { command, args, env, cwd } = raw
@@ -284,6 +295,22 @@ const serversOf = (read: ClientRead, platform: string): { problem: string } | { 
   const list = holder.mcpServers
   if (list === undefined) return { servers: [] }
   return isObject(list) ? { servers: Object.entries(list) } : { problem: '"mcpServers" is not an object' }
+}
+
+/** The stdio entries of a client file as they start: for the version pins that `onboard tasks --apply` looks for. */
+export const stdioLaunches = (
+  read: ClientRead,
+  platform: string,
+): { name: string; command: string; args: readonly string[]; env: Readonly<Record<string, string>> }[] => {
+  const found = serversOf(read, platform)
+  if ('problem' in found) return []
+  return found.servers.flatMap(([name, raw]) => {
+    const fields = read.kind === 'codex' ? (raw as CodexRaw) : undefined
+    const entry: unknown = fields === undefined ? raw : 'skip' in fields ? undefined : fields.fields
+    if (!isObject(entry) || typeof entry.command !== 'string') return []
+    const args = isStrings(entry.args) ? entry.args : []
+    return [{ name, command: entry.command, args, env: isStringMap(entry.env) ? entry.env : {} }]
+  })
 }
 
 /** The local launch of the toolscript entry itself. Import normally skips this entry. Never print its arguments or env. */

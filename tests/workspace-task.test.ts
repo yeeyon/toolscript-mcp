@@ -1330,6 +1330,68 @@ describe('the source of the task module', () => {
 })
 
 describe('run_task: the warm helper of Windows', { skip: !win }, () => {
+  test('a helper that ends right after it made the task leaves no task process', async t => {
+    // A copy of the helper that ends on the line after CreateProcessW: what a hard kill of the server does when it lands
+    // there. No time window is involved. The task is suspended at that point, so only its job can end it.
+    const dir = folders(t)()
+    const pidFile = path.join(dir, 'pid')
+    const real = fs.readFileSync(path.join(import.meta.dirname, '..', 'runtime', 'task-job.ps1'), 'utf8')
+    const anchor = 'int problem = Marshal.GetLastWin32Error();'
+    assert.equal(real.split(anchor).length, 2, 'the line after CreateProcessW')
+    const script = path.join(dir, 'task-job-dies.ps1')
+    fs.writeFileSync(
+      script,
+      real.replace(
+        anchor,
+        () => `System.IO.File.WriteAllText(@"${pidFile}", pi.pid.ToString()); Environment.Exit(7); ${anchor}`,
+      ),
+    )
+    let pid: number | undefined
+    t.after(() => {
+      if (pid !== undefined && alive(pid)) process.kill(pid)
+    })
+    const runner = createTaskRunner(
+      { valid: [resolved(dir, 'out', ['exit', '0'])], invalid: [] },
+      { helper: { script }, note: () => {} },
+    )
+    t.after(() => runner.stop())
+    await runner.run('out', new AbortController().signal)
+    const made = Number(fs.readFileSync(pidFile, 'utf8'))
+    pid = made
+    assert.ok(made > 0, 'the helper made the task process')
+    assert.ok(await until(() => !alive(made), 5_000), 'the task process is gone with its helper')
+  })
+
+  test('a program that Windows refuses to make in a job is put in one, and its tree still ends', async t => {
+    // Windows gives access denied for a program of an MSIX package. No such program is needed: a copy of the helper
+    // reports that error for the first CreateProcessW.
+    const dir = folders(t)()
+    const real = fs.readFileSync(path.join(import.meta.dirname, '..', 'runtime', 'task-job.ps1'), 'utf8')
+    const anchor = 'int problem = Marshal.GetLastWin32Error();'
+    const script = path.join(dir, 'task-job-refused.ps1')
+    fs.writeFileSync(
+      script,
+      real.replace(
+        anchor,
+        () => `${anchor} if (made) { TerminateProcess(pi.hProcess, 1); made = false; problem = 5; }`,
+      ),
+    )
+    const notes: string[] = []
+    const runner = createTaskRunner(
+      { valid: [resolved(dir, 'tree', ['tree', dir])], invalid: [] },
+      { helper: { script }, note: line => notes.push(line) },
+    )
+    t.after(() => runner.stop())
+    const controller = new AbortController()
+    const call = runner.run('tree', controller.signal)
+    call.catch(() => {})
+    const { child, grand } = await treePids(dir)
+    controller.abort()
+    await assert.rejects(call, /cancelled/)
+    assert.ok(await gone(child, grand), 'the job holds the tree')
+    assert.deepEqual(notes, [], 'no fallback to the direct spawn')
+  })
+
   test('two tasks run on one helper, and the first one waits for the helper to be ready', async t => {
     const dir = folders(t)()
     const runner = createTaskRunner({ valid: [resolved(dir, 'out', ['exit', '0'])], invalid: [] })
@@ -1487,37 +1549,39 @@ describe('run_task: the helper of Linux and macOS', { skip: win }, () => {
 })
 
 describe('run_task: the server is killed hard', () => {
-  test('the task and its orphan are gone inside 10 s of a SIGKILL of the host', async t => {
-    const dir = folders(t)()
-    // Node 22.13 needs the flag to run a .ts file. The stderr of the host shows why it did not get ready.
-    const host = spawn(
-      process.execPath,
-      [
-        '--experimental-strip-types',
-        '--no-warnings',
-        path.join(import.meta.dirname, 'task-host-child.ts'),
-        dir,
-        'stay',
-      ],
-      { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
-    )
-    let stderr = ''
-    host.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk).slice(-2000)))
-    t.after(() => host.kill('SIGKILL'))
-    assert.ok(
-      await until(() => fs.existsSync(path.join(dir, 'ready'))),
-      `the orphan case is ready; the host said: ${stderr || '(nothing)'}`,
-    )
-    const top = Number(fs.readFileSync(path.join(dir, 'top.pid'), 'utf8'))
-    const grand = Number(fs.readFileSync(path.join(dir, 'grand.pid'), 'utf8'))
-    t.after(() => {
-      for (const pid of [top, grand])
-        try {
-          process.kill(pid, 'SIGKILL')
-        } catch {}
+  for (const kind of ['run', 'background'])
+    test(`the task and its orphan are gone inside 10 s of a SIGKILL of the host (${kind})`, async t => {
+      const dir = folders(t)()
+      // Node 22.13 needs the flag to run a .ts file. The stderr of the host shows why it did not get ready.
+      const host = spawn(
+        process.execPath,
+        [
+          '--experimental-strip-types',
+          '--no-warnings',
+          path.join(import.meta.dirname, 'task-host-child.ts'),
+          dir,
+          'stay',
+          kind,
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
+      )
+      let stderr = ''
+      host.stderr.on('data', (chunk: Buffer) => (stderr = (stderr + chunk).slice(-2000)))
+      t.after(() => host.kill('SIGKILL'))
+      assert.ok(
+        await until(() => fs.existsSync(path.join(dir, 'ready'))),
+        `the orphan case is ready; the host said: ${stderr || '(nothing)'}`,
+      )
+      const top = Number(fs.readFileSync(path.join(dir, 'top.pid'), 'utf8'))
+      const grand = Number(fs.readFileSync(path.join(dir, 'grand.pid'), 'utf8'))
+      t.after(() => {
+        for (const pid of [top, grand])
+          try {
+            process.kill(pid, 'SIGKILL')
+          } catch {}
+      })
+      assert.ok(alive(top) && alive(grand), 'both run before the kill')
+      host.kill('SIGKILL')
+      assert.ok(await gone(top, grand), `top ${alive(top)}, grandchild ${alive(grand)}`)
     })
-    assert.ok(alive(top) && alive(grand), 'both run before the kill')
-    host.kill('SIGKILL')
-    assert.ok(await gone(top, grand), `top ${alive(top)}, grandchild ${alive(grand)}`)
-  })
 })

@@ -1,6 +1,6 @@
 # toolscript-mcp
 
-A standalone MCP server, version 1.1.4: the model writes one JavaScript program that calls the tools of other MCP
+A standalone MCP server, version 1.1.6: the model writes one JavaScript program that calls the tools of other MCP
 servers in a sandbox, and only the return value goes back into the context. It is derived from the MIT project
 claude-code-mode (see `NOTICE`). The server lists `run_code` and `search_tools`, and on a 2026-07-28 connection of a process
 with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` stays the two tools of a legacy connection).
@@ -28,9 +28,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   `narrowRoot`, the root that client roots narrow to, never wider than the bound root) and `ignore.ts` (the parse of a
   `.gitignore` and the test of a path, for `list` and `search` only; a `.gitignore` below the root hides names below
   its folder, with git's precedence: `decide` says what one file decides, and the walk of `provider.ts` reads the file
-  of each folder it enters), `childenv.ts` (the variables that a stdio child inherits: the
+  of each folder it enters. `provider.ts` reads `.git/info/exclude` of the root with the same parser, as the lowest layer), `childenv.ts` (the variables that a stdio child inherits: the
   list of the first SDK, as our own constant) and `issuer.ts` (the texts of the two issuer checks of a login). An allow
-  rule allows a tool of the exec class (`run_task`) only when its match is the exact name. An allow rule allows a tool
+  rule allows a tool of the exec class (`run_task`, `start_task`) only when its match is the exact name. An allow rule allows a tool
   of a bridge or a change tool of Workspace only when its match starts with `mcp__<key>__` (`needs` and `counts` in
   `policy.ts`). `policy.ts` takes one `Guards` value: the bridges, and whether the built-in Workspace is on, so that
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
@@ -67,7 +67,10 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `server.ts`: `createHost` makes the state of the process one time (the kept results, the `saveFile` folder, the learned shapes, the
     policy and the runs in flight) and gives `make(era)`, a factory of `HostServer` instances (a v2 `Server`, built in `sdk/server.ts`),
     each with a handler for each tool in `SERVED`, the approval prompt (elicitation, legacy era only) and the policy read again at each
-    run (a looser one waits for the person or a restart). `main.ts` stops the runs at shutdown. `createServer` is one legacy instance. `Context.hints` is a thunk over `readHintFiles` (home and the package `hints/` folder): `searchResult` calls it only for a result that can show a hint, so the overview and a result with no match read no file.
+    run (a looser one waits for the person or a restart). With `TOOLSCRIPT_TASKS=auto`, a command owner makes a slow command
+    an MCP Task (issues #91 and #384): the configured server (`COMMAND_PAIR`) or, with no
+    `TOOLSCRIPT_BACKGROUND_SERVER`, the Workspace (`TASK_PAIR`, `workspaceFollow` in `main.ts`), whose own untrusted results
+    do not stop the follow and whose `tasks/cancel` ends the task's tree. `main.ts` stops the runs at shutdown. `createServer` is one legacy instance. `Context.hints` is a thunk over `readHintFiles` (home and the package `hints/` folder): `searchResult` calls it only for a result that can show a hint, so the overview and a result with no match read no file.
     `serve.ts` (issue #154, PR 13): with `TOOLSCRIPT_PROTOCOL=auto`, `serveStdio` calls the factory for a `server/discover` probe and
     again for the connection, so the factory only builds an instance (no file, child, log line or timer). A modern instance asks by
     `input_required` (issue #154, P3-1): the approval stage that would push a prompt throws `NeedsInput`, and the `tools/call` handler
@@ -84,7 +87,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
     The run log line has `functions`. `progress.ts` (issue #91) counts numeric updates across the nested calls of a single
     `run_code` request with a progress token. The host closes it on the first reply, including a task handle.
-  - `downstream.ts`: connects to the servers of the config in parallel. A failed or closed server connects again on
+  - `downstream.ts`: `serverFetch` keeps an idle `https:` socket 30 s, `http:` as fetch does (`keptPool`, made of the class of fetch's own pool; a request is never sent again; `tests/http-keep-alive.test.ts`). It
+    connects to the servers of the config in parallel. A failed or closed server connects again on
     next use, at most 3 times in 60 s.
   - `oauth.ts`: the token store under `~/.toolscript-mcp/oauth/` and the SDK OAuth provider over it, in login mode
     or in the mode of the running server, which never starts a login. When the store refuses the save of a rotated refresh
@@ -114,7 +118,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     stored shape only when the hash of the tool's `inputSchema` matches. `run.ts` saves after a run that read no
     untrusted content.
   - `childtransport.ts`: the stdio transport of every direct stdio server, lazy or not: it counts open requests, tells the host of each message, and
-    stops the child as the broker does (end stdin, wait 2 s, end the tree). `toolscache.ts`: the display-only tool lists in
+    stops the child as the broker does (end stdin, wait 2 s, end the tree). A stdout line that is no MCP message is skipped and logged one time for each server. `toolscache.ts`: the display-only tool lists in
     `~/.toolscript-mcp/learned/tools.json` (`toolsFile` in `paths.ts`; `parseToolsCache` and `isLazy` in `src/core/lazy.ts`).
     `downstream.ts` holds the `asleep` state, the wake and the idle clock. `TOOLSCRIPT_LAZY=0` turns every lazy start off, and
     `TOOLSCRIPT_LAZY_IDLE_MS` (at least 1000) shortens the idle time for tests and the bench.
@@ -128,6 +132,14 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     (switch, lines, watchdog text, texts) are in `src/core/childguard.ts`. Tests: `tests/childguard.test.ts` and the guard
     case of `tests/lazy.e2e.mjs`.
   - `onboard.ts`: `toolscript-mcp onboard`, `onboard verify` and `onboard reset` (issue #216, P0). It writes only the checkpoint (a 0600 temp file and a rename through `writeConfig`; the first write is an exclusive create, so concurrent runs share one attempt) and, for a moment, its lock file `onboard.json.lock` with its `.claim` files (`takeLock`; a bad checkpoint is replaced atomically, and a state is advanced, only under it, so a run never lowers a state that another wrote) and prints ready commands of existing commands. Detection reuses the readers of `init` (`readClient`, `projectFolders`) and starts no server. A configured checkpoint stores hashes of the config text and launch entry. Verification rechecks both. `pendingAttempt` is read one time at the start of the server (`HostHooks.attempt`), and `runCode` writes it on the run-log line of a program that holds the marker line. Tests: `tests/onboard.test.ts`, `tests/onboard.e2e.mjs`; `bench/onboard-smoke.mjs` spends money and has a `--dry-run`.
+  - `onboardtasks.ts`: `toolscript-mcp onboard tasks` (issue #384), a dry run that reads `package.json`, `.sln` and `.slnx`
+    files below the current folder and prints them as proposed Workspace tasks with a plan hash. The dry run writes nothing and
+    starts nothing. `--apply --take <names> --plan <hash>` writes the taken tasks into `workspace.roots` through `writeConfig`
+    (mode kept), under the lock `<config>.lock` and after a compare of the file. The root rules are `bindStep` on the config
+    as it would be. The plan hash holds the `basis` of `survey`: all of the config that decides what the dry run says. A
+    second apply with the same plan passes only when the entry it differs by has tasks of that plan. The pure parts (the choice, the names, the reasons, the lines, the text of the hash, the entry, the pins
+    of an old version) are in `src/core/onboardtasks.ts`; a candidate passes `taskProblem` of `config.ts`. Tests:
+    `tests/onboard-tasks.test.ts`, `tests/onboard-apply.test.ts` and cases 8 to 10 of `tests/onboard.e2e.mjs`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of
     S1 for the servers of the config, or `off` with the reason; `skillsFindings` in `src/core/doctor.ts`). Its checks are a table of small async
     functions in print order. It reuses the connect path of `tools`, the run-log reader of `runs` and the launch of
@@ -135,6 +147,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     `*.md` file, and reads only the function folder and the manifest of `skills export`.
   - `skillsexport.ts`: `toolscript-mcp skills export|remove`: reads the function folder and `~/.toolscript-mcp/skills-export.json` only (no config, no client file, no server), a dry run unless `--apply`. It writes only `<target>/toolscript-<name>/SKILL.md`, the empty folder of a removed skill (`rmdir`, never recursive) and the manifest, and only a file whose SHA-256 the manifest holds. Creates are exclusive (`wx`), updates a temp file and rename after the hash check, one lock file guards the manifest. The running server never calls it. Tests: `tests/skills-export.test.ts`, `tests/skills-export-fs.test.ts` (temp HOME and target only), `tests/skills-export.e2e.mjs`.
   - `hintpending.ts` and `hints.ts`: hint proposals. Once approved, a hint file also shows in `search_tools` at the next search (`readHintFiles` of `skills.ts`, read at each search that can show a hint, and after a run with a failed call to a server; `server.ts` hands `searchResult` the reader as a thunk, so the overview and a result with no match read nothing). `proposeHint` (the handler of `add_hint`, only on a modern instance with `HostHooks.proposals`) writes only `~/.toolscript-mcp/hints/pending/<name>--<id>.md` (0600 temp file and exclusive link, folder 0700), starts, wakes and waits for no server, and takes no lock. `readRegular` is the capped reader for untrusted files. `hints.ts` is `toolscript-mcp hints list|approve [--as <name>] [--replace <n>:<hash>]|discard [--apply]` (`planApprove` with `replace` puts the bullet in place of bullet n through `replaceInFile`; `conflictBullets` is the may-conflict list of the dry run): it reads `pending/`, and for an approval the hint files of the person and the bundled ones (`reachingFiles`: the file that already reaches the server is the target, else `<server>.md`), a dry run unless `--apply`, one lock file (`hintsLockFile`) for `--apply`. Tests: `tests/proposal.test.ts`, `tests/proposal-fs.test.ts` (child: `tests/hints-child.ts`), `tests/hints.e2e.mjs`.
+  - `oneshot.ts` and `runcommand.ts` (pure parts in `src/core/runcommand.ts`): `toolscript-mcp run <file.js>|--fn <name>` runs a program or a saved function with no client. `oneshot.ts` is the gate that it shares with `functions try`: `readGiven`, `planOne` (literal tools, built names, servers, before any connect) and `runOne` (connects only those, no login, no person to ask, read-only tools unless `writes`, then `runCode`). `run` also refuses an `ask` or `deny` tool before any server connects, with the `allow` command, writes one run-log line, saves no shape (`keepShapes`), takes `--timeout` as the run's `sandbox.timeoutSeconds`, and writes only the result to stdout (the exact block `writeResult` of `main.ts`, which `tests/code.check.mjs` allows). Tests: `tests/run-command.test.ts`, `tests/run-command.e2e.mjs`.
   - `functionstry.ts`: `toolscript-mcp functions check <file>` and `functions try <file> [--args] [--writes]` (issue #278). It reads the one file that it is given (a regular file, no link, 65,536 bytes, UTF-8) and writes no function file and no config. `check` starts no server. `try` connects only the servers that the code names as literals (`connectAll`, no login), and runs `return await lib.<name>(<args>)` once through `runCode` with the draft in `RunContext.functions` (it wins over the folder by name) and `onRan`, so the check before a run, the policy and the guard apply. `canAsk` is false, so an ask tool refuses with the usual text. A name built at run time (in the draft or in a saved function that it uses, counted on masked code) is refused before any server is connected, with its own text that names the function. Without `--writes`, a tool that its server does not mark `read-only` is not run. Tests: `tests/functions-try.test.ts`, `tests/functions-try.e2e.mjs` (with `tests/functions-try-server.mjs`).
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
   - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1; `readFunctionFolder` gives `doctor` the files and the count of skipped ones): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
@@ -159,7 +172,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     initialized, settles on the answer, an error or `ROOTS_WAIT_MS`, and `bindWorkspace` takes the settled list
     (`clientRoots`), so the provider exists only after the settle. `main.ts` hands `server.ts` and `downstream.ts` the
     bind as a promise. Tests: `tests/workspace-roots-fs.test.ts`, `tests/workspace-ignore-fs.test.ts`. `task.ts`: `resolveTasks` finds each task once at the start (`PATH`
-    lookup, the `.exe` rule of Windows, the proof of the folder), and `createTaskRunner` runs one task at a time with
+    lookup, the `.exe` rule of Windows, the proof of the folder), and `createTaskRunner` runs one task at a time (`run`
+    for `run_task`; `start`, `read` and `end` (the tree of one run, only for the host) for a `background` task, issue #384: the runner owns the process, no call limit ends
+    it, and 4 finished runs stay for 10 minutes) with
     `node:child_process` (no shell, no `cross-spawn`), the caps, the time limit and the end of the process tree
     (the helper of the OS, with `endTree` of `broker.ts` as the fallback of the direct spawn).
     `src/host/taskjob.ts` (beside `launch.ts`) runs the helpers: `createJobHost`, the one warm Windows PowerShell process
@@ -218,6 +233,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `bridge-modes.mjs`: interactive Claude Code through node-pty, with the real `claude mcp serve` bridge behind toolscript-mcp
     (issue #94): the permission-mode matrix (`matrix`, `cell`, `print`) and G10 of issue #63 (`g10`, two sessions on one
     broker, Windows only). It spends money on Haiku and stops at `--max-spend` (default 3 USD). Temp HOME and fixture for each cell.
+  - `long-tasks.mjs` (issue #384): a background task of about 150 s, about 60 KB of output and exit code 3, driven by `start_task` and `read_task` on a legacy connection with no MCP Tasks. It fails when a call passes 60 s, the exit code or a failing line does not come back one time, or a process of the task stays. `--fast` (about 15 s) is a CI step. No model, no spend. Results in `RESULTS-long-tasks.md`.
   - `walks.mjs`: N parallel Workspace `search` calls on one tree, in Docker with `--cpus 1` only. Results in `RESULTS-walks.md`.
   - `functions-skill-check.mjs` (issue #278, paid, Haiku, cap 1 USD): the plugin skill `/toolscript:functions` in headless Claude Code on the fixtures A, B and C of `tests/fixtures/local-skills/`, with a temp project and HOME, the test server `ft`, an `npx` shim for the head build and the bench login as `CLAUDE_CONFIG_DIR` (never read or written by the script; toolscript is registered by `--mcp-config` only). It snapshots the trees (project, function folder, the rest of the toolscript folder of the temp home, the config files) before the first turn and after each turn: a new or changed file before the final yes (a fit gets two yes turns) is a FAIL. `--version-as x.y.z` makes the `npx` shim print that version for `--version` only (the head build is not bumped yet); the report says it is faked. The permissions do not confine `Bash(node:*)`, so the snapshots are the check. The login folder is a known blind spot: it is not snapshotted. `--dry-run` starts nothing. The pure parts are `functions-skill.mjs` (`tests/functions-skill-check.test.ts`).
   - `workspace-bridge.mjs`: the same four questions about one temp repository through hosts with the built-in Workspace or the

@@ -469,7 +469,7 @@ export type WorkspaceConfig = {
   readonly exclude: readonly string[]
   /** The folder names that `list` and `search` do not enter. */
   readonly skip: readonly string[]
-  /** `false`: `list` and `search` never read a `.gitignore`. Absent: they do. */
+  /** `false`: `list` and `search` never read a `.gitignore` or `.git/info/exclude`. Absent: they do. */
   readonly gitignore?: boolean
 }
 
@@ -547,7 +547,7 @@ export const WORKSPACE_TOOLS = {
   list: {
     class: 'read',
     description:
-      'List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. A .gitignore hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).',
+      'List files and folders under a folder of the workspace, sorted by path. A link is listed and never entered. Excluded paths such as .git and .env never show. A .gitignore or .git/info/exclude hides names too: name an ignored folder in path to list it. truncated is true when it stopped early (10 s, 20,000 names or 5,000 entries).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -590,7 +590,7 @@ export const WORKSPACE_TOOLS = {
   search: {
     class: 'read',
     description:
-      'Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. A .gitignore hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
+      'Find text, or with regex true a JavaScript regular expression, in the text files under a folder. One match for each place, with its line and column. query can be an array of up to 20 texts: one walk finds all of them, and each match names its query. mode "files" lists each matching file once, "count" gives the matches in each file. A .gitignore or .git/info/exclude hides files: name an ignored folder in path to search it. truncated is true when it stopped early (10 s, 20,000 names or maxMatches): the matches are then partial.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -736,6 +736,59 @@ export const WORKSPACE_TOOLS = {
         'ms',
         'stdout',
         'stderr',
+        'stdoutTruncated',
+        'stderrTruncated',
+      ],
+    },
+  },
+  // Both are listed only when the root entry of the session has a valid background task.
+  start_task: {
+    class: 'exec',
+    description:
+      'Start one long task of this project, such as a full build. The config fixes it: you choose only the name. It returns at once with a run, and the task goes on after this program ends. Return the run from this program now, and read it with read_task in the next one: the client can cut a program that waits for the end. One task runs at a time.',
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string', description: 'The name of the task.' } },
+      required: ['task'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string' }, run: { type: 'string' } },
+      required: ['task', 'run'],
+    },
+  },
+  read_task: {
+    class: 'read',
+    description:
+      'Read the state of a task that start_task started. status is working or exited. To wait, sleep and read again for at most 30 seconds in one program, then return the status and go on in the next one. While it works, output is its newest 2,000 characters. After that, it is stdout, then stderr. The newest 4 finished runs stay for 10 minutes.',
+    inputSchema: {
+      type: 'object',
+      properties: { run: { type: 'string', description: 'The run that start_task returned.' } },
+      required: ['run'],
+      additionalProperties: false,
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string' },
+        status: { type: 'string', enum: ['working', 'exited'] },
+        exitCode: { type: ['integer', 'null'] },
+        signal: { type: ['string', 'null'] },
+        timedOut: { type: 'boolean' },
+        ms: { type: 'integer' },
+        output: { type: 'string' },
+        stdoutTruncated: { type: 'boolean' },
+        stderrTruncated: { type: 'boolean' },
+      },
+      required: [
+        'task',
+        'status',
+        'exitCode',
+        'signal',
+        'timedOut',
+        'ms',
+        'output',
         'stdoutTruncated',
         'stderrTruncated',
       ],
@@ -952,6 +1005,11 @@ export type TaskInput = { task: string }
 export const parseTaskInput = (args: unknown): TaskInput => {
   const o = asObject(args, ['task'])
   return { task: text(o, 'task') }
+}
+
+export const parseReadTaskInput = (args: unknown): { run: string } => {
+  const o = asObject(args, ['run'])
+  return { run: text(o, 'run') }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

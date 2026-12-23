@@ -119,6 +119,12 @@ const UNSHOWN = 'Its error text is in the toolscript-mcp log only, because the t
 const STDERR_UNSHOWN =
   'Its stderr is not shown here. To read it, run the command of the server in a terminal. When the client starts toolscript-mcp, its log also holds it'
 
+/** The most characters of a line of other text on stdout that the log shows. */
+const NOISE_SHOWN = 200
+
+/** Ends the reason of a connect that ran out of time, for a child that wrote other text on stdout. */
+const NOISY_HINT = '. It writes text on stdout that is no MCP message, and a server must write only MCP messages there'
+
 /** An error whose text toolscript-mcp wrote: it holds no text of the server. */
 class OwnError extends Error {}
 
@@ -210,7 +216,7 @@ export const startLists = (
     running = true
     try {
       while (covered < asked && !stopped) {
-        await new Promise(resolve => setTimeout(resolve, lastStart + floorMs - performance.now()))
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, lastStart + floorMs - performance.now())))
         const ask = asked
         lastStart = performance.now()
         inFlight = ask
@@ -372,10 +378,16 @@ const isOAuthStop = (err: unknown): err is Error =>
 /** The OAuth provider of an HTTP server, and the reason that its link shows when a person must log in. */
 type Auth = { readonly provider: Provider; readonly reason: string }
 
+/** The error of a call whose answer stream ended before the answer. */
+const STREAM_CUT =
+  'the connection ended before the answer. The call may have run, so toolscript-mcp did not send it again'
+
 /**
  * The SDK HTTP client transport, which calls `onSessionEnd` before a request
  * that finds the session gone rejects. An error of the optional GET stream
- * rejects no request, so it never ends the session.
+ * rejects no request, so it never ends the session. A request whose answer
+ * stream ends with no answer, and that the SDK does not resume, fails at once
+ * and not at its time limit.
  */
 class HttpTransport extends StreamableHTTPClientTransport {
   readonly #onSessionEnd: (err: Error) => void
@@ -400,10 +412,17 @@ class HttpTransport extends StreamableHTTPClientTransport {
     this.secrets = signed?.secrets ?? (() => [])
   }
 
-  override async send(...args: Parameters<StreamableHTTPClientTransport['send']>): Promise<void> {
+  override async send(...[message, options]: Parameters<StreamableHTTPClientTransport['send']>): Promise<void> {
     const hadSession = this.sessionId !== undefined
+    // The SDK calls this at the end of the stream, after it gave on each message of it, also when the answer was one of
+    // them: the client drops a second answer. A caller with its own (`subscriptions/listen`) keeps it.
+    const streamEnded = () => {
+      for (const sent of [message].flat())
+        if ('method' in sent && 'id' in sent)
+          this.onmessage?.({ jsonrpc: '2.0', id: sent.id, error: { code: -32000, message: STREAM_CUT } })
+    }
     try {
-      await super.send(...args)
+      await super.send(message, { onRequestStreamEnd: streamEnded, ...options })
     } catch (raw) {
       // The metadata of an authorization server that names another issuer: the SDK sends it no login and no token.
       const err =
@@ -420,9 +439,10 @@ class HttpTransport extends StreamableHTTPClientTransport {
 
 /**
  * fetch with the config headers on each request to the origin of the server only. The SDK sends its OAuth requests
- * through it too, and a header for the MCP server must never reach an authorization server.
+ * through it too, and a header for the MCP server must never reach an authorization server. A request that `keeps`
+ * names runs on the pool with the long idle time (`keptPool`): an `https:` one. A test names others.
  */
-export const serverFetch = (server: HttpServer): FetchLike => {
+export const serverFetch = (server: HttpServer, keeps = isHttps): FetchLike => {
   const origin = new URL(server.url).origin
   return (url, init) => {
     const headers = new Headers(init?.headers)
@@ -431,8 +451,47 @@ export const serverFetch = (server: HttpServer): FetchLike => {
     // The SDK gives one signal to every request of a transport, and fetch keeps a listener on it until the request is
     // garbage collected. A signal that follows it takes that listener, so many requests add no listener to it.
     const signal = init?.signal ? AbortSignal.any([init.signal]) : init?.signal
-    return fetch(url, { ...init, headers, signal })
+    const dispatcher = keeps(new URL(url)) ? keptPool() : undefined
+    return fetch(url, { ...init, headers, signal, ...(dispatcher && { dispatcher }) })
   }
+}
+
+/**
+ * An `http:` server is local or near, so a new connection costs it next to nothing, and it often closes an idle socket
+ * after a few seconds with no `Keep-Alive` header (the race below). It stays on fetch's own pool.
+ */
+const isHttps = (url: URL): boolean => url.protocol === 'https:'
+
+/**
+ * How long a socket to an HTTPS server stays open with no request. fetch's own pool has 4 s, so most runs paid a new TCP
+ * and TLS connection. Not longer: a proxy or a NAT that drops an idle socket with no word does so after 60 s or more.
+ * A request that goes out in the same instant as the server closes the socket fails, and is never sent again. A server
+ * that says `Keep-Alive: timeout=<s>` still sets its own time.
+ */
+const KEPT_IDLE_MS = 30_000
+
+/** `dispatcher` of `fetch`, an option that Node adds to `RequestInit`. */
+type Dispatcher = NonNullable<RequestInit['dispatcher']>
+
+let kept: Dispatcher | undefined
+
+/**
+ * The pool of fetch with a longer idle time, one for the process. It is made of the class of fetch's own pool, so it
+ * always matches the Node version. Undefined, so fetch runs on its own pool, when that class is not there or is not the
+ * plain `Agent`: the pool of `NODE_USE_ENV_PROXY` has another class, and it keeps its own settings.
+ */
+const keptPool = (): Dispatcher | undefined => {
+  if (kept) return kept
+  // undici sets it when it loads, which `new Headers()` has done.
+  const own = (globalThis as Record<symbol, unknown>)[Symbol.for('undici.globalDispatcher.1')]
+  const Pool = (own as { constructor?: new (options: object) => Dispatcher } | undefined)?.constructor
+  if (Pool?.name !== 'Agent') return undefined
+  try {
+    kept = new Pool({ keepAliveTimeout: KEPT_IDLE_MS })
+  } catch {
+    // fetch runs on its own pool.
+  }
+  return kept
 }
 
 /**
@@ -660,6 +719,8 @@ export const connectAll = (
   // The stdio servers that ended on the old protocol after a probe: their reconnects and wakes skip the probe, for the life
   // of this process. Nothing of it is stored on disk.
   const legacyOnly = new Set<ServerKey>()
+  // The servers whose first line of other text on stdout was logged: one note for each, for the life of this process.
+  const noisy = new Set<ServerKey>()
   /** True for a link that probes: an `auto` direct or lazy stdio link, or an HTTP link. A shared link and the Workspace never do. */
   const probes = (key: ServerKey, server: Live): boolean => {
     if (protocol?.(key) !== 'auto' || legacyOnly.has(key)) return false
@@ -798,7 +859,16 @@ export const connectAll = (
             })
           : transportOf(key, server, sessionEnded, auth, childStderr, share, guard)
       lastError = made.lastError
-      if (made.child !== undefined) onLaunch?.(key)
+      if (made.child !== undefined) {
+        onLaunch?.(key)
+        made.child.onnoise = line => {
+          if (noisy.has(key)) return
+          noisy.add(key)
+          log(`${key}: a line on its stdout is no MCP message, so it is ignored. A server must log to stderr`)
+          // The text of the line takes the way of the child's stderr: never into a reason.
+          childStderr(Buffer.from(`${key}: stdout: ${JSON.stringify(hide(line).slice(0, NOISE_SHOWN))}\n`))
+        }
+      }
       // A shared link on `auto` (#154, PR 12): the broker probed the child, and its answer to the attach is the era. A legacy
       // child gets a client of the legacy mode (no host ever probes a shared child), a modern child one that negotiates. The
       // host never guesses the era and never starts a direct child in place of the shared one (decision 024). A `legacy`
@@ -830,7 +900,12 @@ export const connectAll = (
       const expired = new Promise<never>((_, reject) => {
         arm = () => {
           timer = setTimeout(
-            () => reject(new OwnError(`the connect did not finish within ${connectTimeoutMs / 1000} s`)),
+            () =>
+              reject(
+                new OwnError(
+                  `the connect did not finish within ${connectTimeoutMs / 1000} s${started?.noisy ? NOISY_HINT : ''}`,
+                ),
+              ),
             budget,
           )
         }

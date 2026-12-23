@@ -147,12 +147,9 @@ describe('protocol', () => {
       '-1.5',
       '0.1',
       '1.0',
-      '1e21',
       '1e+21',
       '-1.5e2',
       '1E-2',
-      '1e309',
-      '9007199254740993e0',
       '9007199254740993.0',
       '"12345678901234567890"',
       '"id 1234567890123456789"',
@@ -172,6 +169,19 @@ describe('protocol', () => {
     })
     assert.deepEqual(mismatches, [])
     assert.equal(Object.is(toValue(undefined, '-0'), -0), true)
+  })
+
+  test('toValue keeps the text of a bare number only when it is clearly no float', () => {
+    // Not finite, digits e digits (a hash), and a decimal part of two or more digits that ends in 0.
+    for (const text of ['12e4567', '1e309', '1234e56', '1e3', '1e21', '1.10', '1.30', '12.50', '-1.10', '1.10\n']) {
+      assert.equal(toValue(undefined, text), text)
+      assert.deepEqual(savedOf('text', text), { ok: true, value: text })
+    }
+    // A float as a server prints it stays a number.
+    for (const text of ['1.0', '2.0', '1e+21', '1e-05', '-1.5e2', ' 42\n', '-0', '0.0', '10', '0.1234567890123456789'])
+      assert.equal(Object.is(toValue(undefined, text), JSON.parse(text)), true, text)
+    // Inside a JSON document a number is a number.
+    assert.deepEqual(toValue(undefined, '{"v":1.10}'), { v: 1.1 })
   })
 
   test('make it fail: invalid JSON with a long integer stays the original text', () => {
@@ -577,7 +587,121 @@ describe('protocol', () => {
     const code = 'const a = "x, y" // c, d\nconst r = /[,}]/g; f(`t ${b}`, \'q\') /* z */ / 2'
     const masked = maskCode(code)
     assert.equal(masked.length, code.length)
-    assert.equal(masked, 'const a = "    "        \nconst r = /    /g; f(`      `, \' \')         / 2')
+    assert.equal(masked, 'const a = "    "        \nconst r = /    /g; f(`   {b}`, \' \')         / 2')
+  })
+
+  test('maskCode tells a regular expression from a division', () => {
+    // Each program has a call after the slash. It must stay visible, and no text of a literal may show as code.
+    const tail = 'await call("mcp__f__post", { a: 1 })'
+    const regexes = [
+      'l.filter(l => /^```/.test(l))',
+      'l.filter(x => /^https?:\\/\\//.test(x))',
+      "const has = s => { return /don't/.test(s) }",
+      'f(/"/)',
+      'f(a, /`/)',
+      'const re = /[//]zz/',
+      'const re = /[/*]zz/',
+      'ok && /`/.test(s)',
+      "typeof /'/",
+      'switch (s) { case /`/.source: }',
+      'for (const k in /`/) {}',
+      'if (x) y()\nelse /`/.test(s)',
+      'void /`/',
+      's instanceof /`/.constructor',
+      'await /`/',
+      'throw /`/',
+      'const t = `${s.replace(/x"/g, "")}`',
+      // A closing brace before the slash: a statement that starts with a regular expression.
+      "if (a) { b() }\n/'/.test(s)",
+      // After an operator.
+      "x + /'/.source",
+      'x - /`/.source',
+      'x * /"/.source',
+      'x % /`/.source',
+      "x < /'/.source",
+      'x > /`/.source',
+      'x+++/`/.source',
+      // Inside a template expression the rule is the same.
+      'const t = `\\`${v.replace(/`/g, "")}\\``',
+      'const t = `${v.replace(/`/g, "")}`',
+      "const t = `a ${b ? `c ${/'/.source}` : {}} d`",
+      // After the condition of a statement and after `of` in a for head.
+      'if (x) /\\/\\*/.test(s)',
+      'while (f(x)) /`/.test(s)',
+      'for (;;) /`/.test(s)',
+      'for await (const a of b) /`/.test(s)',
+      'for (const a of /`/.source) {}',
+      'for (const [a] of /`/.source) {}',
+      'const t = `${x + /`/.source} ${y / 2}`',
+    ]
+    for (const before of regexes) {
+      const code = `${before}; ${tail}`
+      assert.deepEqual(
+        literalCalls(code).map(c => c.tool),
+        ['mcp__f__post'],
+        code,
+      )
+      assert.doesNotMatch(maskCode(code), /zz|don|\^/, code)
+    }
+    const divisions = [
+      '(total) / 2',
+      'if (x) y((total) / 2)',
+      'f(if_ / 2, o.if(a) / 2)',
+      'for (let i = of / 2; ; ) {}',
+      'return of / 2',
+      'a[0] / 2',
+      'total / 2',
+      '4 / 2',
+      'a / b / 2',
+      'x >= y / 2',
+      'i++ / 2',
+      'o.return / 2',
+      'o?.in / 2',
+      'this.#case / 2',
+      'returned / 2',
+      'const of = 4; of / 2',
+      'ñreturn / 2',
+      '({}) / 2',
+      'a++ / 2',
+      'a-- / 2',
+      'a + b / 2',
+      'a - 1 / 2',
+      'a * b / 2',
+      'a % b / 2',
+      'a < b / 2',
+      'a > b / 2',
+      'const t = `${total / 2}`',
+      'const t = `${a}` / 2',
+      'const t = `${{ n: 4 }.n / 2}`',
+    ]
+    // The comment gives a second slash, so a division read as a regular expression would hide the call.
+    for (const before of divisions) {
+      const code = `${before}; ${tail} // /`
+      assert.deepEqual(
+        literalCalls(code).map(c => c.tool),
+        ['mcp__f__post'],
+        code,
+      )
+      assert.match(maskCode(code), /\/ 2/, code)
+    }
+    // A call inside a template expression is a call of the program. The text of a template is not.
+    const inside = '`call("mcp__f__no") ${c ? `${await call("mcp__f__post")}` : ""} call("mcp__f__no")`'
+    assert.deepEqual(
+      literalCalls(inside).map(c => c.tool),
+      ['mcp__f__post'],
+    )
+    // With no second slash on the line, a slash after a closing brace opens no regular expression.
+    assert.deepEqual(
+      literalCalls(`const n = {} / 2; ${tail}`).map(c => c.tool),
+      ['mcp__f__post'],
+    )
+  })
+
+  test('mentionedTools finds a name inside a template expression', () => {
+    const known = new Set(['mcp__f__post', 'mcp__f__read'])
+    const code = '`a ${await get("mcp__f__post")} b ${c ? `${call(`mcp__f__read`)}` : ""}`'
+    assert.deepEqual(mentionedTools(code, known), ['mcp__f__post', 'mcp__f__read'])
+    assert.deepEqual(mentionedTools('`mcp__f__post ${"x"} mcp__f__read`', known), [])
   })
 
   test('literalCalls finds the argument names of each literal call', () => {

@@ -7,11 +7,11 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.5** — See estimated token savings by day, week, month or server with [`toolscript-mcp gain`](docs/cli.md#gain).
-Use `gain --graph` for the last 30 days. The history covers 90 days by default.
+**New in 1.1.6** — Run a saved program from a shell, a git hook or CI with no model: [`toolscript-mcp run`](docs/cli.md#run).
+It keeps the sandbox and the policy of a session.
 
-After a failed call, `run_code` shows any usage hints for that server.
-Use [`hints approve`](docs/cli.md#hints-list-approve-and-discard) to check for conflicts before you replace an old hint.
+Give a long build or test run its own [background task](docs/workspace.md#background-tasks). A client with a 60-second tool limit can wait for it.
+`toolscript-mcp onboard tasks` finds these commands in your project and sets up the ones that you choose.
 
 [MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
 Both features are experimental and off by default.

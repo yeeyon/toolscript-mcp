@@ -20,7 +20,7 @@ import {
   type InputRequiredResult,
 } from './sdk/server.ts'
 import { onTasks } from './sdk/tasks.ts'
-import { FOLLOW_CAP_MS, MAX_FOLLOWS, PROMOTE_AFTER_MS } from '../core/background.ts'
+import { COMMAND_PAIR, FOLLOW_CAP_MS, MAX_FOLLOWS, PROMOTE_AFTER_MS, TASK_PAIR } from '../core/background.ts'
 import { createTasks, supportsTasks, TASKS_EXTENSION, type AskForm } from './mcptasks.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { createHash, randomUUID } from 'node:crypto'
@@ -65,7 +65,7 @@ import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from '.
 import { readFunctions, readHintFiles } from './skills.ts'
 import type { SkillHintFile } from '../core/skills.ts'
 import type { Roots } from './workspace/roots.ts'
-import { createRootsRound } from './workspace/rootsround.ts'
+import { createRootsRound, declaresRoots } from './workspace/rootsround.ts'
 import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], isError })
@@ -246,6 +246,11 @@ export type HostHooks = {
   readonly backgroundServer?: string
   /** In auto mode a command needs a compatible, permitted status reader on the same live server. */
   readonly backgroundAuto?: boolean
+  /**
+   * The opt-in follow of the background tasks of the built-in Workspace (issue #384), with no command server set. The
+   * config names a background task for the session entry. The bind of a run decides whether the pair is there.
+   */
+  readonly workspaceFollow?: boolean
   /** The longest wait for a background command, in ms, from `TOOLSCRIPT_BACKGROUND_WAIT_MS`. Default: the cap. */
   readonly backgroundWaitMs?: number
   /** The threshold from the receipt, in ms, before the host can promote a working command to a task. */
@@ -283,7 +288,16 @@ export const createHost = (
    * The session root of the built-in Workspace and the names of the tasks of its root entry, for the approval prompt
    * and the guard, when it is bound. It settles after the client roots (issue #150), so a run waits for it.
    */
-  workspace?: Promise<{ readonly root: string; readonly tasks: readonly string[] } | undefined>,
+  workspace?: Promise<
+    | {
+        readonly root: string
+        readonly tasks: readonly string[]
+        readonly background?: readonly string[] | undefined
+        /** Ends one background task of the Workspace, with its process tree. Not a tool: only the host calls it. */
+        readonly endTask?: (run: string) => void
+      }
+    | undefined
+  >,
   /** True when the config part of the Workspace bind failed (`bindStep`): the instructions say it is not available. */
   workspaceDown = false,
   hooks: HostHooks = {},
@@ -310,7 +324,9 @@ export const createHost = (
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
-  const tasks = hooks.taskInputServer === undefined && hooks.backgroundServer === undefined ? undefined : createTasks()
+  // A client with Tasks can have a call moved to the background: by a command server, or by the Workspace.
+  const followable = hooks.backgroundServer !== undefined || hooks.workspaceFollow === true
+  const tasks = hooks.taskInputServer === undefined && !followable ? undefined : createTasks()
   // The runs that wait for a background command, in this process. Over MAX_FOLLOWS a run is not promoted.
   let follows = 0
   const takeFollow = (): (() => void) | undefined => {
@@ -480,6 +496,14 @@ export const createHost = (
       const bound = noWorkspace ? undefined : await workspace
       const workspaceRoot = bound?.root
       const workspaceTasks = bound?.tasks
+      const workspaceBackground = bound?.background
+      // The command owner of this run: the configured server, or the Workspace when its session entry has a background task.
+      const owner =
+        hooks.backgroundServer !== undefined
+          ? { server: hooks.backgroundServer, pair: COMMAND_PAIR, auto: hooks.backgroundAuto === true }
+          : hooks.workspaceFollow === true && workspaceBackground?.length && bound?.endTask !== undefined
+            ? { server: WORKSPACE_KEY, pair: TASK_PAIR, auto: true, builtIn: true, end: bound.endTask }
+            : undefined
       const stale = taskInput === undefined && background === undefined ? undefined : new AbortController()
       const currentPolicy = async (): Promise<boolean> => {
         // Do not resume a held request under a policy that changed while the person read the form.
@@ -511,6 +535,7 @@ export const createHost = (
               {
                 ...(workspaceRoot !== undefined && { root: workspaceRoot }),
                 ...(workspaceTasks !== undefined && { tasks: workspaceTasks }),
+                ...(workspaceBackground !== undefined && { background: workspaceBackground }),
               },
               libs,
             ),
@@ -530,10 +555,9 @@ export const createHost = (
           ...(stale ? [stale.signal] : []),
         ]),
         ...(background !== undefined &&
-          hooks.backgroundServer !== undefined && {
+          owner !== undefined && {
             background: {
-              server: hooks.backgroundServer,
-              auto: hooks.backgroundAuto === true,
+              ...owner,
               promote: background,
               currentPolicy,
               take: takeFollow,
@@ -569,7 +593,7 @@ export const createHost = (
     if (modernTasks !== undefined) onTasks(mcp, TASKS_EXTENSION, supportsTasks, modernTasks)
     const run: Context['run'] = (code, extra) => {
       const forms = inputServer !== undefined && canAsk(extra)
-      if (modernTasks === undefined || !supportsTasks(extra.capabilities) || (!forms && !hooks.backgroundServer))
+      if (modernTasks === undefined || !supportsTasks(extra.capabilities) || (!forms && !followable))
         return runInline(code, extra)
       return modernTasks.run((ask: AskForm, signal, background) =>
         runInline(
@@ -577,7 +601,7 @@ export const createHost = (
           extra,
           forms ? { server: inputServer, ask } : undefined,
           signal,
-          hooks.backgroundServer !== undefined ? background : undefined,
+          followable ? background : undefined,
         ),
       )
     }
@@ -587,9 +611,14 @@ export const createHost = (
     // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
     const proposing = era === 'modern' && hooks.proposals === true
     // Only a client that takes tasks can have a call moved to the background. Another gets the receipt and must not wait for a result.
-    const follows = modernTasks !== undefined && hooks.backgroundServer !== undefined
+    // The Workspace of a modern connection binds at the first call, after its roots: the list goes by the config, and by
+    // the roots that the client declares, as a client with no roots has no Workspace.
+    const follows = (capabilities: unknown): boolean =>
+      modernTasks !== undefined &&
+      supportsTasks(capabilities) &&
+      (hooks.backgroundServer !== undefined || (hooks.workspaceFollow === true && declaresRoots(capabilities)))
     onListTools(mcp, capabilities => ({
-      tools: listedFor(proposing).map(name => registration(name, follows && supportsTasks(capabilities))),
+      tools: listedFor(proposing).map(name => registration(name, follows(capabilities))),
     }))
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult | CreateTaskResult> => {
       const { name, arguments: args = {} } = req.params

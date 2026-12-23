@@ -515,11 +515,22 @@ describe('the tool table', () => {
   })
 
   test('lists the tools of the read, write and exec classes', () => {
-    assert.deepEqual(WORKSPACE_TOOL_NAMES, ['list', 'search', 'read', 'stat', 'run_task', 'diff', 'edit', 'write'])
+    assert.deepEqual(WORKSPACE_TOOL_NAMES, [
+      'list',
+      'search',
+      'read',
+      'stat',
+      'run_task',
+      'start_task',
+      'read_task',
+      'diff',
+      'edit',
+      'write',
+    ])
     for (const name of WORKSPACE_TOOL_NAMES) {
       assert.equal(
         WORKSPACE_TOOLS[name].class,
-        name === 'run_task' ? 'exec' : name === 'edit' || name === 'write' ? 'write' : 'read',
+        name === 'run_task' || name === 'start_task' ? 'exec' : name === 'edit' || name === 'write' ? 'write' : 'read',
       )
       assert.equal(WORKSPACE_TOOLS[name].inputSchema.type, 'object')
       assert.equal((WORKSPACE_TOOLS[name].inputSchema as { additionalProperties: boolean }).additionalProperties, false)
@@ -785,6 +796,27 @@ describe('the policy of run_task, the exec class', () => {
     })
     assert.doesNotMatch(read, /project code|Tasks:|Workspace root/, 'a prompt with no task names none')
     assert.doesNotMatch(askText({ ask: [TASK], interactive: [] }, 'return 1', NO_GUARDS, {}), /project code/)
+  })
+
+  test('the prompt of a background task lists the tasks of the tool that is asked, and says that it keeps running', () => {
+    const scope = { tasks: ['test', 'build'], background: ['build'] }
+    const START = 'mcp__workspace__start_task'
+    const keeps =
+      /A background task keeps running after the program ends, until its time limit or the end of the session\./
+    const run = askText({ ask: [TASK], interactive: [] }, 'return 1', on, scope)
+    assert.match(run, /\nTasks: test\.\n/)
+    assert.doesNotMatch(run, /build|keeps running/)
+    const start = askText({ ask: [START], interactive: [] }, 'return 1', on, scope)
+    assert.match(start, /\nBackground tasks: build\.\n/)
+    assert.match(start, keeps)
+    assert.doesNotMatch(start, /\bTasks: |test\b/)
+    const both = askText({ ask: [TASK, START], interactive: [] }, 'return 1', on, scope)
+    assert.match(both, /\nTasks: test\.\nBackground tasks: build\.\n/)
+    // With no background task the prompt has the bytes that it had before the key.
+    assert.equal(
+      askText({ ask: [TASK], interactive: [] }, 'return 1', on, { root: '/work/app', tasks: ['test', 'lint'] }),
+      'A toolscript program wants to call this tool, which no policy rule allows:\n- mcp__workspace__run_task\nA task runs project code with your rights. Nothing contains it.\nTasks: test, lint.\nWorkspace root: /work/app\n\nApprove for this run only? The approval covers each call of this tool in the program.\n\nThe program:\nreturn 1',
+    )
   })
 })
 

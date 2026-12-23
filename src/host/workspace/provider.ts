@@ -27,6 +27,7 @@ import {
   lowered,
   queueWaitMs,
   parseSearchInput,
+  parseReadTaskInput,
   parseTaskInput,
   parseWriteInput,
   folderParts,
@@ -64,7 +65,7 @@ export type ProviderOptions = {
   readonly excluded: Excluder
   /** The folder names that `list` and `search` do not enter. */
   readonly skip: readonly string[]
-  /** `false`: `list` and `search` never read the `.gitignore` of the root. Absent: they do. */
+  /** `false`: `list` and `search` never read a `.gitignore` or `.git/info/exclude`. Absent: they do. */
   readonly gitignore?: boolean
   /** Tests only: `false` opens each folder, as the walk did before the prune. */
   readonly prune?: boolean
@@ -97,12 +98,14 @@ export type Provider = {
   readonly inFlight: () => number
   /** Ends the task that runs, with its tree, and refuses each later task. The shutdown of the host calls it first. */
   readonly stopTasks: () => Promise<void>
+  /** Ends one background task by its run, with its process tree. No tool does this: the host calls it. */
+  readonly endTask: (run: string) => void
   readonly close: () => Promise<void>
 }
 
 type Entry = { readonly parts: readonly string[]; readonly kind: Kind; readonly size: number }
 
-/** True for a path that the `.gitignore` files hide from the walk. */
+/** True for a path that the `.gitignore` files or `.git/info/exclude` hide from the walk. */
 type Hides = (parts: readonly string[], isFolder: boolean) => boolean
 
 /** The `.gitignore` files of one call: how many may still be read, and how many levels of folders `hidesFor` read already. */
@@ -388,7 +391,11 @@ export const createProvider = (options: ProviderOptions): Provider => {
    * The rules of one `.gitignore`, read through a proven open. A file that cannot be used gives no rules. Undefined: no
    * file was opened (it is not there, or it is no file), so it does not count against `LIMITS.ignoreFiles`.
    */
-  const ignoreRules = async (open: () => Promise<Opened>, nest: Nest): Promise<IgnoreRules | undefined> => {
+  const ignoreRules = async (
+    open: () => Promise<Opened>,
+    nest: Nest,
+    refused: Excluder = excluded,
+  ): Promise<IgnoreRules | undefined> => {
     const opened = await open().catch((err: unknown) => {
       if (err instanceof WorkspaceError && err.code !== 'cancelled' && err.code !== 'root-changed') return undefined
       throw err
@@ -396,7 +403,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     if (opened === undefined) return undefined
     nest.left--
     try {
-      if (excluded(opened.parts) || opened.size > LIMITS.ignoreBytes) return []
+      if (refused(opened.parts) || opened.size > LIMITS.ignoreBytes) return []
       const bytes = await readCapped(opened.handle, LIMITS.ignoreBytes)
       const text = bytes === undefined ? 'binary' : decoded(bytes)
       return typeof text === 'string' ? [] : parseIgnore(text.text, folds)
@@ -434,24 +441,48 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /**
-   * What the `.gitignore` files hide from one `list` or `search` that starts at `start`: discovery only. The files of the
-   * folders from the root down to `start` are read here (the root's file as one open, as ever); those below `start` are
-   * read by the walk. A start that is ignored, or inside an ignored folder, hides nothing and no file below it is read, as
-   * `path` can name a folder of `skip`. Undefined: the rules are off.
+   * The rules of `.git/info/exclude` of the root (issue #383). This one internal read passes the exclusion of `.git`: the
+   * text only hides names. It takes no place among the `.gitignore` files of the call. A `.git` that is a file (a linked
+   * worktree) has no such path, so no `gitdir:` is followed.
+   */
+  const excludeRules = (): Promise<IgnoreRules | undefined> =>
+    ignoreRules(
+      () => options.confined.file(['.git', 'info', 'exclude']),
+      { left: 1, covered: 0 },
+      () => false,
+    )
+
+  /**
+   * What the `.gitignore` files and `.git/info/exclude` hide from one `list` or `search` that starts at `start`: discovery
+   * only. The files of the folders from the root down to `start` are read here (the root's file as one open, as ever);
+   * those below `start` are read by the walk. A start that a `.gitignore` ignores, or that is inside an ignored folder,
+   * hides nothing and no file below it is read, as `path` can name a folder of `skip`. A start that only
+   * `.git/info/exclude` ignores drops that file and keeps the `.gitignore` files. Undefined: the rules are off.
    */
   const hidesFor = async (start: readonly string[]): Promise<{ hides: Hides | undefined; nest: Nest } | undefined> => {
     if (options.gitignore === false) return undefined
     const nest: Nest = { left: LIMITS.ignoreFiles, covered: Math.max(start.length - 1, 0) }
-    let hides: Hides | undefined
+    const exclude = await excludeRules()
+    // `files`: the `.gitignore` files alone. `all`: the same files over `.git/info/exclude`, the lowest layer.
+    let files: Hides | undefined
+    let all: Hides | undefined =
+      exclude !== undefined && exclude.length > 0 ? layered(undefined, 0, exclude) : undefined
     for (let k = 0; k <= nest.covered; k++) {
       const at = start.slice(0, k)
       if (!excluded([...at, '.gitignore']) && nest.left > 0) {
         const rules = await ignoreRules(() => confined.file([...at, '.gitignore']), nest)
-        if (rules !== undefined && rules.length > 0) hides = layered(hides, k, rules)
+        if (rules !== undefined && rules.length > 0) {
+          files = layered(files, k, rules)
+          all = layered(all, k, rules)
+        }
       }
-      if (k < start.length && hides?.(start.slice(0, k + 1), true) === true) return undefined
+      if (k < start.length) {
+        const below = start.slice(0, k + 1)
+        if (files?.(below, true) === true) return undefined
+        if (all?.(below, true) === true) all = files
+      }
     }
-    return { hides, nest }
+    return { hides: all, nest }
   }
 
   const reachOf = (globs: readonly string[]) => (options.prune === false ? undefined : includeReach(globs))
@@ -998,6 +1029,8 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   const runner = options.tasks !== undefined && options.tasks.names.length > 0 ? options.tasks : undefined
+  const foreground = runner?.foreground.length ? runner : undefined
+  const background = runner?.background.length ? runner : undefined
 
   const run: Partial<Record<WorkspaceToolName, (args: unknown, signal: AbortSignal) => Promise<unknown>>> = {
     // Bad input and a bad path answer at once and take no slot.
@@ -1025,19 +1058,26 @@ export const createProvider = (options: ProviderOptions): Provider => {
     edit: (args, signal) => edit(parseEditInput(args), signal),
     write: (args, signal) => write(parseWriteInput(args), signal),
     // Only a root entry with a valid task has the tool: a session whose entry has none runs no task.
-    ...(runner !== undefined && { run_task: (args, signal) => runner.run(parseTaskInput(args).task, signal) }),
+    ...(foreground !== undefined && {
+      run_task: (args, signal) => foreground.run(parseTaskInput(args).task, signal),
+    }),
+    ...(background !== undefined && {
+      start_task: (args, signal) => background.start(parseTaskInput(args).task, signal),
+      read_task: async args => background.read(parseReadTaskInput(args).run),
+    }),
   }
 
-  /** The tool as `tools/list` shows it. `run_task` names the tasks, and says what a task is. */
+  /** The tool as `tools/list` shows it. `run_task` and `start_task` name their tasks, and say what a task is. */
   const described = (name: WorkspaceToolName) => {
     const { description, inputSchema, outputSchema, class: toolClass } = WORKSPACE_TOOLS[name]
+    const tasks = (name === 'start_task' ? runner?.background : runner?.foreground) ?? []
     if (toolClass === 'exec')
       return {
         name,
-        description: `${description} Tasks: ${runner?.names.join(', ') ?? ''}.`,
+        description: `${description} Tasks: ${tasks.join(', ')}.`,
         inputSchema: {
           ...inputSchema,
-          properties: { task: { type: 'string', enum: runner?.names ?? [], description: 'The name of the task.' } },
+          properties: { task: { type: 'string', enum: tasks, description: 'The name of the task.' } },
         },
         outputSchema,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
@@ -1101,6 +1141,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
     },
     inFlight: () => running,
     stopTasks: async () => void (await options.tasks?.stop()),
+    endTask: run => options.tasks?.end(run),
     close: async () => {
       await options.tasks?.stop()
       scanner.close()

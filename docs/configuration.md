@@ -148,15 +148,20 @@ server. The program can catch the error and continue.
 Each session starts at a random number. Copy the number from the current run result.
 If you resume a conversation after a restart, call the tool again to get a new handle.
 
-For example, the run result can show `await recall(412345678901234)`.
+For example, the run result can show `await recall(412345678)`.
 
 ```js
-const issues = await recall(412345678901234)
+const issues = await recall(412345678)
 return issues.issues.map(issue => ({ key: issue.key, title: issue.fields.summary }))
 ```
 
 `call()` returns the server's structured content when present. Otherwise, it returns parsed JSON or text.
 A tool error throws an error that the program can catch.
+
+A program can await a promise after it rejected: it gets the error at its `await`. A promise that is still rejected
+and unhandled when the program ends is the error of the run, also when the program returned a value. When nothing is
+left to wait for, the run ends with that error at once.
+This holds for a `call()` that the program never awaits. To ignore a failed call, write `call(...).catch(() => {})`.
 
 ## Non-text results
 

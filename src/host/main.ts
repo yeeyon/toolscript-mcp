@@ -11,6 +11,7 @@
 // `toolscript-mcp skills export|remove` writes or removes the saved functions as local skill folders of a client.
 // `toolscript-mcp hints list|approve|discard` is how the person reads, approves or discards a hint that the model proposed.
 // `toolscript-mcp functions check|try <file>` checks a function file and runs it once, with no model.
+// `toolscript-mcp run <file.js>|--fn <name>` runs a program or a saved function with no model and prints its result.
 // `toolscript-mcp --version` prints the package version.
 
 import { StdioServerTransport } from './sdk/server.ts'
@@ -37,6 +38,7 @@ import { createHost } from './server.ts'
 import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
+import { RUN_USAGE, runRun } from './runcommand.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
@@ -72,6 +74,7 @@ const USAGE = [
   SKILLS_USAGE,
   HINTS_USAGE,
   FUNCTIONS_USAGE,
+  RUN_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -87,6 +90,19 @@ if (process.argv[2] === 'init')
   )
 
 const io = { env: process.env, platform: process.platform, home: os.homedir(), version, launch, print: console.error }
+// The one result write of `run`: its stdout goes to a shell or a file, never to an MCP client. False when the pipe was closed.
+const writeResult = (text: string): Promise<boolean> =>
+  new Promise(resolve => {
+    process.stdout.on('error', () => resolve(false))
+    process.stdout.write(text, err => resolve(!err))
+  })
+// `run` can print much to stderr, and the exit below drops what a pipe still holds.
+const run = async (args: readonly string[], i: typeof io) => {
+  process.stderr.on('error', () => {})
+  const code = await runRun(args, { ...i, write: writeResult })
+  await new Promise(resolve => process.stderr.write('', resolve))
+  return code
+}
 const COMMANDS = {
   login: runLogin,
   tools: runTools,
@@ -98,6 +114,7 @@ const COMMANDS = {
   skills: runSkills,
   hints: runHints,
   functions: runFunctions,
+  run,
 }
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))
@@ -219,7 +236,8 @@ const skillsScan = skillsServing({
   skills = found
 })
 // The downstream servers have started: only now does the server wait for the step, at most 2 s.
-const workspaceDown = step !== undefined && (await within<Step | undefined>(step, 2000, undefined))?.ok === false
+const stepped = step === undefined ? undefined : await within<Step | undefined>(step, 2000, undefined)
+const workspaceDown = stepped?.ok === false
 // The state of the process is made one time here. With `auto`, `serveStdio` calls the factory for a probe and again for the
 // connection, so the factory only makes an instance (src/host/server.ts). With `legacy` the server is wired
 // as PR 7 left it: one instance of the legacy era on a stdio transport.
@@ -232,13 +250,29 @@ const backgroundServer = trustedTaskServer(process.env.TOOLSCRIPT_BACKGROUND_SER
 // Keep automatic command tracking opt-in until the pinned Claude Code comparison passes.
 // Forms still require explicit consent even when a background owner is configured.
 const taskMode = process.env.TOOLSCRIPT_TASKS
+// With no command server set, the host follows the background tasks of the Workspace (issue #384). The entry of the
+// session comes from the config alone, so it is known before the client roots, which only narrow the root inside it.
+const workspaceFollow =
+  taskMode === 'auto' &&
+  !process.env.TOOLSCRIPT_BACKGROUND_SERVER &&
+  stepped?.ok === true &&
+  config.workspace?.roots[stepped.index]?.tasks?.some(task => task.background === true) === true
 const { make, stopRuns } = createHost(
   downstream,
   config,
   file,
   version,
   log,
-  workspace?.then(w => (w.ok ? { root: w.bound.root, tasks: w.bound.tasks.names } : undefined)),
+  workspace?.then(w =>
+    w.ok
+      ? {
+          root: w.bound.root,
+          tasks: w.bound.tasks.names,
+          background: w.bound.tasks.background,
+          endTask: w.bound.provider.endTask,
+        }
+      : undefined,
+  ),
   workspaceDown,
   // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
   // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
@@ -256,6 +290,11 @@ const { make, stopRuns } = createHost(
         backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
         backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
       }),
+    ...(workspaceFollow && {
+      workspaceFollow,
+      backgroundWaitMs: waitCap(process.env.TOOLSCRIPT_BACKGROUND_WAIT_MS),
+      backgroundPromoteMs: promoteAfter(process.env.TOOLSCRIPT_BACKGROUND_PROMOTE_MS),
+    }),
     ...(taskMode === '1' && inputServer !== undefined && { taskInputServer: inputServer }),
   },
 )

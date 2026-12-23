@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  COMMAND_PAIR,
   FOLLOW_CAP_MS,
   PATH_SHOWN_MAX,
   REPORT_MAX,
   TAIL_MAX,
+  TASK_PAIR,
   acceptsReceipt,
-  backgroundPath,
   backgroundReport,
   notFollowedLine,
   pollDelay,
   programNote,
   promoteAfter,
+  receiptOf,
   tailOf,
   waitCap,
   waitForExit,
@@ -24,7 +26,7 @@ const READER = 'mcp__bench__read_command_output'
 const PATH = '0a1b2c3d-0000-4000-8000-000000000000.log'
 const exit = (code: number, output: unknown, ms = 182_400): Waited => ({ kind: 'exit', code, output, ms, reads: 3 })
 const report = (waited: Waited, path = PATH, reader = READER) =>
-  backgroundReport({ waited, reader, path, nonce: NONCE })
+  backgroundReport({ waited, reader, key: COMMAND_PAIR.key, path, nonce: NONCE })
 
 test('the report of a verified exit is built from the integer, the clock and the receipt', () => {
   const failed = report(exit(23, 'PASS (preliminary)\n'))
@@ -146,7 +148,24 @@ test('the poll steps and the cap', () => {
   assert.equal(FOLLOW_CAP_MS, 540_000)
 })
 
+test('the report of a Workspace task names read_task and its run', () => {
+  const run = 'a'.repeat(32)
+  const text = backgroundReport({
+    waited: exit(0, 'ok'),
+    reader: 'mcp__workspace__read_task',
+    key: TASK_PAIR.key,
+    path: run,
+    nonce: NONCE,
+  })
+  assert.ok(text.endsWith(`Full output: mcp__workspace__read_task({"run": "${run}"}).`))
+  assert.equal(receiptOf({ task: 'build', run }, TASK_PAIR.key), run)
+  assert.ok(
+    acceptsReceipt({ type: 'object', properties: { run: { type: 'string' } }, required: ['run'] }, TASK_PAIR.key),
+  )
+})
+
 test('the receipt check takes only a non-empty path of at most 4,096 characters', () => {
+  const backgroundPath = (value: unknown) => receiptOf(value, COMMAND_PAIR.key)
   assert.equal(backgroundPath({ backgroundOutputPath: PATH }), PATH)
   for (const bad of [
     null,
@@ -383,11 +402,41 @@ test('waitForExit: a read cut off by the host ends as an abort or as the limit, 
   assert.equal(bare.kind === 'stopped' && bare.reason, 'shape')
 })
 
+test('waitForExit: a Workspace task that reached its own time limit is a failure that says so, not a signal', async () => {
+  const value = { status: 'exited', exitCode: null, signal: 'SIGKILL', timedOut: true, ms: 2_400, output: 'half done' }
+  const io = (ownLimit: boolean) => ({
+    read: reads({ ok: true, value }).read,
+    sleep: clock().sleep,
+    now: () => 0,
+    signal: new AbortController().signal,
+    capMs: 1000,
+    since: 0,
+    ownLimit,
+  })
+  const waited = await waitForExit(io(true))
+  assert.equal(waited.kind, 'timedOut')
+  const text = backgroundReport({
+    waited,
+    reader: 'mcp__workspace__read_task',
+    key: TASK_PAIR.key,
+    path: 'ab',
+    nonce: NONCE,
+  })
+  assert.match(text, /^Background command finished: FAILED, the task reached its own time limit after 2 s\./)
+  assert.match(text, /half done/)
+  assert.match(text, /read_task\(\{"run": "ab"\}\)/)
+  assert.doesNotMatch(text, /NOT VERIFIED|signal/)
+  // Another owner has no such field in its contract: its report keeps its text.
+  const other = await waitForExit(io(false))
+  assert.equal(other.kind === 'stopped' && other.reason, 'signal')
+})
+
 test('auto requires a reader with a string path and no other mandatory argument', () => {
   const properties = { backgroundOutputPath: { type: 'string' } }
   const reader = { type: 'object', properties }
-  assert.ok(acceptsReceipt(reader))
-  assert.ok(acceptsReceipt({ ...reader, required: ['backgroundOutputPath'] }))
+  const accepts = (schema: unknown) => acceptsReceipt(schema, COMMAND_PAIR.key)
+  assert.ok(accepts(reader))
+  assert.ok(accepts({ ...reader, required: ['backgroundOutputPath'] }))
   for (const schema of [
     undefined,
     null,
@@ -398,5 +447,5 @@ test('auto requires a reader with a string path and no other mandatory argument'
     { ...reader, required: ['backgroundOutputPath', 'other'] },
     { ...reader, required: 'backgroundOutputPath' },
   ])
-    assert.equal(acceptsReceipt(schema), false)
+    assert.equal(accepts(schema), false)
 })

@@ -34,6 +34,11 @@ export const CASES = [
     title: 'the background reader needs its own policy permission',
     error: true,
   },
+  {
+    id: 'workspace-follow',
+    mode: 'fast',
+    title: 'a long Workspace task becomes a task that completes with its exit code',
+  },
   { id: 'inline-88', mode: 'real-time', title: REAL_TIME_TITLE },
   { id: 'handle-94', mode: 'real-time', title: REAL_TIME_TITLE },
 ]

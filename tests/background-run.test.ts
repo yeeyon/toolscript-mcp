@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { after, test } from 'node:test'
+import { COMMAND_PAIR } from '../src/core/background.ts'
 import type { Config, ServerKey } from '../src/core/config.ts'
 import { newKept } from '../src/core/protocol.ts'
 import { runLogFile } from '../src/core/paths.ts'
@@ -104,6 +105,7 @@ const rig = (o: Rig = {}) => {
     home,
     background: {
       server: 'bench',
+      pair: COMMAND_PAIR,
       promote: () => o.promote ?? true,
       currentPolicy: o.currentPolicy ?? (async () => true),
       take: () => (taken++, () => void released++),

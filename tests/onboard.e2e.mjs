@@ -10,6 +10,9 @@
 // 5 a server that started before the attempt does not stamp, one that started after it does, and verify says ready only then
 // 6 a config path with a space gets quoted commands, and one with a character that a shell changes gets none and exit 1
 // 7 a client file that does not parse, and a toolscript entry in the project scope: one line each, exit 1, nothing changed
+// 8 onboard tasks in a fixture monorepo prints each task, runs no script and writes nothing, and apply needs its flags
+// 9 dry run, apply, allow, then a session on the written config runs a taken task with start_task and read_task
+// 10 two apply processes at once lose no task
 
 import { spawn, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -18,6 +21,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Client, StdioClientTransport } from './sdk.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const MAIN = process.env.TOOLSCRIPT_E2E_MAIN || path.join(ROOT, 'dist', 'host', 'main.js')
@@ -542,6 +546,152 @@ const brokenCase = async () => {
   assert.ok(!project.text.includes('SECRET-VALUE'))
 }
 
+const tasksCase = async () => {
+  const home = newHome()
+  const repo = tempDir('repo')
+  const write = (name, text) => {
+    fs.mkdirSync(path.join(repo, path.dirname(name)), { recursive: true })
+    fs.writeFileSync(path.join(repo, name), text)
+  }
+  write('package.json', JSON.stringify({ scripts: { test: 'echo ran > ran.txt' } }))
+  write('packages/app/package.json', JSON.stringify({ scripts: { build: 'echo ran > ran.txt' } }))
+  write('My App.sln', 'Microsoft Visual Studio Solution File\n')
+  const tree = dir =>
+    fs
+      .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .sort()
+      .map(name => {
+        const stat = fs.statSync(path.join(dir, name))
+        return name + ' ' + (stat.isFile() ? bytesOf(path.join(dir, name)) : 'folder')
+      })
+  const before = [tree(repo), tree(home)]
+  const r = cli(home, ['onboard', 'tasks'], repo)
+  assert.equal(r.code, 0, r.text)
+  assert.equal(r.stdout, '')
+  assert.deepEqual([tree(repo), tree(home)], before, 'onboard tasks wrote a file')
+  assert.match(r.text, /^tasks found: 4$/mu)
+  // Windows paths print with /.
+  const shown = w => JSON.stringify(WIN ? w.replaceAll('\\', '/') : w)
+  const list = words => '[' + words.map(shown).join(', ') + ']'
+  const node = fs.realpathSync.native(process.execPath)
+  // On Windows the long path of node and npm-cli.js prints one time.
+  const npm = words => (WIN ? 'npm + ' + list(words) : list(['npm', ...words]))
+  const lines = r.text.split('\n')
+  if (WIN)
+    assert.ok(
+      lines.includes(
+        'npm is ' + list([node, path.join(path.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js')]),
+      ),
+      r.text,
+    )
+  for (const part of [
+    'command ' + npm(['run', 'test']),
+    'command ' + npm(['run', 'build']),
+    'command ' + list(['dotnet', 'build', 'My App.sln']),
+    'cwd "packages/app"',
+  ])
+    assert.ok(
+      lines.some(l => l.startsWith('- ') && l.includes(part)),
+      part + '\n---\n' + r.text,
+    )
+  assert.match(r.text, /^plan: [0-9a-f]{16}$/mu)
+  const apply = cli(home, ['onboard', 'tasks', '--apply'], repo)
+  assert.equal(apply.code, 2, apply.text)
+  assert.deepEqual([tree(repo), tree(home)], before)
+}
+
+/** A repository below a temp home, with two npm scripts that each leave a file. */
+const taskRepo = home => {
+  const repo = path.join(home, 'repo')
+  fs.mkdirSync(repo, { recursive: true })
+  const script = name =>
+    "node -e \"require('fs').writeFileSync('" + name + ".txt','ran');console.log('" + name + ' done\')"'
+  fs.writeFileSync(
+    path.join(repo, 'package.json'),
+    JSON.stringify({ scripts: { build: script('build'), test: script('test') } }),
+  )
+  return repo
+}
+const planOf = text => /^plan: ([0-9a-f]{16})$/mu.exec(text)[1]
+
+const wholeWayCase = async () => {
+  const home = newHome()
+  const repo = taskRepo(home)
+  const cfg = writeConfigFile(tempDir('cfg'))
+  const dry = cli(home, ['onboard', 'tasks', '--config', cfg], repo)
+  assert.equal(dry.code, 0, dry.text)
+  const applied = cli(
+    home,
+    ['onboard', 'tasks', '--apply', '--config', cfg, '--take', 'build', '--plan', planOf(dry.text)],
+    repo,
+  )
+  assert.equal(applied.code, 0, applied.text)
+  assert.ok(!fs.existsSync(path.join(repo, 'build.txt')), 'apply ran a task')
+  assert.match(applied.text, / allow --config \S+ "mcp__workspace__start_task"$/mu)
+  const allowed = cli(home, ['allow', '--apply', '--config', cfg, 'mcp__workspace__start_task'], repo)
+  assert.equal(allowed.code, 0, allowed.text)
+
+  const client = new Client({ name: 'onboard-e2e', version: '0' })
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [MAIN, '--config', cfg],
+    cwd: repo,
+    env: envOf(home),
+    stderr: 'pipe',
+  })
+  await client.connect(transport)
+  try {
+    const run = async code => {
+      const r = await client.callTool({ name: 'run_code', arguments: { code } })
+      assert.ok(!r.isError, r.content[0].text)
+      return r.content[0].text
+    }
+    const out = await run(
+      "const { run } = await call('mcp__workspace__start_task', { task: 'build' })\n" +
+        'for (let i = 0; i < 200; i++) {\n' +
+        "  const s = await call('mcp__workspace__read_task', { run })\n" +
+        "  if (s.status === 'exited') return s\n" +
+        '  await sleep(100)\n' +
+        '}',
+    )
+    assert.match(out, /build done/u)
+    assert.match(out, /"exitCode": ?0/u)
+    assert.equal(fs.readFileSync(path.join(repo, 'build.txt'), 'utf8'), 'ran')
+    assert.ok(!fs.existsSync(path.join(repo, 'test.txt')), 'a task that was not taken ran')
+    if (process.env.TOOLSCRIPT_E2E_PRINT) console.log([dry.text, applied.text, allowed.text, out].join('\n--------\n'))
+  } finally {
+    await client.close()
+  }
+}
+
+const twoAppliesCase = async () => {
+  const home = newHome()
+  const repo = taskRepo(home)
+  const cfg = writeConfigFile(tempDir('cfg'))
+  const plan = planOf(cli(home, ['onboard', 'tasks', '--config', cfg], repo).text)
+  const runs = await Promise.all(
+    ['build', 'test'].map(
+      take =>
+        new Promise(resolve => {
+          const child = spawn(
+            process.execPath,
+            [MAIN, 'onboard', 'tasks', '--apply', '--config', cfg, '--take', take, '--plan', plan],
+            { cwd: repo, env: envOf(home), windowsHide: true },
+          )
+          children.add(child)
+          let text = ''
+          child.stderr.on('data', d => (text += d))
+          child.on('exit', code => resolve({ take, code, text }))
+        }),
+    ),
+  )
+  for (const r of runs) assert.ok(r.code === 0 || r.code === 2, r.text)
+  const took = runs.filter(r => r.code === 0).map(r => r.take)
+  assert.ok(took.length > 0, runs.map(r => r.text).join('\n'))
+  const { workspace } = JSON.parse(fs.readFileSync(cfg, 'utf8'))
+  assert.deepEqual(Object.keys(workspace.roots[0].tasks).sort(), took.sort())
+}
+
 const cases = [
   ['1: a fresh home goes to the demo and writes only the checkpoint', freshCase],
   ['2: config, policy and client file stay byte-equal', byteEqualCase],
@@ -554,6 +704,9 @@ const cases = [
   ['6c: servers only in a local or project scope get init --list, not a plain init', scopedCase],
   ['6: a path with a space is quoted, a path that a shell changes gets no command', pathCase],
   ['7: a broken client file and a project entry stop onboarding with one line', brokenCase],
+  ['8: onboard tasks prints the tasks of a monorepo and writes nothing', tasksCase],
+  ['9: dry run, apply, allow, and a session runs a taken task in the background', wholeWayCase],
+  ['10: two apply processes at once lose no task', twoAppliesCase],
 ]
 let failed = 0
 for (const [name, run] of cases) {

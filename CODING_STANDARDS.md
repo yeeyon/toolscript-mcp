@@ -138,9 +138,9 @@ quotes and the `^` of cmd dropped, hold the
   is present (`Guards.workspace`). A tool is one entry of `WORKSPACE_TOOLS` and one handler in `provider.ts`.
   Client roots (issue #150) only narrow the bound root and never widen it. The server reads them one time, after the
   client initialized, and the provider is bound after that: no call runs on a wider root. `roots.ts` and `bind.ts` prove
-  each entry, and a late answer or `list_changed` changes nothing. The `.gitignore` of the root is discovery only: `list`
-  and `search` leave out its names, an exclusion and `skip` decide first, and no other tool reads it. Never use it as
-  access control. The matcher in `src/core/ignore.ts` builds no regular expression from the file and is not the matcher
+  each entry, and a late answer or `list_changed` changes nothing. The `.gitignore` of the root, those of the folders below it
+  and `.git/info/exclude` of the root are discovery only: `list` and `search` leave out their names, an exclusion and
+  `skip` decide first, and no other tool reads them. Never use them as access control. The matcher in `src/core/ignore.ts` builds no regular expression from the file and is not the matcher
   of the exclusions.
   `[test: workspace.test.ts, workspace-fs.test.ts (swap hook patterns for every lookup), workspace-roots.test.ts, workspace-roots-fs.test.ts, workspace-ignore.test.ts, workspace-ignore-fs.test.ts, run.test.ts describe workspace, workspace.e2e.mjs]`
 - A named task of the Workspace (`run_task`, `src/host/workspace/task.ts`) is a fixed program, argument list, folder and

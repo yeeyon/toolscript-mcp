@@ -279,7 +279,7 @@ describe('the texts of an HTTP link that fails', () => {
     })
   }
 
-  test('http an SSE answer that ends before its result ends at the call limit', async () => {
+  test('http an SSE answer that ends before its result fails the call at once', async () => {
     settle('http sse-cut', await observeHttp('sse-cut', { callSeconds: 2 }))
   })
 

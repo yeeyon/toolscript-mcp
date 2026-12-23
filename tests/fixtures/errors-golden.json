@@ -373,13 +373,14 @@
     "state": "connected",
     "result": {
       "isError": false,
-      "text": "\"ERR:mcp__g__ok did not answer within the call limit of 2 s and was cancelled\"\n",
+      "text": "\"ERR:MCP error -32000: the connection ended before the answer. The call may have run, so toolscript-mcp did not send it again\"\n",
       "calls": [
         {
           "tool": "mcp__g__ok",
           "decision": "allow",
           "ok": false,
-          "error": "timeout"
+          "class": "other",
+          "error": "failed"
         }
       ]
     }

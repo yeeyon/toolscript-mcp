@@ -4,6 +4,7 @@
 import { after, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -54,13 +55,15 @@ const start = (script: string, env: Record<string, string>) => {
   const lines: Msg[] = []
   readline.createInterface({ input: child.stdout }).on('line', l => lines.push(JSON.parse(l)))
   let n = 0
-  const waitFor = async (pred: (m: Msg) => boolean, ms = 8000) => {
-    for (let i = 0; i < ms / 20; i++) {
+  // It ends with the message or with the end of the server, not at a time: a busy machine starts two processes slowly.
+  const waitFor = async (pred: (m: Msg) => boolean) => {
+    for (;;) {
+      const ended = child.exitCode !== null || child.signalCode !== null
       const m = lines.find(pred)
       if (m !== undefined) return m
+      if (ended) throw new Error(`the server ended with no matching message: ${JSON.stringify(lines)}`)
       await sleep(20)
     }
-    throw new Error(`no matching message in ${ms} ms: ${JSON.stringify(lines)}`)
   }
   const call = async (method: string, params: Msg = {}, opts: { modern?: boolean; optIn?: boolean } = {}) => {
     const id = ++n
@@ -150,33 +153,41 @@ describe('long-server (plain MCP, 2025)', () => {
 })
 
 describe('task-keeper: the state survives the death of the server process, and the keeper ends when idle', () => {
-  test('a second server process finds the task, and the keeper ends after its idle time', async () => {
-    const dir = path.join(temp, 'keeper')
-    fs.mkdirSync(dir)
-    const log = path.join(temp, 'keeper.log')
-    const env = { BENCH_JOB_LOG: log, BENCH_KEEPER: dir, TASK_KEEPER_IDLE_MS: '2500', TASK_POLL_MS: '100' }
-    const a = start('task-server.mjs', env)
-    const r = await a.call('tools/call', { name: 'long_job', arguments: { seconds: 5, id: 'id-k' } })
-    assert.equal(r.result.resultType, 'task')
-    a.child.kill()
-    await sleep(300)
-    const b = start('task-server.mjs', env)
-    const t1 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
-    assert.equal(t1.status, 'working')
-    let t2 = t1
-    for (let i = 0; i < 40 && t2.status !== 'completed'; i++) {
-      await sleep(250)
-      t2 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
-    }
-    assert.equal(t2.status, 'completed')
-    assert.equal(t2.result.content[0].text, String(numberOf('id-k')))
-    b.child.kill()
-    for (let i = 0; i < 40 && !jobLines(log).some(l => l.event === 'keeper-end'); i++) await sleep(250)
-    const events = jobLines(log).map(l => l.event)
-    assert.equal(events.filter(e => e === 'start').length, 1)
-    assert.ok(events.includes('keeper-end'), `no keeper-end in ${events.join(',')}`)
-    assert.ok(!fs.existsSync(path.join(dir, 'keeper.json')))
-  })
+  // The time limit is only a guard against a hang: every wait below ends on an event.
+  test(
+    'a second server process finds the task, and the keeper ends after its idle time',
+    { timeout: 180_000 },
+    async () => {
+      const dir = path.join(temp, 'keeper')
+      fs.mkdirSync(dir)
+      const log = path.join(temp, 'keeper.log')
+      const env = { BENCH_JOB_LOG: log, BENCH_KEEPER: dir, TASK_KEEPER_IDLE_MS: '2500', TASK_POLL_MS: '100' }
+      const a = start('task-server.mjs', env)
+      const r = await a.call('tools/call', { name: 'long_job', arguments: { seconds: 5, id: 'id-k' } })
+      assert.equal(r.result.resultType, 'task')
+      // b runs before a ends, so its start time counts for nothing. It has no state of its own.
+      const b = start('task-server.mjs', env)
+      await b.call('server/discover')
+      const gone = once(a.child, 'exit')
+      a.child.kill()
+      await gone
+      const t1 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
+      assert.ok(['working', 'completed'].includes(t1.status), t1.status)
+      let t2 = t1
+      while (t2.status === 'working') {
+        await sleep(250)
+        t2 = (await b.call('tasks/get', { taskId: r.result.taskId })).result
+      }
+      assert.equal(t2.status, 'completed')
+      assert.equal(t2.result.content[0].text, String(numberOf('id-k')))
+      b.child.kill()
+      while (!jobLines(log).some(l => l.event === 'keeper-end')) await sleep(250)
+      const events = jobLines(log).map(l => l.event)
+      assert.equal(events.filter(e => e === 'start').length, 1)
+      assert.ok(events.includes('keeper-end'), `no keeper-end in ${events.join(',')}`)
+      assert.ok(!fs.existsSync(path.join(dir, 'keeper.json')))
+    },
+  )
 })
 
 describe('tasks-arms', () => {
