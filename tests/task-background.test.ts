@@ -410,9 +410,12 @@ describe('background tasks: start_task and read_task', () => {
 })
 
 describe('a config with no background task', () => {
-  // The fixture is what `tools/list` of the provider gave before the key `background` existed.
+  // The fixture is what `tools/list` of the provider gave before the key `background` existed. The one text that changed
+  // since then on purpose is what `list` and `search` say about ignore files (#383).
   const before = JSON.parse(
-    fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'workspace-tools-1.1.5.json'), 'utf8'),
+    fs
+      .readFileSync(path.join(import.meta.dirname, 'fixtures', 'workspace-tools-1.1.5.json'), 'utf8')
+      .replaceAll('A .gitignore hides', 'A .gitignore or .git/info/exclude hides'),
   ) as Record<'readOnly' | 'write', unknown>
 
   for (const write of [false, true])
