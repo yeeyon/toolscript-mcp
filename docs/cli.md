@@ -485,7 +485,7 @@ The output is `ok` or `failed` with the seconds, the calls for each tool, the re
 
 ## run
 
-`toolscript-mcp run` runs a program that you have, with no model. It costs no tokens. It needs package 1.2.0 or later.
+`toolscript-mcp run` runs a program that you have, with no model. It costs no tokens. It needs package 1.1.6 or later.
 
 - `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
 - `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
@@ -553,7 +553,7 @@ The names of the server, the tool and the fields are examples. Use those of your
 
 ### In a git hook
 
-Put this in `.git/hooks/pre-push`. `check.js` returns an object with the field `ok`.
+Put this in `.git/hooks/pre-commit` and make the file executable. A commit stops when the check fails. `check.js` returns an object with the field `ok`.
 
 ```sh
 #!/bin/sh
