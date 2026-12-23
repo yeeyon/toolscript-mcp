@@ -972,7 +972,7 @@ const execute = async (
     }
     // A name that the server does not list can never run: say so before the policy offers a rule for it.
     const names = listed(link.tools)
-    if (!names.includes(tool)) {
+    if (hidden || !names.includes(tool)) {
       decided.set(id, 'invalid')
       return { ok: false, error: notListedText(tool, server, names), code: 'invalid' }
     }
