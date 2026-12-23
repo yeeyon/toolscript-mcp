@@ -118,7 +118,7 @@ A reader returns a status such as `{"status":"working"}`, or a result such as `{
 After the program ends, the host checks the first receipt with the process owner.
 An early exit returns the result in the original call. If the owner still reports work after 90 seconds, the host can return a task ID.
 Check the exit code in the result. A completed task can report a command failure.
-A Workspace task that reaches its own time limit has no exit code. The report says that it failed at that limit, with the time that it ran.
+A Workspace task that reaches its own time limit has no exit code. The report says that it failed at that limit, with the time since the call that started it. That time includes the start of the task helper, which can take a few seconds.
 
 A program that read untrusted content gets the receipt only. For Workspace, its own results do not count:
 each one is untrusted text, and the report puts the output of the task in the wrapper. Content of any other server, a
