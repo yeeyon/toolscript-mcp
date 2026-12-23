@@ -56,7 +56,12 @@ const serverArgs = (arm, folder) => {
     )
   }
   const server = viaToolscript ? 'toolscript' : 'bench'
-  const entry = viaToolscript ? { command: process.execPath, args: [host, '--config', config] } : fixture
+  // A fresh HOME for each run: it never reads the hints, functions or learned shapes of the person, nor writes their run log.
+  const home = path.join(folder, 'home')
+  if (viaToolscript) fs.mkdirSync(home)
+  const entry = viaToolscript
+    ? { command: process.execPath, args: [host, '--config', config], env: { HOME: home, USERPROFILE: home } }
+    : fixture
   const prefix = `mcp_servers.${server}`
   const omit = arm === 'codex-codemode' ? ['direct', 'deferred'] : ['code_mode']
   return [
@@ -70,7 +75,7 @@ const serverArgs = (arm, folder) => {
     `${prefix}.default_tools_approval_mode="approve"`,
     '-c',
     `${prefix}.omit_tools_from=${JSON.stringify(omit)}`,
-    ...(!viaToolscript ? ['-c', `${prefix}.env.BENCH_LOG=${JSON.stringify(log)}`] : []),
+    ...Object.entries(entry.env).flatMap(([name, value]) => ['-c', `${prefix}.env.${name}=${JSON.stringify(value)}`]),
   ]
 }
 
