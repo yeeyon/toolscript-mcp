@@ -1195,8 +1195,14 @@ export const mergeArgNames = (
   return next
 }
 
-// A regular expression literal starts where a value can start.
+// A regular expression literal starts where a value can start. A `)` or a `]` before a `/` reads as a division, so
+// after `if (x)` the text stays code. A `}` can end a block or an object: it opens a literal, as a statement after a block
+// does, only when the literal also closes on its line.
 const REGEX_BEFORE = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';'])
+// After one of these words only a value can start, unless the word is a property name. `of` and `yield` can be names
+// of variables, so they are not here.
+const REGEX_WORDS = new Set('await case delete do else in instanceof new return throw typeof void'.split(' '))
+const WORD = /[\p{ID_Continue}$\u200c\u200d]+/uy
 
 /**
  * The code with the text of comments, strings, template literals and regular
@@ -1237,11 +1243,27 @@ export const maskCode = (code: string): string => {
         else if (code[k] === ']') inClass = false
         k += code[k] === '\\' ? 2 : 1
       }
+      // No closing `/` on the line: after a `}` this is a division, so keep the rest of the line.
+      if (last === '}' && code[k] !== '/') {
+        last = '/'
+        i++
+        continue
+      }
       blank(i + 1, Math.min(k, code.length))
-      last = '/'
+      last = 'a'
       i = k + 1
     } else {
-      if (!/\s/.test(c)) last = /[\w$]/.test(c) ? 'a' : c
+      WORD.lastIndex = i
+      const word = WORD.exec(code)?.[0]
+      if (word !== undefined) {
+        // `''` is in REGEX_BEFORE: a value can start here.
+        last = REGEX_WORDS.has(word) && last !== '.' && last !== '#' ? '' : 'a'
+        i += word.length
+        continue
+      }
+      // `=>` starts a value, as `=` does.
+      if (c === '>' && code[i - 1] === '=') last = '='
+      else if (!/\s/.test(c)) last = c
       i++
     }
   }

@@ -580,6 +580,72 @@ describe('protocol', () => {
     assert.equal(masked, 'const a = "    "        \nconst r = /    /g; f(`      `, \' \')         / 2')
   })
 
+  test('maskCode tells a regular expression from a division', () => {
+    // Each program has a call after the slash. It must stay visible, and no text of a literal may show as code.
+    const tail = 'await call("mcp__f__post", { a: 1 })'
+    const regexes = [
+      'l.filter(l => /^```/.test(l))',
+      'l.filter(x => /^https?:\\/\\//.test(x))',
+      "const has = s => { return /don't/.test(s) }",
+      'f(/"/)',
+      'f(a, /`/)',
+      'const re = /[//]zz/',
+      'const re = /[/*]zz/',
+      'ok && /`/.test(s)',
+      "typeof /'/",
+      'switch (s) { case /`/.source: }',
+      'for (const k in /`/) {}',
+      'if (x) y()\nelse /`/.test(s)',
+      'void /`/',
+      's instanceof /`/.constructor',
+      'await /`/',
+      'throw /`/',
+      'const t = `${s.replace(/x"/g, "")}`',
+      // A closing brace before the slash: a statement that starts with a regular expression.
+      "if (a) { b() }\n/'/.test(s)",
+    ]
+    for (const before of regexes) {
+      const code = `${before}; ${tail}`
+      assert.deepEqual(
+        literalCalls(code).map(c => c.tool),
+        ['mcp__f__post'],
+        code,
+      )
+      assert.doesNotMatch(maskCode(code), /zz|don|\^/, code)
+    }
+    const divisions = [
+      '(total) / 2',
+      'a[0] / 2',
+      'total / 2',
+      '4 / 2',
+      'a / b / 2',
+      'x >= y / 2',
+      'i++ / 2',
+      'o.return / 2',
+      'o?.in / 2',
+      'this.#case / 2',
+      'returned / 2',
+      'const of = 4; of / 2',
+      'ñreturn / 2',
+      '({}) / 2',
+    ]
+    // The comment gives a second slash, so a division read as a regular expression would hide the call.
+    for (const before of divisions) {
+      const code = `${before}; ${tail} // /`
+      assert.deepEqual(
+        literalCalls(code).map(c => c.tool),
+        ['mcp__f__post'],
+        code,
+      )
+      assert.match(maskCode(code), /\/ 2/, code)
+    }
+    // With no second slash on the line, a slash after a closing brace opens no regular expression.
+    assert.deepEqual(
+      literalCalls(`const n = {} / 2; ${tail}`).map(c => c.tool),
+      ['mcp__f__post'],
+    )
+  })
+
   test('literalCalls finds the argument names of each literal call', () => {
     const code = [
       'const a = await call("mcp__j__search", { jql, "max-results": 5, fields: ["a", "b"], opts: { x: 1 } })',

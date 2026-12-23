@@ -1811,6 +1811,19 @@ describe('approval', () => {
     assert.deepEqual(asked, [])
   })
 
+  test('ask: a call after a regular expression that follows `=>` or `return` is asked before the run', async () => {
+    for (const code of [
+      'const lines = ["a", "```"].filter(l => /^```/.test(l))\nreturn await call("mcp__f__slow", { n: lines.length })',
+      'const has = s => { return /don\'t/.test(s) }; return await call("mcp__f__slow", {})',
+    ]) {
+      const { run, called, asked } = setup({ policy })
+      const r = await run(code)
+      assert.equal(r.isError, false, r.text)
+      assert.deepEqual(asked, [['mcp__f__slow']], code)
+      assert.deepEqual(called, ['slow'])
+    }
+  })
+
   test('ask: a client that cannot ask is refused with the rule to add, and no call is made', async () => {
     const { run, called } = setup({ policy, canAsk: false })
     const r = await run('await call("mcp__f__echo", { n: 1 })\nreturn await call("mcp__f__slow", {})')
