@@ -44,3 +44,95 @@ describe('the stop of a child that ignores EOF', () => {
     },
   )
 })
+
+const NOISY = path.join(import.meta.dirname, 'noisy-server.mjs')
+
+/** A started transport to tests/noisy-server.mjs, with what it delivered, what it called noise, and whether it closed. */
+const noisy = async (mode: string) => {
+  const transport = new ChildTransport({ command: process.execPath, args: [NOISY, mode], env: {} })
+  const ids: unknown[] = []
+  const noise: string[] = []
+  let arrived = () => {}
+  let closed = false
+  transport.onmessage = message => {
+    ids.push('id' in message ? message.id : undefined)
+    arrived()
+  }
+  transport.onnoise = line => void noise.push(line)
+  const gone = new Promise<void>(resolve => (transport.onclose = () => void ((closed = true), resolve())))
+  await transport.start()
+  const until = async (count: number) => {
+    while (ids.length < count && !closed) await Promise.race([new Promise<void>(r => (arrived = r)), gone])
+  }
+  const ping = (id: number) => transport.send({ jsonrpc: '2.0', id, method: 'ping' })
+  return { transport, ids, noise, until, ping, gone, closed: () => closed }
+}
+
+describe('a line on stdout that is no MCP message', () => {
+  test('is skipped, and the messages before and after it in the same chunk arrive in order', async () => {
+    const { transport, ids, noise, until, ping, closed } = await noisy('noise')
+    await ping(1)
+    await until(1)
+    await ping(2)
+    await until(2)
+    assert.deepEqual(ids, [1, 2])
+    assert.equal(closed(), false)
+    // An empty line says nothing, so it is no noise to report.
+    assert.deepEqual(noise, [
+      '> fake@1.0.0 start',
+      '{"level":"info","msg":"listening"}',
+      'ready',
+      'debug: handling ping',
+      'debug: handling ping',
+    ])
+    assert.equal(transport.noisy, true)
+    await transport.close()
+  })
+
+  test('a message split over two chunks arrives whole', async () => {
+    const { transport, ids, noise, until, ping } = await noisy('split')
+    await ping(1)
+    await until(1)
+    assert.deepEqual(ids, [1])
+    await ping(2)
+    await until(2)
+    assert.deepEqual(ids, [1, 2])
+    assert.deepEqual(noise, [])
+    await transport.close()
+  })
+
+  test('a line over the 10 MB cap still ends the child', async () => {
+    const { gone, closed, ids } = await noisy('flood')
+    await gone
+    assert.equal(closed(), true)
+    assert.deepEqual(ids, [])
+  })
+})
+
+describe('a send that cannot be written', () => {
+  test('rejects while the child stops, before the child is gone', async () => {
+    const { transport, ping } = await noisy('deaf')
+    transport.hurry()
+    const closing = transport.close()
+    const first = await Promise.race([
+      ping(1).then(
+        () => 'sent',
+        () => 'rejected',
+      ),
+      closing.then(() => 'the child was gone first'),
+    ])
+    assert.equal(first, 'rejected')
+    await closing
+  })
+
+  test('that waits for a child that reads nothing rejects when the transport closes', async () => {
+    const { transport } = await noisy('deaf')
+    const sending = transport.send({ jsonrpc: '2.0', method: 'x', params: { p: 'a'.repeat(8 * 1024 * 1024) } }).then(
+      () => 'sent',
+      () => 'rejected',
+    )
+    transport.hurry()
+    await transport.close()
+    assert.equal(await sending, 'rejected')
+  })
+})
