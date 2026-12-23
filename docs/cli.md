@@ -400,6 +400,9 @@ Names and script text are printed as quoted strings, cut at 200 characters. No l
 
 #### Add the tasks
 
+The plugin skill `/toolscript:workspace tasks` runs these steps and asks before each one. To read a long task from a client
+with a 60-second limit, use the [program](workspace.md#read-a-task-behind-a-60-second-limit).
+
 `toolscript-mcp onboard tasks --apply --take <name,name> --plan <hash> [--config <path>]` writes the named tasks of the dry run into the
 config. Run it in the same folder. It adds nothing else: no allow rule, and no change to a client file. Every other key of the config
 stays, the file keeps its mode, and none of its other content is printed. A config that does not exist is made.
