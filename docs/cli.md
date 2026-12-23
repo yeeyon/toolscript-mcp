@@ -450,7 +450,7 @@ The exit code is 0 for a done run or a dry run. It is 2 for a usage error or a r
 - `toolscript-mcp functions check <file> [--config <path>]` reads the file and prints what it finds. It starts no server.
 - `toolscript-mcp functions try <file> [--args <json file>] [--writes] [--config <path>]` runs `return await lib.<name>(<args>)` once in the real sandbox, with the function taken from the file.
 
-The file is read as untrusted text. It must be a regular file, never a link, of at most 65,536 bytes of UTF-8. A `\r\n` is read as `\n`. The file is a function file with the format of [Saved functions](configuration.md#saved-functions). A file that is not exits 1 with the reason.
+The file is read as untrusted text. It must be a regular file, never a link, of at most 65,536 bytes of UTF-8. A `\r\n` is read as `\n`. The file is a function file with the format of [Saved functions](configuration.md#saved-functions). A file that is not exits 1 with the reason. So does code that does not compile: both commands parse it, never run it, and give the message and the line in the file, with no source line.
 
 `check` prints these lines:
 

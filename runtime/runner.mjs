@@ -277,7 +277,7 @@ const BOOTSTRAP = String.raw`
   // The error and the script's own frames, not the bridge's.
   const describe = e => {
     if (!(e instanceof Error)) return fmt(e)
-    const frames = String(e.stack || '').split('\n').filter(l => l.includes('code.js') || l.includes('lib/'))
+    const frames = String(e.stack || '').split('\n').filter(l => /^ {4}at .*(code\.js|lib\/)/.test(l))
     return [errorText(e), ...frames].join('\n')
   }
 
@@ -317,6 +317,19 @@ const compileProgram = code => {
   }
 }
 
+// The line of a saved function's code that does not compile, from the first line
+// of the stack of the error. The wrapper adds a last line.
+const faultyLine = (err, name, src) => {
+  const first = String(err?.stack).split('\n')[0]
+  const prefix = `lib/${name}.js:`
+  const line = first.startsWith(prefix) ? Number(first.slice(prefix.length)) : NaN
+  if (!(line >= 1)) return ''
+  const lines = src.split('\n')
+  return line > lines.length
+    ? ' (at the end of the code)'
+    : ` (line ${line} of the code: ${lines[line - 1].trim().slice(0, 120)})`
+}
+
 try {
   runSync(BOOTSTRAP, 'code-mode-bootstrap.js')
   // Keep the bootstrap's helpers away from the script.
@@ -343,7 +356,8 @@ try {
     try {
       install(name, runSync(`(${src}\n)`, `lib/${name}.js`))
     } catch (err) {
-      broken(name, `lib.${name} does not compile: ${err?.message ?? err}`, String(src))
+      const why = `${err?.message ?? err}${faultyLine(err, name, String(src))}`
+      broken(name, `lib.${name} does not compile: ${why}`, String(src))
     }
   }
 

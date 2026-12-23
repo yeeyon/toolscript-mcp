@@ -19,6 +19,26 @@ export const explainDraft = (
 ): { readonly ok: true; readonly fn: SavedFunction } | { readonly ok: false; readonly reason: string } =>
   parseFunctionWhy(text.replace(/\r\n/g, '\n'), 'draft')
 
+/** The line of a draft, with `\r\n` read as `\n`, on which its code starts; the first line of the file is 1. */
+export const codeStartLine = (text: string, code: string): number => {
+  const whole = text.replace(/\r\n/g, '\n')
+  const fence = whole.indexOf('```js\n', whole.indexOf('\n---\n'))
+  return whole.slice(0, whole.indexOf(code, fence)).split('\n').length
+}
+
+/**
+ * Why the code of a draft does not compile, from the error of the parser and its line of the code (NaN for none), with the line of the
+ * file. No source line: `check` prints no code.
+ */
+export const compileReason = (message: string, line: number, code: string, start: number): string => {
+  const why = printableText(message).slice(0, 200)
+  const lines = code.split('\n').length
+  if (!(line >= 1)) return why
+  return line > lines
+    ? `${why}, at the end of the code, line ${start + lines - 1} of the file`
+    : `${why}, at line ${start + line - 1} of the file`
+}
+
 /** The tools that the code names as a literal, once each, in the order of their first call. Names of the toolscript server are left out. */
 export const toolsNamed = (code: string): string[] => [
   ...new Set(literalCalls(code).flatMap(c => (isCallable(c.tool, SERVER_NAME) ? [c.tool] : []))),

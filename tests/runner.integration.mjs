@@ -310,6 +310,18 @@ const cases = {
     assert.equal(r.outcome.message, "code.js:2\nconst b = = 2\n          ^\n\nSyntaxError: Unexpected token '='")
   },
 
+  'a saved function that does not compile names the line of its code': async () => {
+    const lib = { two: 'async () => {\n  const a = 1  const b = 2\n}', open: 'async () => {\n  return 1' }
+    const two = await run('await lib.two()', { lib })
+    assert.match(
+      two.outcome.message,
+      /^SyntaxError: lib\.two does not compile: Unexpected token 'const' \(line 2 of the code: const a = 1  const b = 2\)\n/,
+    )
+    const open = await run('await lib.open()', { lib })
+    assert.match(open.outcome.message, /^SyntaxError: lib\.open does not compile: .*\(at the end of the code\)\n/)
+    assert.equal(open.outcome.message.split('does not compile').length, 2)
+  },
+
   'recall reads a kept result through the same bridge': async () => {
     const r = await run(`
       const kept = await recall(4)
