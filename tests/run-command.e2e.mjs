@@ -75,7 +75,7 @@ const rig = ({ policy = [{ match: 'mcp__ft__*', action: 'allow' }], serverEnv = 
     const at = path.join(home, '.toolscript-mcp', 'runs.jsonl')
     return fs.existsSync(at) ? fs.readFileSync(at, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : []
   }
-  return { home, work, config, env, options, cli, file, save, calls, connected, runLog, write }
+  return { home, work, log, config, env, options, cli, file, save, calls, connected, runLog, write }
 }
 
 /** Every file under `dir`, with its size and time, to show what a run changed. */
@@ -216,6 +216,37 @@ test('a server that cannot start is a failed run', () => {
   const out = r.cli('run', r.file('p.js', 'return await call("mcp__ft__list", {})'))
   assert.equal(out.code, 1)
   assert.match(out.err, /^ft: cannot connect: /m)
+})
+
+// The config limit is its least value, 5 s: the same program passes with a longer --timeout and stops without one, and a short
+// --timeout stops it before its second call. So the value reaches the runner's timer and the host kill timer, up and down.
+test('--timeout sets the limit of the program, also past the limit of a session', () => {
+  const r = rig({ more: { sandbox: { timeoutSeconds: 5 } } })
+  const long = r.file('long.js', 'await sleep(3500); await sleep(3500); return "waited"')
+  const without = r.cli('run', long)
+  assert.equal(without.code, 1)
+  assert.match(without.err, /time limit of 5 s\. --timeout/)
+  const longer = r.cli('run', long, '--timeout', '30')
+  assert.equal(longer.code, 0, longer.err)
+  assert.equal(longer.out, '"waited"\n')
+  const loop = r.file('loop.js', 'await call("mcp__ft__list", {}); await sleep(60000); await call("mcp__ft__list", {})')
+  const calls = r.calls()
+  const stopped = r.cli('run', loop, '--timeout', '1')
+  assert.equal(stopped.code, 1, stopped.err)
+  assert.equal(stopped.out, '')
+  assert.match(stopped.err, /time limit of 1 s\. --timeout/)
+  assert.equal(r.calls(), calls + 1, 'the call after the sleep was not made')
+  const { pid } = JSON.parse(fs.readFileSync(`${r.log}.first`, 'utf8'))
+  assert.throws(() => process.kill(pid, 0), 'the server is gone')
+  assert.deepEqual(
+    fs.readdirSync(r.work).filter(n => n.startsWith('toolscript-')),
+    [],
+  )
+  for (const bad of ['0', '3601', '1.5', 'soon']) {
+    const out = r.cli('run', long, '--timeout', bad)
+    assert.equal(out.code, 2, `${bad}: ${out.err}`)
+    assert.equal(out.out, '')
+  }
 })
 
 test('a run changes only the run log, which runs and gain count, and saved files stay', () => {

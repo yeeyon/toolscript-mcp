@@ -9,6 +9,15 @@ import type { CallLog } from './runlog.ts'
 /** The most characters of the console lines of a program that go to stderr. */
 const MAX_CONSOLE_CHARS = 64_000
 
+/** The longest time limit that `--timeout` takes, in seconds. */
+export const MAX_RUN_SECONDS = 3600
+
+/** The value of `--timeout` as seconds, or undefined when it is not a whole number from 1 to MAX_RUN_SECONDS. */
+export const timeoutFrom = (text: string): number | undefined => {
+  const seconds = /^\d+$/.test(text) ? Number(text) : 0
+  return seconds >= 1 && seconds <= MAX_RUN_SECONDS ? seconds : undefined
+}
+
 /**
  * The program of a file: `args` holds the arguments, and the text of the file runs in a block, so it can declare its own `args` and
  * its line numbers stay.

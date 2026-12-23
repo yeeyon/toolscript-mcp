@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { allowAdvice, fileProgram, notAllowed, reportLines, stdoutText } from '../src/core/runcommand.ts'
+import { allowAdvice, fileProgram, notAllowed, reportLines, stdoutText, timeoutFrom } from '../src/core/runcommand.ts'
 import { literalCalls } from '../src/core/protocol.ts'
 import { runRun } from '../src/host/runcommand.ts'
 
@@ -46,6 +46,11 @@ describe('stdout', () => {
     assert.ok(!big.ok && big.reason.includes('9 characters of JSON, more than 8'))
     assert.equal(stdoutText('{oops').ok, false)
   })
+})
+
+test('--timeout takes a whole number of seconds from 1 to 3600', () => {
+  assert.deepEqual(['1', '90', '3600'].map(timeoutFrom), [1, 90, 3600])
+  for (const bad of ['', '0', '3601', '-1', '1.5', '1e3', ' 5', 'x']) assert.equal(timeoutFrom(bad), undefined, bad)
 })
 
 test('the advice names an allow command where one can permit the tool, and says why where none can', () => {

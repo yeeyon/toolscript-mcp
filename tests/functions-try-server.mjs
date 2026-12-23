@@ -55,7 +55,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   }
   if (LOG && !first) {
     first = true
-    fs.writeFileSync(`${LOG}.first`, `${JSON.stringify({ method: msg.method })}\n`)
+    fs.writeFileSync(`${LOG}.first`, `${JSON.stringify({ method: msg.method, pid: process.pid })}\n`)
   }
   if (msg.id === undefined) return
   const reply = result => send({ jsonrpc: '2.0', id: msg.id, result })

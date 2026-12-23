@@ -487,8 +487,8 @@ The output is `ok` or `failed` with the seconds, the calls for each tool, the re
 
 `toolscript-mcp run` runs a program that you have, with no model. It costs no tokens. It needs package 1.2.0 or later.
 
-- `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
-- `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
+- `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
+- `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
 
 In a program file, `args` holds the object of `--args`, or `{}` without the flag. A saved function gets the object as its argument. The file of `--args` holds one JSON object of at most 4,096 bytes. A program file is a regular file, never a link, of at most 65,536 bytes of UTF-8.
 
@@ -519,13 +519,37 @@ Without `--writes`, a program that names a tool that its server does not mark re
 
 The command connects only the servers whose tools the code names as literals. It starts no login. A server with OAuth needs `toolscript-mcp login <server>` on the same machine first. A run writes one line to the run log, so `runs` and `gain` count it. `"log": false` turns this off. The files of `saveFile` stay in `~/.toolscript-mcp/files/`, as in a session.
 
-The limits of a run apply, such as `sandbox.timeoutSeconds`. The built-in Workspace takes its root from the folder where you run the command.
+A program has the time limit of a session, `sandbox.timeoutSeconds`. `--timeout` sets another limit for the whole program, from 1 to 3600 seconds. At the limit, the run exits 1. The limit of a single call, `sandbox.callTimeoutSeconds`, does not change. The built-in Workspace takes its root from the folder where you run the command.
 
 ### In a shell
 
 ```sh
 npx -y toolscript-mcp run open-issues.js --args release.json | jq -r '.issues[].title'
 ```
+
+### Wait for a build
+
+A program can wait with no model. It reads the state, sleeps and reads again. To make the command exit 1, throw an error.
+
+```js
+// wait-for-build.js
+for (;;) {
+  const build = await call("mcp__ci__get_build", { id: args.id })
+  if (build.status === "completed") {
+    if (build.result !== "succeeded") throw new Error("the build ended " + build.result)
+    return build
+  }
+  await sleep(30000)
+}
+```
+
+The file `build.json` holds `{"id": 1234}`. The shell stops when the build fails or the wait is longer than 30 minutes.
+
+```sh
+npx -y toolscript-mcp run wait-for-build.js --args build.json --timeout 1800 > result.json || exit 1
+```
+
+The names of the server, the tool and the fields are examples. Use those of your server.
 
 ### In a git hook
 

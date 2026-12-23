@@ -14,7 +14,16 @@ import { appPath } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
-import { allowAdvice, fileProgram, needsWrites, notAllowed, reportLines, stdoutText } from '../core/runcommand.ts'
+import {
+  MAX_RUN_SECONDS,
+  allowAdvice,
+  fileProgram,
+  needsWrites,
+  notAllowed,
+  reportLines,
+  stdoutText,
+  timeoutFrom,
+} from '../core/runcommand.ts'
 import { createGuard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
 import { planOne, readGiven, runOne } from './oneshot.ts'
@@ -23,7 +32,7 @@ import { readFunctions } from './skills.ts'
 import { loadConfig } from './start.ts'
 
 export const RUN_USAGE =
-  'usage: toolscript-mcp run <file.js> [--args <json file>] [--writes] [--config <path>]\n       toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--config <path>]'
+  'usage: toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]\n       toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]'
 
 export type RunIo = CheckIo & {
   /** Writes the result to stdout. False when stdout was closed before the whole text. */
@@ -61,6 +70,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
         args: { type: 'string' },
         fn: { type: 'string' },
         writes: { type: 'boolean' },
+        timeout: { type: 'string' },
         help: { type: 'boolean', short: 'h' },
       },
       allowPositionals: true,
@@ -79,13 +89,24 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     return 2
   }
 
+  const timeout = values.timeout === undefined ? undefined : timeoutFrom(values.timeout)
+  if (values.timeout !== undefined && timeout === undefined) {
+    io.print(`--timeout takes a whole number of seconds from 1 to ${MAX_RUN_SECONDS}\n${RUN_USAGE}`)
+    return 2
+  }
+
   const file = configPath(values.config, io.env, io.platform, io.home)
   const loaded = loadConfig(file, io.env, io.platform)
   if (!loaded.ok) {
     io.print(loaded.lines.join('\n'))
     return 1
   }
-  const { config } = loaded
+  // --timeout sets the limit of the whole program: the runner's timer, the host kill timer and the CPU limit all come from this one
+  // value. The limit of a single call (sandbox.callTimeoutSeconds) stays.
+  const config =
+    timeout === undefined
+      ? loaded.config
+      : { ...loaded.config, sandbox: { ...loaded.config.sandbox, timeoutSeconds: timeout } }
 
   let callArgs: Record<string, unknown> = {}
   if (values.args !== undefined) {
@@ -205,6 +226,10 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       // A refusal of the host has no outcome of the sandbox: its text is the result text.
       const message = value === undefined ? withoutFooter(out.result.text) : value.message
       io.print(`error: ${message.split('\n').map(printableText).join('\n')}`)
+      if (out.ending === 'timeout')
+        io.print(
+          `stopped at the time limit of ${config.sandbox.timeoutSeconds} s. --timeout <seconds> (1 to ${MAX_RUN_SECONDS}) sets the limit of a run.`,
+        )
       return 1
     }
     const text = stdoutText(value.value)
