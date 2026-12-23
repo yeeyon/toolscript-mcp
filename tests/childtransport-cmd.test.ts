@@ -51,8 +51,10 @@ const deafShim = (name: string): { cmd: string; pidFile: string } => {
 
 /** Runs tests/tree-host-child.ts to its exit. */
 const hostThatEnds = async (...args: string[]): Promise<void> => {
-  const host = spawn(process.execPath, [path.join(import.meta.dirname, 'tree-host-child.ts'), ...args], {
+  const child = path.join(import.meta.dirname, 'tree-host-child.ts')
+  const host = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', child, ...args], {
     stdio: ['ignore', 'inherit', 'inherit'],
+    windowsHide: true,
   })
   const [code] = await once(host, 'exit')
   assert.equal(code, 0)
@@ -83,6 +85,11 @@ describe('the tree of a .cmd server that ignores EOF, when the host ends (Window
       for (let i = 0; i < 400 && alive(Number(fs.readFileSync(pidFile, 'utf8'))); i++) await sleep(25)
       assertGone(pidFile)
     } finally {
+      // A server that stays holds the pipes of `top`, and this file would never end.
+      if (fs.existsSync(pidFile)) {
+        const pid = Number(fs.readFileSync(pidFile, 'utf8'))
+        if (alive(pid)) process.kill(pid)
+      }
       top.kill()
     }
   })
