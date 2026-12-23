@@ -162,7 +162,9 @@ checks come in this order:
    This check reads the command arguments. It does not verify installed versions or prevent startup.
 4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
-5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
+5. `inline`: the number of tools and characters that Claude Code and Codex read before they search, or why none
+   show. It is `off` with `TOOLSCRIPT_INLINE=0`. See [Tools up front](show-tools.md).
+6. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
    with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
    When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing`, `orphan` (no such function) or `no longer its own skill`. It also gives the command to run.
    A `functions` line (`info`) follows only when the function folder holds a `*.md` file. It gives the number of saved functions.
@@ -171,14 +173,14 @@ checks come in this order:
    no skill of its own, and the next `skills export` leaves it out. Until then it can still show `exported`, from an earlier export. The export state is `exported` when the manifest of `skills export` names the function.
    Else it is `not exported`, or `export unknown` when the manifest cannot be read. A function with `skill: off` shows
    `<name> (skill off)` in place of both states. Until the next `skills export`, the `skills-export` line shows `no longer its own skill` for it, while this line shows `skill off`. The line holds names and fixed texts only.
-6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
-7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
-8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
+7. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
+8. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
+9. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
    [Claude Code bridge](claude-code-bridge.md#claude-code-as-a-downstream-server), and the tools that require a person.
-9. `sandbox`: the layers of this system, and a run of `return 1` in the real sandbox.
-10. `run-log`: on or off, the path of the [run log](configuration.md#run-log), and the ending of the newest run. As in `runs`, it
+10. `sandbox`: the layers of this system, and a run of `return 1` in the real sandbox.
+11. `run-log`: on or off, the path of the [run log](configuration.md#run-log), and the ending of the newest run. As in `runs`, it
    skips a run with a time more than 5 minutes after now, and counts these runs.
-11. `files`: doctor can write to `~/.toolscript-mcp`. If that path or a folder above it is a file, the check fails. An
+12. `files`: doctor can write to `~/.toolscript-mcp`. If that path or a folder above it is a file, the check fails. An
    `info` line names the OAuth tokens that no server of the config uses. They can belong to another config.
 
 doctor skips the check for allow rules that match no tool when a server does not connect. The output never shows
