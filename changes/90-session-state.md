@@ -4,3 +4,5 @@
 - A session now keeps at most 256 file names and 268,435,456 characters of `saveFile`. Past a limit, `saveFile` fails
   and names the limit.
 - On Windows, a `saveFile` no longer fails with `EPERM` when a program of the session reads the same name.
+- Writes of one name now run in order, and a write that did not start when its run ended, was cancelled or timed out
+  is dropped.

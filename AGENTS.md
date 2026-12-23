@@ -83,8 +83,9 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
     readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result.
     A file of `saveFile` is the state between programs (issue #90): `SavedFiles` in `protocol.ts` holds the names, sizes
-    and caps of the session, saveFile and readFile run one at a time (`inTurn`), and `savedLine` is the footer line,
-    with no name after untrusted content. Tests: `tests/session-state.test.ts`, `tests/session-restart.e2e.mjs`.
+    and caps of the session (`reserveSave` counts a write before it starts), writes of one name in any case run in order
+    (`inTurn`), a read waits for no write, a write not started when its run is over is dropped, and `savedLine` is the
+    footer line, with no name after untrusted content. Tests: `tests/session-state.test.ts`, `tests/session-restart.e2e.mjs`.
     `sessionKept` picks a random first number for each client session. A restart discards all results (issue #90).
     Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
