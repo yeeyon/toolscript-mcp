@@ -374,6 +374,14 @@ describe('onboard tasks: review findings', () => {
     assert.equal(reachesNetwork(path.join(root, 'hop', 'config.json')), true)
     assert.equal(reachesNetwork(path.join(root, 'near', 'config.json')), false)
     assert.equal(reachesNetwork(path.join(root, 'package.json')), false)
+    for (const target of [
+      '\\??\\Global\\UNC\\host.invalid\\share',
+      '\\\\?\\UNC\\host.invalid\\share',
+      '//host.invalid/share',
+    ]) {
+      targets.share = target
+      assert.equal(reachesNetwork(path.join(root, 'share', 'x')), true, target)
+    }
     // A link that leads to itself ends.
     targets.hop = path.join(root, 'hop')
     assert.equal(reachesNetwork(path.join(root, 'hop')), true)
