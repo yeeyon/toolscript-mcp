@@ -23,6 +23,7 @@ import {
   planText,
   shown,
   spotFor,
+  stateNote,
   stateOf,
   taskLines,
   taskOf,
@@ -332,7 +333,8 @@ const planHolds = (o: DetectOptions, d: Found, s: Survey, plan: string): boolean
   (s.without !== undefined &&
     s.without.tasks.every(t => {
       const c = d.found.candidates.find(c => c.name === t.name)
-      return c !== undefined && stateOf(s.without!.tasks, c).is === 'there'
+      const state = c && stateOf(s.without!.tasks, c)
+      return state?.is === 'there' && state.plain !== true
     }) &&
     planOf(o, d, s.without.basis) === plan)
 
@@ -342,6 +344,9 @@ const programProblem = (c: Candidate, { env, platform }: DetectOptions): string 
   if (file === undefined) return '`' + c.command + '` is not on PATH'
   return launchProblem(file, platform)
 }
+
+/** The name of a task that runs long: `build` or `test`, alone or as the end of a name. */
+const LONG_NAME = /(?:^|-)(?:build|test)$/u
 
 /** A path for a printed line, with / on Windows, so the quoted text holds no doubled backslash. */
 const slashed = (file: string, platform: string): string =>
@@ -366,22 +371,28 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   for (const c of d.found.candidates) {
     const state = stateOf(s.existing, c)
     const problem = programProblem(c, o)
-    if (state.is === 'there')
-      perTask.set(c.name, 'already a task of this root entry' + (state.as === c.name ? '' : ', as "' + state.as + '"'))
-    else if (state.is === 'clash')
-      perTask.set(c.name, 'apply refuses it: the root entry has another task with this name')
+    if (state.is === 'there') perTask.set(c.name, stateNote(state, c.name)!)
+    else if (state.is === 'clash') perTask.set(c.name, 'apply refuses it: ' + stateNote(state, c.name))
     else if (problem !== undefined) perTask.set(c.name, 'apply refuses it: ' + problem)
     else take.push(c.name)
   }
-  const tail = [
+  const head = [
     'config: ' + slashed(o.file, o.platform),
     ...(s.refusals.length > 0 ? s.refusals.map(r => 'apply refuses: ' + r) : [targetLine(s), ...s.notes]),
   ]
   const room = TASK_LIMITS.tasks - s.existing.length
   if (s.refusals.length === 0 && take.length > 0 && room > 0) {
     const start = commandStart(o.file, o.platform, launch, 'onboard tasks')
-    if (take.length > room) tail.push('note: the root entry has room for only ' + room + ' more of these tasks')
-    tail.push(
+    if (take.length > room) {
+      head.push(
+        'note: the root entry has room for only ' +
+          room +
+          ' more of these tasks. The command takes build and test first',
+      )
+      // The sort is stable: each folder keeps its build and test together.
+      take.sort((a, b) => Number(!LONG_NAME.test(a)) - Number(!LONG_NAME.test(b)))
+    }
+    head.push(
       ...(start.ok
         ? [
             'To add tasks, keep the names that you want and run:',
@@ -396,11 +407,11 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
           ]
         : start.lines),
     )
-  } else if (s.refusals.length === 0 && room <= 0) tail.push('note: the root entry has no room for another task')
+  } else if (s.refusals.length === 0 && room <= 0) head.push('note: the root entry has no room for another task')
   const more = d.links.length - LINK_LINES
   const skipped = [...d.found.skipped, ...d.links.slice(0, LINK_LINES).map(path => ({ path, reason: LINK }))]
   const stopped = [...(more > 0 ? [more + ' more links to folders are not followed'] : []), ...d.stopped]
-  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, tail, windows: o.platform === 'win32' })
+  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, head, windows: o.platform === 'win32' })
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
@@ -460,14 +471,14 @@ const decide = async (
   const states = new Map(taken.map(c => [c, stateOf(s.existing, c)]))
   const clash = taken.filter(c => states.get(c)!.is === 'clash')
   if (clash.length > 0)
-    return refuse(
-      'the root entry has another task with the name ' +
-        clash.map(c => c.name).join(', ') +
-        ', and apply replaces none',
-    )
+    return refuse(...clash.map(c => c.name + ': ' + stateNote(states.get(c)!, c.name)), 'apply replaces no task.')
   const fresh = taken.filter(c => states.get(c)!.is === 'new')
   const there = [...states.values()].flatMap(state => (state.is === 'there' ? [state.as] : []))
-  if (fresh.length === 0) return { code: 0, lines: ['No change: the root entry already has ' + there.join(', ') + '.'] }
+  const plain = [...states].flatMap(([c, state]) =>
+    state.is === 'there' && state.plain ? [c.name + ': ' + stateNote(state, c.name)] : [],
+  )
+  if (fresh.length === 0)
+    return { code: 0, lines: ['No change: the root entry already has ' + there.join(', ') + '.', ...plain] }
   const programs = fresh.flatMap(c => {
     const problem = programProblem(c, o)
     return problem === undefined ? [] : [c.name + ': ' + problem]
@@ -497,6 +508,7 @@ const decide = async (
       'root: ' + slashed(o.root, o.platform) + (s.spot.write ? ', with "write": true' : ', read-only'),
       'added: ' + fresh.map(c => c.name).join(', '),
       ...(there.length > 0 ? ['already there: ' + there.join(', ')] : []),
+      ...plain,
       ...s.notes,
       'No allow rule was added. start_task asks before each start. To allow it without a prompt, run this command:',
       ...(start.ok ? [allowCommand(start, ['mcp__workspace__start_task'], false)] : start.lines),

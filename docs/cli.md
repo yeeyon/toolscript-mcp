@@ -385,13 +385,17 @@ up to the root of its git repository, gets no script. One line says why.
 
 The script that `npm init` writes for `test` is not proposed.
 
-A name holds the folder or solution and the verb, and the verb stays at its end. A long or shared name also holds 6 characters of
+A name holds the folder or solution and the verb, without accents, and the verb stays at its end. A long or shared name also holds 6 characters of
 a hash. That hash comes from the folder, the file and the verb, so a new version of Node keeps the names.
 
-For each task it prints a name, the folder, the exact command array, the script, and the values `"background": true` and
-`"timeoutSeconds": 600`. It then says which config and which root entry takes the tasks, why apply refuses, and the
-command that adds them. The last line is a hash of the plan. It changes when an input file or a task changes, and with another
-`--config` or another `write` value of the entry.
+First it says which config and which root entry takes the tasks, why apply refuses, and the command that adds them.
+Then it prints one time that each task gets `"background": true` and `"timeoutSeconds": 600`. Each task is one line with the name,
+the folder, the exact command array and the script. On Windows, the path of `node` and `npm-cli.js` prints one time as `npm is [...]`.
+In a task line, `npm + [...]` stands for those two words and the words after them. The last line is a hash of the plan.
+It changes when an input file or a task changes, with another `--config`, and when the config changes what the dry run says:
+the root entry of the folder or above it, another root, `exclude`, `skip` or `gitignore`.
+
+When the root entry has no room for each task, the command takes `build` and `test` tasks first.
 
 It reads the current folder and at most 3 levels below it, at most 50 files, for at most 2 seconds. It says when a bound ended the scan.
 It does not enter `node_modules`, the other folders that Workspace `search` skips by default, or a folder whose name starts with a dot.
@@ -409,6 +413,9 @@ the entry that holds the folder has it, and is read-only otherwise. A session in
 the entry above it. The dry run says what changes for a session that starts somewhere else. When the tasks are in, apply prints the
 [`allow`](#check-a-server-and-a-run) command for `start_task` and says to restart the client. Run the same command again and nothing changes.
 A task of the entry with the same folder and command under another name is there already, and apply adds no copy of it.
+If that task has no `"background": true`, both runs say so: add the key and `"timeoutSeconds"` by hand, or remove the task.
+A task that differs only by the path of the program, as after a new version of Node, is not replaced. Remove it and run
+`onboard tasks` again. A second apply with the same hash works only when the first one made the root entry.
 
 It writes nothing and ends with exit code 2 when:
 

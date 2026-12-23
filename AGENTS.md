@@ -132,7 +132,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     files below the current folder and prints them as proposed Workspace tasks with a plan hash. The dry run writes nothing and
     starts nothing. `--apply --take <names> --plan <hash>` writes the taken tasks into `workspace.roots` through `writeConfig`
     (mode kept), under the lock `<config>.lock` and after a compare of the file. The root rules are `bindStep` on the config
-    as it would be. The pure parts (the choice, the names, the reasons, the lines, the text of the hash, the entry, the pins
+    as it would be. The plan hash holds the `basis` of `survey`: all of the config that decides what the dry run says. A
+    second apply with the same plan passes only when the entry it differs by has tasks of that plan. The pure parts (the choice, the names, the reasons, the lines, the text of the hash, the entry, the pins
     of an old version) are in `src/core/onboardtasks.ts`; a candidate passes `taskProblem` of `config.ts`. Tests:
     `tests/onboard-tasks.test.ts`, `tests/onboard-apply.test.ts` and cases 8 to 10 of `tests/onboard.e2e.mjs`.
   - `doctor.ts`: `toolscript-mcp doctor`, one pass over the whole setup (with a `skills` line: `on` with the number and names of the skills of

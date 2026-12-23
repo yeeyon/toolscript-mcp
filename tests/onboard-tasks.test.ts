@@ -79,8 +79,8 @@ describe('onboard tasks: a fixture monorepo (criteria 15 and 16)', () => {
       ['api-build', 'svc', '["dotnet", "build", "Api.slnx"]'],
       ['api-test', 'svc', '["dotnet", "test", "Api.slnx"]'],
     ]) {
-      const block = `- ${name}\n    cwd: "${cwd}"\n    command: ${command}\n`
-      assert.ok(text.includes(block), block + '\n---\n' + text)
+      const start = `\n- ${name}: cwd "${cwd}", command ${command}`
+      assert.ok(text.includes(start), start + '\n---\n' + text)
     }
     assert.ok(text.includes('script test: "node --test"'))
     assert.ok(text.includes('"background": true, "timeoutSeconds": 600'))
@@ -177,7 +177,8 @@ describe('onboard tasks: npm on each system (criterion 17)', () => {
       const found = await run(root, { platform: 'win32', execPath: path.join(link, 'node.exe') })
       const command = [path.join(node, 'node.exe'), path.join(node, 'node_modules', 'npm', 'bin', 'npm-cli.js')]
       const words = command.map(w => JSON.stringify(w.replaceAll('\\', '/'))).join(', ')
-      assert.ok(found.includes(`command: [${words}, "run", "test"]`), found)
+      assert.ok(found.includes(`\nnpm is [${words}]\n`), found)
+      assert.ok(found.includes('command npm + ["run", "test"]'), found)
     },
   )
 
@@ -211,7 +212,7 @@ describe('onboard tasks: hostile input and bounds (criterion 18)', () => {
     assert.doesNotMatch(text.replaceAll('\n', ''), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
     assert.ok(text.includes('\\u001b') && text.includes('\\u202e') && text.includes('\\udb40\\udc01'), text)
     const line = text.split('\n').find(l => l.includes('script build: '))!
-    assert.equal(line.slice(line.indexOf('"')).length, 200)
+    assert.equal(/script build: ("(?:[^"\\]|\\.)*…)/u.exec(line)![1]!.length, 200)
   })
 
   test('a folder name with a control character is escaped in every line', () => {
@@ -379,10 +380,14 @@ describe('onboard tasks: Windows paths in the dry run', () => {
   const found = choose([input('package.json', pkg({ build: 'x' }))], WIN_NPM, 'win32')
 
   test('the folder and command lines have / and no doubled backslash', () => {
-    const lines = taskLines('C:\\work\\app', found, [], 'abcd', { perTask: new Map(), tail: [], windows: true })
+    const lines = taskLines('C:\\work\\app', found, [], 'abcd', { perTask: new Map(), head: [], windows: true })
     assert.ok(lines.includes('folder: "C:/work/app"'), lines.join('\n'))
-    const command = [NODE, CLI, 'run', 'build'].map(w => JSON.stringify(w.replaceAll('\\', '/'))).join(', ')
-    assert.ok(lines.includes('    command: [' + command + ']'), lines.join('\n'))
+    const npm = [NODE, CLI].map(w => JSON.stringify(w.replaceAll('\\', '/'))).join(', ')
+    assert.ok(lines.includes('npm is [' + npm + ']'), lines.join('\n'))
+    assert.ok(
+      lines.some(l => l.startsWith('- build: cwd ".", command npm + ["run", "build"]')),
+      lines.join('\n'),
+    )
   })
 
   test('elsewhere a backslash is a letter of a name and stays', () => {
@@ -422,5 +427,23 @@ describe('onboard tasks: the plan hash and the command line', () => {
       assert.equal(await runOnboard(['tasks', ...args], io), 2, args.join(' '))
     assert.equal(await runOnboard(['tasks', '--help'], io), 0)
     assert.equal(printed.at(-1), ONBOARD_TASKS_USAGE)
+  })
+})
+
+describe('onboard tasks: names with accents', () => {
+  test('a name drops the accents, and two folders that differ only by them get two names', () => {
+    const at = (folder: string) => input('package.json', pkg({ build: 'x' }), [folder])
+    assert.deepEqual(
+      ['módulos', 'Größe', 'Straße', 'Ærø'].map(f => choose([at(f)]).candidates[0]!.name),
+      ['modulos-build', 'grosse-build', 'strasse-build', 'aero-build'],
+    )
+    const both = choose([at('módulos'), at('modulos')]).candidates.map(c => c.name)
+    assert.equal(new Set(both).size, 2, both.join())
+    assert.deepEqual(
+      choose([at('modulos'), at('módulos')])
+        .candidates.map(c => c.name)
+        .sort(),
+      [...both].sort(),
+    )
   })
 })
