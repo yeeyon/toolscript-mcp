@@ -188,7 +188,12 @@ export const reachesLib = (code: string): boolean => BARE_LIB.test(maskCode(code
  */
 export const unloadedStub = (name: string): string => {
   const why = `lib.${name} is saved, but this program did not load it: write lib.${name}(…) in the program. A saved function is loaded only when the program names it so`
-  return `async () => { throw new Error(${JSON.stringify(why)}) }`
+  // The name is one of NAME, so nothing in the text can end the string. The escape keeps that true for any text.
+  const text = JSON.stringify(why).replace(
+    /[<>\u2028\u2029]/g,
+    c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'),
+  )
+  return `async () => { throw new Error(${text}) }`
 }
 
 // One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places

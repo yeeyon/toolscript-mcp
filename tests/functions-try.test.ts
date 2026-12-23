@@ -230,6 +230,11 @@ describe('the arguments of a trial', () => {
   test('one object of at most 4,096 bytes', () => {
     assert.deepEqual(argsFrom('{"a":1,"b":"x"}'), { ok: true, value: { a: 1, b: 'x' } })
     assert.deepEqual(argsFrom('{}'), { ok: true, value: {} })
+    assert.deepEqual(
+      argsFrom('\uFEFF{"a":1}'),
+      { ok: true, value: { a: 1 } },
+      'a byte order mark is no part of the text',
+    )
   })
   const bad: [string, string, RegExp][] = [
     ['an array', '[1,2]', /one JSON object/],

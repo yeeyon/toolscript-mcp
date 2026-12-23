@@ -28,7 +28,7 @@ Run a saved program with no model, and give a long build or test run its own tas
 - **Secrets.** toolscript-mcp also hides the secrets of a server entry in the text of a failed tool result.
 - **Search.** A refused run shows why a server is not connected. A short query word matches the start of a word of a saved function.
 - **Workspace.** `list` and `search` also leave out what `.git/info/exclude` ignores. Name such a folder in `path` to reach it.
-- **Config.** A config file with a byte order mark is read. `init` leaves out an entry with a form such as `${VAR:-default}` and says why.
+- **Config.** A config file or an `--args` file with a byte order mark is read. `init` leaves out an entry with a form such as `${VAR:-default}` and says why.
   An entry with a `url` and no `type` says to add `"type": "http"`.
 - **Smaller.** Recall numbers start at 9 digits, not 15. `hints approve --replace` takes the nested bullets with it.
   `/toolscript:functions` puts the shape of the result into the description of a function.

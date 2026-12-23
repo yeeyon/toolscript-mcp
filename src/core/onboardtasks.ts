@@ -408,7 +408,7 @@ export const withTasks = (
   tasks: readonly (readonly [string, object])[],
 ): string => {
   type Entry = { path: string; write?: true; tasks?: object }
-  const json = JSON.parse(text) as { workspace?: { roots: Entry[] } }
+  const json = JSON.parse(text.replace(/^\uFEFF/u, '')) as { workspace?: { roots: Entry[] } }
   const section = (json.workspace ??= { roots: [] })
   let entry = spot.index === undefined ? undefined : section.roots[spot.index]
   if (entry === undefined) section.roots.push((entry = { path: rootPath, ...(spot.write && { write: true as const }) }))

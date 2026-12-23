@@ -156,6 +156,15 @@ describe('onboard tasks --apply: what it writes (criterion 20)', () => {
     assert.deepEqual(beside(w), ['config.json'])
   })
 
+  test('a config with a byte order mark: a plan, and a write without the mark', async () => {
+    const w = world()
+    put(w.file, '\uFEFF' + JSON.stringify(base()))
+    const done = await apply(w, 'build', (await planOf(w)).plan)
+    assert.equal(done.code, 0, done.text)
+    assert.ok(!read(w.file)!.startsWith('\uFEFF'))
+    assert.equal(json(w).workspace.roots.length, 1)
+  })
+
   test('with no config file it makes one with only the root entry', async () => {
     const w = world()
     const { plan } = await planOf(w)

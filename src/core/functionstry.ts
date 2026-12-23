@@ -95,7 +95,7 @@ export const argsFrom = (
     return { ok: false, reason: `the arguments file is ${bytes} bytes, more than ${MAX_ARGS_BYTES} bytes` }
   let v: unknown
   try {
-    v = JSON.parse(text)
+    v = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
     return { ok: false, reason: 'the arguments file is not valid JSON' }
   }
