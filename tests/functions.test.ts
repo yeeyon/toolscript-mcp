@@ -72,6 +72,24 @@ describe('function files', () => {
     assert.deepEqual(usedFunctions('return lib.missing()', all), [])
   })
 
+  test('usedFunctions counts a destructuring of lib and lib?.name', () => {
+    const all = new Map(['a', 'b', 'c'].map(name => [name, fn(name, 'async () => 1')]))
+    for (const code of [
+      'const { a } = lib',
+      'const {\n  a, // the first\n} = lib',
+      'const { a: first = 1, ...rest } = lib',
+      'return lib?.a()',
+      'return lib?.["a"]()',
+    ]) {
+      assert.deepEqual(usedFunctions(code, all), ['a'], code)
+      assert.equal(mentionsLib(code), true, code)
+    }
+    assert.deepEqual(usedFunctions('const { b, c } = lib', all).sort(), ['b', 'c'])
+    for (const code of ['const { a } = lib.a2', 'if (x == lib) {}', 'const { a } = library']) {
+      assert.deepEqual(usedFunctions(code, all), [], code)
+    }
+  })
+
   test('signatureOf shows the parameters', () => {
     assert.equal(signatureOf(CODE), '({ cloudId, jql })')
     assert.equal(signatureOf('async args => args'), '(args)')

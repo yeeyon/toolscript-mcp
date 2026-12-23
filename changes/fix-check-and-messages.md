@@ -4,3 +4,5 @@
 - A refusal of `run_code` shows the reason of a failed server as one line of at most 500 characters, as `search_tools`
   does.
 - A short entry of `search_tools` shows the description of a tool that starts on its second line.
+- `const { name } = lib` and `lib?.name` load the saved function. A saved function that a program does not name is no
+  longer called "not a saved function".

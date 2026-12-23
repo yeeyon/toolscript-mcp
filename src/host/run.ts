@@ -44,6 +44,8 @@ import {
   functionFixNudge,
   libTooLong,
   mentionsLib,
+  saysNotSaved,
+  unloadedText,
   usedFunctions,
   type SavedFunction,
 } from '../core/functions.ts'
@@ -519,10 +521,15 @@ const failedLibNames = (
 /** A text that the check of a run reads: the program, or the code of a saved function that it uses. */
 type Source = { readonly text: string; readonly lib?: string }
 
-/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
-const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
   const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
+  return all
+}
+
+/** The saved functions that a program uses, and those that these use, by name: only they go to the sandbox. */
+const libOf = (ctx: RunContext, code: string): SavedFunction[] => {
+  const all = savedFunctions(ctx)
   return usedFunctions(code, all)
     .sort()
     .map(name => all.get(name)!)
@@ -1405,6 +1412,8 @@ const execute = async (
     outcome = stoppedOutcome(ending, limitSeconds, ranMs, killedByUs)
     if (outcome === undefined) stderr = `${stderr}\n${endingText(ending, config.sandbox.node)}`
   }
+  if (outcome?.t === 'error' && saysNotSaved(outcome.message))
+    outcome = { ...outcome, message: unloadedText(outcome.message, new Set(savedFunctions(ctx).keys())) }
   // A call can have its audit entry and no record: its reply was still being written at the end.
   for (const [id, tool] of started) {
     if (!records.has(id)) records.set(id, { tool, status: 'unfinished', chars: 0 })

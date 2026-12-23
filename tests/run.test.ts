@@ -4528,6 +4528,27 @@ describe('saved functions', () => {
     }
   })
 
+  test('a destructuring of lib and lib?.name load the function', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    for (const code of [
+      'const { add } = lib\nreturn await add({ a: 2, b: 3 })',
+      'return await lib?.add({ a: 2, b: 3 })',
+    ]) {
+      const r = await setup({ home: h }).run(code)
+      assert.ok(r.text.startsWith('5'), r.text)
+    }
+  })
+
+  test('a saved function that the program did not name is not called "not saved"', async () => {
+    const h = home()
+    put(h, 'add', ADD)
+    const r = await setup({ home: h }).run('const all = lib\nreturn await all.add({ a: 1, b: 1 })')
+    assert.equal(r.isError, true)
+    assert.match(r.text, /lib\.add is saved, but this program did not load it: write lib\.add\(…\) in the program/)
+    assert.doesNotMatch(r.text, /not a saved function/)
+  })
+
   test('an unknown name keeps the error of the runner', async () => {
     const h = home()
     put(h, 'add', ADD)

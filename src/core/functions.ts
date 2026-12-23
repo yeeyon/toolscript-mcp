@@ -139,18 +139,32 @@ export const functionsOf = (
   return [...byName.values()]
 }
 
-const USE = /\blib\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*(["'])([A-Za-z_$][\w$]*)\2\s*\])/g
+// `lib.a`, `lib?.a`, `lib["a"]` and `lib?.["a"]`.
+const USE = /\blib\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|(?:\?\.\s*)?\[\s*(["'])([A-Za-z_$][\w$]*)\2\s*\])/g
+// `const { a, b: other } = lib`.
+const TAKEN = /\{([^{}]*)\}\s*=\s*lib\b(?!\s*(?:\?\.|[.[(]))/g
+const COMMENT = /\/\*[\s\S]*?\*\/|\/\/.*/g
 
-/** True when a program names a saved function as lib.<name>, as `usedFunctions` finds it. A program with none reads no function file. */
-export const mentionsLib = (code: string): boolean => new RegExp(USE.source).test(code)
+/** The names that a text takes from lib, saved or not. */
+const namesTaken = (code: string): string[] => [
+  ...[...code.matchAll(USE)].map(m => m[1] ?? m[3]!),
+  ...[...code.matchAll(TAKEN)].flatMap(m =>
+    m[1]!
+      .replace(COMMENT, ' ')
+      .split(',')
+      .flatMap(part => /^\s*["']?([A-Za-z_$][\w$]*)/.exec(part)?.[1] ?? []),
+  ),
+]
 
-/** The names a program uses as lib.<name>, and the names those functions use in turn. */
+/** True when a program takes a name from lib, as `usedFunctions` finds it. A program with none reads no function file. */
+export const mentionsLib = (code: string): boolean => namesTaken(code).length > 0
+
+/** The saved functions that a program takes from lib, and those that these take in turn, by name. */
 export const usedFunctions = (code: string, functions: ReadonlyMap<string, SavedFunction>): string[] => {
   const used = new Set<string>()
   const queue = [code]
   while (queue.length > 0) {
-    for (const m of queue.pop()!.matchAll(USE)) {
-      const name = m[1] ?? m[3]!
+    for (const name of namesTaken(queue.pop()!)) {
       const f = functions.get(name)
       if (f === undefined || used.has(name)) continue
       used.add(name)
@@ -159,6 +173,19 @@ export const usedFunctions = (code: string, functions: ReadonlyMap<string, Saved
   }
   return [...used]
 }
+
+const NOT_SAVED = /lib\.([A-Za-z_$][\w$]*) is not a saved function: search_tools lists them/g
+
+/** True when the runner said that a name of lib is not a saved function: it says so of each name that it did not load. */
+export const saysNotSaved = (message: string): boolean => new RegExp(NOT_SAVED.source).test(message)
+
+/** The runner's message with the true reason for a name that is saved: the program did not name it, so it was not loaded. */
+export const unloadedText = (message: string, saved: ReadonlySet<string>): string =>
+  message.replace(NOT_SAVED, (said, name: string) =>
+    saved.has(name)
+      ? `lib.${name} is saved, but this program did not load it: write lib.${name}(…) in the program. A saved function is loaded only when the program names it so`
+      : said,
+  )
 
 // One bracket group of a program text: what is between the bracket at `start` and its match, with the comments cut out, the places
 // of its top-level commas in that text, and where the match is. Null for anything that is not sure: a regular expression (a `/`
