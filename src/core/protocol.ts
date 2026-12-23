@@ -1417,7 +1417,7 @@ const nearest = (name: string, names: readonly string[], most: number): string |
 
 // A name that earlier calls did not use, close to one they did: a typo.
 // Short names differ by one letter at most, so `id` and `ids` both pass.
-const typoOf = (key: string, names: readonly string[]): string | undefined =>
+export const typoOf = (key: string, names: readonly string[]): string | undefined =>
   key.length < 4 ? undefined : nearest(key, names, key.length <= 6 ? 1 : 2)
 
 /** The reason of a call whose server asked for input (an `input_required` result): toolscript-mcp gives none. */

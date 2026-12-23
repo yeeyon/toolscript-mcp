@@ -7,8 +7,9 @@
 // folders. Only src/core/tools.ts types out the full id of a tool of this
 // server. Only src/core/hints.ts types out the `bundled:` prefix of a hint
 // ref. No file under src/host, at any depth, writes to stdout, which
-// carries only MCP JSON-RPC; the one exception is the exact `--version` block
-// of src/host/main.ts (VERSION_BLOCK). The .mjs tests are not scanned. Only
+// carries only MCP JSON-RPC; the exceptions are the exact `--version` block and
+// the exact result write of `run` in src/host/main.ts (VERSION_BLOCK,
+// RESULT_BLOCK). The .mjs tests are not scanned. Only
 // scripts/format.sh names a Prettier version, so the hook and CI format
 // alike. Only src/host/sdk/ and tests/sdk.* name the MCP SDK, only the `sdk`
 // package, the broker and src/core never import that folder, and no shipped
@@ -79,11 +80,23 @@ const VERSION_BLOCK = [
 const versionWrites = lines =>
   lines.flatMap((_, i) => (VERSION_BLOCK.every((b, k) => lines[i + k]?.trim() === b) ? [i + 1] : []))
 
+// The second write to stdout: the result of `toolscript-mcp run`, which a shell reads and no MCP client. The same rule: this exact
+// block, and main.ts holds it at most once.
+const RESULT_BLOCK = [
+  'const writeResult = (text: string): Promise<boolean> =>',
+  'new Promise(resolve => {',
+  "process.stdout.on('error', () => resolve(false))",
+  'process.stdout.write(text, err => resolve(!err))',
+  '})',
+]
+const resultWrites = lines =>
+  lines.flatMap((_, i) => (RESULT_BLOCK.every((b, k) => lines[i + k]?.trim() === b) ? [i + 2, i + 3] : []))
+
 // The problems of one file, as "file:line: message". Comments are skipped.
 const codeProblems = (rel, text) => {
   const rules = RULES.filter(r => r.applies(rel))
   const lines = text.split('\n')
-  const exempt = new Set(rel === VERSION_FILE ? versionWrites(lines) : [])
+  const exempt = new Set(rel === VERSION_FILE ? [...versionWrites(lines), ...resultWrites(lines)] : [])
   return lines.flatMap((raw, i) => {
     const code = raw.replace(/\/\*.*?\*\//g, '')
     const line = /^\s*\/?\*/.test(code) ? '' : code.replace(/(^|\s)\/\/.*$/, '')
@@ -159,6 +172,9 @@ const treeProblems = root => {
     ...(copies === 1
       ? []
       : [`${VERSION_FILE}:1: holds the --version block ${copies} times: it must hold it exactly once`]),
+    ...(files.includes(VERSION_FILE) && resultWrites(read(VERSION_FILE).split('\n')).length > 2
+      ? [`${VERSION_FILE}:1: holds the result write of run more than once`]
+      : []),
     ...SCANNED.flatMap(dir => linksUnder(root, dir)).map(
       rel => `${rel}:1: is a link, which the check does not follow: keep a real file here`,
     ),

@@ -3,6 +3,7 @@
 // to $FT_LOG.first, so a test can tell that no server was started. Two modes change the list while a run is going (they declare listChanged):
 // FT_LATE=1 lists `late` (no mark: it writes) only from the second tools/list on, with no notification, so a host sees it only when a miss lists
 // the tools again; FT_STRIP=1 removes the read-only mark of `get` at the first call of `list` and tells the host (notifications/tools/list_changed).
+// FT_PERSON=1 marks `put` as a tool that needs a person at each run.
 
 import fs from 'node:fs'
 import readline from 'node:readline'
@@ -33,7 +34,11 @@ let lists = 0
 let stripped = false
 const toolList = () => {
   lists += 1
-  const tools = TOOLS.map(t => (stripped && t.name === 'get' ? { ...t, annotations: {} } : t))
+  const tools = TOOLS.map(t => (stripped && t.name === 'get' ? { ...t, annotations: {} } : t)).map(t =>
+    process.env.FT_PERSON === '1' && t.name === 'put'
+      ? { ...t, _meta: { 'anthropic/requiresUserInteraction': true } }
+      : t,
+  )
   if (process.env.FT_LATE === '1' && lists > 1)
     tools.push({ name: 'late', description: 'Written late.', inputSchema: { type: 'object', properties: {} } })
   return tools
@@ -50,7 +55,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   }
   if (LOG && !first) {
     first = true
-    fs.writeFileSync(`${LOG}.first`, `${JSON.stringify({ method: msg.method })}\n`)
+    fs.writeFileSync(`${LOG}.first`, `${JSON.stringify({ method: msg.method, pid: process.pid })}\n`)
   }
   if (msg.id === undefined) return
   const reply = result => send({ jsonrpc: '2.0', id: msg.id, result })
