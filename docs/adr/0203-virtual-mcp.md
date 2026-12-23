@@ -1,7 +1,7 @@
 # Virtual servers for issue #203
 
 Status: accepted. Version 1.1.7 builds it in slices, one pull request each. [Issue #203](https://github.com/yeeyon/toolscript-mcp/issues/203)
-This record covers slice 1, a named view of servers, and slice 3, tools and rules inside a view.
+This record covers slice 1, a named view of servers, slice 3, tools and rules inside a view, and slice 5, one name for twins.
 
 ## Decision
 
@@ -41,6 +41,26 @@ model.
 
 The server, `doctor`, `tools` and `login` read their config through one step (`loadViewConfig` in `src/host/start.ts`), so none of
 them starts a server outside the view. The commands that only edit files read the whole config.
+
+## One name for twins
+
+A server entry takes `from`, the key in `mcpServers`. The key of the entry is then the name that the model reads and writes,
+so one saved function and one hint file serve two environments. A tool is not renamed.
+
+There are two names, and one boundary between them:
+
+- `narrowConfig` keeps the keys. The links take that config, so the login store, the tool list cache, the protocol, lazy
+  start and the broker share key do not change.
+- `modelConfig` (`src/core/virtual.ts`) renames the servers, bridges and search aliases for the run, the search, the
+  instructions and Skills. `narrowDownstream` renames the links, and a name that the view does not have reaches none.
+- Back from a view name to a key: `decide` (`Guards.renamed`, so each rule, bridge and `allow` line is by key), the approval
+  prompt, the run log, and the learned shapes file.
+
+The parser keeps the two names apart, so renaming is safe to apply twice: a view name is never the key of another server,
+one server has one name in a view, and `workspace` keeps its name.
+
+The model reads one key of its own view: the `allow` line or the rule of a refusal, which the person must be able to use,
+and the `login` command of a server that did not connect. It never gets the key of the other twin.
 
 ## One rule
 
@@ -92,5 +112,6 @@ description is the person's own: when it names a hidden server in prose, a model
 
 ## Later slices
 
-`from` for one name for twins, virtual tools, `virtual list|check` and `run --virtual`.
+Virtual tools, `virtual list|check` and `run --virtual`. A command that runs a program in a view takes the links by
+`narrowDownstream` over the config of `narrowConfig`, and the run by `modelConfig`.
 Each adds a key to `parseVirtual` and a field to `Virtual`.
