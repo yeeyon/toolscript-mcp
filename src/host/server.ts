@@ -43,7 +43,7 @@ import {
   stalePolicyNote,
   type Policy,
 } from '../core/policy.ts'
-import { errorText, serverInstructions, type Written } from '../core/protocol.ts'
+import { errorText, savedFiles, serverInstructions, type Written } from '../core/protocol.ts'
 import {
   MAX_ROUNDS,
   answerOf,
@@ -307,6 +307,7 @@ export const createHost = (
   const kept = sessionKept()
   const written: Written = new Map()
   const untrustedFiles = new Set<string>()
+  const saved = savedFiles()
   const home = os.homedir()
   const shapes = new Map<string, string>()
   // The shapes of earlier sessions load in the background: tools/list does not wait for them. A search waits.
@@ -521,6 +522,7 @@ export const createHost = (
         kept,
         written,
         untrustedFiles,
+        saved,
         shapes,
         filesDir,
         policyNote: fresh.note,
