@@ -577,7 +577,7 @@ describe('protocol', () => {
     const code = 'const a = "x, y" // c, d\nconst r = /[,}]/g; f(`t ${b}`, \'q\') /* z */ / 2'
     const masked = maskCode(code)
     assert.equal(masked.length, code.length)
-    assert.equal(masked, 'const a = "    "        \nconst r = /    /g; f(`      `, \' \')         / 2')
+    assert.equal(masked, 'const a = "    "        \nconst r = /    /g; f(`   {b}`, \' \')         / 2')
   })
 
   test('maskCode tells a regular expression from a division', () => {
@@ -603,6 +603,19 @@ describe('protocol', () => {
       'const t = `${s.replace(/x"/g, "")}`',
       // A closing brace before the slash: a statement that starts with a regular expression.
       "if (a) { b() }\n/'/.test(s)",
+      // After an operator.
+      "x + /'/.source",
+      'x - /`/.source',
+      'x * /"/.source',
+      'x % /`/.source',
+      "x < /'/.source",
+      'x > /`/.source',
+      'x+++/`/.source',
+      // Inside a template expression the rule is the same.
+      'const t = `\\`${v.replace(/`/g, "")}\\``',
+      'const t = `${v.replace(/`/g, "")}`',
+      "const t = `a ${b ? `c ${/'/.source}` : {}} d`",
+      'const t = `${x + /`/.source} ${y / 2}`',
     ]
     for (const before of regexes) {
       const code = `${before}; ${tail}`
@@ -628,6 +641,17 @@ describe('protocol', () => {
       'const of = 4; of / 2',
       'ñreturn / 2',
       '({}) / 2',
+      'a++ / 2',
+      'a-- / 2',
+      'a + b / 2',
+      'a - 1 / 2',
+      'a * b / 2',
+      'a % b / 2',
+      'a < b / 2',
+      'a > b / 2',
+      'const t = `${total / 2}`',
+      'const t = `${a}` / 2',
+      'const t = `${{ n: 4 }.n / 2}`',
     ]
     // The comment gives a second slash, so a division read as a regular expression would hide the call.
     for (const before of divisions) {
@@ -639,6 +663,12 @@ describe('protocol', () => {
       )
       assert.match(maskCode(code), /\/ 2/, code)
     }
+    // A call inside a template expression is a call of the program. The text of a template is not.
+    const inside = '`call("mcp__f__no") ${c ? `${await call("mcp__f__post")}` : ""} call("mcp__f__no")`'
+    assert.deepEqual(
+      literalCalls(inside).map(c => c.tool),
+      ['mcp__f__post'],
+    )
     // With no second slash on the line, a slash after a closing brace opens no regular expression.
     assert.deepEqual(
       literalCalls(`const n = {} / 2; ${tail}`).map(c => c.tool),

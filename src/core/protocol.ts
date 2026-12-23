@@ -1195,10 +1195,10 @@ export const mergeArgNames = (
   return next
 }
 
-// A regular expression literal starts where a value can start. A `)` or a `]` before a `/` reads as a division, so
+// A regular expression literal starts where a value can start, also after an operator, but not after `++` or `--`. A `)` or a `]` before a `/` reads as a division, so
 // after `if (x)` the text stays code. A `}` can end a block or an object: it opens a literal, as a statement after a block
 // does, only when the literal also closes on its line.
-const REGEX_BEFORE = new Set(['', '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';'])
+const REGEX_BEFORE = new Set(['', ...'(,=:[!&|?{};+-*%<>^~'])
 // After one of these words only a value can start, unless the word is a property name. `of` and `yield` can be names
 // of variables, so they are not here.
 const REGEX_WORDS = new Set('await case delete do else in instanceof new return throw typeof void'.split(' '))
@@ -1207,7 +1207,8 @@ const WORD = /[\p{ID_Continue}$\u200c\u200d]+/uy
 /**
  * The code with the text of comments, strings, template literals and regular
  * expressions as spaces: the same length and lines, so the brackets and
- * commas left are the code's own. Quote characters stay.
+ * commas left are the code's own. Quote characters stay, and so does the code
+ * of each `${…}` of a template, with its braces.
  */
 export const maskCode = (code: string): string => {
   const out = code.split('')
@@ -1215,11 +1216,33 @@ export const maskCode = (code: string): string => {
     for (let k = from; k < to; k++) if (out[k] !== '\n') out[k] = ' '
   }
   let last = ''
+  // For each open `${` of a template, the braces open inside it.
+  const holes: number[] = []
+  // Blanks the text of a template from `from` to its end or to its next `${`, and gives the index after that.
+  const templateText = (from: number): number => {
+    let k = from
+    while (k < code.length && code[k] !== '`' && !(code[k] === '$' && code[k + 1] === '{'))
+      k += code[k] === '\\' ? 2 : 1
+    if (code[k] !== '$') {
+      blank(from, Math.min(k, code.length))
+      last = '`'
+      return k + 1
+    }
+    blank(from, k + 1)
+    holes.push(0)
+    last = '{'
+    return k + 2
+  }
   let i = 0
   while (i < code.length) {
     const c = code[i]!
     const next = code[i + 1]
-    if (c === '/' && next === '/') {
+    if (c === '`') {
+      i = templateText(i + 1)
+    } else if (c === '}' && holes.at(-1) === 0) {
+      holes.pop()
+      i = templateText(i + 1)
+    } else if (c === '/' && next === '/') {
       const end = code.indexOf('\n', i)
       const stop = end < 0 ? code.length : end
       blank(i, stop)
@@ -1229,9 +1252,9 @@ export const maskCode = (code: string): string => {
       const stop = end < 0 ? code.length : end + 2
       blank(i, stop)
       i = stop
-    } else if (c === '"' || c === "'" || c === '`') {
+    } else if (c === '"' || c === "'") {
       let k = i + 1
-      while (k < code.length && code[k] !== c && !(c !== '`' && code[k] === '\n')) k += code[k] === '\\' ? 2 : 1
+      while (k < code.length && code[k] !== c && code[k] !== '\n') k += code[k] === '\\' ? 2 : 1
       blank(i + 1, Math.min(k, code.length))
       last = c
       i = k + 1
@@ -1261,8 +1284,11 @@ export const maskCode = (code: string): string => {
         i += word.length
         continue
       }
-      // `=>` starts a value, as `=` does.
-      if (c === '>' && code[i - 1] === '=') last = '='
+      if (holes.length > 0 && (c === '{' || c === '}')) holes[holes.length - 1]! += c === '{' ? 1 : -1
+      // `a++ / 2` divides: an even run of `+` or `-` ends in a postfix operator.
+      let run = 1
+      while ((c === '+' || c === '-') && code[i - run] === c) run++
+      if ((c === '+' || c === '-') && run % 2 === 0) last = 'a'
       else if (!/\s/.test(c)) last = c
       i++
     }

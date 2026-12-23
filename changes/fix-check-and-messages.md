@@ -1,5 +1,5 @@
-- A regular expression after `=>` or after a word such as `return` no longer hides the calls after it from the check
-  before a run.
+- A regular expression after `=>` after an operator, after a word such as `return` or inside `${}` of a template no
+  longer hides calls from the check before a run. The check also sees the calls inside `${}`.
 - Hide a server's secrets in the text of a failed tool result too.
 - A refusal of `run_code` shows the reason of a failed server as one line of at most 500 characters, as `search_tools`
   does.
