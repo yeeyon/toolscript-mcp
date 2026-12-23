@@ -93,6 +93,9 @@ jobs:
       # whether O_NOFOLLOW_ANY refuses a symlink in a middle part.
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
         run: node tests/workspace.e2e.mjs
+      # A background task behind a client that cuts a call at 60 s (bench/long-tasks.mjs, issue #384).
+      - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
+        run: node bench/long-tasks.mjs --fast
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'unit')
         run: node tests/share.e2e.mjs
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')
