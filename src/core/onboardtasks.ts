@@ -3,6 +3,7 @@
 // text of the plan hash. It reads no file and starts nothing. Every path, name and file text here is untrusted.
 
 import { taskProblem } from './config.ts'
+import { printableText } from './policy.ts'
 import { TASK_LIMITS, type TaskConfig } from './task.ts'
 import { compileGlob, fold, globMatches, isInside, realParts } from './workspace.ts'
 
@@ -12,7 +13,7 @@ export const ONBOARD_TASKS_USAGE = [
 ].join('\n')
 
 /** The first version that takes the key `background` in a config. An older one refuses the whole file. */
-export const KEY_SINCE = '1.2.0'
+export const KEY_SINCE = '1.1.6'
 
 /** The bounds of the scan and of one printed text. `depth`: folders below the start folder. */
 export const DETECT_LIMITS = { depth: 3, files: 50, millis: 2000, fileBytes: 1024 * 1024, textChars: 200 } as const
@@ -61,8 +62,20 @@ const slug = (text: string): string =>
     .replace(/[^a-z0-9_]+/gu, '-')
     .replace(/^-+|-+$/gu, '')
 
-/** A candidate before its name. `vague`: `base` says nothing of the folder or file that it is for. */
-type Draft = Omit<Candidate, 'name'> & { readonly base: string; readonly vague: boolean }
+/**
+ * A candidate before its name. `prefix`: the folder or solution. `vague`: the prefix says nothing of what the task is
+ * for. `file`: the input file, and `identity`: what the hash in a name is made of, with no path of a program.
+ */
+type Draft = Omit<Candidate, 'name'> & {
+  readonly prefix: string
+  readonly verb: string
+  readonly vague: boolean
+  readonly file: string
+  readonly identity: string
+}
+
+/** The script that `npm init` writes where there is no test. */
+const PLACEHOLDER = 'echo "Error: no test specified" && exit 1'
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -86,14 +99,21 @@ const packageDrafts = (input: Input, npm: Npm, drafts: Draft[], skipped: Skipped
       skipped.push({ path: at, reason: 'the script "' + script + '" is not a text' })
       continue
     }
+    if (scripts[script] === PLACEHOLDER) {
+      skipped.push({ path: at, reason: 'the script "' + script + '" is the placeholder of npm init' })
+      continue
+    }
     const bodies: [string, string][] = []
     for (const name of ['pre' + script, script, 'post' + script]) {
       const body = Object.hasOwn(scripts, name) ? scripts[name] : undefined
       if (typeof body === 'string') bodies.push([name, body])
     }
     drafts.push({
-      base: prefix === '' ? script : prefix + '-' + script,
+      prefix,
+      verb: script,
       vague: prefix === '' && input.folder.length > 0,
+      file: at,
+      identity: JSON.stringify([showCwd(input.folder), input.name, script]),
       cwd: showCwd(input.folder),
       command: npm.command,
       args: [...npm.args, 'run', script],
@@ -112,8 +132,11 @@ const solutionDrafts = (input: Input, drafts: Draft[], skipped: Skipped[]): void
   const stem = slug(input.name.replace(SOLUTION, ''))
   for (const verb of ['build', 'test'])
     drafts.push({
-      base: stem === '' ? verb : stem + '-' + verb,
+      prefix: stem,
+      verb,
       vague: stem === '',
+      file: [...input.folder, input.name].join('/'),
+      identity: JSON.stringify([showCwd(input.folder), input.name, verb]),
       cwd: showCwd(input.folder),
       command: 'dotnet',
       args: [verb, input.name],
@@ -121,19 +144,36 @@ const solutionDrafts = (input: Input, drafts: Draft[], skipped: Skipped[]): void
 }
 
 /**
- * A name for each draft that the config accepts and no other draft has: the folder or solution and the verb. A name
- * that two drafts would share, that is too long or that is vague ends in a part of the hash of the task.
+ * A name with a part of the hash. The verb stays whole at the end, so a person who reads the name knows what it runs.
+ * A prefix that is too long loses words at its start, which say the least.
  */
-const named = (drafts: readonly Draft[], digest: (text: string) => string): Candidate[] => {
+const hashed = (prefix: string, verb: string, hash: string): string => {
+  if (prefix === '') return verb + '-' + hash
+  const room = TASK_LIMITS.nameChars - hash.length - verb.length - 2
+  const words = prefix.split('-')
+  while (words.length > 1 && words.join('-').length > room) words.shift()
+  return words.join('-').slice(0, room).replace(/-+$/u, '') + '-' + hash + '-' + verb
+}
+
+/**
+ * A name for each draft that the config accepts and no other draft has: the folder or solution and the verb. A name
+ * that two drafts would share, that is too long or that is vague holds a part of the hash of the task.
+ */
+const named = (
+  drafts: readonly Draft[],
+  digest: (text: string) => string,
+): (Candidate & { readonly file: string })[] => {
+  const plain = ({ prefix, verb }: Draft) => (prefix === '' ? verb : prefix + '-' + verb)
   const count = new Map<string, number>()
-  for (const d of drafts) count.set(d.base, (count.get(d.base) ?? 0) + 1)
+  for (const d of drafts) count.set(plain(d), (count.get(plain(d)) ?? 0) + 1)
   const taken = new Set<string>()
-  return drafts.map(({ base, vague, ...task }) => {
-    const identity = JSON.stringify([task.cwd, task.command, task.args])
+  return drafts.map(draft => {
+    const { prefix, verb, vague, identity, ...task } = draft
+    const base = plain(draft)
     let name = base
     for (let salt = 0; ; salt++) {
       if (salt > 0 || vague || count.get(base) !== 1 || base.length > TASK_LIMITS.nameChars)
-        name = base.slice(0, TASK_LIMITS.nameChars - 7) + '-' + digest(identity + salt).slice(0, 6)
+        name = hashed(prefix, verb, digest(identity + salt).slice(0, 6))
       if (!taken.has(name)) break
     }
     taken.add(name)
@@ -156,11 +196,18 @@ export const chooseTasks = (
     else if (SOLUTION.test(input.name)) solutionDrafts(input, drafts, skipped)
     else packageDrafts(input, npm, drafts, skipped)
   }
-  const candidates = named(drafts, digest).filter(c => {
-    const problem = taskProblem(c.name, taskOf(c), platform)
-    if (problem !== undefined) skipped.push({ path: c.cwd, reason: problem })
-    return problem === undefined
+  const refused = new Set<string>()
+  const candidates = named(drafts, digest).flatMap(({ file, ...c }) => {
+    // The text of the config check holds names from disk, so it is not printed.
+    if (taskProblem(c.name, taskOf(c), platform) === undefined) return [c]
+    refused.add(file)
+    return []
   })
+  for (const file of refused)
+    skipped.push({
+      path: file,
+      reason: 'the config would refuse a task made from it, such as a ${...} that it reads as a variable',
+    })
   return { candidates, skipped }
 }
 
@@ -208,22 +255,28 @@ export const taskOf = ({ command, args, cwd }: Pick<Candidate, 'command' | 'args
 
 /**
  * The version that `toolscript-mcp@<spec>` in a client entry pins, when that version cannot read `background`. A tag such
- * as `latest` and a range that reaches 1.2.0 pin nothing.
+ * as `latest` and a range that reaches 1.1.6, such as `^1.1.0` or `~1.1.0`, pin
+ * nothing.
  */
 export const oldPin = (command: string, args: readonly string[]): string | undefined => {
   for (const word of [command, ...args]) {
     const spec = /(?:^|[\s/\\"'])toolscript-mcp@([0-9A-Za-z.^~*=<>-]{1,32})/u.exec(word)?.[1]
     if (spec === undefined) continue
-    const found = /^([~^=v]*)(\d+)(?:\.(\d+))?/u.exec(spec)
-    if (found === null) continue
-    const [, op, major, minor] = found
-    const [wantMajor, wantMinor] = KEY_SINCE.split('.').map(Number) as [number, number]
-    const old =
-      Number(major) < wantMajor ||
-      (Number(major) === wantMajor && !op!.includes('^') && minor !== undefined && Number(minor) < wantMinor)
-    if (old) return spec
+    if (belowKey(spec)) return spec
   }
   return undefined
+}
+
+/** True when no version that `spec` can stand for reads `background`. A part that is left out stands for any number. */
+const belowKey = (spec: string): boolean => {
+  const found = /^([~^=v]*)(\d+)(?:\.(\d+))?(?:\.(\d+))?/u.exec(spec)
+  if (found === null) return false
+  const [, op, major, minor, patch] = found
+  const [wantMajor, wantMinor, wantPatch] = KEY_SINCE.split('.').map(Number) as [number, number, number]
+  if (Number(major) !== wantMajor) return Number(major) < wantMajor
+  if (op!.includes('^') || minor === undefined) return false
+  if (Number(minor) !== wantMinor) return Number(minor) < wantMinor
+  return !op!.includes('~') && patch !== undefined && Number(patch) < wantPatch
 }
 
 /** The value of `--config` in the arguments of a client entry. */
@@ -269,18 +322,30 @@ export const globsMayMove = (exclude: readonly string[], offset: readonly string
     return name === undefined || reach.some(part => globMatches([name], [fold(part)]))
   })
 
-/** How a candidate stands against the task of the same name in the entry: none, the same task, or another one. */
-export const stateOf = (existing: readonly TaskConfig[], c: Candidate): 'new' | 'same' | 'clash' => {
+/** True when the two run the same command in the same folder. */
+const sameRun = (t: TaskConfig, c: Candidate): boolean =>
+  t.command === c.command && JSON.stringify(t.args) === JSON.stringify(c.args) && (t.cwd.join('/') || '.') === c.cwd
+
+export type State =
+  | { readonly is: 'new' | 'clash' }
+  /** The entry has the task already, `as` this name. */
+  | { readonly is: 'there'; readonly as: string }
+
+/**
+ * How a candidate stands against the tasks of the entry. The same command in the same folder under another name is
+ * there already. The same name with anything else is a clash.
+ */
+export const stateOf = (existing: readonly TaskConfig[], c: Candidate): State => {
+  const twin = existing.find(t => t.name !== c.name && sameRun(t, c))
+  if (twin !== undefined) return { is: 'there', as: twin.name }
   const t = existing.find(e => e.name === c.name)
-  if (t === undefined) return 'new'
+  if (t === undefined) return { is: 'new' }
   const same =
-    t.command === c.command &&
-    JSON.stringify(t.args) === JSON.stringify(c.args) &&
-    (t.cwd.join('/') || '.') === c.cwd &&
+    sameRun(t, c) &&
     t.background === true &&
     t.timeoutSeconds === LONG_TASK.timeoutSeconds &&
     Object.keys(t.env).length === 0
-  return same ? 'same' : 'clash'
+  return same ? { is: 'there', as: t.name } : { is: 'clash' }
 }
 
 /** The config text with the root entry of `spot`, and `tasks` added to it. Every other key stays as the file has it. */
@@ -305,28 +370,32 @@ export type Report = { readonly perTask: ReadonlyMap<string, string>; readonly t
 /** A path or a name for a printed line. */
 export const shown = (text: string): string => short(text)
 
-/** The lines of the dry run. A command array is never cut: it is what would run. */
+/**
+ * The lines of the dry run. A command array is never cut: it is what would run. Much of each line comes from disk, so
+ * every line goes through one escape at the end: none can hold a line break or move the cursor.
+ */
 export const taskLines = (
   root: string,
   { candidates, skipped }: Detected,
   stopped: readonly string[],
   plan: string,
   report: Report = { perTask: new Map(), tail: [] },
-): string[] => [
-  'toolscript-mcp onboard tasks: a dry run. It ran no command and wrote nothing.',
-  'folder: ' + short(root),
-  'tasks found: ' + candidates.length,
-  ...candidates.flatMap(c => [
-    '- ' + c.name,
-    '    cwd: ' + short(c.cwd),
-    '    command: [' + [c.command, ...c.args].map(quoted).join(', ') + ']',
-    ...(c.scripts ?? []).map(([name, body]) => '    script ' + name + ': ' + short(body)),
-    '    "background": ' + LONG_TASK.background + ', "timeoutSeconds": ' + LONG_TASK.timeoutSeconds,
-    ...(report.perTask.has(c.name) ? ['    ' + report.perTask.get(c.name)!] : []),
-  ]),
-  ...(skipped.length === 0 ? [] : ['not proposed:']),
-  ...skipped.map(s => '- ' + short(s.path) + ': ' + s.reason),
-  ...stopped,
-  ...report.tail,
-  'plan: ' + plan,
-]
+): string[] =>
+  [
+    'toolscript-mcp onboard tasks: a dry run. It ran no command and wrote nothing.',
+    'folder: ' + short(root),
+    'tasks found: ' + candidates.length,
+    ...candidates.flatMap(c => [
+      '- ' + c.name,
+      '    cwd: ' + short(c.cwd),
+      '    command: [' + [c.command, ...c.args].map(quoted).join(', ') + ']',
+      ...(c.scripts ?? []).map(([name, body]) => '    script ' + name + ': ' + short(body)),
+      '    "background": ' + LONG_TASK.background + ', "timeoutSeconds": ' + LONG_TASK.timeoutSeconds,
+      ...(report.perTask.has(c.name) ? ['    ' + report.perTask.get(c.name)!] : []),
+    ]),
+    ...(skipped.length === 0 ? [] : ['not proposed:']),
+    ...skipped.map(s => '- ' + short(s.path) + ': ' + s.reason),
+    ...stopped,
+    ...report.tail,
+    'plan: ' + plan,
+  ].map(printableText)

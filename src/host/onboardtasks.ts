@@ -33,6 +33,7 @@ import {
   type Npm,
   type Spot,
 } from '../core/onboardtasks.ts'
+import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { isBareName, TASK_LIMITS, type TaskConfig } from '../core/task.ts'
 import { DEFAULT_SKIP, LIMITS, realParts, RESTART_SENTENCE, rootProblem, WORKSPACE_KEY } from '../core/workspace.ts'
@@ -65,15 +66,31 @@ const lockAbove = (folder: string, root: string): string | undefined => {
   }
 }
 
+const LINK = 'it is a link, which the scan does not follow'
+/** The most links to folders that get a line each. */
+const LINK_LINES = 10
+
+/** True when the link `file` ends in a folder. */
+const isFolder = (file: string): boolean => {
+  try {
+    return fs.statSync(file).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /**
  * The input files below `root`, the folders of one level before the next, names in order. A link is never followed.
  * `stopped`: the line for a bound that ended the scan.
  */
-export const scan = (root: string, now: () => number): { inputs: Input[]; stopped: string[] } => {
+export const scan = (root: string, now: () => number): { inputs: Input[]; stopped: string[]; links: string[] } => {
   const inputs: Input[] = []
+  // Links to folders that have no input name: they are reported and are no part of the plan.
+  const links: string[] = []
   const deadline = now() + DETECT_LIMITS.millis
   const stop = (what: string) => ({
     inputs,
+    links,
     stopped: ['the scan stopped after ' + what + '. The list can lack tasks.'],
   })
   const late = () => now() > deadline
@@ -103,15 +120,25 @@ export const scan = (root: string, now: () => number): { inputs: Input[]; stoppe
       for (const e of entries) {
         const skipped = e.name.startsWith('.') || DEFAULT_SKIP.includes(e.name)
         if (e.isSymbolicLink()) {
-          if (!skipped || isInputName(e.name))
-            inputs.push({ folder, name: e.name, problem: 'it is a link, which the scan does not follow' })
+          if (late()) return stop(seconds)
+          if (isInputName(e.name)) {
+            if (files++ >= DETECT_LIMITS.files) return stop(DETECT_LIMITS.files + ' files')
+            inputs.push({ folder, name: e.name, problem: LINK })
+          } else if (!skipped && isFolder(path.join(here, e.name))) links.push([...folder, e.name].join('/'))
         } else if (e.isDirectory()) {
           if (!skipped) next.push([...folder, e.name])
         } else if (isInputName(e.name)) {
           if (late()) return stop(seconds)
           if (files++ >= DETECT_LIMITS.files) return stop(DETECT_LIMITS.files + ' files')
+          let lock: string | undefined
+          try {
+            lock = e.name === 'package.json' ? lockAbove(here, root) : undefined
+          } catch {
+            // A folder that can be listed and not entered.
+            inputs.push({ folder, name: e.name, problem: 'the folder cannot be searched for a lockfile' })
+            continue
+          }
           const read = readRegular(path.join(here, e.name), DETECT_LIMITS.fileBytes)
-          const lock = e.name === 'package.json' ? lockAbove(here, root) : undefined
           inputs.push({
             folder,
             name: e.name,
@@ -123,7 +150,7 @@ export const scan = (root: string, now: () => number): { inputs: Input[]; stoppe
     }
     queue = next
   }
-  return { inputs, stopped: [] }
+  return { inputs, stopped: [], links }
 }
 
 /** `file` with its links resolved, or as it is when that fails. */
@@ -160,11 +187,16 @@ export type DetectOptions = {
   readonly file: string
 }
 
-type Found = { readonly inputs: Input[]; readonly stopped: string[]; readonly found: Detected }
+type Found = {
+  readonly inputs: Input[]
+  readonly stopped: string[]
+  readonly links: string[]
+  readonly found: Detected
+}
 
 const detect = ({ root, platform, execPath, now }: DetectOptions): Found => {
-  const { inputs, stopped } = scan(root, now)
-  return { inputs, stopped, found: chooseTasks(inputs, npmStart(platform, execPath), platform, digest) }
+  const { inputs, stopped, links } = scan(root, now)
+  return { inputs, stopped, links, found: chooseTasks(inputs, npmStart(platform, execPath), platform, digest) }
 }
 
 /** The config as apply would change it. */
@@ -297,8 +329,10 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   for (const c of d.found.candidates) {
     const state = stateOf(s.existing, c)
     const problem = programProblem(c, o)
-    if (state === 'same') perTask.set(c.name, 'already a task of this root entry')
-    else if (state === 'clash') perTask.set(c.name, 'apply refuses it: the root entry has another task with this name')
+    if (state.is === 'there')
+      perTask.set(c.name, 'already a task of this root entry' + (state.as === c.name ? '' : ', as "' + state.as + '"'))
+    else if (state.is === 'clash')
+      perTask.set(c.name, 'apply refuses it: the root entry has another task with this name')
     else if (problem !== undefined) perTask.set(c.name, 'apply refuses it: ' + problem)
     else take.push(c.name)
   }
@@ -326,7 +360,10 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
         : start.lines),
     )
   } else if (s.refusals.length === 0 && room <= 0) tail.push('note: the root entry has no room for another task')
-  return taskLines(o.root, d.found, d.stopped, plan, { perTask, tail })
+  const more = d.links.length - LINK_LINES
+  const skipped = [...d.found.skipped, ...d.links.slice(0, LINK_LINES).map(path => ({ path, reason: LINK }))]
+  const stopped = [...(more > 0 ? [more + ' more links to folders are not followed'] : []), ...d.stopped]
+  return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, tail })
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
@@ -383,16 +420,17 @@ const decide = async (
   const unknown = take.filter(name => !d.found.candidates.some(c => c.name === name))
   if (unknown.length > 0) return refuse('no task of the plan has the name ' + unknown.map(shown).join(', '))
   const taken = d.found.candidates.filter(c => take.includes(c.name))
-  const clash = taken.filter(c => stateOf(s.existing, c) === 'clash')
+  const states = new Map(taken.map(c => [c, stateOf(s.existing, c)]))
+  const clash = taken.filter(c => states.get(c)!.is === 'clash')
   if (clash.length > 0)
     return refuse(
       'the root entry has another task with the name ' +
         clash.map(c => c.name).join(', ') +
         ', and apply replaces none',
     )
-  const fresh = taken.filter(c => stateOf(s.existing, c) === 'new')
-  if (fresh.length === 0)
-    return { code: 0, lines: ['No change: the root entry already has ' + taken.map(c => c.name).join(', ') + '.'] }
+  const fresh = taken.filter(c => states.get(c)!.is === 'new')
+  const there = [...states.values()].flatMap(state => (state.is === 'there' ? [state.as] : []))
+  if (fresh.length === 0) return { code: 0, lines: ['No change: the root entry already has ' + there.join(', ') + '.'] }
   const programs = fresh.flatMap(c => {
     const problem = programProblem(c, o)
     return problem === undefined ? [] : [c.name + ': ' + problem]
@@ -421,15 +459,7 @@ const decide = async (
       'Wrote ' + slashed(o.file, o.platform) + '.',
       'root: ' + slashed(o.root, o.platform) + (s.spot.write ? ', with "write": true' : ', read-only'),
       'added: ' + fresh.map(c => c.name).join(', '),
-      ...(taken.length > fresh.length
-        ? [
-            'already there: ' +
-              taken
-                .filter(c => !fresh.includes(c))
-                .map(c => c.name)
-                .join(', '),
-          ]
-        : []),
+      ...(there.length > 0 ? ['already there: ' + there.join(', ')] : []),
       ...s.notes,
       'No allow rule was added. start_task asks before each start. To allow it without a prompt, run this command:',
       ...(start.ok ? [allowCommand(start, ['mcp__workspace__start_task'], false)] : start.lines),
@@ -453,6 +483,12 @@ const LOCK_STALE_MS = 8_000
 /** Tests only. */
 export type Hooks = { readonly cwd?: string; readonly beforeWrite?: () => void | Promise<void> }
 
+/** Every line of this command that holds a text from disk, a config or an error is printed here, escaped. */
+const say = (io: CheckIo, code: number, lines: readonly string[]): number => {
+  io.print(lines.map(printableText).join('\n'))
+  return code
+}
+
 /**
  * Writes the taken tasks. The first decision makes no lock file, so a refusal leaves no trace. The second one runs
  * under the lock of the config, so two applies never lose a task, and the file is compared once more before the write,
@@ -465,35 +501,32 @@ const apply = async (
   plan: string,
   hooks: Hooks,
 ): Promise<number> => {
-  const say = (code: number, lines: readonly string[]) => {
-    io.print(lines.join('\n'))
-    return code
-  }
   // The client files are read one time, outside the lock: the Codex CLI can take longer than a lock stays fresh.
   let pins: Promise<string[]> | undefined
   const pinned = () => (pins ??= oldEntries(o))
-  const changed = () => say(2, ['the config changed while apply ran. Run onboard tasks again.', 'apply wrote nothing.'])
+  const changed = () =>
+    say(io, 2, ['the config changed while apply ran. Run onboard tasks again.', 'apply wrote nothing.'])
   try {
     const first = await decide(o, io.launch, take, plan, pinned)
-    if ('code' in first) return say(first.code, first.lines)
+    if ('code' in first) return say(io, first.code, first.lines)
     // A link stays a link: the file that it names is the one that changes.
     const target = realDir(o.file) ?? o.file
     await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
     const held = await takeLock(target, Date.now() + LOCK_WAIT_MS, LOCK_STALE_MS, undefined, 'apply stops.')
     if (held === 'busy' || held === 'none')
-      return say(2, [
+      return say(io, 2, [
         held === 'busy' ? 'another apply holds the lock of the config.' : 'cannot make the lock of the config.',
         'apply wrote nothing.',
       ])
     try {
       const d = await decide(o, io.launch, take, plan, pinned)
-      if ('code' in d) return say(d.code, d.lines)
+      if ('code' in d) return say(io, d.code, d.lines)
       await hooks.beforeWrite?.()
       const { exists, text } = d.survey
       if (readText(target) !== (exists ? text : undefined)) return changed()
       // A file that is not UTF-8 would not come back as it was.
       if (exists && !Buffer.from(text).equals(fs.readFileSync(target)))
-        return say(2, ['the config is not UTF-8 text.', 'apply wrote nothing.'])
+        return say(io, 2, ['the config is not UTF-8 text.', 'apply wrote nothing.'])
       const mode = exists ? fs.statSync(target).mode & 0o777 : undefined
       try {
         await writeConfig(target, d.next, exists, false, mode)
@@ -501,12 +534,12 @@ const apply = async (
         if (!exists && (err as NodeJS.ErrnoException).code === 'EEXIST') return changed()
         throw err
       }
-      return say(0, d.lines)
+      return say(io, 0, d.lines)
     } finally {
       await dropLock(held)
     }
   } catch (err) {
-    return say(1, ['cannot write ' + o.file + ': ' + errorText(err)])
+    return say(io, 1, ['cannot write ' + o.file + ': ' + errorText(err)])
   }
 }
 
@@ -525,8 +558,7 @@ export const runOnboardTasks = async (args: readonly string[], io: CheckIo, hook
       },
     }))
   } catch (err) {
-    io.print(errorText(err) + '\n' + ONBOARD_TASKS_USAGE)
-    return 2
+    return say(io, 2, [errorText(err), ...ONBOARD_TASKS_USAGE.split('\n')])
   }
   if (values.help) {
     io.print(ONBOARD_TASKS_USAGE)
@@ -561,15 +593,12 @@ export const runOnboardTasks = async (args: readonly string[], io: CheckIo, hook
       file: path.resolve(configPath(values.config, io.env, io.platform, io.home)),
     }
   } catch (err) {
-    io.print('cannot read the current folder: ' + errorText(err))
-    return 1
+    return say(io, 1, ['cannot read the current folder: ' + errorText(err)])
   }
   if (wantsApply) return apply(options, io, take, values.plan!, hooks)
   try {
-    io.print((await detectLines(options, io.launch)).join('\n'))
-    return 0
+    return say(io, 0, await detectLines(options, io.launch))
   } catch (err) {
-    io.print('cannot read the current folder: ' + errorText(err))
-    return 1
+    return say(io, 1, ['cannot read the current folder: ' + errorText(err)])
   }
 }

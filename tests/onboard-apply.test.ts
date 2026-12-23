@@ -335,7 +335,7 @@ describe('onboard tasks --apply: a client entry that pins an old version (criter
 
   test('a version with the key, a tag or another config file does not stop it', async () => {
     for (const [spec, other] of [
-      ['toolscript-mcp@1.2.0', false],
+      ['toolscript-mcp@1.1.6', false],
       ['toolscript-mcp@latest', false],
       ['toolscript-mcp@1.1.4', true],
     ] as const) {
@@ -348,12 +348,62 @@ describe('onboard tasks --apply: a client entry that pins an old version (criter
   })
 
   test('oldPin reads the version that a command pins', () => {
-    for (const spec of ['1.1.4', '1.1', '~1.1.0', '=1.0.5', 'v1.1.5', '0.9.0'])
+    for (const spec of ['1.1.4', '1.0', '~1.0.0', '=1.0.5', 'v1.1.5', '1.1.5', '0.9.0'])
       assert.equal(oldPin('npx', ['-y', 'toolscript-mcp@' + spec]), spec)
     assert.equal(oldPin('cmd', ['/c', 'npx -y toolscript-mcp@1.1.5']), '1.1.5')
-    for (const spec of ['1.2.0', '1.3', '2.0.0', '^1.1.0', '1', 'latest', 'next'])
+    for (const spec of ['1.1.6', '~1.1.0', '1.1.x', '1.2.0', '1.3', '2.0.0', '^1.1.0', '1.1', '1', 'latest', 'next'])
       assert.equal(oldPin('npx', ['toolscript-mcp@' + spec]), undefined, spec)
     assert.equal(oldPin('npx', ['my-toolscript-mcp@1.0.0', 'toolscript-mcp']), undefined)
+  })
+})
+
+describe('onboard tasks --apply: review findings', () => {
+  test('a task that is there under another name is no change, and both runs say so', async () => {
+    const w = world()
+    const first = await planOf(w)
+    assert.equal((await apply(w, 'app-build', first.plan)).code, 0)
+    const before = read(w.file)
+    put(path.join(w.repo, 'svc', 'App.sln'), '')
+    const { text, plan } = await planOf(w)
+    assert.match(text, /already a task of this root entry, as "app-build"/u)
+    const renamed = /^- (app-[0-9a-f]{6}-build)\n {4}cwd: "\."$/mu.exec(text)![1]!
+    const r = await apply(w, renamed, plan)
+    assert.equal(r.code, 0, r.text)
+    assert.match(r.text, /^No change: .*app-build/u)
+    assert.equal(read(w.file), before)
+  })
+
+  test('the cap holds for the total of the taken tasks, not for each one', async () => {
+    const w = world()
+    for (let i = 0; i < 20; i++) put(path.join(w.repo, 'S' + i + '.sln'), '')
+    const { text, plan } = await planOf(w)
+    const names = [...text.matchAll(/^- (\S+-(?:build|test))$/gmu)].map(m => m[1]!)
+    assert.ok(names.length > 32, text)
+    assert.match(text, /room for only 32 more/u)
+    const r = await apply(w, names.slice(0, 33).join(','), plan)
+    assert.equal(r.code, 2, r.text)
+    assert.match(r.text, /at most 32 tasks/u)
+    assert.equal(read(w.file), undefined)
+  })
+
+  test('a control character from the config or a client file never reaches the output as it is', async () => {
+    const w = world()
+    put(
+      path.join(w.home, '.claude.json'),
+      JSON.stringify({
+        mcpServers: { '\u001b[2J\nplan: x': { command: 'npx', args: ['toolscript-mcp@1.1.4', '--config', w.file] } },
+      }),
+    )
+    const { plan } = await planOf(w)
+    const r = await apply(w, 'build', plan)
+    assert.equal(r.code, 2, r.text)
+    assert.ok(!r.text.includes('\u001b') && !/^plan: x/mu.test(r.text), JSON.stringify(r.text))
+    put(w.file, JSON.stringify({ mcpServers: { 'a\u001b[2J\nplan: x': { command: 'x' } } }))
+    const dry = await cli(w, [])
+    assert.ok(!dry.text.includes('\u001b') && !/^plan: x/mu.test(dry.text), JSON.stringify(dry.text))
+    const nowhere = await cli(w, [], { cwd: path.join(w.base, 'no\u001b[2Jsuch') })
+    assert.equal(nowhere.code, 1)
+    assert.ok(!nowhere.text.includes('\u001b'), JSON.stringify(nowhere.text))
   })
 })
 

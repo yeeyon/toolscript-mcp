@@ -383,6 +383,11 @@ On Windows, `npm` is a `.cmd` file, which a task cannot start. The command is th
 `node.exe`. Both are real paths, so no link of a version manager is in the command. If that file is not there, no script is proposed. A folder with a `pnpm-lock.yaml` or `yarn.lock` in it or above it,
 up to the root of its git repository, gets no script. One line says why.
 
+The script that `npm init` writes for `test` is not proposed.
+
+A name holds the folder or solution and the verb, and the verb stays at its end. A long or shared name also holds 6 characters of
+a hash. That hash comes from the folder, the file and the verb, so a new version of Node keeps the names.
+
 For each task it prints a name, the folder, the exact command array, the script, and the values `"background": true` and
 `"timeoutSeconds": 600`. It then says which config and which root entry takes the tasks, why apply refuses, and the
 command that adds them. The last line is a hash of the plan. It changes when an input file or a task changes, and with another
@@ -390,8 +395,8 @@ command that adds them. The last line is a hash of the plan. It changes when an 
 
 It reads the current folder and at most 3 levels below it, at most 50 files, for at most 2 seconds. It says when a bound ended the scan.
 It does not enter `node_modules`, the other folders that Workspace `search` skips by default, or a folder whose name starts with a dot.
-It does not follow a link, and it skips a file over 1 MiB. Names and script text are printed as quoted strings with control characters
-escaped, cut at 200 characters.
+It does not follow a link, and it skips a file over 1 MiB. It reports a link with an input name, and at most 10 links to folders.
+Names and script text are printed as quoted strings, cut at 200 characters. No line of the output holds a control character.
 
 #### Add the tasks
 
@@ -403,6 +408,7 @@ The tasks go into the `workspace.roots` entry of the current folder. With no suc
 the entry that holds the folder has it, and is read-only otherwise. A session in the folder then has the tasks of its own entry, not of
 the entry above it. The dry run says what changes for a session that starts somewhere else. When the tasks are in, apply prints the
 [`allow`](#check-a-server-and-a-run) command for `start_task` and says to restart the client. Run the same command again and nothing changes.
+A task of the entry with the same folder and command under another name is there already, and apply adds no copy of it.
 
 It writes nothing and ends with exit code 2 when:
 
@@ -414,7 +420,7 @@ It writes nothing and ends with exit code 2 when:
 - The config has `workspace.exclude` globs that a new entry reads in another way, so that it can hide less.
 - The entry has another task with a taken name, or the new tasks make it more than 32.
 - The command of a taken task is not on `PATH`.
-- A client entry for this config runs a pinned version before 1.2.0, such as `toolscript-mcp@1.1.5`. That version refuses the
+- A client entry for this config runs a pinned version before 1.1.6, such as `toolscript-mcp@1.1.5`. That version refuses the
   whole config because of `"background"`. Apply names the entry.
 - The config changed while apply ran, or another apply holds its lock.
 

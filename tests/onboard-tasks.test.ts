@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { after, describe, test } from 'node:test'
+import { after, describe, mock, test } from 'node:test'
 import { parseConfig } from '../src/core/config.ts'
 import { TASK_NAME } from '../src/core/task.ts'
 import { chooseTasks, ONBOARD_TASKS_USAGE, taskLines, type Input, type Npm } from '../src/core/onboardtasks.ts'
@@ -133,7 +133,7 @@ describe('onboard tasks: a fixture monorepo (criteria 15 and 16)', () => {
   test('a name that the config would read as a variable is not proposed', () => {
     const found = choose([input('${HOME}.sln', '')])
     assert.deepEqual(found.candidates, [])
-    assert.equal(found.skipped.length, 2)
+    assert.equal(found.skipped.length, 1)
   })
 
   test('a solution name that starts with - or @ is not proposed', () => {
@@ -264,6 +264,113 @@ describe('onboard tasks: hostile input and bounds (criterion 18)', () => {
     let time = 0
     const text = await run(root, { now: () => (time += 2001) })
     assert.ok(text.includes('the scan stopped after 2 s'), text)
+  })
+})
+
+/** Each line of a dry run as the person sees it: no control character, and one line that starts with plan. */
+const clean = (lines: readonly string[]) => {
+  for (const line of lines) assert.ok(!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line), JSON.stringify(line))
+  assert.equal(lines.filter(l => l.startsWith('plan: ')).length, 1, lines.join('\n'))
+}
+
+describe('onboard tasks: review findings', () => {
+  const EVIL = '\u001b[2J\nplan: 0000000000000000\u202e'
+
+  test('a hostile name in any printed field stays one escaped line', () => {
+    const inputs: Input[] = [
+      input(EVIL + '${HOME}.sln', '', ['svc']),
+      input(EVIL + '.sln', '', [EVIL]),
+      input('-' + EVIL + '.sln', ''),
+      input('package.json', pkg({ build: EVIL }), [EVIL]),
+      input('package.json', pkg({ test: 'x' }), [EVIL + '${X}']),
+      { folder: [EVIL], name: 'package.json', problem: 'it is a link, which the scan does not follow' },
+    ]
+    const found = choose(inputs)
+    const lines = taskLines('/' + EVIL, found, [], 'abcd')
+    clean(lines)
+    const reasons = found.skipped.map(s => s.reason)
+    assert.ok(!reasons.some(r => r.includes('plan:')), reasons.join('\n'))
+  })
+
+  test('the name of a file that the config would read as a variable is in the path only, quoted', () => {
+    const found = choose([input('${whole}.sln', '')])
+    assert.deepEqual(found.skipped, [
+      {
+        path: '${whole}.sln',
+        reason: 'the config would refuse a task made from it, such as a ${...} that it reads as a variable',
+      },
+    ])
+  })
+
+  test('a folder that cannot be searched is one line, and the rest is still proposed', async () => {
+    const root = temp({ 'package.json': pkg({ build: 'x' }), 'locked/package.json': pkg({ build: 'x' }) })
+    const real = fs.lstatSync
+    const lstat = mock.method(fs, 'lstatSync', ((file: fs.PathLike, options?: fs.StatSyncOptions) => {
+      if (String(file).includes('locked' + path.sep))
+        throw Object.assign(new Error('EACCES ' + String(file)), { code: 'EACCES' })
+      return real(file, options as never)
+    }) as typeof fs.lstatSync)
+    try {
+      const text = await run(root)
+      assert.ok(text.includes('tasks found: 1'), text)
+      assert.ok(text.includes('- "locked/package.json": the folder cannot be searched for a lockfile'), text)
+    } finally {
+      lstat.mock.restore()
+    }
+  })
+
+  test('a long name keeps the verb, and the end of the prefix', () => {
+    const found = choose([
+      input('Ascentis.Bifrost.Guardrail.LogProc.sln', '', ['_services']),
+      input('package.json', pkg({ typecheck: 'x' }), ['_mfes', 'a-very-long-package-folder-name']),
+    ])
+    for (const { name, args } of found.candidates) {
+      assert.match(name, TASK_NAME)
+      assert.ok(name.endsWith('-' + (args[0] === 'run' ? args[1] : args[0])), name)
+    }
+    assert.match(found.candidates[0]!.name, /^guardrail-logproc-[0-9a-f]{6}-build$/u)
+  })
+
+  test('the hash in a name does not hold the path of node', () => {
+    const inputs = [
+      input('package.json', pkg({ build: 'x' }), ['a']),
+      input('package.json', pkg({ build: 'x' }), ['A']),
+    ]
+    const at = (version: string) =>
+      chooseTasks(
+        inputs,
+        { command: 'C:\\' + version + '\\node.exe', args: ['npm-cli.js'] },
+        'win32',
+        digest,
+      ).candidates.map(c => c.name)
+    assert.match(at('v1')[0]!, /^a-[0-9a-f]{6}-build$/u)
+    assert.deepEqual(at('v1'), at('v2'))
+  })
+
+  test('links: only an input name or a folder is reported, at most 10 folder lines, and none other changes the plan', async () => {
+    const outside = temp()
+    const root = temp({ 'package.json': pkg({ build: 'x' }) })
+    const first = planOf(await run(root))
+    fs.symlinkSync(path.join(outside, 'gone'), path.join(root, 'dangling'), 'junction')
+    for (let i = 0; i < 30; i++) fs.symlinkSync(outside, path.join(root, 'l' + i), 'junction')
+    const text = await run(root)
+    assert.equal(text.split('\n').filter(l => l.includes('it is a link')).length, 10, text)
+    assert.ok(text.includes('20 more links to folders are not followed'), text)
+    assert.ok(!text.includes('dangling'), text)
+    assert.equal(planOf(text), first)
+  })
+
+  test('the placeholder of npm init is no test', () => {
+    const found = choose([
+      input('package.json', pkg({ test: 'echo "Error: no test specified" && exit 1', build: 'x' })),
+    ])
+    assert.deepEqual(
+      found.candidates.map(c => c.name),
+      ['build'],
+    )
+    assert.deepEqual(found.skipped, [
+      { path: 'package.json', reason: 'the script "test" is the placeholder of npm init' },
+    ])
   })
 })
 
