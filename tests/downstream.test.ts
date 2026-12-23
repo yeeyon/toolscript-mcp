@@ -1165,3 +1165,28 @@ describe('an HTTP answer stream that ends before the answer', () => {
     }
   })
 })
+
+describe('the wait between two lists', () => {
+  test('asks for no negative delay when the list before started longer ago than the floor', async () => {
+    const lists = startLists(
+      [],
+      async () => [],
+      () => {},
+      0,
+      () => {},
+    )
+    await new Promise(r => setTimeout(r, 20))
+    const timers = mock.method(globalThis, 'setTimeout')
+    try {
+      assert.ok(await lists.until({ at: performance.now() + 5_000, signal: undefined }, lists.miss()))
+      const delays = timers.mock.calls.map(call => Number(call.arguments[1]))
+      assert.ok(delays.length > 0)
+      assert.deepEqual(
+        delays.filter(ms => ms < 0),
+        [],
+      )
+    } finally {
+      timers.mock.restore()
+    }
+  })
+})

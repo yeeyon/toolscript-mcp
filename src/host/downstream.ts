@@ -216,7 +216,7 @@ export const startLists = (
     running = true
     try {
       while (covered < asked && !stopped) {
-        await new Promise(resolve => setTimeout(resolve, lastStart + floorMs - performance.now()))
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, lastStart + floorMs - performance.now())))
         const ask = asked
         lastStart = performance.now()
         inFlight = ask
