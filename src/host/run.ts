@@ -20,7 +20,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { formOf, type AskForm } from './mcptasks.ts'
 import type { RunProgress } from './progress.ts'
 import { PROTOCOL_CODES, protocolFailure, sdkErrorText } from './sdk/errors.ts'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto'
 import { writeConfig } from './configfile.ts'
 import fs from 'node:fs'
 import { sameId } from './fileid.ts'
@@ -141,9 +141,9 @@ import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
 import { readFunctions } from './skills.ts'
 
-// A fresh 48-bit start puts the numbers above old one-based handles. Consecutive
-// calls still have short ranges in the footer and stay well below the safe integer limit.
-export const sessionKept = (): Kept => newKept(2 ** 48 + randomBytes(6).readUIntBE(0, 6))
+// A random 9-digit start: above old one-based handles, and after a restart a stale
+// handle rarely names a kept result. Each footer line prints it, so keep it short.
+export const sessionKept = (): Kept => newKept(randomInt(100_000_000, 1_000_000_000))
 
 const MAX_RESULT_CHARS = 20_000
 // Nested calls of one run that wait for a reply at one time: a program that

@@ -148,10 +148,10 @@ server. The program can catch the error and continue.
 Each session starts at a random number. Copy the number from the current run result.
 If you resume a conversation after a restart, call the tool again to get a new handle.
 
-For example, the run result can show `await recall(412345678901234)`.
+For example, the run result can show `await recall(412345678)`.
 
 ```js
-const issues = await recall(412345678901234)
+const issues = await recall(412345678)
 return issues.issues.map(issue => ({ key: issue.key, title: issue.fields.summary }))
 ```
 
