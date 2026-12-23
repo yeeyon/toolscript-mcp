@@ -633,6 +633,28 @@ const parseTasks = (
 }
 
 /**
+ * Why the config refuses this task, or keeps another command than the one given (it expands `${NAME}`), or undefined.
+ * The check of a task that `onboard tasks` proposes.
+ */
+export const taskProblem = (
+  name: string,
+  task: {
+    readonly command: string
+    readonly args: readonly string[]
+    readonly cwd?: string
+    readonly background?: boolean
+    readonly timeoutSeconds?: number
+  },
+  platform: string,
+): string | undefined => {
+  const errors: string[] = []
+  const [kept] = parseTasks({ [name]: task }, 'tasks', {}, platform, TASK_LIMITS.defaultSeconds, errors)
+  if (kept === undefined) return errors[0] ?? 'the config does not take this task'
+  const same = kept.command === task.command && JSON.stringify(kept.args) === JSON.stringify(task.args)
+  return same ? undefined : 'the config would read a ${...} in it as a variable'
+}
+
+/**
  * The `workspace` section (issue #144). Every error names the key, and none holds a value of the file. A root is an
  * absolute path as `cwd` is. `write` is read now and has no effect before the editing tools ship.
  * `callTimeout` is `sandbox.callTimeoutSeconds`, the limit of a task.

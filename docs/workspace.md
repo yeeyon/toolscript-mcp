@@ -106,7 +106,8 @@ tools add `stale`, `busy`, `exists`, `no-match`, `many-matches` and `read-only`.
 
 A task is a fixed command that you write in the config, for example your test command. The model sends only the name of
 the task. It can never choose the program, the arguments, the folder or the variables. A task is how a program checks
-its own change, for example after it edits a file.
+its own change, for example after it edits a file. You write it by hand, or take the build and test commands of a project
+with [`onboard tasks`](cli.md#onboard-tasks).
 
 ```json
 {
@@ -196,15 +197,28 @@ A full build or a full test run can take more time than one call. Set `"backgrou
 - The server keeps the newest 4 finished runs in memory, each for 10 minutes. A restart discards them. A run belongs to
   one session: another session gets `bad-input`.
 
-```js
-const { run } = await call("mcp__workspace__start_task", { task: "build" })
-return run
-```
+#### Read a task behind a 60-second limit
+
+A client can cut a tool call at 60 seconds. This program starts the task `build`, reads it every 10 seconds and returns
+after about 30 seconds. It returns only the state, the exit code and the failing lines.
 
 ```js
-const state = await call("mcp__workspace__read_task", { run: "<the run>" })
-return state
+const { run } = await call("mcp__workspace__start_task", { task: "build" })
+const until = Date.now() + 30000
+let s
+do {
+  await sleep(10000)
+  s = await call("mcp__workspace__read_task", { run })
+} while (s.status === "working" && Date.now() < until)
+if (s.status === "working") return { status: s.status, run, seconds: Math.round(s.ms / 1000) }
+const failures = s.output.split("\n").filter(l => /^(not ok |FAIL |npm error )|: error [A-Z]+\d+:/.test(l))
+return { status: s.status, run, exitCode: s.exitCode, timedOut: s.timedOut, failures }
 ```
+
+While `status` is `working`, run it again with the first line replaced by `const run = "<the run that came back>"`. Do not
+start the task a second time. A later call starts no task, so it asks for no approval. The pattern fits TypeScript,
+.NET, npm and `not ok` test output. With an exit code other than 0 and no failing line, read the same run again and return
+`s.output.slice(-2000)`. A job under about 3 minutes is not known to save tokens compared with a shell that polls.
 
 ### Set a task up safely
 

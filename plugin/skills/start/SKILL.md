@@ -191,4 +191,5 @@ To restore the direct entry later, the person copies it from `<config>` in an ed
 removes each `"` in the entry, so there the person writes each `"` as `\"`. Do not read the entry for the person.
 
 After a run works, whether step 7 removed a copy or not, offer `/toolscript:workspace`. It lets programs read the files
-of a project folder. It is off until the person turns it on, and the person can say no.
+of a project folder. It can also set up long builds and tests as background tasks, so that no agent polls a shell.
+It is off until the person turns it on, and the person can say no.

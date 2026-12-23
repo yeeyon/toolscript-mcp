@@ -10,7 +10,8 @@ import { isAttemptId, isFuture, type LogEntry, type ReadRun } from './runlog.ts'
 import { splitToolName } from './protocol.ts'
 
 export const ONBOARD_USAGE =
-  'usage: toolscript-mcp onboard [verify | reset] [--server <key>] [--config <path>] [--help]'
+  'usage: toolscript-mcp onboard [verify | reset] [--server <key>] [--config <path>] [--help]\n' +
+  '       toolscript-mcp onboard tasks [--apply --take <name,name> --plan <hash>] [--config <path>] [--help]'
 
 /** The largest checkpoint that is read. */
 export const CHECKPOINT_MAX = 4096
