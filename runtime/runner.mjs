@@ -410,10 +410,13 @@ try {
     if (stuck && wasStuck) finish({ t: 'done', value: 'null', logs: linesOf(String(logsOf())) })
     wasStuck = stuck
     // An answer can come after the look for it and before the look for a later one. The program can end on the later one,
-    // so a pass with an answer looks one more time: what failed before that answer is in then.
+    // so it looks again until a pass finds nothing new: what failed before the last answer is in then.
     const answers = new Map()
-    for (let pass = 0; pass === 0 || (pass === 1 && answers.size > 0); pass++)
+    let found
+    do {
+      found = answers.size
       for (const id of waiting) if (!answers.has(id)) readAnswer(id, answers)
+    } while (answers.size > found)
     for (const id of [...answers.keys()].sort((a, b) => a - b)) {
       waiting.delete(id)
       deliver(id, answers.get(id))

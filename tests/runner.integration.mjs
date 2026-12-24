@@ -295,26 +295,33 @@ const cases = {
   },
 
   'a call that failed before the last answer is reported, also when its file came after the look for it': async () => {
-    // In the first pass with the answer of call 2, the look for the failure of call 1 comes too early.
-    const late = `const readFile = fs.readFileSync
-let tooEarly = true
+    // Every file is there, and each look finds what `hidden` leaves: the answers come in one by one, the failure of call 1 last.
+    const late = hidden => `const readFile = fs.readFileSync
+const hidden = ${JSON.stringify(hidden)}
+const count = Math.max(2, ...hidden.flat())
+let look = -1
 fs.readFileSync = (file, ...rest) => {
-  if (tooEarly && String(file).endsWith('r1.json')) {
-    const second = String(file).replace('r1.json', 'r2.json')
-    try { readFile(second) } catch { return readFile('') }
-    tooEarly = false
-    return readFile('')
-  }
-  return readFile(file, ...rest)
+  const id = /r(\\d+)\\.json$/.exec(String(file))?.[1]
+  if (id === undefined) return readFile(file, ...rest)
+  const all = Array.from({ length: count }, (_, i) => String(file).replace(/r\\d+\\.json$/, 'r' + (i + 1) + '.json'))
+  if (!all.every(fs.existsSync)) return readFile('')
+  if (id === '1') look++
+  return hidden[look]?.includes(Number(id)) ? readFile('') : readFile(file, ...rest)
 }
 `
     const source = fs.readFileSync(RUNNER, 'utf8')
     const end = source.lastIndexOf('\nimport ')
     const at = source.indexOf('\n', end + 1) + 1
-    const r = await withScript(source.slice(0, at) + late + source.slice(at), runner =>
-      run('call("mcp__s__fail")\nawait call("mcp__s__t")\nreturn "moved"', { runner }),
-    )
-    assert.match(r.outcome.message, /^Error: boom\nThe program did not wait /)
+    const cases = [
+      [[[1]], 'await call("mcp__s__t")'],
+      [[[1, 3], [1]], 'await Promise.all([call("mcp__s__t"), call("mcp__s__t")])'],
+    ]
+    for (const [hidden, rest] of cases) {
+      const r = await withScript(source.slice(0, at) + late(hidden) + source.slice(at), runner =>
+        run(`call("mcp__s__fail")\n${rest}\nreturn "moved"`, { runner }),
+      )
+      assert.match(String(r.outcome.message), /^Error: boom\nThe program did not wait /, JSON.stringify(hidden))
+    }
   },
 
   'a missing bracket names the end of the code, not a line that the program does not have': async () => {
