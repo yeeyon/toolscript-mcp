@@ -16,6 +16,24 @@ cost of `flat` stops the work.
 
 Not claimed: fewer wrong calls, fewer wrong answers, lower cost, fewer turns.
 
+## Gate B (slice 6): tools of a view. Written before any run
+
+The arm `view-tools` is `view` with three saved functions as tools of the view. With it, every arm has the three functions in
+its HOME, so `flat` and `view` can call each as `lib.<name>`, and every arm also runs three tasks that repeat their jobs.
+
+- **Jobs** (`job-worst` UAT, `job-critical` SIT, `job-release`): over these 3 tasks, `view-tools` costs at most **0.80** times
+  `flat` (summed medians of cost), with every answer correct.
+- **Others** (the 9 old tasks): `view-tools` costs at most **1.05** times `flat`, the same way.
+- Else the gate fails: tools of a view ship as experimental, and the headline is views alone.
+- The verdict is `gateB` in `virtual-data.mjs`. Any wrong answer of `view-tools` fails it.
+
+```
+node bench/run.mjs --arms flat,view,view-tools --reps 10 --dry-run
+node bench/run.mjs --arms flat,view,view-tools --reps 10 --model claude-haiku-5-5 --parallel 1 --max-spend 2
+```
+
+Not run yet.
+
 ## Setup
 
 - Windows 11, Node v24.23.0, Claude Code 2.1.357, model `claude-haiku-5-5`. No other model ran.

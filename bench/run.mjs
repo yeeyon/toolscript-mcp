@@ -14,6 +14,11 @@
 //   flat / flat-aa / view   the view bench of issue #203 (bench/virtual-data.mjs): toolscript-mcp over 14 fake servers, as the
 //               whole config, the same again for the spread, and as a view of three servers. Their tasks are the six old
 //               ones and the three twin tasks, and they never mix with the other arms.
+//   view-tools    gate B (slice 6): `view` with three saved functions as tools of the view. With this arm, every view arm gets
+//                 the three functions in its HOME and three more tasks that repeat their jobs. Pass rule, written before any run
+//                 (summed medians of cost against `flat`): at most 0.80 times on the three jobs, at most 1.05 times on the nine
+//                 other tasks, and every answer of `view-tools` correct. bench/RESULTS-virtual.md has the text.
+//   node bench/run.mjs --arms flat,view,view-tools --reps 10 --model haiku --parallel 1 --max-spend 2
 //
 //   node bench/run.mjs                              5 reps of every task, arms direct and toolscript
 //   node bench/run.mjs --arms flat,view --twin-reps 10 --model haiku --parallel 1 --max-spend 1
@@ -41,7 +46,21 @@ import { parseArgs } from 'node:util'
 import { BENCH_HINT, TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
-import { SIZES, VIEW_TASKS, VIRTUAL_ARMS, promptOf, tally, viewServers, virtualConfig } from './virtual-data.mjs'
+import {
+  GATE_B,
+  JOB_FUNCTIONS,
+  JOB_TASKS,
+  SIZES,
+  VIEW_TASKS,
+  VIRTUAL_ARMS,
+  functionFile,
+  gateB,
+  promptOf,
+  tally,
+  viewServers,
+  viewTools,
+  virtualConfig,
+} from './virtual-data.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const FAKE_SERVER = path.join(REPO, 'bench', 'fake-server.mjs')
@@ -55,7 +74,8 @@ const NODE = process.execPath
 
 const USAGE = `usage: node bench/run.mjs [--reps N] [--parallel N] [--max-spend USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}] [--arms direct,toolscript,both,direct-lean,toolscript-lean,toolscript-hint,toolscript-nohint,toolscript-noinline,toolscript-big,toolscript-big-noinline,toolscript-ws,toolscript-ws-noinline] [--out DIR] [--dry-run]
-       [--arms flat,flat-aa,view] [--twin-reps N]   tasks: ${VIEW_TASKS.map(t => t.id).join(',')}
+       [--arms flat,flat-aa,view,view-tools] [--twin-reps N]   tasks: ${VIEW_TASKS.map(t => t.id).join(',')}
+       with view-tools also: ${JOB_TASKS.map(t => t.id).join(',')}
        node bench/run.mjs --report DIR
 Each run starts headless Claude Code and costs money. --max-spend stops the bench (default 3).
 --dry-run lists the tools and instructions of each arm, writes definitions.json and starts no run.`
@@ -97,7 +117,9 @@ if (virtual && !armIds.every(a => Object.hasOwn(VIRTUAL_ARMS, a))) {
   console.error(`the arms ${Object.keys(VIRTUAL_ARMS).join(', ')} do not mix with other arms\n${USAGE}`)
   process.exit(2)
 }
-const known = virtual ? VIEW_TASKS : TASKS
+// Gate B: the jobs, and their functions in the HOME of every view arm.
+const jobsOn = armIds.includes('view-tools')
+const known = virtual ? [...VIEW_TASKS, ...(jobsOn ? JOB_TASKS : [])] : TASKS
 // The hint tasks need a hint file in the HOME of the toolscript entry (arm toolscript-hint): they run only when --tasks names them.
 const taskIds = opts.tasks?.split(',') ?? known.filter(t => !t.hint).map(t => t.id)
 const tasksToRun = known.filter(t => taskIds.includes(t.id))
@@ -120,6 +142,10 @@ if (virtual && opts['dry-run']) {
   )
   console.log(`tools in the flat config: ${Object.values(SIZES).reduce((a, b) => a + b, 0)}`)
   for (const env of ['uat', 'sit']) console.log(`view ${env}: ${viewServers(env).join(', ')}`)
+  if (jobsOn) {
+    console.log(`saved functions in the HOME of every arm: ${JOB_FUNCTIONS.map(f => f.name).join(', ')}`)
+    for (const env of ['uat', 'sit']) console.log(`view-tools ${env}: ${Object.keys(viewTools(env)).join(', ')}`)
+  }
   for (const task of tasksToRun)
     for (const arm of armIds)
       console.log(
@@ -212,16 +238,21 @@ const warmUp = ({ command, args, env }) =>
 
 // The toolscript entry of a view arm: the same config of 14 servers in every arm, each server with its own call log, and the view
 // arm adds --virtual.
-const virtualEntry = ({ dir, task }, { view }) => {
+const virtualEntry = ({ dir, task }, { view, tools = false }) => {
   const home = path.join(dir, 'home')
   fs.mkdirSync(home, { recursive: true })
+  if (jobsOn) {
+    const functions = path.join(home, '.toolscript-mcp', 'functions')
+    fs.mkdirSync(functions, { recursive: true })
+    for (const f of JOB_FUNCTIONS) fs.writeFileSync(path.join(functions, `${f.name}.md`), functionFile(f))
+  }
   const config = path.join(dir, 'toolscript.json')
   const server = key => ({
     command: NODE,
     args: key === 'bench' ? [FAKE_SERVER] : [VIRTUAL_SERVER, key],
     env: { BENCH_LOG: path.join(dir, `calls-${key}.jsonl`) },
   })
-  fs.writeFileSync(config, JSON.stringify(virtualConfig(server)))
+  fs.writeFileSync(config, JSON.stringify(virtualConfig(server, { tools })))
   return {
     command: NODE,
     args: [TOOLSCRIPT, '--config', config, ...(view ? ['--virtual', task.env] : [])],
@@ -294,7 +325,11 @@ const ARMS = {
   ...Object.fromEntries(
     Object.entries(VIRTUAL_ARMS).map(([arm, how]) => [
       arm,
-      { virtual: true, servers: run => ({ toolscript: virtualEntry(run, how) }), allowed: () => toolscriptTools },
+      {
+        virtual: true,
+        servers: run => ({ toolscript: virtualEntry(run, how) }),
+        allowed: () => [...toolscriptTools, ...(how.tools ? JOB_FUNCTIONS.map(f => `mcp__toolscript__${f.tool}`) : [])],
+      },
     ]),
   ),
 }
@@ -394,6 +429,7 @@ const measure = ({ task, arm, rep, events, calls, ms }) => {
     failedRunCode: results.filter(b => b.is_error === true && toolOf.get(b.tool_use_id) === 'mcp__toolscript__run_code')
       .length,
     searchTools: uses.filter(n => n === 'mcp__toolscript__search_tools').length,
+    viewToolCalls: uses.filter(n => JOB_FUNCTIONS.some(f => n === `mcp__toolscript__${f.tool}`)).length,
     directBench: uses.filter(n => n.startsWith('mcp__bench__')).length,
     toolSearch: uses.filter(n => n === 'ToolSearch').length,
     otherTools: uses.filter(n => !/^mcp__(bench|toolscript)__/.test(n)),
@@ -483,7 +519,7 @@ const callsOf = (dir, arm) =>
 const remeasure = rows =>
   rows.map(r =>
     measureDir({
-      task: (ARMS[r.arm].virtual ? VIEW_TASKS : TASKS).find(t => t.id === r.task),
+      task: (ARMS[r.arm].virtual ? [...VIEW_TASKS, ...JOB_TASKS] : TASKS).find(t => t.id === r.task),
       arm: r.arm,
       rep: r.rep,
       dir: path.join(out, `${r.task}-${r.arm}-${r.rep}`),
@@ -540,8 +576,9 @@ const virtualTable = (rows, arms, tasks) => {
   )
   console.log('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|')
   const groups = [...tasks.map(t => [t, r => r.task === t])]
-  const isTwin = r => VIEW_TASKS.find(t => t.id === r.task).twin
-  groups.push(['all twin', isTwin], ['all old', r => !isTwin(r)], ['all', () => true])
+  const isJob = r => JOB_TASKS.some(t => t.id === r.task)
+  const isTwin = r => !isJob(r) && VIEW_TASKS.find(t => t.id === r.task).twin
+  groups.push(['all twin', isTwin], ['all old', r => !isJob(r) && !isTwin(r)], ['all jobs', isJob], ['all', () => true])
   for (const [label, pick] of groups)
     for (const arm of arms) {
       const rs = rows.filter(r => r.arm === arm && pick(r))
@@ -636,6 +673,15 @@ const report = rows => {
       arms,
       tasks,
     )
+  if (rows.some(r => r.arm === 'view-tools') && rows.some(r => r.arm === 'flat')) {
+    const g = gateB(rows)
+    console.log(
+      `\ngate B: view-tools against flat, summed medians of cost: jobs ${fmt(g.jobs.ratio, 2)} over ${g.jobs.tasks} tasks (at most ${GATE_B.jobs}), others ${fmt(g.others.ratio, 2)} over ${g.others.tasks} (at most ${GATE_B.others}), wrong view-tools answers ${g.wrong}: ${g.pass ? 'PASS' : 'FAIL'}`,
+    )
+    console.log(
+      `view tool calls of view-tools: ${rows.filter(r => r.arm === 'view-tools').reduce((n, r) => n + r.viewToolCalls, 0)}`,
+    )
+  }
   const wrong = rows.filter(r => !r.correct)
   if (wrong.length > 0) {
     console.log('\n### wrong answers\n')

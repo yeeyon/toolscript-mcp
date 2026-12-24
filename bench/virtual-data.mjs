@@ -209,9 +209,14 @@ export const TWIN_TASKS = [
 /** The six old tasks and the three twin tasks. An old task needs `bench`; its view is that of `uat`. */
 export const VIEW_TASKS = [...TASKS.filter(t => !t.hint).map(t => ({ ...t, env: 'uat', twin: false })), ...TWIN_TASKS]
 
-// The arms of the view bench. `flat-aa` is `flat` again, for the run-to-run spread. The arm `view-tools` of gate B (the same view
-// with virtual tools) comes with slice 6: one more row here, with its own config.
-export const VIRTUAL_ARMS = { flat: { view: false }, 'flat-aa': { view: false }, view: { view: true } }
+// The arms of the view bench. `flat-aa` is `flat` again, for the run-to-run spread. `view-tools` is `view` with the saved
+// functions of gate B as tools of the view.
+export const VIRTUAL_ARMS = {
+  flat: { view: false },
+  'flat-aa': { view: false },
+  view: { view: true },
+  'view-tools': { view: true, tools: true },
+}
 
 /** The three servers of the view of one environment. */
 export const viewServers = env => ['bench', `metrics-${env}`, 'tracker']
@@ -219,11 +224,14 @@ export const viewServers = env => ['bench', `metrics-${env}`, 'tracker']
 export const promptOf = (arm, task) => (task.twin && !VIRTUAL_ARMS[arm].view ? task.flatPrompt : task.prompt)
 
 /** The toolscript config of every arm: the same file, and the view arm adds `--virtual <env>`. `server(key)` is its entry. */
-export const virtualConfig = server => ({
+export const virtualConfig = (server, { tools = false } = {}) => ({
   mcpServers: Object.fromEntries(Object.keys(SIZES).map(key => [key, server(key)])),
   policy: Object.keys(SIZES).map(key => ({ match: `mcp__${key}__*`, action: 'allow' })),
   virtual: Object.fromEntries(
-    ENVIRONMENTS.map(env => [env, { servers: Object.fromEntries(viewServers(env).map(key => [key, {}])) }]),
+    ENVIRONMENTS.map(env => [
+      env,
+      { servers: Object.fromEntries(viewServers(env).map(key => [key, {}])), ...(tools && { tools: viewTools(env) }) },
+    ]),
   ),
 })
 
@@ -242,5 +250,163 @@ export const tally = (calls, task) => {
     wrongTool: calls.filter(c => c.server !== needed).length,
     wrongEnv: other === undefined ? 0 : calls.filter(c => c.server.endsWith(`-${other}`)).length,
     reachedNeeded: calls.some(c => c.server === needed),
+  }
+}
+
+// --- gate B (issue #203, slice 6): three jobs that come back, each saved as a function ----------------------
+// Each function is in the fresh HOME of every arm, so `flat` and `view` can call it as lib.<name>. The arm `view-tools` also
+// offers it as a tool of its own. A function is left out of a view whose servers it does not name.
+
+const METRICS = env => `mcp__metrics-${env}__`
+export const JOB_FUNCTIONS = [
+  {
+    name: 'worstServiceUat',
+    tool: 'worst_service',
+    envs: ['uat'],
+    description:
+      'The UAT service with the most HTTP 5xx errors in the last hour, its error count and its running version.',
+    code: `async () => {
+  const { errors } = await call("${METRICS('uat')}count_http_errors", {})
+  const { services } = await call("${METRICS('uat')}list_running_versions", {})
+  const worst = errors.reduce((a, b) => (b.count > a.count ? b : a))
+  return { service: worst.service, errors: worst.count, version: services.find(s => s.service === worst.service).version }
+}`,
+  },
+  {
+    name: 'criticalAlertSit',
+    tool: 'critical_alert',
+    envs: ['sit'],
+    description:
+      'The critical SIT alerts that fire now, each with the HTTP 5xx errors and the running version of its service.',
+    code: `async () => {
+  const { alerts } = await call("${METRICS('sit')}list_firing_alerts", {})
+  const { errors } = await call("${METRICS('sit')}count_http_errors", {})
+  const { services } = await call("${METRICS('sit')}list_running_versions", {})
+  return alerts
+    .filter(a => a.severity === "critical")
+    .map(a => {
+      const service = a.name.split("-")[0]
+      return {
+        alert: a.name,
+        errors: errors.find(e => e.service === service).count,
+        version: services.find(s => s.service === service).version,
+      }
+    })
+}`,
+  },
+  {
+    name: 'releaseReport',
+    tool: 'release_report',
+    envs: ['uat', 'sit'],
+    description:
+      'The release report of the bench server: the rollback messages of #release, their top author and the app with the most failed production deploys of a day.',
+    code: `async ({ date = "2026-10-09" } = {}) => {
+  const messages = []
+  let cursor
+  do {
+    const page = await call("mcp__bench__search_messages", { channel: "#release", ...(cursor && { cursor }) })
+    messages.push(...page.messages)
+    cursor = page.response_metadata.next_cursor
+  } while (cursor)
+  const rollbacks = messages.filter(m => /rollback/i.test(m.text))
+  const { deploys } = await call("mcp__bench__get_deploys", { date })
+  const top = keys => {
+    const counts = {}
+    for (const k of keys) counts[k] = (counts[k] ?? 0) + 1
+    const [name, count] = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]
+    return { name, count }
+  }
+  return {
+    rollbackMessages: rollbacks.length,
+    topAuthor: top(rollbacks.filter(m => m.user).map(m => m.user.name)),
+    mostFailedProductionDeploys: top(
+      deploys.filter(d => d.status === "failed" && d.env.startsWith("prod")).map(d => d.app),
+    ),
+  }
+}`,
+  },
+]
+
+/** The function file of one of JOB_FUNCTIONS. */
+export const functionFile = f =>
+  `---\nname: ${f.name}\ndescription: ${f.description}\n---\n\n\`\`\`js\n${f.code}\n\`\`\`\n`
+
+/** The `tools` of the view of one environment. */
+export const viewTools = env =>
+  Object.fromEntries(JOB_FUNCTIONS.filter(f => f.envs.includes(env)).map(f => [f.tool, f.name]))
+
+const job = (id, env, isTwin, question, expected, check) => ({
+  id,
+  env,
+  twin: isTwin,
+  job: true,
+  prompt: question,
+  flatPrompt: isTwin ? `${question} Use the ${env.toUpperCase()} environment.` : question,
+  expected,
+  check,
+})
+
+export const JOB_TASKS = [
+  job(
+    'job-worst',
+    'uat',
+    true,
+    'In the metrics server, which service had the most HTTP 5xx errors in the last hour, how many did it have, and which version of it runs now?',
+    'checkout; 37; v8.1.3',
+    a => /checkout/i.test(a) && hasNumber(a, 37) && a.includes('8.1.3'),
+  ),
+  job(
+    'job-critical',
+    'sit',
+    true,
+    'In the metrics server, for the critical alert that fires now: what is its name, how many HTTP 5xx errors did its service have in the last hour, and which version of that service runs now?',
+    'checkout-latency; 412; v8.2.0',
+    a => a.includes('checkout-latency') && hasNumber(a, 412) && a.includes('8.2.0'),
+  ),
+  job(
+    'job-release',
+    'uat',
+    false,
+    'Make the release report from the bench server: how many messages in the Slack channel #release contain the word "rollback" in any case, which person, not a bot, wrote the most of them, and which app had the most failed deploys to production on 2026-10-09 (and how many)?',
+    '30; dana; booking 7',
+    a => hasNumber(a, 30) && /dana/i.test(a) && /booking/i.test(a) && hasNumber(a, 7),
+  ),
+]
+
+/** Gate B, written before any run (bench/RESULTS-virtual.md). */
+export const GATE_B = { jobs: 0.8, others: 1.05 }
+
+const medianOf = xs => {
+  const s = [...xs].sort((a, b) => a - b)
+  const m = Math.floor(s.length / 2)
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+/**
+ * The verdict of gate B on result rows: the cost of `view-tools` against `flat`, as summed medians over the tasks that both arms
+ * ran, the three jobs apart from the others. It passes only when every answer of `view-tools` is correct.
+ */
+export const gateB = rows => {
+  const of = (arm, task) => rows.filter(r => r.arm === arm && r.task === task)
+  const ratioOver = isJob => {
+    const ids = [...new Set(rows.map(r => r.task))].filter(
+      id => JOB_TASKS.some(t => t.id === id) === isJob && of('flat', id).length && of('view-tools', id).length,
+    )
+    const sum = arm => ids.reduce((n, id) => n + medianOf(of(arm, id).map(r => r.costUsd)), 0)
+    return { tasks: ids.length, ratio: ids.length ? sum('view-tools') / sum('flat') : NaN }
+  }
+  const jobsPart = ratioOver(true)
+  const others = ratioOver(false)
+  const wrong = rows.filter(r => r.arm === 'view-tools' && !r.correct).length
+  return {
+    jobs: jobsPart,
+    others,
+    wrong,
+    pass:
+      wrong === 0 &&
+      jobsPart.tasks === JOB_TASKS.length &&
+      others.tasks > 0 &&
+      jobsPart.ratio <= GATE_B.jobs &&
+      others.ratio <= GATE_B.others,
   }
 }
