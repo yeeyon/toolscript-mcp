@@ -1,7 +1,7 @@
 // A small MCP server over stdio for the broker tests. Tools: `pid` (the process id), `env` (one variable), `cwd`,
 // `sleep` (replies after `ms`, or never when its request is cancelled), `exit` (ends the process), `grow` (adds a tool `extra` and sends tools/list_changed), `flood` (writes with no newline for ever), `swell` (answers with a line under 10 MB that is longer when written again). With `--ignore-eof`
 // it keeps running when stdin ends, as a server that ignores EOF does. With `--noinit` it never answers `initialize`.
-// `--list-changed` sends tools/list_changed after each `tools/list`.
+// `--list-changed` sends tools/list_changed after each `tools/list`. With `--parent` the tool `pid` answers `<pid>/<parent pid>`.
 
 import readline from 'node:readline'
 
@@ -86,7 +86,8 @@ lines.on('line', line => {
     }, 100)
     return
   }
-  if (name === 'pid') return reply(text(process.pid))
+  if (name === 'pid')
+    return reply(text(process.argv.includes('--parent') ? `${process.pid}/${process.ppid}` : process.pid))
   if (name === 'env') return reply(text(process.env[args.name] ?? ''))
   if (name === 'cwd') return reply(text(process.cwd()))
   if (name === 'exit') return process.exit(3)

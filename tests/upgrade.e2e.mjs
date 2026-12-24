@@ -100,9 +100,16 @@ const brokerLog = home => {
     return ''
   }
 }
-/** The pids of every broker that started on this HOME and still runs. */
-const brokersAlive = home =>
-  [...new Set([...brokerLog(home).matchAll(/start pid (\d+)/g)].map(m => Number(m[1])))].filter(alive)
+/** The brokers that a shared server named as its parent, by HOME. */
+const parents = new Map()
+/**
+ * The pids of every broker that started on this HOME and still runs. The log alone can miss one: on Windows two brokers
+ * that write at the same moment can write over each other's line.
+ */
+const brokersAlive = home => {
+  const logged = [...brokerLog(home).matchAll(/start pid (\d+)/g)].map(m => Number(m[1]))
+  return [...new Set([...logged, ...(parents.get(home) ?? [])])].filter(alive)
+}
 
 /** The environment of a process: the real one without the TOOLSCRIPT_ variables, and a temp HOME. */
 const envOf = (home, extra = {}) => {
@@ -117,6 +124,7 @@ const cleanup = async () => {
   for (const home of homes) for (const pid of brokersAlive(home)) killPid(pid)
   for (const pid of pids) if (alive(pid)) killPid(pid)
   homes.clear()
+  parents.clear()
   pids.clear()
   for (const dir of folders.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 }
@@ -389,12 +397,13 @@ const mixedCase = async () => {
   const config = writeConfig({
     sandbox: { timeoutSeconds: 30, callTimeoutSeconds: 20 },
     policy: [{ match: 'mcp__pid__pid', action: 'allow' }],
-    mcpServers: { pid: { command: process.execPath, args: [PID_SERVER], share: true } },
+    mcpServers: { pid: { command: process.execPath, args: [PID_SERVER, '--parent'], share: true } },
   })
   const extra = { TOOLSCRIPT_SHARE: '1', TOOLSCRIPT_BROKER_IDLE_MS: '1000' }
   const program = 'return "PID=" + String(await call("mcp__pid__pid", {}))'
   const answers = []
   const byHost = new Map()
+  parents.set(home, new Set())
   const hosts = await Promise.all([BASE, HEAD].map(b => startHost(b, config, home, extra).open()))
   try {
     await Promise.all(
@@ -402,8 +411,13 @@ const mixedCase = async () => {
         byHost.set(host.label, [])
         for (let i = 0; i < 3; i++) {
           const r = await host.run(program)
-          const pid = Number(/PID=(\d+)/.exec(r.text)?.[1])
+          const [pid, parent] = (/PID=(\d+)\/(\d+)/.exec(r.text) ?? []).slice(1).map(Number)
           assert.ok(!r.isError && pid > 0, `${host.label}: call ${i + 1} gave no pid: ${r.text.slice(0, 300)}`)
+          assert.ok(
+            ![...children].some(c => c.pid === parent),
+            `${host.label}: a host started the shared server, not a broker`,
+          )
+          parents.get(home).add(parent)
           answers.push(pid)
           byHost.get(host.label).push(pid)
           pids.add(pid)
