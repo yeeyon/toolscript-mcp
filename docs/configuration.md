@@ -491,7 +491,7 @@ The key `tools` maps a tool name to a [saved function](#saved-functions):
 - A call runs `return await lib.<name>(<arguments>)` as `run_code` does: the same check, policy, guard, approval prompt, result and
   run-log line. The function has the rights of the view and no more.
 - `input` is a JSON schema of 2020-12 of an object. Its `type` is `object` or absent. `anyOf`, `oneOf` and `allOf` go below
-  `properties`, and `$async` is refused. A name or a value with an invisible character is refused; a `description` or `title` is
+  `properties`, and `$async` is refused. A name or a value with an invisible character is refused. A `description` or `title` is
   cleaned.
 - Arguments that do not fit `input` are refused, and the function does not run. A key `__proto__` is refused too.
 - A view has at most 8 tools. A name has 1 to 64 letters, digits, underscores and hyphens, and is not `run_code`, `search_tools` or
