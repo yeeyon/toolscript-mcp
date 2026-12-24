@@ -42,7 +42,7 @@ const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const FAKE_SERVER = path.join(REPO, 'bench', 'fake-server.mjs')
 const VIRTUAL_SERVER = path.join(REPO, 'bench', 'virtual-server.mjs')
 // What --dry-run counts for one Haiku run of a view arm, and what one run may spend at most.
-const EST_RUN_USD = 0.005
+const EST_RUN_USD = 0.0025
 const MAX_VIRTUAL_RUN_USD = 0.1
 const TOOLSCRIPT = path.join(REPO, 'dist', 'host', 'main.js')
 const NODE = process.execPath
@@ -120,7 +120,7 @@ if (virtual && opts['dry-run']) {
         `${task.id} ${arm} x${repsOf(task)}${VIRTUAL_ARMS[arm].view ? ` --virtual ${task.env}` : ''}: ${promptOf(arm, task)}`,
       )
   console.log(
-    `${jobs.length} runs, estimate $${(jobs.length * EST_RUN_USD).toFixed(2)} at $${EST_RUN_USD} each (a guess before the first run), stop after $${maxSpend}`,
+    `${jobs.length} runs, estimate $${(jobs.length * EST_RUN_USD).toFixed(2)} at $${EST_RUN_USD} each (the mean of 360 runs on 2026-12-24), stop after $${maxSpend}`,
   )
   process.exit(0)
 }

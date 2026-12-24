@@ -102,6 +102,6 @@ test('the dry run of the view arms prints the plan and the estimate and starts n
 
   assert.equal(run.status, 0, run.stdout + run.stderr)
   assert.match(run.stdout, /tools in the flat config: 850/)
-  assert.match(run.stdout, /120 runs, estimate \$0\.60/)
+  assert.match(run.stdout, /120 runs, estimate \$0\.30/)
   assert.doesNotMatch(run.stdout, /chars of tool JSON/)
 })
