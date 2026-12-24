@@ -40,6 +40,33 @@ Written after the pairs (1 rep of `flat` and `view-tools`, 24 runs, read by hand
 - The pairs showed no fault of the bench. The one wrong answer (`messages`, `view-tools`) left out the bot messages, which
   the question does not ask. The first run of each tool list writes the prompt cache, so one rep says nothing about cost.
 
+### Result of the full run, 2026-12-24
+
+**Gate B passes.** 240 runs (12 tasks, 10 for each task and arm, `flat` and `view-tools`), build a7d645c. All 240 answers were
+correct. Spend: $0.56.
+
+- **Jobs: 0.768** (the limit is 0.80). A pass by a small margin, on one cheap model and three jobs.
+- **Others: 0.936** (the limit is 1.05). Without `messages` and `deploys`: 0.997. Without `deploys` and `alerts`, the two old
+  tasks in which a run called a view tool: 0.995. So a task that needs no view tool costs the same.
+- First call of a run, median input tokens: 18,417 in `flat` and 18,572 in `view-tools`.
+
+| task | cost USD flat | cost USD view-tools | ratio | turns | seconds | runs that used a view tool |
+|---|---:|---:|---:|---:|---:|---:|
+| messages | 0.0029 | 0.0029 | 0.98 | 4 / 4 | 12.9 / 11.5 | 0 of 10 |
+| issues | 0.0025 | 0.0025 | 1.02 | 4 / 4 | 8.8 / 8.8 | 0 of 10 |
+| logs | 0.0022 | 0.0022 | 1.02 | 3 / 3 | 7.7 / 6.7 | 0 of 10 |
+| ticket | 0.0018 | 0.0018 | 1.01 | 3 / 3 | 6.8 / 5.9 | 0 of 10 |
+| deploys | 0.0028 | 0.0015 | 0.53 | 4 / 2 | 10.5 / 6.1 | 10 of 10 |
+| cross | 0.0040 | 0.0040 | 0.98 | 6 / 6 | 16.2 / 14.0 | 0 of 10 |
+| errors | 0.0018 | 0.0017 | 0.97 | 3 / 3 | 7.4 / 6.2 | 0 of 10 |
+| alerts | 0.0018 | 0.0018 | 1.00 | 3 / 3 | 7.0 / 7.3 | 10 of 10 |
+| version | 0.0018 | 0.0017 | 0.95 | 3 / 3 | 7.0 / 6.0 | 0 of 10 |
+| job-worst | 0.0021 | 0.0013 | 0.61 | 4 / 2 | 8.6 / 4.9 | 10 of 10 |
+| job-critical | 0.0023 | 0.0019 | 0.81 | 4 / 3 | 9.2 / 6.9 | 10 of 10 |
+| job-release | 0.0035 | 0.0029 | 0.83 | 6 / 4 | 14.4 / 12.6 | 10 of 10 |
+
+Not done: the `view` arm beside these two, a stronger model, and a repeat on the build after review round 1.
+
 ## Setup
 
 - Windows 11, Node v24.23.0, Claude Code 2.1.357, model `claude-haiku-5-5`. No other model ran.
