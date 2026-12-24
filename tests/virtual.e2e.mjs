@@ -126,9 +126,10 @@ const envOf = (s, extra) => {
   }
 }
 
-const spawnHost = (s, { main = MAIN, args = [], env = {} } = {}) => {
+const spawnHost = (s, { main = MAIN, args = [], env = {}, cwd } = {}) => {
   const child = spawn(process.execPath, [main, '--config', s.file, ...args], {
     env: envOf(s, env),
+    ...(cwd !== undefined && { cwd }),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -965,10 +966,10 @@ const calledTools = (s, key) => (called(s, key) ? fs.readFileSync(path.join(s.lo
  * A session of the view `native` whose client can be asked. `call(name, args, retry)` gives the raw result; `prompts` holds the
  * messages that asked. On `legacy` the client answers each prompt with `action` at once.
  */
-const openNative = async (s, era, action = 'accept') => {
-  const host = spawnHost(s, { args: ['--virtual', 'native'], env: { TOOLSCRIPT_PROTOCOL: era } })
+const openNative = async (s, era, action = 'accept', { capabilities = ASKING, cwd } = {}) => {
+  const host = spawnHost(s, { args: ['--virtual', 'native'], env: { TOOLSCRIPT_PROTOCOL: era }, cwd })
   const transport = streamTransport(host.child.stdout, host.child.stdin)
-  const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
+  const client = createClient(transport, { capabilities, timeoutMs: 60_000 })
   const prompts = []
   const inner = transport.onMessage
   transport.onMessage = message => {
@@ -993,6 +994,7 @@ const openNative = async (s, era, action = 'accept') => {
     ...host,
     prompts,
     list: async () => (await request('tools/list', {})).result.tools,
+    progress: () => client.notifications(m => m.method === 'notifications/progress'),
     call: (name, args, retry = {}) => request('tools/call', { name, arguments: args, ...retry }),
     close: async () => {
       client.close()
@@ -1151,13 +1153,75 @@ test('(k) a tool that cannot be served stops the start, with its place', async (
     [{ t: 'sitThings' }, /virtual\.native\.tools\.t: lib\.sitThings is left out/],
     [{ run_code: 'seenThings' }, /virtual\.native\.tools\.run_code: toolscript-mcp has a tool/],
     [Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`t${i}`, 'seenThings'])), /at most 8 tools/],
-    [{ t: { function: 'seenThings', input: { properties: { a: { type: 'nope' } } } } }, /not a usable JSON schema/],
+    [{ t: { function: 'seenThings', input: { properties: { a: { type: 'nope' } } } } }, /not a JSON schema/],
+    [{ t: { function: 'seenThings', input: { properties: { a: 'string' } } } }, /input\/properties\/a must be/],
   ]) {
     const s = setupNative(tools)
     const host = spawnHost(s, { args: ['--virtual', 'native'] })
     assert.equal(await within(host.exited, 30_000, 'the exit'), 1, host.stderr())
     assert.match(host.stderr(), place)
     assert.deepEqual(started(s), [])
+  }
+})
+
+test('(l) virtual check and doctor name a tool that cannot be served, and check starts no server', async () => {
+  const s = setupNative({ t: 'gone', u: 'sitThings' })
+  const places = [/virtual\.native\.tools\.t: no saved function gone/, /virtual\.native\.tools\.u: lib\.sitThings/]
+  const checked = await cli(s, ['virtual', 'check'])
+  assert.equal(checked.code, 1, checked.text)
+  for (const place of places) assert.match(checked.text, place)
+  assert.deepEqual(started(s), [])
+  for (const env of [{}, { TOOLSCRIPT_VIRTUAL: 'native' }]) {
+    const doctor = await cli(s, ['doctor'], env)
+    assert.equal(doctor.code, 1, doctor.text)
+    for (const place of places) assert.match(doctor.text, place)
+  }
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`(m) ${era}: a tool call reports the progress of its nested calls`, async () => {
+    const s = setupNative()
+    const host = await openNative(s, era)
+    try {
+      const reply = await host.call('seen', {}, { _meta: { progressToken: 'p1' } })
+      assert.ok(!reply.result.isError, said(reply))
+      assert.equal(host.progress().length, 1)
+    } finally {
+      await host.close()
+    }
+  })
+
+test('(n) auto: the first call of a tool of a view with the Workspace asks for the roots, then runs', async () => {
+  const s = setupNative({ files: 'listsProject' })
+  const project = tempDir('project')
+  fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.workspace = { roots: [{ path: project }] }
+  config.virtual.native.servers.workspace = {}
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  fs.writeFileSync(
+    path.join(s.home, '.toolscript-mcp', 'functions', 'lists.md'),
+    fn('listsProject', 'Lists the project.', 'async () => await call("mcp__workspace__list", {})'),
+  )
+  const capabilities = { ...ASKING, roots: { listChanged: true } }
+  const host = await openNative(s, 'auto', 'accept', { capabilities, cwd: project })
+  try {
+    const first = await host.call('files', {})
+    assert.equal(first.result?.resultType, 'input_required', JSON.stringify(first).slice(0, 400))
+    assert.deepEqual(Object.keys(first.result.inputRequests), ['roots'])
+    const uri = new URL(`file:///${project.replaceAll('\\', '/')}`).href
+    const done = await host.call(
+      'files',
+      {},
+      {
+        inputResponses: { roots: { roots: [{ uri }] } },
+        requestState: first.result.requestState,
+      },
+    )
+    assert.ok(!done.result?.isError, JSON.stringify(done).slice(0, 400))
+    assert.match(said(done), /readme\.txt/)
+  } finally {
+    await host.close()
   }
 })
 

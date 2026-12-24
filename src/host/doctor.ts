@@ -54,6 +54,7 @@ import { probeHelper } from './taskjob.ts'
 import { describeSkills } from '../core/skills.ts'
 import { functionsOf } from '../core/functions.ts'
 import { functionsInView } from '../core/virtual.ts'
+import { viewToolFaults } from './viewtools.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
@@ -263,12 +264,17 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const { loaded, file } = c
     if (loaded.ok) {
       const view = loaded.config.virtual
-      if (view !== undefined) return [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`)]
+      // A tool of a view that cannot be served stops the start of its view.
+      const names = view !== undefined ? [view.name] : [...(loaded.config.virtuals?.keys() ?? [])]
+      const faults = viewToolFaults(loaded.flat ?? loaded.config, c.io.home, names).map(f => fail(f))
+      if (view !== undefined)
+        return [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`), ...faults]
       const views = loaded.config.virtuals?.size ?? 0
       return views === 0
         ? [ok(file)]
         : [
             ok(file),
+            ...faults,
             info(
               `${views} virtual server${views === 1 ? '' : 's'}: run \`${command(c, 'virtual check')}\` to check them`,
             ),

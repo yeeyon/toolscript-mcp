@@ -39,6 +39,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (msg.method === 'tools/list') return send({ result: { tools: TOOLS } })
   if (msg.method === 'tools/call') {
     fs.appendFileSync(LOG, `${JSON.stringify({ tool: msg.params.name })}\n`)
+    const progressToken = msg.params._meta?.progressToken
+    if (progressToken !== undefined) {
+      const params = { progressToken, progress: 1, total: 2 }
+      process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params })}\n`)
+    }
     return send({ result: { content: [{ type: 'text', text: JSON.stringify({ tool: msg.params.name }) }] } })
   }
   send({ error: { code: -32601, message: `method not found: ${msg.method}` } })

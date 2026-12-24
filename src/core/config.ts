@@ -947,6 +947,19 @@ const MAX_VIEW_TOOLS = 8
 const VIEW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/
 const FUNCTION_NAME = /^[A-Za-z_$][\w$]{0,39}$/
 
+// What an input cannot be, as the text of the config alone says it. The host checks the rest against the meta-schema.
+const inputError = (input: unknown): string | undefined => {
+  if (!isObject(input) || (input.type !== undefined && input.type !== 'object'))
+    return 'must be a JSON schema of an object'
+  // The check of such a schema answers later, and a refusal then ends the process.
+  // At any depth, as a key: the validator reads it where a `$ref` leads.
+  if (JSON.stringify(input).includes('"$async":'))
+    return 'remove "$async": the arguments are checked before the function runs'
+  // The API of the model refuses a whole request whose tool list holds one of these at the top.
+  const combined = ['anyOf', 'oneOf', 'allOf'].find(key => input[key] !== undefined)
+  return combined && `"${combined}" at the top of a tool schema is refused by the model API: put it below "properties"`
+}
+
 // `tools` of one view: tool name to a saved function, or to `{ function, input }`. The function files are read at the start of
 // the view, so only there a missing one is found.
 const parseNativeTools = (raw: unknown, path: string, errors: string[]): Map<string, ViewTool> | undefined => {
@@ -974,9 +987,9 @@ const parseNativeTools = (raw: unknown, path: string, errors: string[]): Map<str
     const { function: fn, input } = entry
     if (!named(fn))
       errors.push(`${typeof value === 'string' ? place : `${place}.function`}: must be the name of a saved function`)
-    if (input !== undefined && (!isObject(input) || (input.type !== undefined && input.type !== 'object')))
-      errors.push(`${place}.input: must be a JSON schema of an object`)
-    else if (named(fn)) tools.set(name, { function: fn, ...(input !== undefined && { input }) })
+    const wrong = input === undefined ? undefined : inputError(input)
+    if (wrong !== undefined) errors.push(`${place}.input: ${wrong}`)
+    else if (named(fn)) tools.set(name, { function: fn, ...(isObject(input) && { input }) })
   }
   return tools
 }

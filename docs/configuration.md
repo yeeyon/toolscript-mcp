@@ -490,12 +490,16 @@ The key `tools` maps a tool name to a [saved function](#saved-functions):
   open object, and the description names the parameters as the code writes them.
 - A call runs `return await lib.<name>(<arguments>)` as `run_code` does: the same check, policy, guard, approval prompt, result and
   run-log line. The function has the rights of the view and no more.
+- `input` is a JSON schema of 2020-12 of an object. Its `type` is `object` or absent. `anyOf`, `oneOf` and `allOf` go below
+  `properties`, and `$async` is refused. A name or a value with an invisible character is refused; a `description` or `title` is
+  cleaned.
 - Arguments that do not fit `input` are refused, and the function does not run. A key `__proto__` is refused too.
 - A view has at most 8 tools. A name has 1 to 64 letters, digits, underscores and hyphens, and is not `run_code`, `search_tools` or
   `add_hint`. Together, the tools take at most 4,000 characters of the tool list.
 - The functions are read one time, at the start. Restart the client after you change one.
 - A function that is missing, skipped or left out of the view stops the start. So does an `input` that is not a JSON schema.
-- `run --virtual` and `virtual check` do not read `tools`. Without `--virtual`, the map does nothing.
+- `virtual check` and `doctor` name a tool that cannot be served, and start no server for that. `run --virtual` does not read `tools`.
+- Without `--virtual`, the map does nothing.
 
 ## The folder of a server
 
