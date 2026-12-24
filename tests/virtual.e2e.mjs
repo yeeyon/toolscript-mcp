@@ -955,18 +955,8 @@ for (const mode of ['1', 'auto'])
 test('a hidden name that a global deny matches is "no tool", for a literal and a built name, in the answer and the log', async () => {
   const s = setup({ extra: true })
   const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
-  config.policy = [
-    { match: 'mcp__tracker__secret_export', action: 'deny' },
-    { match: 'mcp__tracker__list_things.secret', action: 'deny' },
-    ...config.policy,
-  ]
+  config.policy = [{ match: 'mcp__tracker__secret_export', action: 'deny' }, ...config.policy]
   fs.writeFileSync(s.file, JSON.stringify(config))
-  // A function that the view keeps (`.secret` after a snake_case name reads as prose) and that calls a hidden name: the check
-  // of names does not read a function, so only the plan of the run could still name the deny rule.
-  fs.writeFileSync(
-    path.join(s.home, '.toolscript-mcp', 'functions', 'after.md'),
-    fn('afterIt', 'Read after.', 'async () => await call("mcp__tracker__list_things.secret", {})'),
-  )
   const host = await open(s, 'legacy', NARROW)
   const lists = () => fs.readFileSync(path.join(s.logs, 'tracker.list'), 'utf8').length
   try {
@@ -979,9 +969,6 @@ test('a hidden name that a global deny matches is "no tool", for a literal and a
       assert.match(text, /no (MCP )?tool \\?"mcp__tracker__secret_export/)
       assert.doesNotMatch(text, /denie|policy\[/)
     }
-    const through = await host.run('return await lib.afterIt()')
-    assert.match(through, /no (MCP )?tool \\?"mcp__tracker__list_things\.secret/)
-    assert.doesNotMatch(through, /denie|policy\[/)
   } finally {
     await host.close()
   }
@@ -991,7 +978,7 @@ test('a hidden name that a global deny matches is "no tool", for a literal and a
     .split('\n')
   // The log has no name that no server lists: it says `unknown`.
   const calls = lines.flatMap(l => JSON.parse(l).calls ?? []).filter(c => c.tool === 'unknown')
-  assert.equal(calls.length, 3, lines.join('\n'))
+  assert.equal(calls.length, 2, lines.join('\n'))
   for (const call of calls) assert.equal(call.decision, 'invalid', JSON.stringify(call))
 })
 
@@ -1011,6 +998,47 @@ test('a call that a rule of the view stops has the view mark in the run log', as
   const calls = lines.flatMap(l => JSON.parse(l).calls ?? []).filter(c => c.tool === 'mcp__tracker__get_thing_3')
   assert.equal(calls.length, 2)
   for (const call of calls) assert.equal(call.view, true, JSON.stringify(call))
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`${era}: two lazy entries with one launch in a view each show the tools of their own globs, from the second start`, async () => {
+    const s = setup()
+    const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+    const entry = { ...config.mcpServers.tracker, lazy: true }
+    config.mcpServers = { one: entry, two: entry }
+    config.virtual = { twins: { servers: { one: { tools: ['get_thing_1'] }, two: { tools: ['list_things'] } } } }
+    fs.writeFileSync(s.file, JSON.stringify(config))
+    for (const round of [1, 2]) {
+      const host = await open(s, era, { args: ['--virtual', 'twins'] })
+      try {
+        const texts = [await host.search('get_thing_1'), await host.search('list_things')].join('\n')
+        assert.match(texts, /mcp__one__get_thing_1\b/, `start ${round}`)
+        assert.match(texts, /mcp__two__list_things\b/, `start ${round}`)
+        assert.doesNotMatch(texts, /mcp__one__list_things\b|mcp__two__get_thing_1\b/, `start ${round}`)
+      } finally {
+        await host.close()
+      }
+    }
+  })
+
+test('a bundled hint in a view names no hidden tool, in a search and after a failed call', async () => {
+  const s = setup()
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  const env = {
+    ...config.mcpServers.tracker.env,
+    BENCH_EXTRA: JSON.stringify(['getJiraIssue', 'searchJiraIssuesUsingJql']),
+  }
+  config.mcpServers = { atlassian: { ...config.mcpServers.tracker, env } }
+  config.virtual = { one: { servers: { atlassian: { tools: ['getJiraIssue', 'searchJiraIssuesUsingJql'] } } } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const host = await open(s, 'legacy', { args: ['--virtual', 'one'] })
+  try {
+    const text = await host.search('getJiraIssue')
+    assert.match(text, /## Usage hints/)
+    assert.doesNotMatch(text, /getAccessibleAtlassianResources|atlassianUserInfo/)
+  } finally {
+    await host.close()
+  }
 })
 
 let failed = 0

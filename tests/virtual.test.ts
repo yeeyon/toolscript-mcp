@@ -19,6 +19,8 @@ import {
   inViewTool,
   narrowConfig,
   narrowStates,
+  viewHints,
+  HINTED_TOOLS,
   workspaceShows,
   type Virtual,
 } from '../src/core/virtual.ts'
@@ -586,5 +588,58 @@ test('login in a view counts the tools that the view has', async () => {
   } finally {
     for (const server of servers) (server.closeAllConnections(), server.close())
     fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('two servers that share one tool list each get the tools of their own globs', () => {
+  const view = globView({ one: ['get_*'], two: ['secret_*'] })
+  const tools = [{ name: 'get_a' }, { name: 'secret_b' }]
+  const states = ['one', 'two'].map(k => ({ key: k, status: 'asleep', tools }) as unknown as ServerState)
+  assert.deepEqual(
+    narrowStates(states, view).map(s => (s as { tools: unknown }).tools),
+    [[{ name: 'get_a' }], [{ name: 'secret_b' }]],
+  )
+})
+
+test('a quoted name in the code of a function is read whole, with no prose exception', () => {
+  const view = globView({ a: ['get_x'] })
+  const kept = (code: string): boolean => functionsInView(functionsOf([file('f', code)]), view).length === 1
+  for (const code of [
+    'async () => call("mcp__a__get_x.delete", {})',
+    "async () => call('mcp__a__get_x-all', {})",
+    'async () => call(`mcp__a__get_x/all`, {})',
+    'async () => tools.a["get_x.delete"]({})',
+  ])
+    assert.ok(!kept(code), code)
+  assert.ok(kept('async () => call("mcp__a__get_x", {})'))
+  assert.ok(kept('async () => (await call("mcp__a__get_x", {})).items // of mcp__a__get_x.items'))
+  assert.ok(kept('async () => tools.a.get_x({})'))
+})
+
+test('a view drops each bullet of a bundled hint that names a hidden tool, and no line of the person', () => {
+  const bundled = {
+    scope: 'bundled' as const,
+    file: 'jira.md',
+    text: '---\nservers: [Jira]\n---\n- Use a cloudId.\n- Read with getJiraIssue.\n  searchJiraIssuesUsingJql lags.\n- Call atlassianUserInfo.\n',
+  }
+  const own = { ...bundled, scope: 'user' as const }
+  const shown = (globs: string[], files = [bundled, own]) => viewHints(files, globView({ jira: globs }))
+  assert.equal(viewHints([bundled], undefined)[0], bundled)
+  assert.equal(shown(['*'])[0], bundled)
+  assert.equal(shown(['getJiraIssue'])[0]!.text, '---\nservers: [Jira]\n---\n- Use a cloudId.\n')
+  assert.equal(shown(['getJiraIssue'])[1], own)
+  assert.deepEqual(
+    shown(['other'], [{ ...bundled, text: '---\nservers: [Jira]\n---\n- Read with getJiraIssue.\n' }]),
+    [],
+  )
+})
+
+test('each tool that a bundled hint names is in the list that a view reads', () => {
+  // The words of a bundled hint that look like a tool name and are not one.
+  const other = new Set(['cloudId', 'data', 'extra_columns', 'use_log_patterns', 'graphqlErrorCode', 'from', 'to'])
+  for (const name of fs.readdirSync('hints').filter(f => f.endsWith('.md'))) {
+    const words =
+      fs.readFileSync(path.join('hints', name), 'utf8').match(/\b[a-z]+(?:_[a-z]+|[A-Z][a-z0-9]*)+\b/g) ?? []
+    for (const word of words) assert.ok(HINTED_TOOLS.includes(word) || other.has(word), `${name}: ${word}`)
   }
 })

@@ -411,6 +411,7 @@ A variable that is set but empty stops the start: unset it, or name a view.
   `-based` or `/other` reads as prose.
 - The `policy` of the config applies as before. A view never lets a tool run with less approval.
 - ToolScript's own errors and Workspace tool descriptions name only tools that the view has.
+- A bullet of a bundled hint that names a tool the view hides is left out. Your own hint files stay whole.
 - Text of others is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
   server's own. Such text can name other servers and tools.
 - An unknown name, or a fault in any view, stops the start. The error lists the views that you have.

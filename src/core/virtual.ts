@@ -6,6 +6,8 @@
 import type { DownstreamTool, ServerState } from './catalog.ts'
 import type { Config, ServerKey } from './config.ts'
 import { usedFunctions, type SavedFunction } from './functions.ts'
+import { parseHint } from './hints.ts'
+import type { SkillHintFile } from './skills.ts'
 import { matches, printable, type Policy } from './policy.ts'
 import { splitToolName } from './protocol.ts'
 import { WORKSPACE_KEY } from './workspace.ts'
@@ -44,7 +46,8 @@ export const workspaceShows = (view: Virtual | undefined): ((tool: string) => bo
   view && (tool => inViewTool(view, WORKSPACE_KEY, tool))
 
 // The lists that a view filtered already: each states() of a run asks again, and a list changes only as a new array.
-const filtered = new WeakMap<readonly DownstreamTool[], Map<Virtual, DownstreamTool[]>>()
+// Two entries with the same launch can share one stored array, so the server key is part of the cache key.
+const filtered = new WeakMap<readonly DownstreamTool[], Map<Virtual, Map<string, DownstreamTool[]>>>()
 
 /** The tools of the server `key` that the view has. */
 export const shownTools = (
@@ -55,8 +58,10 @@ export const shownTools = (
   if (view === undefined) return tools
   let byView = filtered.get(tools)
   if (byView === undefined) filtered.set(tools, (byView = new Map()))
-  let shown = byView.get(view)
-  if (shown === undefined) byView.set(view, (shown = tools.filter(t => inViewTool(view, key, t.name))))
+  let byKey = byView.get(view)
+  if (byKey === undefined) byView.set(view, (byKey = new Map()))
+  let shown = byKey.get(key)
+  if (shown === undefined) byKey.set(key, (shown = tools.filter(t => inViewTool(view, key, t.name))))
   return shown
 }
 
@@ -138,8 +143,8 @@ const keyIn = (code: string, keys: ReadonlySet<string>): string | undefined => {
   return undefined
 }
 
-// True when the view has the tool that `written` names. After a snake_case name that the view has, `.items`, `-based` or
-// `/other` is of the sentence or the code; after any other name it is part of the tool name.
+// True when the view has the tool that `written` names in prose. After a snake_case name that the view has, `.items`, `-based`
+// or `/other` is of the sentence; after any other name it is part of the tool name. A quoted name in code is read whole.
 const writtenInView = (view: Virtual, server: string, written: string): boolean => {
   if (inViewTool(view, server, written)) return true
   const head = /^([A-Za-z0-9]+(?:_[A-Za-z0-9]+)+)[./-]/.exec(written)?.[1]
@@ -152,16 +157,29 @@ const toolsNames = (text: string) => [...text.matchAll(TOOLS_NAME)].map(m => [m[
 // The first full name of a tool that the globs of a view hide, in the code or the description. A bare tool name is a common
 // word, and is no reason.
 const hiddenTool = (view: Virtual, f: SavedFunction): string | undefined => {
-  const written = [
-    ...[...`${f.description}\n${f.code}`.matchAll(FULL_NAME)]
+  const full = (text: string, code: boolean) =>
+    [...text.matchAll(FULL_NAME)]
       .filter(m => m[3] === undefined || /[:?]$/.test(m[2]!))
-      .map(m => [m[1]!, m[2]!.replace(/[./:?]+$/, '')] as const),
-    ...toolsNames(`${f.description}\n${f.code}`),
-  ]
-  const hit = written.find(
-    ([server, tool]) => tool !== '' && !/[*$]/.test(tool) && inView(view, server) && !writtenInView(view, server, tool),
+      .map(m => {
+        const quoted =
+          code && /["'`]/.test(text.charAt(m.index - 1)) && /["'`]/.test(text.charAt(m.index + m[0].length))
+        return { server: m[1]!, tool: m[2]!.replace(/[./:?]+$/, ''), whole: quoted }
+      })
+  const tools = (text: string, code: boolean) =>
+    toolsNames(text).map(([server, tool]) => ({ server, tool, whole: code }))
+  const hit = [
+    ...full(f.description, false),
+    ...full(f.code, true),
+    ...tools(f.description, false),
+    ...tools(f.code, true),
+  ].find(
+    ({ server, tool, whole }) =>
+      tool !== '' &&
+      !/[*$]/.test(tool) &&
+      inView(view, server) &&
+      !(whole ? inViewTool(view, server, tool) : writtenInView(view, server, tool)),
   )
-  return hit && `mcp__${hit[0]}__${hit[1]}`
+  return hit && `mcp__${hit.server}__${hit.tool}`
 }
 
 // What a function shows of the parts outside the view: a server key in its code, a server in a tool name of its description, or
@@ -196,5 +214,39 @@ export const functionsInView = (
       return false
     }
     return true
+  })
+}
+
+/** The tools that the bundled hints name (a test reads each bundled hint and fails on a name that is not here). */
+export const HINTED_TOOLS = [
+  'analyze_datadog_logs',
+  'atlassianUserInfo',
+  'getAccessibleAtlassianResources',
+  'getJiraIssue',
+  'searchJiraIssuesUsingJql',
+  'search_datadog_logs',
+]
+
+/**
+ * The hint files that a view shows. A bullet of a bundled file that names a tool which the view hides is left out, and a file
+ * with no bullet left with it. The person's files stay whole. The servers of a file are those of its `servers` line that the
+ * view has, else (a file that applies by `identify`) every server of the view.
+ */
+export const viewHints = (files: readonly SkillHintFile[], view: Virtual | undefined): readonly SkillHintFile[] => {
+  if (view === undefined) return files
+  return files.flatMap(file => {
+    if (file.scope !== 'bundled') return [file]
+    const [head, ...bullets] = file.text.split(/^(?=- )/m)
+    const named = parseHint(file.text, file.file, file.scope).servers.map(s => s.toLowerCase())
+    const all = [...view.servers.keys()]
+    const own = all.filter(key => named.includes(key.toLowerCase()))
+    const keys = own.length > 0 ? own : all
+    const kept = bullets.filter(bullet =>
+      HINTED_TOOLS.every(
+        tool => !new RegExp(`\\b${tool}\\b`).test(bullet) || keys.some(key => inViewTool(view, key, tool)),
+      ),
+    )
+    if (kept.length === bullets.length) return [file]
+    return kept.length === 0 ? [] : [{ ...file, text: head + kept.join('') }]
   })
 }
