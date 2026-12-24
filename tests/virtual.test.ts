@@ -14,7 +14,7 @@ import { askedVirtual, unknownViewText, functionsInView, narrowConfig } from '..
 import { oldPin, pinState } from '../src/core/onboardtasks.ts'
 import { clientLaunches } from '../src/host/onboardtasks.ts'
 import { runVirtual } from '../src/host/virtualcommand.ts'
-import { selectedView, viewWarnings, VIRTUAL_SINCE } from '../src/core/virtualcommand.ts'
+import { installedCopies, selectedView, viewWarnings, VIRTUAL_SINCE } from '../src/core/virtualcommand.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
 import { runRun } from '../src/host/runcommand.ts'
 import { skillsServing, someSkillApplies } from '../src/host/skills.ts'
@@ -406,3 +406,30 @@ test(
     }
   },
 )
+
+test('a command line is read by its words, a path with a space as one', () => {
+  const copies = (command: string, ...args: string[]) => installedCopies({ command, args })
+  for (const [command, ...args] of [
+    ['C:/u/John Smith/npm/toolscript-mcp.cmd'],
+    ['cmd', '/c', 'C:/u/John Smith/npm/toolscript-mcp.cmd'],
+    ['cmd', '/c', '"C:/u/John Smith/npm/toolscript-mcp.cmd" --virtual uat'],
+    ['pwsh', '-File', 'C:/u/John Smith/npm/toolscript-mcp.ps1'],
+  ] as const)
+    assert.equal(copies(command!, ...args)?.[0], 'C:/u/John Smith/npm/node_modules/toolscript-mcp', command)
+  assert.equal(
+    copies('node', 'C:/u/John Smith/npm/node_modules/toolscript-mcp/dist/host/main.js')?.[0],
+    'C:/u/John Smith/npm/node_modules/toolscript-mcp',
+  )
+  assert.equal(copies('npx', '-y', 'toolscript-mcp'), undefined)
+  assert.equal(copies('cmd', '/c', 'npx -y toolscript-mcp --virtual uat'), undefined)
+  // What runs cannot be told: it is not checked.
+  assert.deepEqual(copies('node', 'C:/u/toolscript-mcp/cli.js'), [])
+  assert.deepEqual(copies('wrapper', 'toolscript-mcp'), [])
+})
+
+test('only a version or a range is printed as a pin', () => {
+  const pin = (spec: string) => pinState('npx', [`--package=toolscript-mcp@${spec}`], VIRTUAL_SINCE)
+  for (const spec of ['1.1.6 MYTOKEN', '1.1.6 \u001b[2JSPOOF', '1.1.6 ||\nC: no problem found'])
+    assert.equal(pin(spec), 'unknown', JSON.stringify(spec))
+  assert.deepEqual(pin('1.0.0 ||\n 1.1.6'), { old: '1.0.0 || 1.1.6' })
+})

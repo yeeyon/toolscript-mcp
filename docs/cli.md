@@ -575,6 +575,8 @@ A client entry of this config is one that starts toolscript-mcp with it, by `--c
 - A client entry that selects a view that the config does not have, or gives `--virtual` two times.
 - A client entry that runs a version older than 1.1.7: a pin, a range, or an installed copy. Such a version does not start with the key `virtual`.
 
+The check does not recognise a renamed clone, a tarball URL or a `github:` spec as an old version.
+
 It warns when a view holds a bridge, the Workspace tasks, or a tool with a name such as `bash`, `run_command`, `fetch` or `http_request`.
 A warning does not change the exit code. The check of tool names uses the stored lists only.
 

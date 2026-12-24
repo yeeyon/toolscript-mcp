@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { allowCommand, commandStart } from '../core/commands.ts'
 import { configPath, parseConfig, type Config, type Env } from '../core/config.ts'
 import { clientProblem, scopedFiles, stdioLaunches } from '../core/init.ts'
-import { isToolscriptEntry, type ClientEntry } from '../core/virtualcommand.ts'
+import { isToolscriptEntry, wordsOf, type ClientEntry } from '../core/virtualcommand.ts'
 import {
   chooseTasks,
   configFlag,
@@ -465,17 +465,27 @@ export const clientLaunches = async (
   const config = real(file) ?? file
   // A client does not get these from the shell of this command.
   const theirEnv = { ...env, TOOLSCRIPT_CONFIG: undefined, TOOLSCRIPT_VIRTUAL: undefined }
-  const isOurs = (launch: ClientEntry): boolean => {
-    if (!isToolscriptEntry(launch)) return false
-    const theirs = configPath(configFlag(launch.args), { ...theirEnv, ...launch.env }, platform, home)
-    return isConfig(path.resolve(theirs), file, config, platform, real)
+  const unjudged: string[] = []
+  // Whether the entry reads this config. One whose config cannot be told is named with the reason, never left out in silence.
+  const isOurs = (launch: ClientEntry, who: string): boolean => {
+    const flag = configFlag(wordsOf(launch.command, launch.args))
+    const named = configPath(flag, { ...theirEnv, ...launch.env }, platform, home)
+    const theirs = path.resolve(named)
+    const variable = named.includes('${')
+    if (!variable && isConfig(theirs, file, config, platform, real)) return true
+    if (variable) unjudged.push(who + ': its config path holds a variable')
+    else if (platform === 'win32' && reachesNetwork(theirs))
+      unjudged.push(who + ': its config is on another computer, which is not contacted')
+    else if (!path.isAbsolute(named)) unjudged.push(who + ': its config path is relative')
+    return false
   }
   const launches = reads.flatMap(read =>
     stdioLaunches(read, platform)
-      .filter(isOurs)
-      .map(launch => {
+      .filter(isToolscriptEntry)
+      .flatMap(launch => {
         const scope = read.scope === undefined ? '' : ' (' + read.scope + ' scope)'
-        return { launch, who: 'the entry ' + shown(launch.name) + ' of ' + read.client + scope }
+        const who = 'the entry ' + shown(launch.name) + ' of ' + read.client + scope
+        return isOurs(launch, who) ? [{ launch, who }] : []
       }),
   )
   // The local and the user scope of Claude Code are one file.
@@ -487,7 +497,7 @@ export const clientLaunches = async (
         : [[read.path, 'the client file ' + printableText(read.path) + ' (' + read.client + '): ' + problem] as const]
     }),
   )
-  return { launches, unread: [...unread.values()] }
+  return { launches, unjudged, unread: [...unread.values()] }
 }
 
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
@@ -498,7 +508,7 @@ const oldEntries = async (options: DetectOptions): Promise<string[]> =>
     return [
       who +
         ' runs toolscript-mcp@' +
-        spec +
+        printableText(spec) +
         ', which refuses a config with "background". Change it to ' +
         KEY_SINCE +
         ' or later, or to no version, then run apply again',

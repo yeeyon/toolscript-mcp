@@ -882,6 +882,34 @@ test('virtual check warns of a stored tool of a view with the name of a shell', 
   assert.match(got.text, /no problem found, 1 thing not checked, 1 warning$/m)
 })
 
+test('virtual check says of each entry that it cannot judge, and prints nothing else of it', async () => {
+  const s = setup()
+  const npx = (...args) => ({ command: 'npx', args: ['-y', 'toolscript-mcp@1.1.6', ...args] })
+  const gone = path.join(s.tmp, 'alt.json')
+  rawClients(s, {
+    'by-reference': npx('--config', '${APPDATA}/toolscript-mcp/config.json'),
+    'by-variable': { ...npx(), env: { TOOLSCRIPT_CONFIG: '${APPDATA}/toolscript-mcp/config.json' } },
+    'by-relative': npx('--config', 'elsewhere.json'),
+    elsewhere: npx('--config', gone),
+    token: { command: 'npx', args: ['--package=toolscript-mcp@1.1.6 MYTOKEN', '--config', s.file] },
+    ...(process.platform === 'win32' && { 'by-network': npx('--config', '\\\\host.invalid\\s\\c.json') }),
+  })
+  const got = await cli(s, ['virtual', 'check'])
+  assert.equal(got.code, 0, got.text)
+  const named = ['by-reference', 'by-variable', 'by-relative', 'token']
+  if (process.platform === 'win32') named.push('by-network')
+  for (const name of named) assert.match(got.text, new RegExp(`^not checked: .*"${name}"`, 'm'))
+  assert.doesNotMatch(got.text, /elsewhere"|MYTOKEN|host\.invalid|APPDATA\}/)
+  // A command line of a shell names its config too.
+  rawClients(s, { 'shell-line': { command: 'cmd', args: ['/c', `npx -y toolscript-mcp@1.1.6 --config "${gone}"`] } })
+  fs.copyFileSync(s.file, gone)
+  const theirs = await cli({ ...s, file: gone }, ['virtual', 'check'])
+  assert.equal(theirs.code, 1, theirs.text)
+  assert.match(theirs.text, /"shell-line".*runs toolscript-mcp@1\.1\.6,/)
+  const usual = await cli(s, ['virtual', 'check'])
+  assert.doesNotMatch(usual.text, /shell-line/)
+})
+
 const versionOf = dir => JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8')).version
 
 for (const dir of OLD)

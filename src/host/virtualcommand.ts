@@ -69,7 +69,7 @@ const entryFindings = (config: Config, launches: Awaited<ReturnType<typeof clien
     if (pin === 'unknown') unchecked.push(`the version that ${who} runs`)
     else if (pin !== undefined)
       problems.push(
-        `${who} runs toolscript-mcp@${pin.old}, which refuses a config with "virtual". Change it to ${VIRTUAL_SINCE} or later, or to no version`,
+        `${who} runs toolscript-mcp@${printableText(pin.old)}, which refuses a config with "virtual". Change it to ${VIRTUAL_SINCE} or later, or to no version`,
       )
   }
   return { problems, unchecked }
@@ -151,7 +151,7 @@ export const runVirtual = async (args: readonly string[], io: CheckIo): Promise<
         list.tools.map(t => t.name),
       )
   }
-  const { launches, unread } = await clientLaunches({
+  const { launches, unjudged, unread } = await clientLaunches({
     root: process.cwd(),
     file,
     env: io.env,
@@ -178,7 +178,7 @@ export const runVirtual = async (args: readonly string[], io: CheckIo): Promise<
     stored,
   )
   const problems = [...entries.problems, ...found.problems]
-  const unchecked = [...unread, ...entries.unchecked, ...found.unchecked]
+  const unchecked = [...unread, ...unjudged, ...entries.unchecked, ...found.unchecked]
   const counts = [
     'no problem found',
     ...(unchecked.length > 0 ? [`${counted(unchecked.length, 'thing')} not checked`] : []),

@@ -284,7 +284,7 @@ export const pinState = (
           : rest.split(/\s/u)[0]!
     ).trim()
     const state = specState(spec, since)
-    if (state === 'old') return { old: spec }
+    if (state === 'old') return { old: spec.replace(/\s+/gu, ' ') }
     unknown ??= state === 'unknown' ? state : undefined
   }
   return unknown
@@ -312,9 +312,10 @@ const specState = (spec: string, since: string): SpecState => {
       .replace(/([<>]=?|[~^=])\s+/gu, '$1')
       .split(/\s+/u)
       .map(c => comparatorState(c, want))
+    // A word that is no comparator is not a range, so nothing of it is judged or printed.
+    if (comparators.includes('unknown')) return 'unknown'
     // The comparators of one alternative all hold, so one upper end below `since` is enough.
-    if (comparators.includes('old')) return 'old'
-    return comparators.includes('unknown') ? 'unknown' : 'new'
+    return comparators.includes('old') ? 'old' : 'new'
   })
   if (states.every(s => s === 'old')) return 'old'
   return states.includes('new') ? 'new' : 'unknown'

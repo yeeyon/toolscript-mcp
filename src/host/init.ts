@@ -32,7 +32,7 @@ import {
   type ProjectFolders,
 } from '../core/init.ts'
 import { errorText } from '../core/protocol.ts'
-import { reachesNetwork } from './netpath.ts'
+import { mayOpen } from './netpath.ts'
 import { readCodexClient } from './codex.ts'
 import { writeConfig } from './configfile.ts'
 
@@ -67,12 +67,11 @@ type FileRead = { kind: 'text'; text: string } | { kind: 'missing' } | { kind: '
  * FIFO there blocks a plain read: the open does not wait, and the check runs on the open file.
  *
  * `projectStart`: the start folder, given for a file that comes with a repository. On Windows such a file is then not
- * opened when it, or a link on its way, leads to another computer and the start folder does not (netpath.ts): a person who
- * works on a share chose that computer. The files of the person's home can be on a share for good reason.
+ * opened when it, or a link on its way, leads to a computer other than that of the start folder (netpath.ts): a person who
+ * works on a share chose that one computer. The files of the person's home can be on a share for good reason.
  */
 const readRegular = async (file: string, projectStart?: string): Promise<FileRead> => {
-  const ofRepo = projectStart !== undefined && process.platform === 'win32'
-  if (ofRepo && reachesNetwork(file) && !reachesNetwork(projectStart))
+  if (projectStart !== undefined && process.platform === 'win32' && !mayOpen(projectStart, file))
     return { kind: 'unreadable', error: 'it leads to another computer, which is not contacted' }
   let handle: fs.promises.FileHandle | undefined
   try {
@@ -141,6 +140,8 @@ export const projectFolders = async (start: string): Promise<ProjectFolders> => 
   const shared = upFrom(start)
   for (const dir of shared) {
     const dotGit = path.join(dir, '.git')
+    // A marker that leads to another computer is one, and is not opened.
+    if (process.platform === 'win32' && !mayOpen(start, dotGit)) return { start, local: dir, shared }
     // Open first. A directory can fail to open on Windows, and a FIFO must not wait for a writer.
     const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants
     const handle = await fs.promises

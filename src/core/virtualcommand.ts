@@ -21,9 +21,18 @@ export type ClientEntry = {
   readonly env: Readonly<Record<string, string>>
 }
 
-// `cmd /c` and `sh -c` hold the whole command line in one argument.
-const wordsOf = (command: string, args: readonly string[]): string[] =>
-  [command, ...args].flatMap(a => a.split(/\s+/)).map(w => w.replace(/^["']+|["']+$/g, ''))
+const ABSOLUTE = /^(?:[\\/]|[A-Za-z]:[\\/])/
+
+/**
+ * The words of an entry. `cmd /c` and `sh -c` hold a whole command line in one argument, which is split, with a quoted part
+ * as one. A path is one word, also with a space in it, as a user name often has.
+ */
+export const wordsOf = (command: string, args: readonly string[]): string[] =>
+  [command, ...args].flatMap(arg =>
+    ABSOLUTE.test(arg) && !/\s--?\w/.test(arg)
+      ? [arg]
+      : (arg.match(/(?:"[^"]*"|'[^']*'|[^\s"'])+/g) ?? []).map(word => word.replace(/["']/g, '')),
+  )
 
 export const isToolscriptEntry = ({ command, args }: Pick<ClientEntry, 'command' | 'args'>): boolean =>
   wordsOf(command, args).some(w => OURS.test(w))
@@ -43,12 +52,16 @@ export const selectedView = (entry: ClientEntry): { readonly view?: string; read
 
 const SHIM = /(?:^|[\\/])toolscript-mcp(?:\.(?:cmd|ps1|exe))?$/i
 const MAIN = /^(.*[\\/]toolscript-mcp)[\\/]dist[\\/]host[\\/]main\.js$/i
-const ABSOLUTE = /^(?:[\\/]|[A-Za-z]:[\\/])/
+const SHELL = /(?:^|[\\/])(?:cmd|sh|bash|zsh|pwsh|powershell)(?:\.exe)?$/i
+const SHELL_RUNS = /^(?:\/c|-c|-file|-command)$/i
+const RUNNER = /(?:^|[\\/])(?:npx|npm|pnpm|pnpx|yarn|bun|bunx)(?:\.(?:cmd|ps1|exe))?$/i
+// The package by its name, which a runner takes from the registry.
+const PACKAGE = /^(?:--package=|-p=)?toolscript-mcp(?:@[^\\/]*)?$/
 
 /**
  * The folders where the copy of toolscript-mcp that an entry runs can be, when it names no version: the package of a path
- * to its main.js, or of a shim of npm. Empty: it runs an installed copy that cannot be told. Undefined: it runs no
- * installed copy, as `npx toolscript-mcp`.
+ * to its main.js, or of a shim of npm. Empty: what it runs cannot be told. Undefined: a runner takes the package from the
+ * registry, as `npx toolscript-mcp`.
  */
 export const installedCopies = ({
   command,
@@ -60,10 +73,10 @@ export const installedCopies = ({
     if (main !== undefined) return ABSOLUTE.test(word) ? [main] : []
   }
   // The word that runs: the command, or the first word of a command line of a shell.
-  const shell = words.findIndex(w => w === '/c' || w === '-c')
-  const run = shell < 0 ? words[0]! : (words[shell + 1] ?? '')
-  if (!SHIM.test(run)) return undefined
-  if (!ABSOLUTE.test(run)) return []
+  const flag = SHELL.test(words[0]!) ? words.findIndex(w => SHELL_RUNS.test(w)) : -1
+  const run = flag < 0 ? words[0]! : (words[flag + 1] ?? '')
+  if (RUNNER.test(run)) return words.some(w => PACKAGE.test(w)) ? undefined : []
+  if (!SHIM.test(run) || !ABSOLUTE.test(run)) return []
   const dir = run.replace(SHIM, '')
   return ['node_modules', '../node_modules', '..', '../lib/node_modules'].map(up =>
     up === '..' ? `${dir}/../toolscript-mcp` : `${dir}/${up}/toolscript-mcp`,
