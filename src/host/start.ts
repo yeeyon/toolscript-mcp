@@ -59,9 +59,12 @@ export const loadConfig = (file: string, env: Env, platform: string): Loaded => 
  * command that starts or calls a server read their config here, so none of them sees a server outside the view. A view that the
  * config does not have is an error: there is no way back to the whole config.
  */
-export const loadViewConfig = (file: string, env: Env, platform: string, flag?: string): Loaded => {
+export const loadViewConfig = (file: string, env: Env, platform: string, flags: readonly string[] = []): Loaded => {
+  // Two names say two things, and the last one winning would be a silent choice.
+  if (flags.length > 1)
+    return { ok: false, lines: ['--virtual is given more than one time: give one name'], missing: false }
   const loaded = loadConfig(file, env, platform)
-  const asked = askedVirtual(flag, env)
+  const asked = askedVirtual(flags[0], env)
   if (!loaded.ok || asked === undefined) return loaded
   const config = narrowConfig(loaded.config, asked.name)
   if (config === undefined)

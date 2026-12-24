@@ -9,6 +9,8 @@ import readline from 'node:readline'
 
 const LOG = process.env.BENCH_LOG
 const names = ['list_things', ...Array.from({ length: 60 }, (_, i) => `get_thing_${i + 1}`)]
+// A test that needs a tool of another name.
+if (process.env.EXTRA_TOOL) names.push(process.env.EXTRA_TOOL)
 const TOOLS = names.map(name => ({
   name,
   description: `Read ${name.replaceAll('_', ' ')} of this account.`,

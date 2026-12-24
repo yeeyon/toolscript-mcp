@@ -39,6 +39,8 @@ import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import { RUN_USAGE, runRun } from './runcommand.ts'
+import { VIRTUAL_USAGE } from '../core/virtualcommand.ts'
+import { runVirtual } from './virtualcommand.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
@@ -75,6 +77,7 @@ const USAGE = [
   HINTS_USAGE,
   FUNCTIONS_USAGE,
   RUN_USAGE,
+  VIRTUAL_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -115,6 +118,7 @@ const COMMANDS = {
   hints: runHints,
   functions: runFunctions,
   run,
+  virtual: runVirtual,
 }
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))
@@ -127,10 +131,14 @@ if (refusal !== undefined) {
 }
 
 let flag: string | undefined
-let virtualFlag: string | undefined
+let virtualFlag: string[] | undefined
 try {
   const { values } = parseArgs({
-    options: { config: { type: 'string' }, virtual: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+    options: {
+      config: { type: 'string' },
+      virtual: { type: 'string', multiple: true },
+      help: { type: 'boolean', short: 'h' },
+    },
   })
   if (values.help) {
     for (const line of USAGE) console.error(line)

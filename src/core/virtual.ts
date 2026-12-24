@@ -14,6 +14,7 @@ import { WORKSPACE_KEY } from './workspace.ts'
  */
 export type Virtual = {
   readonly name: string
+  readonly description?: string
   readonly servers: ReadonlySet<ServerKey>
   readonly hidden: ReadonlySet<ServerKey>
 }
@@ -50,10 +51,6 @@ export const unknownViewText = (
   const listed = names.length === 0 ? 'It has none' : `Its virtual servers: ${names.slice(0, SHOWN_VIEWS).join(', ')}`
   return `${asked.from}: the config ${file} has no virtual server ${printable(JSON.stringify(asked.name))}. ${listed}${more > 0 ? `, and ${more} more` : ''}`
 }
-
-/** Why a command that runs a program without the server refuses while the environment asks for a view: it would run wider. */
-export const noViewText = (command: string): string =>
-  `${command} does not take a virtual server yet, and TOOLSCRIPT_VIRTUAL is set: unset it to run on the whole config`
 
 /**
  * The config as the view `name` has it, or undefined when the config has no such view. Only the servers of the view stay, so

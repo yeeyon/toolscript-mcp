@@ -40,7 +40,8 @@ So no view is wider than the flat config. A reviewer checks this in the parser a
 - An unknown view name stops the start. There is no way back to the flat config.
 - A fault in any view stops the start, also in a view that no one selected. An unknown key in a view is such a fault. So a
   config that uses a key of a later version does not run wider on this one.
-- `run` and `functions try` take no view yet. With `TOOLSCRIPT_VIRTUAL` set, they refuse.
+- `run --virtual <name>` and `TOOLSCRIPT_VIRTUAL` give `run` and `functions try` the same view. A program or draft that names a
+  server outside it connects no server.
 
 ## Threat model
 
@@ -72,5 +73,5 @@ description is the person's own: when it names a hidden server in prose, a model
 
 ## Later slices
 
-`tools` globs and `policy` inside a view, `from` for one name for twins, virtual tools, `virtual list|check` and `run --virtual`.
+`tools` globs and `policy` inside a view, `from` for one name for twins, and virtual tools.
 Each adds a key to `parseVirtual` and a field to `Virtual`. The tool globs need one more test beside `inView`, on the tool name.

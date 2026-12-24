@@ -2,7 +2,6 @@
 // model, in the sandbox of a session, under its policy and guard. stdout gets only the result, as one JSON value, and everything
 // else goes to stderr. Nobody can be asked, so what a session would ask about is not run.
 
-import { noViewText } from '../core/virtual.ts'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -13,7 +12,7 @@ import { configPath, invalidReason, type ServerKey } from '../core/config.ts'
 import { MAX_DRAFT_BYTES, MAX_ARGS_BYTES, argsFrom, tryProgram, withoutFooter } from '../core/functionstry.ts'
 import { appPath } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
-import { errorText, splitToolName, typoOf } from '../core/protocol.ts'
+import { errorText, splitToolName } from '../core/protocol.ts'
 import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
 import {
   MAX_RUN_SECONDS,
@@ -29,13 +28,13 @@ import {
 } from '../core/runcommand.ts'
 import { createGuard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
-import { planOne, readGiven, runOne } from './oneshot.ts'
+import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
 import { appendRunLog } from './runlog.ts'
 import { readFunctions } from './skills.ts'
-import { loadConfig } from './start.ts'
+import { loadViewConfig } from './start.ts'
 
 export const RUN_USAGE =
-  'usage: toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]\n       toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]'
+  'usage: toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--virtual <name>] [--config <path>]\n       toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--virtual <name>] [--config <path>]'
 
 export type RunIo = CheckIo & {
   /** Writes the result to stdout. False when stdout was closed before the whole text. */
@@ -70,6 +69,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       args: [...args],
       options: {
         config: { type: 'string' },
+        virtual: { type: 'string', multiple: true },
         args: { type: 'string' },
         fn: { type: 'string' },
         writes: { type: 'boolean' },
@@ -98,12 +98,8 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     return 2
   }
 
-  if (io.env.TOOLSCRIPT_VIRTUAL !== undefined) {
-    io.print(noViewText('run'))
-    return 1
-  }
   const file = configPath(values.config, io.env, io.platform, io.home)
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform, values.virtual)
   if (!loaded.ok) {
     io.print(loaded.lines.join('\n'))
     return 1
@@ -128,8 +124,12 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
 
   let program: string
   if (values.fn !== undefined) {
-    if (!readFunctions(io.home, () => {}).some(f => f.name === values.fn)) {
-      io.print(`no saved function is named ${printableText(values.fn)}`)
+    // In a view, a function that reaches outside it is a function that nobody saved, as for a session.
+    // The person asked for it by name, so a function that the view leaves out is told apart from one that nobody saved.
+    const fn = readFunctions(io.home, () => {}).find(f => f.name === values.fn)
+    const why = fn ? leftOut(fn, config.virtual, io.home) : `no saved function is named ${printableText(values.fn)}`
+    if (why !== undefined) {
+      io.print(why)
       return 1
     }
     program = tryProgram(values.fn, callArgs)
@@ -162,6 +162,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
         chars: text.length,
         calls,
         known: new Set(tools),
+        ...(config.virtual !== undefined && { virtual: config.virtual.name }),
         ...(plan.used.length > 0 && { functions: plan.used }),
       })
       await appendRunLog(io.home, runLine(record), io.print)
@@ -175,19 +176,9 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       `not run: a name built at run time in ${where} cannot be checked before the run. Name each tool as a literal in call(...).`,
     ])
   }
-  // A name with no server part is left to the check of the run, which says what is wrong with it.
+  const missing = missingServers(plan.tools, config, file)
+  if (missing !== undefined) return refuse(missing.lines, missing.tools)
   const named = plan.tools.filter(t => splitToolName(t) !== undefined)
-  const missing = named.filter(t => !config.servers.has(splitToolName(t)!.server as ServerKey))
-  if (missing.length > 0) {
-    const keys = [...new Set(missing.map(t => splitToolName(t)!.server))]
-    return refuse(
-      keys.map(key => {
-        const near = typoOf(key, [...config.servers.keys()])
-        return `not run: no server ${printableText(key)} in ${printableText(path.resolve(file))}${near === undefined ? '' : ` (did you mean ${printableText(near)}?)`}. No server was connected and no call was made.`
-      }),
-      missing,
-    )
-  }
   // An entry with errors never connects, so no allow rule would help: the reason is the one of a session.
   const broken = [...new Set(named.map(t => splitToolName(t)!.server as ServerKey))].flatMap(key => {
     const entry = config.servers.get(key)!

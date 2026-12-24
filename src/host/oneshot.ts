@@ -3,12 +3,14 @@
 // code does not name is refused at the call, and without `writes` so is a tool that its server does not mark read-only.
 
 import fs from 'node:fs'
+import path from 'node:path'
+import { functionsInView, type Virtual } from '../core/virtual.ts'
 import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
 import { loginReason, protocolOf, type Config, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { usedFunctions, type SavedFunction } from '../core/functions.ts'
 import { buildsNames, toolsNamed, writeTools } from '../core/functionstry.ts'
 import { printableText } from '../core/policy.ts'
-import { savedFiles, splitToolName, type RunnerDone, type RunnerError } from '../core/protocol.ts'
+import { savedFiles, splitToolName, typoOf, type RunnerDone, type RunnerError } from '../core/protocol.ts'
 import type { CallLog, RunEnding } from '../core/runlog.ts'
 import type { Guard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
@@ -76,7 +78,11 @@ export type Plan = {
  * `drafts` wins by name, as `libOf` of the run does: one resolution, so the gate checks the function that runs.
  */
 export const planOne = (program: string, config: Config, home: string, drafts: readonly SavedFunction[] = []): Plan => {
-  const saved = new Map<string, SavedFunction>(readFunctions(home, () => {}).map(s => [s.name, s]))
+  const views = functionsInView(
+    readFunctions(home, () => {}),
+    config.virtual,
+  )
+  const saved = new Map<string, SavedFunction>(views.map(s => [s.name, s]))
   for (const draft of drafts) saved.set(draft.name, draft)
   const used = usedFunctions(program, saved).map(n => saved.get(n)!)
   const builder = used.find(u => buildsNames(u.code))
@@ -89,6 +95,40 @@ export const planOne = (program: string, config: Config, home: string, drafts: r
     used: used.map(f => f.name),
     ...(built !== undefined && { built }),
   }
+}
+
+/**
+ * The refusal of the tools whose server the config does not hold, one line for each server, before any server is connected.
+ * In a view, a server outside it gets the same text as a key that no config holds. Undefined when each server is there.
+ */
+export const missingServers = (
+  tools: readonly string[],
+  config: Config,
+  file: string,
+): { readonly lines: readonly string[]; readonly tools: readonly string[] } | undefined => {
+  // A name with no server part is left to the check of the run, which says what is wrong with it.
+  const missing = tools.filter(t => {
+    const server = splitToolName(t)?.server
+    return server !== undefined && !config.servers.has(server as ServerKey)
+  })
+  if (missing.length === 0) return undefined
+  const lines = [...new Set(missing.map(t => splitToolName(t)!.server))].map(key => {
+    const near = typoOf(key, [...config.servers.keys()])
+    return `not run: no server ${printableText(key)} in ${printableText(path.resolve(file))}${near === undefined ? '' : ` (did you mean ${printableText(near)}?)`}. No server was connected and no call was made.`
+  })
+  return { lines, tools: missing }
+}
+
+/** Why the view leaves the function `fn` out, for the person who asked for it by name. Undefined when the view has it. */
+export const leftOut = (fn: SavedFunction, view: Virtual | undefined, home: string): string | undefined => {
+  let why: string | undefined
+  const others = readFunctions(home, () => {}).filter(f => f.name !== fn.name)
+  functionsInView([fn, ...others], view, (name, key, holder) => {
+    if (name !== fn.name) return
+    const who = holder === name ? 'it' : `lib.${holder}, which it uses,`
+    why = `lib.${name} is left out of the virtual server ${view!.name}: ${who} names the server ${key}, which is outside it`
+  })
+  return why
 }
 
 export type OneShot = {

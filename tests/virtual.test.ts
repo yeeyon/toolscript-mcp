@@ -11,6 +11,10 @@ import { functionsOf } from '../src/core/functions.ts'
 import { parseRunLine, runLine, runRecord } from '../src/core/runlog.ts'
 import { describeSkills } from '../src/core/skills.ts'
 import { askedVirtual, unknownViewText, functionsInView, narrowConfig } from '../src/core/virtual.ts'
+import { oldPin, pinState } from '../src/core/onboardtasks.ts'
+import { clientLaunches } from '../src/host/onboardtasks.ts'
+import { runVirtual } from '../src/host/virtualcommand.ts'
+import { installedCopies, selectedView, viewWarnings, VIRTUAL_SINCE } from '../src/core/virtualcommand.ts'
 import { runFunctions } from '../src/host/functionstry.ts'
 import { runRun } from '../src/host/runcommand.ts'
 import { skillsServing, someSkillApplies } from '../src/host/skills.ts'
@@ -239,24 +243,193 @@ test('a run-log line keeps the name of the view', () => {
   assert.equal(runRecord(input).virtual, undefined)
 })
 
-test('run and functions try refuse while TOOLSCRIPT_VIRTUAL is set, as they would run on the whole config', async () => {
+test('run and functions try never fall back to the whole config for a view that cannot be had', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-home-'))
+  const config = path.join(home, 'config.json')
+  fs.writeFileSync(config, JSON.stringify({ mcpServers: { a: SERVER }, virtual: { uat: { servers: { a: {} } } } }))
   const printed: string[] = []
   const io = {
-    env: { TOOLSCRIPT_VIRTUAL: 'uat' },
+    env: { TOOLSCRIPT_VIRTUAL: 'prod' },
     platform: process.platform,
-    home: path.join(os.tmpdir(), 'toolscript-virtual-no-home'),
+    home,
     version: '0.0.0',
     launch: { kind: 'npx' as const },
     print: (line: string) => printed.push(line),
+    write: async () => true,
   }
-  assert.equal(await runRun(['--fn', 'x'], { ...io, write: async () => true }), 1)
-  assert.match(printed.join('\n'), /run does not take a virtual server yet/)
-  printed.length = 0
   const draft = path.join(import.meta.dirname, 'fixtures', 'virtual-draft.md')
-  assert.equal(await runFunctions(['try', draft], io), 1)
-  assert.match(printed.join('\n'), /functions try does not take a virtual server yet/)
-  // Set but empty is set: neither runs on the whole config.
-  const empty = { ...io, env: { TOOLSCRIPT_VIRTUAL: '' } }
-  assert.equal(await runRun(['--fn', 'x'], { ...empty, write: async () => true }), 1)
-  assert.equal(await runFunctions(['try', draft], empty), 1)
+  const commands = [
+    () => runRun(['--fn', 'x', '--config', config], io),
+    () => runFunctions(['try', draft, '--config', config], io),
+  ]
+  try {
+    for (const run of commands) {
+      printed.length = 0
+      assert.equal(await run(), 1)
+      assert.match(printed.join('\n'), /has no virtual server "prod"/)
+      printed.length = 0
+      io.env = { TOOLSCRIPT_VIRTUAL: '' }
+      assert.equal(await run(), 1)
+      assert.match(printed.join('\n'), /TOOLSCRIPT_VIRTUAL is set but empty/)
+      io.env = { TOOLSCRIPT_VIRTUAL: 'prod' }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a client entry selects a view only when it starts toolscript-mcp, by its flag or else its variable', () => {
+  const of = (command: string, args: string[], env: Record<string, string> = {}) => selectedView({ command, args, env })
+  assert.deepEqual(of('cmd', ['/c', 'npx -y toolscript-mcp@1.1.7 --virtual "uat"']), { view: 'uat' })
+  assert.deepEqual(of('node', ['C:\\src\\toolscript-mcp\\dist\\host\\main.js', '--virtual=uat']), { view: 'uat' })
+  assert.deepEqual(of('toolscript-mcp', [], { TOOLSCRIPT_VIRTUAL: 'down' }), { view: 'down' })
+  assert.deepEqual(of('npx', ['toolscript-mcp']), { view: undefined })
+  assert.equal(of('npx', ['my-toolscript-mcp', '--virtual', 'uat']), undefined)
+})
+
+test('a view is warned of a tool by its whole name, and a pin is old when no version of it reaches the views', () => {
+  const parsed = config({ mcpServers: { a: SERVER }, virtual: { uat: { servers: { a: {} } } } })
+  const view = parsed.virtuals!.get('uat')!
+  assert.deepEqual(
+    viewWarnings(view, parsed, () => ['fetch_issue', 'execution_log', 'list_shells']),
+    [],
+  )
+  const [warning] = viewWarnings(view, parsed, () => ['run_command', 'Fetch', 'get_thing'])
+  assert.match(warning!, /: run_command, Fetch$/)
+  const pinned = (spec: string) => oldPin('npx', [`toolscript-mcp@${spec}`], VIRTUAL_SINCE)
+  for (const spec of ['1.1.6', '~1.0.0', '1.0', '0.9.0']) assert.equal(pinned(spec), spec)
+  for (const spec of ['1.1.7', '^1.1.0', '~1.1.0', '1', 'latest']) assert.equal(pinned(spec), undefined, spec)
+})
+
+test('the config of a client entry never touches a network path, and another program is not looked at', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-unc-'))
+  const file = path.join(home, 'config.json')
+  const UNC = '\\\\host.invalid\\s\\c.json'
+  const entry = (...args: string[]) => ({ command: 'npx', args })
+  const mcpServers = {
+    other: entry('x', '--config', path.join(home, 'other.json')),
+    // The network paths are those of Windows: elsewhere a look at them contacts no host.
+    ...(process.platform === 'win32' && {
+      slashes: entry('toolscript-mcp', '--config', '//host.invalid/s/c.json'),
+      env: { ...entry('toolscript-mcp'), env: { TOOLSCRIPT_CONFIG: UNC } },
+    }),
+    mine: entry('toolscript-mcp', '--config', file),
+  }
+  try {
+    fs.writeFileSync(path.join(home, '.mcp.json'), JSON.stringify({ mcpServers }))
+    const touched: string[] = []
+    const { launches } = await clientLaunches(
+      { root: home, file, home, platform: process.platform, env: { CODEX_HOME: path.join(home, '.codex') } },
+      p => {
+        touched.push(p)
+        return p
+      },
+    )
+    assert.deepEqual(
+      launches.map(l => l.launch.name),
+      ['mine'],
+    )
+    assert.ok(touched.includes(file))
+    assert.deepEqual(
+      touched.filter(p => p !== file),
+      [],
+    )
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('a client entry of toolscript-mcp is known by its cmd form, and two --virtual flags are no view', () => {
+  const of = (command: string, args: string[]) => selectedView({ command, args, env: {} })
+  for (const command of ['toolscript-mcp.cmd', 'C:\\npm\\toolscript-mcp.ps1', '/usr/bin/toolscript-mcp.exe'])
+    assert.deepEqual(of(command, ['--virtual', 'uat']), { view: 'uat' })
+  assert.deepEqual(of('npx', ['--package=toolscript-mcp@1.1.7', 'x', '--virtual=uat']), { view: 'uat' })
+  assert.deepEqual(of('toolscript-mcp', ['--virtual=uat', '--virtual', 'down']), { twice: true })
+})
+
+test('a pin is old when no version of its range reaches the views, and a form that is not understood is not checked', () => {
+  const pin = (...args: string[]) => pinState('npx', args, VIRTUAL_SINCE)
+  const old = ['<1.1.7', '<=1.1.6', '>=1.0.0 <1.1.7', '>= 1.0.0 < 1.1.7', '1.0.0 - 1.1.6', '1.1.6 || <1.0', '<1.1']
+  for (const spec of old) {
+    assert.deepEqual(pin(`toolscript-mcp@${spec}`), { old: spec }, spec)
+    assert.deepEqual(pin(`--package=toolscript-mcp@${spec}`), { old: spec }, spec)
+  }
+  assert.deepEqual(pinState('cmd', ['/c', 'npx -y "toolscript-mcp@<1.1.7" --virtual uat'], VIRTUAL_SINCE), {
+    old: '<1.1.7',
+  })
+  assert.deepEqual(pin('toolscript-mcp@1.1.5 '), { old: '1.1.5' })
+  for (const spec of ['<=1.1.7', '<1.2', '>=1.0.0', '1.1.6 || 1.1.7', '>=1.1.0 <2', 'latest', '*'])
+    assert.equal(pin(`toolscript-mcp@${spec}`), undefined, spec)
+  for (const spec of ['next', 'file:../x', '${VERSION}', '1.1.7-rc.1', 'github:a/b'])
+    assert.equal(pin(`toolscript-mcp@${spec}`), 'unknown', spec)
+})
+
+test(
+  'the package.json of an installed copy is not read through a link to another computer',
+  {
+    skip: process.platform !== 'win32',
+  },
+  async t => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-copy-')))
+    const file = path.join(home, 'config.json')
+    const before = process.cwd()
+    try {
+      const outside = path.join(home, 'outside')
+      fs.mkdirSync(outside)
+      fs.writeFileSync(path.join(outside, 'package.json'), '{"name":"toolscript-mcp","version":"1.1.6"}')
+      fs.symlinkSync(outside, path.join(home, 'toolscript-mcp'), 'junction')
+      const config = { mcpServers: { s: { command: 'node' } }, virtual: { uat: { servers: { s: {} } } } }
+      fs.writeFileSync(file, JSON.stringify(config))
+      const main = path.join(home, 'toolscript-mcp', 'dist', 'host', 'main.js')
+      const mine = { command: 'node', args: [main, '--config', file] }
+      fs.writeFileSync(path.join(home, '.mcp.json'), JSON.stringify({ mcpServers: { mine } }))
+      t.mock.method(fs, 'readlinkSync', () => '\\\\host.invalid\\share')
+      const opened: string[] = []
+      const open = fs.openSync
+      t.mock.method(fs, 'openSync', (name: string, ...rest: [number]) => {
+        opened.push(name)
+        return open(name, ...rest)
+      })
+      process.chdir(home)
+      let out = ''
+      const env = { CODEX_HOME: path.join(home, '.codex') }
+      const io = { env, platform: process.platform, home, print: (text: string) => void (out += text) }
+      assert.equal(await runVirtual(['check', '--config', file], io as never), 0, out)
+      assert.match(out, /not checked: the version that the entry "mine"/)
+      assert.deepEqual(
+        opened.filter(name => name.endsWith('package.json')),
+        [],
+      )
+    } finally {
+      process.chdir(before)
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  },
+)
+
+test('a command line is read by its words, a path with a space as one', () => {
+  const copies = (command: string, ...args: string[]) => installedCopies({ command, args })
+  for (const [command, ...args] of [
+    ['C:/u/John Smith/npm/toolscript-mcp.cmd'],
+    ['cmd', '/c', 'C:/u/John Smith/npm/toolscript-mcp.cmd'],
+    ['cmd', '/c', '"C:/u/John Smith/npm/toolscript-mcp.cmd" --virtual uat'],
+    ['pwsh', '-File', 'C:/u/John Smith/npm/toolscript-mcp.ps1'],
+  ] as const)
+    assert.equal(copies(command!, ...args)?.[0], 'C:/u/John Smith/npm/node_modules/toolscript-mcp', command)
+  assert.equal(
+    copies('node', 'C:/u/John Smith/npm/node_modules/toolscript-mcp/dist/host/main.js')?.[0],
+    'C:/u/John Smith/npm/node_modules/toolscript-mcp',
+  )
+  assert.equal(copies('npx', '-y', 'toolscript-mcp'), undefined)
+  assert.equal(copies('cmd', '/c', 'npx -y toolscript-mcp --virtual uat'), undefined)
+  // What runs cannot be told: it is not checked.
+  assert.deepEqual(copies('node', 'C:/u/toolscript-mcp/cli.js'), [])
+  assert.deepEqual(copies('wrapper', 'toolscript-mcp'), [])
+})
+
+test('only a version or a range is printed as a pin', () => {
+  const pin = (spec: string) => pinState('npx', [`--package=toolscript-mcp@${spec}`], VIRTUAL_SINCE)
+  for (const spec of ['1.1.6 MYTOKEN', '1.1.6 \u001b[2JSPOOF', '1.1.6 ||\nC: no problem found'])
+    assert.equal(pin(spec), 'unknown', JSON.stringify(spec))
+  assert.deepEqual(pin('1.0.0 ||\n 1.1.6'), { old: '1.0.0 || 1.1.6' })
 })

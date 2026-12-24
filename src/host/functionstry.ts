@@ -5,7 +5,6 @@
 // a session. It cannot ask a person, so a tool that needs one refuses the run with the usual text and no call is made. Without
 // `--writes`, a tool that its server does not mark read-only is not run.
 
-import { noViewText } from '../core/virtual.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -33,8 +32,8 @@ import {
 import { decide, printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import type { CheckIo } from './diagnose.ts'
-import { planOne, readGiven, runOne } from './oneshot.ts'
-import { loadConfig } from './start.ts'
+import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
+import { loadConfig, loadViewConfig } from './start.ts'
 import { readFunctionFiles } from './skills.ts'
 import { SKILL_MAX_FILES } from '../core/skills.ts'
 
@@ -149,12 +148,9 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
     return 1
   }
 
-  if (sub === 'try' && io.env.TOOLSCRIPT_VIRTUAL !== undefined) {
-    io.print(noViewText('functions try'))
-    return 1
-  }
   const file = configPath(parsed.values.config, io.env, io.platform, io.home)
-  const loaded = loadConfig(file, io.env, io.platform)
+  // A trial runs in the view of TOOLSCRIPT_VIRTUAL. `check` starts nothing and reads the whole config.
+  const loaded = (sub === 'try' ? loadViewConfig : loadConfig)(file, io.env, io.platform)
   if (!loaded.ok) {
     io.print(loaded.lines.join('\n'))
     return 1
@@ -199,6 +195,18 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
   // The functions that the program uses (the draft, and the saved ones that it calls): their tools decide what is connected and
   // whether the trial may run.
   const plan = planOne(program, config, io.home, [fn])
+  // In a view, a draft that names a server outside it connects nothing, as `run` does.
+  const missing = config.virtual && missingServers(plan.tools, config, file)
+  if (missing) {
+    io.print(missing.lines.join('\n'))
+    return 1
+  }
+  // And a draft that the view would leave out of a session does not run, so a trial says what a session does.
+  const out = leftOut(fn, config.virtual, io.home)
+  if (out !== undefined) {
+    io.print(out)
+    return 1
+  }
   // A name built at run time cannot be checked before the run, and the command cannot ask: it refuses the run, before any server is
   // connected, so not even a literal call of the same function is made.
   if (plan.built !== undefined) {

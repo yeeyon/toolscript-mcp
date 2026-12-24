@@ -11,6 +11,7 @@ import { TASK_NAME } from '../src/core/task.ts'
 import { chooseTasks, ONBOARD_TASKS_USAGE, taskLines, type Input, type Npm } from '../src/core/onboardtasks.ts'
 import { detectLines, scan } from '../src/host/onboardtasks.ts'
 import { reachesNetwork } from '../src/host/netpath.ts'
+import { projectFolders, readClient, runInit } from '../src/host/init.ts'
 import { runOnboard } from '../src/host/onboard.ts'
 
 const folders: string[] = []
@@ -348,6 +349,109 @@ describe('onboard tasks: review findings', () => {
       ).candidates.map(c => c.name)
     assert.match(at('v1')[0]!, /^a-[0-9a-f]{6}-build$/u)
     assert.deepEqual(at('v1'), at('v2'))
+  })
+
+  test('a link of a project to another computer is never opened', { skip: process.platform !== 'win32' }, async t => {
+    // Junctions stand in for links to a share, and only the read of the link is changed.
+    const outside = temp({ 'settings.json': '{}' })
+    const home = temp()
+    const root = temp()
+    for (const name of ['.mcp.json', '.claude']) fs.symlinkSync(outside, path.join(root, name), 'junction')
+    t.mock.method(fs, 'readlinkSync', () => '\\\\host.invalid\\share')
+    const opened: string[] = []
+    const open = fs.promises.open
+    t.mock.method(fs.promises, 'open', (file: string, ...rest: []) => {
+      opened.push(file)
+      return open(file, ...rest)
+    })
+    const read = await readClient(
+      { client: 'claude-code', scope: 'project', path: `${root}/.mcp.json`, project: root },
+      {},
+      home,
+      root,
+    )
+    assert.deepEqual(read.kind === 'unreadable' && read.error, 'it leads to another computer, which is not contacted')
+    const env = { HOME: home, USERPROFILE: home, APPDATA: home, CODEX_HOME: home }
+    const args = ['--list', '--project', root, '--config', path.join(home, 'config.json')]
+    await runInit(args, env, process.platform, home, () => {}, { node: process.execPath, main: 'main.js' } as never)
+    assert.deepEqual(
+      opened.filter(file => file.startsWith(root) && /mcp\.json|\.claude/.test(file)),
+      [],
+    )
+  })
+
+  test(
+    'a project that is on a share itself is read, also the folders up from it',
+    { skip: process.platform !== 'win32' },
+    async t => {
+      const outside = temp({ 'x.json': '{}' })
+      const root = temp({ '.mcp.json': '{"mcpServers":{}}' })
+      const up = temp()
+      fs.symlinkSync(outside, path.join(up, '.mcp.json'), 'junction')
+      // The start folder of the person: a local link of theirs to a share.
+      fs.symlinkSync(root, path.join(up, 'mine'), 'junction')
+      fs.mkdirSync(path.join(up, 'local'))
+      t.mock.method(fs, 'readlinkSync', () => '\\\\host.invalid\\share')
+      // Nothing of that computer is looked up.
+      const lstat = fs.lstatSync
+      t.mock.method(fs, 'lstatSync', (file: string, ...rest: []) => {
+        if (file.startsWith('\\\\')) throw Object.assign(new Error('none'), { code: 'ENOENT' })
+        return lstat(file, ...rest)
+      })
+      const read = async (dir: string, start: string) => {
+        const file = { client: 'claude-code', scope: 'project', path: `${dir}/.mcp.json`, project: dir } as const
+        const got = await readClient(file, {}, outside, start)
+        return got.kind === 'unreadable' ? got.error : got.kind
+      }
+      const refused = 'it leads to another computer, which is not contacted'
+      // A folder up is judged by the start folder.
+      assert.equal(await read(up, path.join(up, 'local')), refused)
+      assert.equal(await read(up, path.join(up, 'mine')), 'not a regular file')
+      assert.equal(await read(up, '\\\\host.invalid\\share\\project'), 'not a regular file')
+      // The file of the start folder, reached through the person's link.
+      assert.equal(await read(path.join(up, 'mine'), path.join(up, 'mine')), 'text')
+    },
+  )
+
+  test('a start folder on one computer allows that computer only', { skip: process.platform !== 'win32' }, async t => {
+    const outside = temp({ 'x.json': '{}' })
+    const root = temp()
+    for (const name of ['.mcp.json', '.git', 'mine']) fs.symlinkSync(outside, path.join(root, name), 'junction')
+    const targets: Record<string, string> = { mine: '\\\\host.invalid\\share' }
+    t.mock.method(fs, 'readlinkSync', (file: string) => targets[path.basename(file)] ?? assert.fail(file))
+    // Nothing of the two computers is looked up.
+    const lstat = fs.lstatSync
+    t.mock.method(fs, 'lstatSync', (file: string, ...rest: []) => {
+      if (file.startsWith('\\\\')) throw Object.assign(new Error('none'), { code: 'ENOENT' })
+      return lstat(file, ...rest)
+    })
+    const file = { client: 'claude-code', scope: 'project', path: `${root}/.mcp.json`, project: root } as const
+    const read = async (start: string) => {
+      const got = await readClient(file, {}, outside, start)
+      return got.kind === 'unreadable' ? got.error : got.kind
+    }
+    const refused = 'it leads to another computer, which is not contacted'
+    for (const [target, allowed] of [
+      ['\\\\HOST.invalid\\other', true],
+      ['\\??\\UNC\\host.invalid\\share', true],
+      ['\\\\other.invalid\\share', false],
+      ['\\\\?\\Volume{0}\\x', false],
+    ] as const) {
+      targets['.mcp.json'] = targets['.git'] = target
+      assert.equal((await read(path.join(root, 'mine'))) !== refused, allowed, target)
+      assert.equal(await read(root), refused, target)
+    }
+    const opened: string[] = []
+    const open = fs.promises.open
+    t.mock.method(fs.promises, 'open', (name: string, ...rest: []) => {
+      opened.push(name)
+      return open(name, ...rest)
+    })
+    assert.equal((await projectFolders(root)).local, root)
+    assert.deepEqual(
+      opened.filter(name => name === path.join(root, '.git')),
+      [],
+    )
   })
 
   test('a link to another computer is reported and never opened', { skip: process.platform !== 'win32' }, async t => {
