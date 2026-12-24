@@ -88,7 +88,8 @@ the server, `doctor`, `tools` and `login` apply a view. `parseVirtual` in `confi
     (pure): all tools that can show when their blocks are at most 3,000 characters ("These are all n" only with nothing left out,
     else "except for these k of n"), else the tools with a matching learned shape, newest change of a shape first; hints after
     them (1,500). Fixed lines say that the descriptions are the servers' text and that saved functions exist. Invisible
-    characters are removed (`clean` of `skills.ts`), the text is well formed, rendering stops at the budget and a schema of
+    characters are removed from descriptions and notes (`clean` of `skills.ts`), a tool whose call would change is left out,
+    the text is well formed, rendering stops at the budget and a schema of
     over 2,000 values is never rendered. The Workspace tools count in n from the config
     (`workspaceNames`) and never show. `doctor` reports a cold start: a lazy server with a stored list is asleep. `inlineClient` gates by `clientInfo.name`:
     `claude-code` gets the server instructions (at most 4,096 characters, `instructionsFor` of `sdk/server.ts`, at

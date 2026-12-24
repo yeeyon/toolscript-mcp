@@ -244,3 +244,29 @@ test('rendering stops at the budget, and a schema of extreme size is never rende
 test('the wait for the servers is one second', () => {
   assert.equal(INLINE_WAIT_MS, 1000)
 })
+
+test('a value or an argument name is never shown changed: the tool is left out', () => {
+  const family = '\u{1F468}\u200d\u{1F469}'
+  const odd = [
+    { type: 'object', properties: { emoji: { type: 'string', enum: [family] } } },
+    { type: 'object', properties: { 'mi\u200ckh': { type: 'string' } } },
+    { type: 'object', properties: { kind: { const: 'soft\u00adhyphen' } } },
+  ]
+  for (const inputSchema of odd) {
+    const react = { name: 'react', description: 'React.', inputSchema }
+    const found = inlineCatalog(input([server('a', react, tool('one'))]))
+    assert.doesNotMatch(found.text, /mcp__a__react/, JSON.stringify(inputSchema))
+    assert.deepEqual(REST.exec(found.text)?.slice(1), ['1', '2'])
+  }
+  // A note is only text to read: it is cleaned, and its tool shows.
+  const noted = { type: 'object', properties: { id: { type: 'string', description: 'The\u200b id.' } } }
+  const found = inlineCatalog(input([server('a', { name: 'get', description: 'Get.', inputSchema: noted })]))
+  assert.match(found.text, /The id\./)
+  assert.ok(ALL.test(found.text) && !found.text.includes('\u200b'), found.text)
+})
+
+test('a result shape that would show changed is left out, and its tool still shows', () => {
+  const found = inlineCatalog(input([server('a', tool('one'))], { shapes: new Map([['mcp__a__one', '{mi\u200ckh}']]) }))
+  assert.match(found.text, /mcp__a__one/)
+  assert.doesNotMatch(found.text, /returned earlier|mikh/)
+})

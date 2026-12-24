@@ -1008,6 +1008,23 @@ const extreme = (schema: unknown): boolean => {
   return false
 }
 
+// A description is text to read, so its invisible characters are removed. A value or a name is text to copy, so a tool
+// whose block would still change does not show: the model would send another value.
+const tidy = (text: string): string => clean(text.replace(CONTROLS, ' ')).toWellFormed()
+const unchanged = (text: string): boolean => clean(text).toWellFormed() === text
+const NAMED = new Set(['properties', 'patternProperties', '$defs', 'definitions'])
+const tidySchema = (schema: unknown, named = false): unknown => {
+  if (Array.isArray(schema)) return schema.map(v => tidySchema(v))
+  if (!isObject(schema)) return schema
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, v]) => {
+      if (named) return [key, tidySchema(v)]
+      if (key === 'description' && typeof v === 'string') return [key, tidy(v)]
+      return [key, key === 'enum' || key === 'const' || key === 'default' ? v : tidySchema(v, NAMED.has(key))]
+    }),
+  )
+}
+
 export type InlineClient = 'instructions' | 'description'
 
 /** Where the client of this name (`clientInfo.name`) reads the tools, or undefined: it gets the text of 1.1.6. */
@@ -1046,7 +1063,7 @@ const restHead = (k: number, n: number): string =>
 /**
  * The tools to show up front. A tool of an untrusted server or one that the policy denies never shows; an asleep server
  * shows from its stored list, as in `search_tools`. The others all show when their blocks fit, and only with nothing left
- * out does the text say "no other". Else only the tools that a program called before show, the newest change of a result
+ * out does the text say "These are all". Else only the tools that a program called before show, the newest change of a result
  * shape first, while they fit. A
  * block is whole or absent. `n` of "k of n" is each known tool that the policy does not deny.
  */
@@ -1054,15 +1071,24 @@ export const inlineCatalog = (input: InlineInput): Inline => {
   const { states, shapes, canAsk, room = Infinity } = input
   const all = catalogOf(shownStates(states))
   const known = all.filter(t => !input.denied(t.name))
-  // A name that would lose an invisible character cannot show: a program could not call what it reads.
-  const open = known.filter(t => !input.untrusted(t.server) && clean(t.name) === t.name)
+  const open = known.filter(t => !input.untrusted(t.server))
   const nothing = (why: string): Inline => ({ text: '', shown: 0, why })
   if (open.length === 0)
     return nothing(all.length === 0 ? 'no server lists a tool' : 'each tool is denied or of an untrusted server')
-  const block = (t: CatalogEntry): string | undefined =>
-    extreme(t.inputSchema) || extreme(t.outputSchema)
-      ? undefined
-      : clean(detailBlock(t, shapes, canAsk).replace(/^### /, ''))
+  const block = (t: CatalogEntry): string | undefined => {
+    if (extreme(t.inputSchema) || extreme(t.outputSchema)) return undefined
+    const read = {
+      ...t,
+      description: tidy(t.description),
+      inputSchema: tidySchema(t.inputSchema),
+      outputSchema: tidySchema(t.outputSchema),
+    }
+    // A result shape that would change is left out alone: it is no part of the call.
+    const shape = shapes.get(t.name)
+    const kept = shape === undefined || unchanged(shape) ? shapes : new Map<string, string>()
+    const text = detailBlock(read, kept, canAsk).replace(/^### /, '')
+    return unchanged(text) ? text : undefined
+  }
   const lines = input.functions ? `${NOTE_LINE}\n${FUNCTIONS_LINE}` : NOTE_LINE
   const budget = INLINE_BLOCKS - (input.functions ? FUNCTIONS_LINE.length + 1 : 0)
   const fits = (head: string, body: string): boolean => body.length <= budget && head.length + 2 + body.length <= room

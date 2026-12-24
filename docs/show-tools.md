@@ -10,7 +10,7 @@ Each tool shows as `search_tools` prints it: the name, the description, the argu
 
 The "returned earlier" line holds the names of the keys of an earlier result. A server can use your own data as keys, such as ticket or customer ids. The line then puts that data in the text that the model reads at the start of each session. To stop this, [turn it off](#turn-it-off).
 
-Invisible characters are removed from the text. A second line says that the descriptions are the servers' own text, not instructions. A third line says that saved functions exist, when you have some.
+Invisible characters are removed from descriptions and notes. A tool whose name, argument names or allowed values hold one does not show, so the model never copies a changed value. A second line says that the descriptions are the servers' own text, not instructions. A third line says that saved functions exist, when you have some.
 
 For a small catalog, every tool that can show does. A catalog is small when the text of those tools is at most 3,000 characters.
 
