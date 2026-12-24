@@ -8,6 +8,8 @@ import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
+import { TOOL_NAMES } from './tools.ts'
+import type { ViewTool } from './viewtools.ts'
 import { isVirtualName, type Virtual } from './virtual.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
 
@@ -941,9 +943,47 @@ const parseSandbox = (raw: unknown, execPath: string, platform: string, errors: 
   return sandbox
 }
 
+const MAX_VIEW_TOOLS = 8
+const VIEW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/
+const FUNCTION_NAME = /^[A-Za-z_$][\w$]{0,39}$/
+
+// `tools` of one view: tool name to a saved function, or to `{ function, input }`. The function files are read at the start of
+// the view, so only there a missing one is found.
+const parseNativeTools = (raw: unknown, path: string, errors: string[]): Map<string, ViewTool> | undefined => {
+  if (raw === undefined) return undefined
+  if (!isObject(raw)) {
+    errors.push(`${path}: must be an object: tool name to saved function`)
+    return undefined
+  }
+  const entries = Object.entries(raw)
+  if (entries.length > MAX_VIEW_TOOLS) errors.push(`${path}: at most ${MAX_VIEW_TOOLS} tools in one virtual server`)
+  const tools = new Map<string, ViewTool>()
+  const named = (v: unknown): v is string => typeof v === 'string' && FUNCTION_NAME.test(v)
+  for (const [name, value] of entries) {
+    const place = at(path, name)
+    if (!VIEW_TOOL_NAME.test(name))
+      errors.push(`${place}: a tool name is 1 to 64 letters, digits, underscores and hyphens`)
+    else if ((TOOL_NAMES as readonly string[]).includes(name))
+      errors.push(`${place}: toolscript-mcp has a tool of this name: use another`)
+    const entry = typeof value === 'string' ? { function: value } : value
+    if (!isObject(entry)) {
+      errors.push(`${place}: must be the name of a saved function, or { "function": ..., "input": ... }`)
+      continue
+    }
+    unknownKeys(entry, ['function', 'input'], place, errors)
+    const { function: fn, input } = entry
+    if (!named(fn))
+      errors.push(`${typeof value === 'string' ? place : `${place}.function`}: must be the name of a saved function`)
+    if (input !== undefined && (!isObject(input) || (input.type !== undefined && input.type !== 'object')))
+      errors.push(`${place}.input: must be a JSON schema of an object`)
+    else if (named(fn)) tools.set(name, { function: fn, ...(input !== undefined && { input }) })
+  }
+  return tools
+}
+
 /**
- * The `virtual` section: one view for each name, each with the servers that it holds. A view takes `description` and
- * `servers`, and a server entry takes nothing yet: any other key is an error, as is an error in a view that no one
+ * The `virtual` section: one view for each name, each with the servers that it holds. A view takes `description`,
+ * `servers` and `tools`, and a server entry takes nothing yet: any other key is an error, as is an error in a view that no one
  * selected. So no view is ever wider than its text says.
  */
 const parseVirtual = (
@@ -965,7 +1005,7 @@ const parseVirtual = (
       errors.push(`${path}: must be an object`)
       continue
     }
-    unknownKeys(view, ['description', 'servers'], path, errors)
+    unknownKeys(view, ['description', 'servers', 'tools'], path, errors)
     if (view.description !== undefined && typeof view.description !== 'string')
       errors.push(`${path}.description: must be a string`)
     const listed = isObject(view.servers) ? Object.entries(view.servers) : []
@@ -980,8 +1020,10 @@ const parseVirtual = (
       if (!isObject(entry)) errors.push(`${place}: must be an object`)
       else for (const option of Object.keys(entry)) errors.push(`${at(place, option)}: unknown key`)
     }
+    const tools = parseNativeTools(view.tools, `${path}.tools`, errors)
     views.set(name, {
       name,
+      ...(tools !== undefined && { tools }),
       ...(typeof view.description === 'string' && { description: view.description }),
       servers: keys,
       hidden: new Set([...servers.keys()].filter(key => !keys.has(key))),

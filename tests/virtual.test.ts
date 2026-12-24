@@ -66,7 +66,7 @@ test('each fault of a view is one error that names its place', () => {
   one({ uat: { servers: { a: true } } }, 'virtual.uat.servers.a: must be an object')
   // The keys of later slices are unknown keys today, so a view that needs them never runs wider than its text.
   one({ uat: { servers: { a: {} }, policy: [{ match: 'mcp__a__*', action: 'allow' }] } }, 'virtual.uat.policy: unknown')
-  one({ uat: { servers: { a: {} }, tools: {} } }, 'virtual.uat.tools: unknown')
+  one({ uat: { servers: { a: {} }, toolz: {} } }, 'virtual.uat.toolz: unknown')
   one({ uat: { servers: { a: { tools: ['get_*'] } } } }, 'virtual.uat.servers.a.tools: unknown')
   one({ uat: { servers: { a: { from: 'a' } } } }, 'virtual.uat.servers.a.from: unknown')
 })

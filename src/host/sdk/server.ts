@@ -17,6 +17,7 @@ import {
 } from '@modelcontextprotocol/server'
 
 export { Server, inputRequired, ProtocolError, ProtocolErrorCode }
+export { fromJsonSchema } from '@modelcontextprotocol/server'
 export { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio'
 export type { CallToolResult, InputRequiredResult, Transport } from '@modelcontextprotocol/server'
 

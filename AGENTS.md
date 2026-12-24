@@ -34,7 +34,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   of a bridge or a change tool of Workspace only when its match starts with `mcp__<key>__` (`needs` and `counts` in
   `policy.ts`). `policy.ts` takes one `Guards` value: the bridges, and whether the built-in Workspace is on, so that
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
-  run and their text. `virtual.ts` (issue #203, `docs/adr/0203-virtual-mcp.md`) holds the views: `inView`, the one decision of what a view holds,
+  run and their text. `virtual.ts` (issue #203, `docs/adr/0203-virtual-mcp.md`) holds the views (`viewtools.ts`: the saved functions that a view offers as tools, `tools` of a view, read one time at the start; `src/host/viewtools.ts` loads them and checks the arguments): `inView`, the one decision of what a view holds,
   `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, and `functionsInView`, which the three
   readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `loadViewConfig` of `src/host/start.ts` is where
 the server, `doctor`, `tools`, `login`, `run` and `functions try` apply a view. `parseVirtual` in `config.ts` reads the section. `virtualcommand.ts` holds the pure parts of `virtual list|check` (the view that a client entry selects, the warnings, the lines). Tests: `tests/virtual.test.ts`,
@@ -229,7 +229,8 @@ the server, `doctor`, `tools`, `login`, `run` and `functions try` apply a view. 
     and counts how often the model picks `run_code`. `--dry-run` starts no run. Results in `RESULTS.md`. The view arms
     `flat`, `flat-aa` and `view` (issue #203) run toolscript over the 14 fake servers of `virtual-data.mjs` (850 tools;
     `virtual-server.mjs` serves all but `bench`), and count wrong-tool and wrong-environment calls from one log for each
-    server (`tally`, `tests/bench-virtual.test.ts`). Results in `RESULTS-virtual.md`.
+    server (`tally`, `tests/bench-virtual.test.ts`). `view-tools` (slice 6, gate B) is `view` with three saved functions as tools, and
+    adds three tasks that repeat their jobs. Results in `RESULTS-virtual.md`.
   - `interactive.mjs`: direct tools, Claude Code Code Mode and toolscript-mcp in the interactive TUI. Results in
     `RESULTS-codemode.md`. `spend.mjs` holds its spend cap. `arms.mjs` holds the pure parts of the 1.1.0 regression bench (no pty,
     no spend; `tests/bench-arms.test.ts`): the arms `toolscript-1.0.5` (the build of `--base`), `toolscript-legacy` (the build of
