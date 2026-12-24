@@ -2275,10 +2275,21 @@ export const RUN_DESCRIPTION_FOLLOWING = RUN_DESCRIPTION.replace(
   '- await sleep(ms) -> waits, within the time limit of the run. Never sleep or recall for a call that moved to the background: end your turn, its result comes by itself',
 )
 
+// The two lines of RUN_DESCRIPTION that the description of Codex replaces (1.1.7, the tools shown up front).
+const FIND_LINE = 'Find tools and their argument types with search_tools first.'
+const RECALL_LINE = '- await recall(n) -> result #n of an earlier run, with no new call'
+// A model read the line above as "what my last program returned".
+const RECALL_LINE_CODEX =
+  '- await recall(n) -> the result of tool call #n of an earlier run, as call() returned it (not what that program returned), with no new call'
+
+/** The `run_code` description of Codex: `tools`, when there are any, in the place of the line about search_tools. */
+export const inlineDescription = (description: string, tools: string): string =>
+  description.replace(FIND_LINE, () => tools || FIND_LINE).replace(RECALL_LINE, RECALL_LINE_CODEX)
+
 export const SEARCH_DESCRIPTION = `Find the tools of the MCP servers that toolscript connects to, to call them in run_code. Give keywords (for example "jira issue create"); get the matching tool names, their descriptions and argument types, and the servers that failed to connect. An empty query lists the servers, and "Not connected" the ones still down after a reconnect. A server key lists its tools.`
 
 // Claude Code cuts the instructions of a server at this length.
-const INSTRUCTIONS_MAX = 4096
+export const INSTRUCTIONS_MAX = 4096
 // A session that also had the servers as direct tools never called run_code (#47), so the text names when to prefer it.
 const INSTRUCTIONS_USE = `Find their tools with search_tools, then call them from one JavaScript program with run_code: only what the program returns comes back. Prefer run_code to their direct tools for several calls, a write and its check, or a part of a large result.`
 // The built-in workspace could not bind from the config at the start. The model reads that it is gone, not why.

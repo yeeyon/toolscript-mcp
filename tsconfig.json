@@ -4,7 +4,7 @@
   // builds with tsconfig.host.json.
   "compilerOptions": {
     "target": "es2023",
-    "lib": ["es2023"],
+    "lib": ["es2023", "es2024.string"],
     "module": "nodenext",
     "strict": true,
     "noUncheckedIndexedAccess": true,

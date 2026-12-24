@@ -303,6 +303,7 @@ describe('doctor', () => {
       'servers',
       'workspace',
       'protocol',
+      'inline',
       'skills',
       'share',
       'lazy',

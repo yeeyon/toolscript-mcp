@@ -95,8 +95,9 @@ const nameOf = (stem: string, n: number): string => {
 }
 
 // Control and format characters (bidi marks, zero-width characters) and the line and paragraph separators are removed,
-// except a line feed and a tab, so a body holds no escape sequence, carriage return or hidden text direction.
-const clean = (text: string): string =>
+// except a line feed and a tab, so a body holds no escape sequence, carriage return or hidden text direction. The tools
+// shown before a search use it too.
+export const clean = (text: string): string =>
   text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, c => (c === '\n' || c === '\t' ? c : ''))
 
 // At most `max` characters, never half a surrogate pair, then the cut line.

@@ -91,6 +91,8 @@ jobs:
         run: |
           (cd "$RUNNER_TEMP" && npm pack toolscript-mcp@1.1.5 && mkdir v115 && tar -xzf toolscript-mcp-1.1.5.tgz -C v115)
           node tests/virtual.e2e.mjs --old "$RUNNER_TEMP/v115/package"
+      - if: matrix.shard == 'e2e-a'
+        run: node tests/inline.e2e.mjs
       # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
       # runs in unit and the others in e2e-a.
       - if: matrix.shard == 'e2e-b' || (runner.os == 'macOS' && matrix.shard == 'e2e-a')

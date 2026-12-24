@@ -47,11 +47,28 @@ const BAD_CALL = 'Invalid tools/call request: '
  * client may read that code or text, so the answer is mapped back here, in the hook that the SDK documents for this.
  */
 export class HostServer extends Server {
+  /**
+   * The instructions for a client, or undefined for the server's own. The host sets it. It is asked at `initialize` (the name of
+   * the params) and at `server/discover` (the name of the envelope), the two replies that carry instructions.
+   */
+  instructionsFor: ((client: unknown, capabilities: unknown) => Promise<string> | undefined) | undefined
+
   protected override _wrapHandler(
     method: string,
     handler: (request: JSONRPCRequest, ctx: ServerContext) => Promise<Result>,
   ): (request: JSONRPCRequest, ctx: ServerContext) => Promise<Result> {
     const wrapped = super._wrapHandler(method, handler)
+    if (method === 'initialize' || method === 'server/discover')
+      return async (request, ctx) => {
+        const result = await wrapped(request, ctx)
+        const params = request.params as { clientInfo?: unknown; capabilities?: unknown } | undefined
+        const first = method === 'initialize'
+        const text = this.instructionsFor?.(
+          nameOf(first ? params?.clientInfo : envelopeOf(ctx)?.[CLIENT_INFO]),
+          first ? params?.capabilities : requestCapabilities(ctx),
+        )
+        return text === undefined ? result : { ...result, instructions: await text }
+      }
     return method !== 'tools/call'
       ? wrapped
       : async (request, ctx) => {
@@ -72,8 +89,11 @@ export class HostServer extends Server {
 }
 
 const CLIENT_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
-export const requestCapabilities = (ctx: ServerContext): unknown =>
-  (ctx.mcpReq.envelope as Record<string, unknown> | undefined)?.[CLIENT_CAPABILITIES]
+const CLIENT_INFO = 'io.modelcontextprotocol/clientInfo'
+const envelopeOf = (ctx: ServerContext) => ctx.mcpReq.envelope as Record<string, unknown> | undefined
+export const requestCapabilities = (ctx: ServerContext): unknown => envelopeOf(ctx)?.[CLIENT_CAPABILITIES]
+/** The `name` of a `clientInfo`: client data, so the host only compares it. */
+const nameOf = (info: unknown): unknown => (info as { name?: unknown } | undefined)?.name
 
 type ToolResult = CallToolResult | InputRequiredResult | CreateTaskResult
 
@@ -130,9 +150,19 @@ export const toToolList = (listed: ListedTools): ListToolsResult => ({
   })),
 })
 
-/** Answers `tools/list`. The handler gets the client capabilities of the request, when it names them. */
-export const onListTools = (target: Server, handler: (capabilities: unknown) => ListedTools): void =>
-  target.setRequestHandler('tools/list', (_, ctx): ListToolsResult => toToolList(handler(requestCapabilities(ctx))))
+/**
+ * Answers `tools/list`. The handler gets the client capabilities of the request, when it names them, and the name of the
+ * client: from the envelope of a 2026-07-28 request, else from `initialize`.
+ */
+export const onListTools = (
+  target: Server,
+  handler: (capabilities: unknown, client: unknown) => ListedTools | Promise<ListedTools>,
+): void =>
+  target.setRequestHandler('tools/list', (_, ctx): ListToolsResult | Promise<ListToolsResult> => {
+    const client = nameOf(envelopeOf(ctx)?.[CLIENT_INFO] ?? target.getClientVersion())
+    const listed = handler(requestCapabilities(ctx), client)
+    return listed instanceof Promise ? listed.then(toToolList) : toToolList(listed)
+  })
 
 /** Answers `tools/call`. */
 export const onCallTool = (

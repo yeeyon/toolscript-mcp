@@ -696,6 +696,7 @@ const steps = (c: ClientResult, start: CommandStart, configFile: string, platfor
       `    args = [${[...args, '--config', configFile].map(a => text(a)).join(', ')}]`,
       '    default_tools_approval_mode = "approve"',
       '  With "approve", Codex passes every call to toolscript-mcp, which checks its own policy. Without it, codex exec refuses every MCP call.',
+      '  Optional: to load the toolscript tools with no tool search, see https://github.com/yeeyon/toolscript-mcp/blob/main/docs/install.md#load-the-tools-directly-in-codex',
       '  Then start a new Codex session.',
     ]
   }
