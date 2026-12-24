@@ -284,8 +284,9 @@ const cases = {
   },
 
   'a plain call that fails and that nothing awaits is the error of the run too': async () => {
+    // Two calls, one after the other: when the second answers, both failures are in. After one, the last can still come.
     const r = await run(
-      `["a", "b"].forEach(key => call("mcp__s__fail", { key }))\nawait call("mcp__s__t")\nreturn "moved 2"`,
+      `["a", "b"].forEach(key => call("mcp__s__fail", { key }))\nawait call("mcp__s__t")\nawait call("mcp__s__t")\nreturn "moved 2"`,
     )
     assert.match(r.outcome.message, /^Error: boom\nand 1 more\nThe program did not wait /)
     assert.deepEqual(r.outcome.logs, ['the program returned: "moved 2"'])

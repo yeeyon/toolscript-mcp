@@ -42,6 +42,7 @@ import { writeConfig } from './configfile.ts'
 import type { CheckIo } from './diagnose.ts'
 import { projectFolders, readClient } from './init.ts'
 import { dropLock, takeLock } from './oauthlock.ts'
+import { reachesNetwork, withoutLongPrefix } from './netpath.ts'
 import { readRegular } from './regularfile.ts'
 import { loadConfig } from './start.ts'
 import { bindStep } from './workspace/bind.ts'
@@ -71,8 +72,9 @@ const LINK = 'it is a link, which the scan does not follow'
 /** The most links to folders that get a line each. */
 const LINK_LINES = 10
 
-/** True when the link `file` ends in a folder. */
+/** True when the link `file` ends in a folder, or on Windows on another computer, which nothing here contacts. */
 const isFolder = (file: string): boolean => {
+  if (process.platform === 'win32' && reachesNetwork(file)) return true
   try {
     return fs.statSync(file).isDirectory()
   } catch {
@@ -430,6 +432,16 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, head, windows: o.platform === 'win32' })
 }
 
+/**
+ * True when the config path `theirs` of a client entry is the file `config` (a real path; `file` is its text). A repository can
+ * hold that entry, so on Windows a path that leads to another computer is compared as text only (netpath.ts).
+ */
+export const isConfig = (theirs: string, file: string, config: string, platform: string): boolean => {
+  const named = platform === 'win32' ? withoutLongPrefix(theirs) : theirs
+  if (platform !== 'win32' || !reachesNetwork(named)) return (realDir(named) ?? named) === config
+  return [path.resolve(file), config].some(same => same.toLowerCase() === named.toLowerCase())
+}
+
 /** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
 const oldEntries = async ({ root, file, env, platform, home }: DetectOptions): Promise<string[]> => {
   const project = await projectFolders(root)
@@ -442,7 +454,7 @@ const oldEntries = async ({ root, file, env, platform, home }: DetectOptions): P
       const spec = oldPin(launch.command, launch.args)
       if (spec === undefined) return []
       const theirs = path.resolve(configPath(configFlag(launch.args), { ...env, ...launch.env }, platform, home))
-      if ((realDir(theirs) ?? theirs) !== config) return []
+      if (!isConfig(theirs, file, config, platform)) return []
       return [
         'the entry ' +
           shown(launch.name) +
