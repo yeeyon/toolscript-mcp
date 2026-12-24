@@ -13,6 +13,7 @@ import {
   type InlineInput,
   type ServerState,
 } from '../src/core/catalog.ts'
+import { INLINE_WAIT_MS } from '../src/host/inline.ts'
 import type { ServerKey } from '../src/core/config.ts'
 
 const tool = (name: string, description = `Read ${name}.`) => ({
@@ -238,4 +239,8 @@ test('rendering stops at the budget, and a schema of extreme size is never rende
   const found = inlineCatalog(input([server('a', wide, tool('one'))]))
   assert.doesNotMatch(found.text, /mcp__a__wide\n/)
   assert.deepEqual(REST.exec(found.text)?.slice(1), ['1', '2'])
+})
+
+test('the wait for the servers is one second', () => {
+  assert.equal(INLINE_WAIT_MS, 1000)
 })

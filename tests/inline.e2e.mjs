@@ -224,7 +224,7 @@ for (const era of ['legacy', 'auto']) {
     console.log(`     first tools/list: ${Math.round(ms)} ms for Codex, ${Math.round(plainMs)} ms for another client`)
     assert.ok(cold.includes(rest(2, 2)) && !cold.includes('no other'), cold)
     // The wait is at most 1,000 ms; the rest is the slack of a busy runner.
-    assert.ok(ms < plainMs + 3000, `${ms} ms against ${plainMs} ms`)
+    assert.ok(ms < plainMs + 2000, `${ms} ms against ${plainMs} ms`)
   })
 
   test(`${era}: with a big catalog, only a tool that a program called shows`, async () => {
