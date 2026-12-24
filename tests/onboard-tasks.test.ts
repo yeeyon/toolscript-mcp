@@ -10,6 +10,7 @@ import { parseConfig } from '../src/core/config.ts'
 import { TASK_NAME } from '../src/core/task.ts'
 import { chooseTasks, ONBOARD_TASKS_USAGE, taskLines, type Input, type Npm } from '../src/core/onboardtasks.ts'
 import { detectLines, scan } from '../src/host/onboardtasks.ts'
+import { reachesNetwork } from '../src/host/netpath.ts'
 import { runOnboard } from '../src/host/onboard.ts'
 
 const folders: string[] = []
@@ -347,6 +348,43 @@ describe('onboard tasks: review findings', () => {
       ).candidates.map(c => c.name)
     assert.match(at('v1')[0]!, /^a-[0-9a-f]{6}-build$/u)
     assert.deepEqual(at('v1'), at('v2'))
+  })
+
+  test('a link to another computer is reported and never opened', { skip: process.platform !== 'win32' }, async t => {
+    // A link to a share needs a right on Windows, so junctions stand in and only the read of the link is changed.
+    const outside = temp()
+    const root = temp({ 'package.json': pkg({ build: 'x' }) })
+    for (const name of ['share', 'hop', 'near']) fs.symlinkSync(outside, path.join(root, name), 'junction')
+    const targets: Record<string, string> = {
+      share: '\\\\host.invalid\\share',
+      hop: path.join(root, 'share', 'sub'),
+      near: '\\\\?\\' + outside,
+    }
+    t.mock.method(fs, 'readlinkSync', (file: string) => targets[path.basename(file)] ?? assert.fail(file))
+    const opened: string[] = []
+    const real = fs.statSync
+    t.mock.method(fs, 'statSync', (file: string, ...rest: []) => {
+      opened.push(path.basename(file))
+      return real(file, ...rest)
+    })
+    const { links } = scan(root, () => 0)
+    assert.deepEqual(links, ['hop', 'near', 'share'])
+    assert.deepEqual(opened, ['near'])
+    // The same rule for a config path that a client entry names.
+    assert.equal(reachesNetwork(path.join(root, 'hop', 'config.json')), true)
+    assert.equal(reachesNetwork(path.join(root, 'near', 'config.json')), false)
+    assert.equal(reachesNetwork(path.join(root, 'package.json')), false)
+    for (const target of [
+      '\\??\\Global\\UNC\\host.invalid\\share',
+      '\\\\?\\UNC\\host.invalid\\share',
+      '//host.invalid/share',
+    ]) {
+      targets.share = target
+      assert.equal(reachesNetwork(path.join(root, 'share', 'x')), true, target)
+    }
+    // A link that leads to itself ends.
+    targets.hop = path.join(root, 'hop')
+    assert.equal(reachesNetwork(path.join(root, 'hop')), true)
   })
 
   test('links: only an input name or a folder is reported, at most 10 folder lines, and none other changes the plan', async () => {
