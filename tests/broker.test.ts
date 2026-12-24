@@ -307,6 +307,46 @@ test('the broker checks the current log before each append and leaves a linked f
   assert.equal(fs.readFileSync(other, 'utf8'), 'unchanged')
 })
 
+test('a line that another broker writes at the same moment stays in the log', t => {
+  const file = path.join(fs.mkdtempSync(path.join(root, 'log-')), 'broker.log')
+  const log = makeLog(file)
+  log('start pid 1')
+  const real = fs.fstatSync
+  // The other broker writes its line after this one read the size of the file, and before it writes.
+  t.mock.method(
+    fs,
+    'fstatSync',
+    (...args: Parameters<typeof fs.fstatSync>) => {
+      const stat = real(...args)
+      fs.appendFileSync(file, 'other start pid 2\n')
+      return stat
+    },
+    { times: 1 },
+  )
+  log('listen')
+  assert.match(fs.readFileSync(file, 'utf8'), /^\S+ start pid 1\nother start pid 2\n\S+ listen\n$/)
+})
+
+test('two brokers that make the log at the same moment both keep their line', t => {
+  const file = path.join(fs.mkdtempSync(path.join(root, 'log-')), 'broker.log')
+  const real = fs.openSync
+  // The first open finds no file, and the other broker makes it before this one does.
+  t.mock.method(
+    fs,
+    'openSync',
+    (...args: Parameters<typeof fs.openSync>) => {
+      try {
+        return real(...args)
+      } finally {
+        fs.writeFileSync(file, 'other start pid 2\n')
+      }
+    },
+    { times: 1 },
+  )
+  makeLog(file)('start pid 1')
+  assert.match(fs.readFileSync(file, 'utf8'), /^other start pid 2\n\S+ start pid 1\n$/)
+})
+
 describe('attach and routing', () => {
   test('a link lists the tools and calls one, as it would on a direct child', async () => {
     const rig = await startRig()
