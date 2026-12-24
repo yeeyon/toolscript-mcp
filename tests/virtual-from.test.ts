@@ -8,7 +8,9 @@ import { parseConfig, type Config, type ServerKey } from '../src/core/config.ts'
 import { functionsOf } from '../src/core/functions.ts'
 import { approvalNote, askText, checkCall, decide, planRun, refusedReport } from '../src/core/policy.ts'
 import { functionsInView, modelConfig, narrowConfig, realShapes, viewKey, viewShapes } from '../src/core/virtual.ts'
+import { viewWarnings } from '../src/core/virtualcommand.ts'
 import { narrowDownstream, type Downstream } from '../src/host/downstream.ts'
+import { inlineFor } from '../src/host/inline.ts'
 
 const SERVER = { command: 'node', args: ['server.mjs'] }
 const parse = (raw: object, env: Record<string, string> = {}) =>
@@ -58,7 +60,7 @@ test('a rule of a view names the server key: the view name in a rule would match
   })
   assert.ok(!parsed.ok)
   assert.deepEqual(parsed.errors, [
-    "virtual.uat.policy[0].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__grafana-uat__",
+    "virtual.uat.policy[0].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__grafana-uat__, or for a word of a tool name start with mcp__*__",
   ])
 })
 
@@ -238,6 +240,8 @@ test('a rule that can match by the view name and not by the server key is a conf
     'mcp__*uat__delete*',
     'mcp__tracker__*',
     'mcp__*grafana*',
+    // The way out that the error names for a word of a tool name.
+    'mcp__*__*grafana*',
   ])
     assert.deepEqual(errors(match), [], match)
 })
@@ -288,4 +292,46 @@ test('an ask of the view, and the rule that a bridge needs, hold for a renamed s
   assert.ok(!refused.ok)
   assert.match(refused.error, /must start with mcp__claude-code__/)
   assert.match(refused.error, /\{"match": "mcp__claude-code__Bash", "action": "allow"\}/)
+})
+
+test('the Workspace tools that a view hides count in neither the tools shown up front nor the warnings', () => {
+  const extra = {
+    workspace: { roots: [{ path: '/work', tasks: { hello: { command: '/bin/echo' } } }] },
+    virtual: { uat: { servers: { grafana: { from: 'grafana-uat' }, workspace: { tools: ['read'] } } } },
+  }
+  const seen = modelConfig(viewConfig(extra))
+  const made = inlineFor(
+    {
+      config: seen,
+      states: [
+        { key: 'grafana' as ServerKey, status: 'connected', tools: [{ name: 'list_things', inputSchema: {} }] },
+        { key: 'workspace' as ServerKey, status: 'connecting' },
+      ],
+      policy: seen.policy,
+      learned: new Map(),
+      stored: {},
+      canAsk: true,
+      hints: () => [],
+      functions: () => [],
+    },
+    'instructions',
+    '',
+  )
+  assert.match(made.text, /\b2\b/)
+  assert.deepEqual(
+    viewWarnings(seen.virtual!, seen, () => []),
+    [],
+  )
+})
+
+test('a view warns of a risky tool of a renamed server only when the view has that tool', () => {
+  const of = (tools?: string[]) => {
+    const narrowed = narrowConfig(
+      config({ ...BASE, virtual: { v: { servers: { grafana: { from: 'grafana-uat', ...(tools && { tools }) } } } } }),
+      'v',
+    )!
+    return viewWarnings(narrowed.virtual!, narrowed, key => (key === 'grafana-uat' ? ['run_command', 'read'] : []))
+  }
+  assert.deepEqual(of(['read']), [])
+  assert.match(of()[0]!, /^grafana-uat has tools .*: run_command$/)
 })

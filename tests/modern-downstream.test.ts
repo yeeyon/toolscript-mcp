@@ -14,7 +14,7 @@ import { ChildTransport } from '../src/host/childtransport.ts'
 import { connectAll, type ConnectOptions, type Downstream, type ToolsStore } from '../src/host/downstream.ts'
 import type { Config } from '../src/core/config.ts'
 import { runLogFile } from '../src/core/paths.ts'
-import { INPUT_REQUIRED_TEXT, newKept } from '../src/core/protocol.ts'
+import { INPUT_REQUIRED_TEXT, newKept, savedFiles } from '../src/core/protocol.ts'
 import { runCode, type RunContext } from '../src/host/run.ts'
 import { callClientTool } from '../src/host/sdk/client.ts'
 import { storeFile } from '../src/host/oauth.ts'
@@ -1055,6 +1055,7 @@ describe('a call that a modern server answers with a request for input', () => {
       kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
+      saved: savedFiles(),
       shapes: new Map(),
       filesDir: path.join(home, 'files'),
       policyNote: '',
@@ -1180,6 +1181,7 @@ describe('an HTTP call on a 2026-07-28 link sends the Mcp-Param headers of its x
       kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
+      saved: savedFiles(),
       shapes: new Map(),
       filesDir: path.join(home, 'files'),
       policyNote: '',

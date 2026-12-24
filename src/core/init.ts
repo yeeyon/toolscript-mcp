@@ -297,6 +297,12 @@ const serversOf = (read: ClientRead, platform: string): { problem: string } | { 
   return isObject(list) ? { servers: Object.entries(list) } : { problem: '"mcpServers" is not an object' }
 }
 
+/** Why the entries of a client file that exists cannot be read, or undefined. */
+export const clientProblem = (read: ClientRead, platform: string): string | undefined => {
+  const found = serversOf(read, platform)
+  return 'problem' in found && found.problem !== NO_FILE ? found.problem : undefined
+}
+
 /** The stdio entries of a client file as they start: for the version pins that `onboard tasks --apply` looks for. */
 export const stdioLaunches = (
   read: ClientRead,
@@ -690,6 +696,7 @@ const steps = (c: ClientResult, start: CommandStart, configFile: string, platfor
       `    args = [${[...args, '--config', configFile].map(a => text(a)).join(', ')}]`,
       '    default_tools_approval_mode = "approve"',
       '  With "approve", Codex passes every call to toolscript-mcp, which checks its own policy. Without it, codex exec refuses every MCP call.',
+      '  Optional: to load the toolscript tools with no tool search, see https://github.com/yeeyon/toolscript-mcp/blob/main/docs/install.md#load-the-tools-directly-in-codex',
       '  Then start a new Codex session.',
     ]
   }

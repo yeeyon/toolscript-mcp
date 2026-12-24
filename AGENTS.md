@@ -38,7 +38,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, `inViewTool` (the tool globs of a view),
   which `narrowDownstream` of `src/host/downstream.ts` applies to every tool list, and `functionsInView`, which the three
   readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `loadViewConfig` of `src/host/start.ts` is where
-  the server, `doctor`, `tools` and `login` apply a view. `parseVirtual` in `config.ts` reads the section. Tests: `tests/virtual.test.ts`,
+  the server, `doctor`, `tools`, `login`, `run` and `functions try` apply a view. `parseVirtual` in `config.ts` reads the section. `virtualcommand.ts` holds the pure parts of `virtual list|check` (the view that a client entry selects, the warnings, the lines). Tests: `tests/virtual.test.ts`,
   `tests/virtual.e2e.mjs` (with `tests/virtual-server.mjs`). `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
   checks, such as `hiddenBy` (one glob covers another). `skills.ts` (issue #92, S1) is the pure mapping from hint files and saved
   functions to skill entries (`skillsOf`): which hint files apply, the name, the fixed description and the `SKILL.md` text of each
@@ -85,8 +85,24 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     asked. Its Workspace follows the roots of its client: the first call returns `input_required` with a roots request and a sealed state
     of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
+  - `inline.ts`: the tools shown before a search (1.1.7, `docs/show-tools.md`). The decision is `inlineCatalog` in `catalog.ts`
+    (pure): all tools that can show when their blocks are at most 3,000 characters ("These are all n" only with nothing left out,
+    else "except for these k of n"), else the tools with a matching learned shape, newest change of a shape first; hints after
+    them (1,500). Fixed lines say that the descriptions are the servers' text and that saved functions exist. Invisible
+    characters are removed from descriptions and notes (`clean` of `skills.ts`), a tool whose call would change is left out,
+    the text is well formed, rendering stops at the budget and a schema of
+    over 2,000 values is never rendered. The Workspace tools count in n from the config
+    (`workspaceNames`) and never show. `doctor` reports a cold start: a lazy server with a stored list is asleep. `inlineClient` gates by `clientInfo.name`:
+    `claude-code` gets the server instructions (at most 4,096 characters, `instructionsFor` of `sdk/server.ts`, at
+    `initialize` and `server/discover`), `codex-mcp-client` the `run_code` description (`inlineDescription`); any other
+    client gets no new byte. Computed one time for each process. `TOOLSCRIPT_INLINE=0` turns it off; `doctor` has the
+    `inline` line. Tests: `tests/inline.test.ts`, `tests/inline.e2e.mjs` (with `tests/inline-server.mjs`).
   - `run.ts`: one `run_code` call: the check before a run, the policy, the sandbox, the nested calls, saveFile,
     readFile (with `"base64"`, the bytes of a file in `written`, hash-checked, issue #287), recall and the result.
+    A file of `saveFile` is the state between programs (issue #90): `SavedFiles` in `protocol.ts` holds the names, sizes
+    and caps of the session (`reserveSave` counts a write before it starts), writes of one name in any case run in order
+    (`inTurn`), a read waits for no write, a write not started when its run is over is dropped, and `savedLine` is the
+    footer line, with no name after untrusted content. Tests: `tests/session-state.test.ts`, `tests/session-restart.e2e.mjs`.
     `sessionKept` picks a random first number for each client session. A restart discards all results (issue #90).
     Only a program that names `lib.<name>` reads the function folder (`readFunctions` of `skills.ts`); the check
     reads the program and the code of each used function alike (`Source`), and the sandbox gets the used functions only. A function grants nothing.
@@ -153,6 +169,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   - `skillsexport.ts`: `toolscript-mcp skills export|remove`: reads the function folder and `~/.toolscript-mcp/skills-export.json` only (no config, no client file, no server), a dry run unless `--apply`. It writes only `<target>/toolscript-<name>/SKILL.md`, the empty folder of a removed skill (`rmdir`, never recursive) and the manifest, and only a file whose SHA-256 the manifest holds. Creates are exclusive (`wx`), updates a temp file and rename after the hash check, one lock file guards the manifest. The running server never calls it. Tests: `tests/skills-export.test.ts`, `tests/skills-export-fs.test.ts` (temp HOME and target only), `tests/skills-export.e2e.mjs`.
   - `hintpending.ts` and `hints.ts`: hint proposals. Once approved, a hint file also shows in `search_tools` at the next search (`readHintFiles` of `skills.ts`, read at each search that can show a hint, and after a run with a failed call to a server; `server.ts` hands `searchResult` the reader as a thunk, so the overview and a result with no match read nothing). `proposeHint` (the handler of `add_hint`, only on a modern instance with `HostHooks.proposals`) writes only `~/.toolscript-mcp/hints/pending/<name>--<id>.md` (0600 temp file and exclusive link, folder 0700), starts, wakes and waits for no server, and takes no lock. `readRegular` is the capped reader for untrusted files. `hints.ts` is `toolscript-mcp hints list|approve [--as <name>] [--replace <n>:<hash>]|discard [--apply]` (`planApprove` with `replace` puts the bullet in place of bullet n through `replaceInFile`; `conflictBullets` is the may-conflict list of the dry run): it reads `pending/`, and for an approval the hint files of the person and the bundled ones (`reachingFiles`: the file that already reaches the server is the target, else `<server>.md`), a dry run unless `--apply`, one lock file (`hintsLockFile`) for `--apply`. Tests: `tests/proposal.test.ts`, `tests/proposal-fs.test.ts` (child: `tests/hints-child.ts`), `tests/hints.e2e.mjs`.
   - `oneshot.ts` and `runcommand.ts` (pure parts in `src/core/runcommand.ts`): `toolscript-mcp run <file.js>|--fn <name>` runs a program or a saved function with no client. `oneshot.ts` is the gate that it shares with `functions try`: `readGiven`, `planOne` (literal tools, built names, servers, before any connect) and `runOne` (connects only those, no login, no person to ask, read-only tools unless `writes`, then `runCode`). `run` also refuses an `ask` or `deny` tool before any server connects, with the `allow` command, writes one run-log line, saves no shape (`keepShapes`), takes `--timeout` as the run's `sandbox.timeoutSeconds`, and writes only the result to stdout (the exact block `writeResult` of `main.ts`, which `tests/code.check.mjs` allows). Tests: `tests/run-command.test.ts`, `tests/run-command.e2e.mjs`.
+  - `virtualcommand.ts`: `toolscript-mcp virtual list` and `virtual check [name]` (issue #203). It reads the whole config, the stored tool lists, the client files (`clientLaunches` of `onboardtasks.ts`, which looks at the path of a toolscript entry only and never at a network path) and the `package.json` of an installed copy that an entry runs, starts no server and writes nothing.
   - `functionstry.ts`: `toolscript-mcp functions check <file>` and `functions try <file> [--args] [--writes]` (issue #278). It reads the one file that it is given (a regular file, no link, 65,536 bytes, UTF-8) and writes no function file and no config. `check` starts no server. `try` connects only the servers that the code names as literals (`connectAll`, no login), and runs `return await lib.<name>(<args>)` once through `runCode` with the draft in `RunContext.functions` (it wins over the folder by name) and `onRan`, so the check before a run, the policy and the guard apply. `canAsk` is false, so an ask tool refuses with the usual text. A name built at run time (in the draft or in a saved function that it uses, counted on masked code) is refused before any server is connected, with its own text that names the function. Without `--writes`, a tool that its server does not mark `read-only` is not run. Tests: `tests/functions-try.test.ts`, `tests/functions-try.e2e.mjs` (with `tests/functions-try-server.mjs`).
   - `start.ts`: how the process started, the config read and the login command, shared by the server and the CLI.
   - `skills.ts`: the reader for `src/core/skills.ts` (issue #92, S1; `readFunctionFolder` gives `doctor` the files and the count of skipped ones): the bundled hints whose SHA-256 `hints/sha256.json` lists, the
@@ -168,7 +185,7 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     confined file system, with a proof of each open for each OS, the first-use test of the method, the identity of the
     root and a `Hook` that runs before each lookup of a name, so a test swaps a folder between two lookups. `provider.ts`:
     the in-process MCP server over an SDK `InMemoryTransport`, one handler for each entry of `WORKSPACE_TOOLS` (`search`
-    answers its `files` and `count` modes from the whole text of each file, and with `regex` hands the text of each proven file to the worker of `regexscan.ts`). `bind.ts`:
+    answers its `files` and `count` modes from the whole text of each file, and with `regex` hands the text of each proven file to the worker of `regexscan.ts`; `read_image` (issue #287) returns a PNG, JPEG, GIF or WebP file, typed by `imageTypeOf`, as a text block and an image block, and has no `outputSchema`; its tests are `tests/workspace-image.test.ts`, `tests/images-negative.test.ts` and `tests/frames.test.ts`, with `tests/images-rig.ts` and `tests/frames-server.mjs`). `bind.ts`:
     the binding of a session to its root at the start (`bindWorkspace`), and the link that `downstream.ts` takes. The
     broker never shares it, and it is never lazy. `write.ts`: the lock of a change (one in the process, and a lock file
     under `~/.toolscript-mcp/locks` through `takeLock`). `confined.ts` also holds the proven write for each OS. The
@@ -210,7 +227,10 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   `workspace` commands of `config.mjs`. The skill `functions` (issue #278, text only, no helper file) turns the fixed MCP steps of one named local skill into a saved function with `skill: off`: it runs `functions check` and `functions try`, asks before the trial, shows the function file and a diff, and after a second yes writes two files with the Write or Edit tool. `tests/plugin-functions.test.ts` checks its text and the fixtures `tests/fixtures/local-skills/`, `tests/plugin-functions.e2e.mjs` runs the expected function files on the built host. The npm package does not hold them.
 - `bench/` holds the token and cost bench. `run.mjs` and `interactive.mjs` start Claude Code and spend money.
   - `run.mjs`: direct MCP tools against toolscript-mcp in headless Claude Code, and the arm `both`, which lists both
-    and counts how often the model picks `run_code`. `--dry-run` starts no run. Results in `RESULTS.md`.
+    and counts how often the model picks `run_code`. `--dry-run` starts no run. Results in `RESULTS.md`. The view arms
+    `flat`, `flat-aa` and `view` (issue #203) run toolscript over the 14 fake servers of `virtual-data.mjs` (850 tools;
+    `virtual-server.mjs` serves all but `bench`), and count wrong-tool and wrong-environment calls from one log for each
+    server (`tally`, `tests/bench-virtual.test.ts`). Results in `RESULTS-virtual.md`.
   - `interactive.mjs`: direct tools, Claude Code Code Mode and toolscript-mcp in the interactive TUI. Results in
     `RESULTS-codemode.md`. `spend.mjs` holds its spend cap. `arms.mjs` holds the pure parts of the 1.1.0 regression bench (no pty,
     no spend; `tests/bench-arms.test.ts`): the arms `toolscript-1.0.5` (the build of `--base`), `toolscript-legacy` (the build of
@@ -291,7 +311,11 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   and the missing-binary case. It needs `claude` on PATH, else it prints one line and exits 0. It is not in `npm test`.
 - `node tests/virtual.e2e.mjs [--old <built 1.1.6 dir>] [--old <1.1.5 package dir>]` runs the built server with a view on both eras. With no `--old`
   it skips the older versions. Run `npm run build` first.
+- `node tests/inline.e2e.mjs` runs the built server with the client names of Claude Code and Codex on both eras: what shows
+  before a search. Run `npm run build` first.
 - `node tests/workspace.e2e.mjs` runs the built server with the built-in Workspace and no Claude. Run `npm run build` first.
+- `node tests/session-restart.e2e.mjs` ends the built server and starts it again on one temp HOME: no recall number, name
+  or path of the old process returns data. Run `npm run build` first.
 - `node tests/onboard.e2e.mjs` runs `onboard` and `onboard verify` on the built host in separate processes, with a temp HOME and synthetic client files. Run `npm run build` first.
 - `node tests/protocol-flag.e2e.mjs` runs the built server with `TOOLSCRIPT_PROTOCOL` unset, `legacy` and `auto`: the same first message
   and hashes for a direct, a lazy, a shared and an HTTP link, the answers to what a downstream server may not ask, and the child count

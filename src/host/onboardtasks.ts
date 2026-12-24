@@ -9,7 +9,8 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { allowCommand, commandStart } from '../core/commands.ts'
 import { configPath, parseConfig, type Config, type Env } from '../core/config.ts'
-import { scopedFiles, stdioLaunches } from '../core/init.ts'
+import { clientProblem, scopedFiles, stdioLaunches } from '../core/init.ts'
+import { isToolscriptEntry, wordsOf, type ClientEntry } from '../core/virtualcommand.ts'
 import {
   chooseTasks,
   configFlag,
@@ -42,6 +43,7 @@ import { writeConfig } from './configfile.ts'
 import type { CheckIo } from './diagnose.ts'
 import { projectFolders, readClient } from './init.ts'
 import { dropLock, takeLock } from './oauthlock.ts'
+import { reachesNetwork, withoutLongPrefix } from './netpath.ts'
 import { readRegular } from './regularfile.ts'
 import { loadConfig } from './start.ts'
 import { bindStep } from './workspace/bind.ts'
@@ -71,8 +73,9 @@ const LINK = 'it is a link, which the scan does not follow'
 /** The most links to folders that get a line each. */
 const LINK_LINES = 10
 
-/** True when the link `file` ends in a folder. */
+/** True when the link `file` ends in a folder, or on Windows on another computer, which nothing here contacts. */
 const isFolder = (file: string): boolean => {
+  if (process.platform === 'win32' && reachesNetwork(file)) return true
   try {
     return fs.statSync(file).isDirectory()
   } catch {
@@ -430,34 +433,87 @@ export const detectLines = async (o: DetectOptions, launch: CheckIo['launch']): 
   return taskLines(o.root, { ...d.found, skipped }, stopped, plan, { perTask, head, windows: o.platform === 'win32' })
 }
 
-/** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
-const oldEntries = async ({ root, file, env, platform, home }: DetectOptions): Promise<string[]> => {
+/**
+ * True when the config path `theirs` of a client entry is the file `config` (a real path; `file` is its text). A repository can
+ * hold that entry, so on Windows a path that leads to another computer is compared as text only (netpath.ts).
+ */
+export const isConfig = (
+  theirs: string,
+  file: string,
+  config: string,
+  platform: string,
+  real: (file: string) => string | undefined = realDir,
+): boolean => {
+  const named = platform === 'win32' ? withoutLongPrefix(theirs) : theirs
+  if (platform !== 'win32' || !reachesNetwork(named)) return (real(named) ?? named) === config
+  return [path.resolve(file), config].some(same => same.toLowerCase() === named.toLowerCase())
+}
+
+/**
+ * The stdio entries of the clients that start toolscript-mcp with the config `file`, of this machine and of the folder
+ * `root`. `who` names an entry for a person: its name, client and scope, never an argument or a variable. `unread`: the
+ * client files whose entries cannot be read. A `.mcp.json` comes with a repository, so no path of another program is looked at.
+ */
+export const clientLaunches = async (
+  { root, file, env, platform, home }: Pick<DetectOptions, 'root' | 'file' | 'env' | 'platform' | 'home'>,
+  real: (file: string) => string | undefined = realDir,
+) => {
   const project = await projectFolders(root)
   const reads = await Promise.all(
     scopedFiles(env, platform, home, project).map(f => readClient(f, env, home, project.start)),
   )
-  const config = realDir(file) ?? file
-  return reads.flatMap(read =>
-    stdioLaunches(read, platform).flatMap(launch => {
-      const spec = oldPin(launch.command, launch.args)
-      if (spec === undefined) return []
-      const theirs = path.resolve(configPath(configFlag(launch.args), { ...env, ...launch.env }, platform, home))
-      if ((realDir(theirs) ?? theirs) !== config) return []
-      return [
-        'the entry ' +
-          shown(launch.name) +
-          ' of ' +
-          read.client +
-          (read.scope === undefined ? '' : ' (' + read.scope + ' scope)') +
-          ' runs toolscript-mcp@' +
-          spec +
-          ', which refuses a config with "background". Change it to ' +
-          KEY_SINCE +
-          ' or later, or to no version, then run apply again',
-      ]
+  const config = real(file) ?? file
+  // A client does not get these from the shell of this command.
+  const theirEnv = { ...env, TOOLSCRIPT_CONFIG: undefined, TOOLSCRIPT_VIRTUAL: undefined }
+  const unjudged: string[] = []
+  // Whether the entry reads this config. One whose config cannot be told is named with the reason, never left out in silence.
+  const isOurs = (launch: ClientEntry, who: string): boolean => {
+    const flag = configFlag(wordsOf(launch.command, launch.args))
+    const named = configPath(flag, { ...theirEnv, ...launch.env }, platform, home)
+    const theirs = path.resolve(named)
+    const variable = named.includes('${')
+    if (!variable && isConfig(theirs, file, config, platform, real)) return true
+    if (variable) unjudged.push(who + ': its config path holds a variable')
+    else if (platform === 'win32' && reachesNetwork(theirs))
+      unjudged.push(who + ': its config is on another computer, which is not contacted')
+    else if (!path.isAbsolute(named)) unjudged.push(who + ': its config path is relative')
+    return false
+  }
+  const launches = reads.flatMap(read =>
+    stdioLaunches(read, platform)
+      .filter(isToolscriptEntry)
+      .flatMap(launch => {
+        const scope = read.scope === undefined ? '' : ' (' + read.scope + ' scope)'
+        const who = 'the entry ' + shown(launch.name) + ' of ' + read.client + scope
+        return isOurs(launch, who) ? [{ launch, who }] : []
+      }),
+  )
+  // The local and the user scope of Claude Code are one file.
+  const unread = new Map(
+    reads.flatMap(read => {
+      const problem = clientProblem(read, platform)
+      return problem === undefined
+        ? []
+        : [[read.path, 'the client file ' + printableText(read.path) + ' (' + read.client + '): ' + problem] as const]
     }),
   )
+  return { launches, unjudged, unread: [...unread.values()] }
 }
+
+/** The client entries that start a version of toolscript-mcp that would refuse this config with a background task. */
+const oldEntries = async (options: DetectOptions): Promise<string[]> =>
+  (await clientLaunches(options)).launches.flatMap(({ launch, who }) => {
+    const spec = oldPin(launch.command, launch.args)
+    if (spec === undefined) return []
+    return [
+      who +
+        ' runs toolscript-mcp@' +
+        printableText(spec) +
+        ', which refuses a config with "background". Change it to ' +
+        KEY_SINCE +
+        ' or later, or to no version, then run apply again',
+    ]
+  })
 
 type Decision =
   | { readonly code: 0 | 2; readonly lines: string[] }

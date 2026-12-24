@@ -3,6 +3,9 @@
 // the loaders and the hint-file guard always name the same folders.
 // tests/code.check.mjs fails when another file in src/core types one out.
 
+/** The server key of toolscript-mcp in a client config. Here, a leaf, so `config.ts` needs no import of `tools.ts`. */
+export const SERVER_NAME = 'toolscript'
+
 const APP = '.toolscript-mcp'
 const HINTS = 'hints'
 const FUNCTIONS = 'functions'

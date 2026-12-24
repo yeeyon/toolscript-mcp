@@ -12,6 +12,8 @@ import readline from 'node:readline'
 const LOG = process.env.BENCH_LOG
 const extra = JSON.parse(process.env.BENCH_EXTRA ?? '[]')
 const names = ['list_things', ...Array.from({ length: 60 }, (_, i) => `get_thing_${i + 1}`), ...extra]
+// A test that needs a tool of another name.
+if (process.env.EXTRA_TOOL) names.push(process.env.EXTRA_TOOL)
 const GROWN = ['get_new_ok', 'get_new_denied', 'secret_new']
 const tool = name => ({
   name,

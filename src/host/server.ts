@@ -28,7 +28,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { foundNames, namedServer, searchResult, shownShapes, shownStates, type ServerState } from '../core/catalog.ts'
+import {
+  foundNames,
+  inlineClient,
+  namedServer,
+  searchResult,
+  shownShapes,
+  shownStates,
+  type InlineClient,
+  type ServerState,
+} from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
 import { aliasKey, policyOf, type Config, type ServerKey } from '../core/config.ts'
 import { appPath } from '../core/paths.ts'
@@ -43,7 +52,7 @@ import {
   stalePolicyNote,
   type Policy,
 } from '../core/policy.ts'
-import { errorText, serverInstructions, type Written } from '../core/protocol.ts'
+import { errorText, inlineDescription, savedFiles, serverInstructions, type Written } from '../core/protocol.ts'
 import {
   MAX_ROUNDS,
   answerOf,
@@ -62,6 +71,7 @@ import type { Downstream } from './downstream.ts'
 import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
 import { createProgress, type RunProgress } from './progress.ts'
 import { proposeHint } from './hintpending.ts'
+import { INLINE_WAIT_MS, inlineFor } from './inline.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
 import { noteDropped, readFunctions, readHintFiles } from './skills.ts'
 import type { SkillHintFile } from '../core/skills.ts'
@@ -208,7 +218,8 @@ const HANDLERS: Record<ServedName, Handler> = {
     const states = shownStates(downstream.states())
     const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints, alias?.tool)
     const section = functions(foundNames(states, query, limit, alias?.tool), alias?.tool ?? query)
-    return text(section === '' ? found : `${found}\n\n${section}`)
+    // A server can send half a surrogate pair, and a client can refuse the whole reply for it.
+    return text((section === '' ? found : `${found}\n\n${section}`).toWellFormed())
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
 }
@@ -262,6 +273,8 @@ export type HostHooks = {
   readonly sealer?: Sealer
   /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /** The tools up front for Claude Code and Codex (1.1.7). `TOOLSCRIPT_INLINE=0` turns it off. */
+  readonly inline?: boolean
   /** Tests only: the bound in ms on the wait of a modern search for a Workspace bind that is still running. Default WORKSPACE_WAIT_MS. */
   readonly workspaceWaitMs?: number
 }
@@ -308,6 +321,7 @@ export const createHost = (
   const kept = sessionKept()
   const written: Written = new Map()
   const untrustedFiles = new Set<string>()
+  const saved = savedFiles()
   const home = os.homedir()
   const shapes = new Map<string, string>()
   // The shapes of earlier sessions load in the background: tools/list does not wait for them. A search waits.
@@ -317,9 +331,10 @@ export const createHost = (
   // A read that sticks costs a search at most SHAPES_WAIT_MS, and the search then shows no stored shape.
   const shownNow: Context['shapes'] = async states =>
     shownShapes(states, shapes, await within(stored, SHAPES_WAIT_MS, {}), schemaHash)
+  const savedFunctions = () => functionsInView(readFunctions(home, log), config.virtual, noteDropped)
   // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
   const functionsText: Context['functions'] = (tools, query) =>
-    formatFunctions(functionsFor(functionsInView(readFunctions(home, log), config.virtual, noteDropped), tools, query))
+    formatFunctions(functionsFor(savedFunctions(), tools, query))
   // The hint files are read at each search that can show them, not at the start: the bundled ones once for the process.
   const hintFiles: Context['hints'] = () =>
     readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log })
@@ -419,18 +434,53 @@ export const createHost = (
     await workspaceWaiting
   }
 
+  // The tools shown up front (1.1.7): computed at the first ask of a gated client, then the same bytes for the life of the
+  // process, so the prompt cache of the client holds.
+  const inlined = new Map<InlineClient, Promise<string>>()
+  const inlineText = (client: InlineClient, view: Downstream, capabilities: unknown, base: string): Promise<string> => {
+    const known = inlined.get(client)
+    if (known !== undefined) return known
+    // Each server counts in "k of n". The Workspace binds after the first call of a modern connection, and counts from the config.
+    const waited = [...config.servers].flatMap(([key, entry]) =>
+      entry.kind !== 'invalid' && entry.kind !== 'workspace' ? [key] : [],
+    )
+    const made = Promise.all([
+      within(view.settledFor(waited), INLINE_WAIT_MS, undefined),
+      within(stored, INLINE_WAIT_MS, {}),
+    ])
+      .then(([, shapesFile]) => {
+        const from = {
+          config,
+          states: view.states(),
+          policy,
+          learned: shapes,
+          stored: shapesFile,
+          hints: hintFiles,
+          functions: savedFunctions,
+        }
+        return inlineFor({ ...from, canAsk: formCapability(capabilities) }, client, base).text
+      })
+      .catch(err => {
+        log(`the tools were not shown up front: ${errorText(err)}`)
+        return ''
+      })
+    inlined.set(client, made)
+    return made
+  }
+
   const make = (era: Era): HostServer => {
     // A modern connection has the Workspace once its client gave the roots (the roots round of its first call). With no way to ask
     // (no roots in the hooks) it has none: the roots/list request does not exist in that era, and the bound root without them is
     // wider than a client roots give. Its instructions say what they say for a Workspace that is not available, and its tools are
     // not listed or callable.
     const noWorkspace = era === 'modern' && config.workspace !== undefined && rootsRound === undefined
+    const instructions = serverInstructions([...config.servers.keys()], config.bridges, workspaceDown || noWorkspace)
     const mcp = new HostServer(
       { name: 'toolscript-mcp', version },
       {
         // listChanged: as the capabilities that McpServer of the first SDK declared for its tools, and clients saw.
         capabilities: { tools: { listChanged: true } },
-        instructions: serverInstructions([...config.servers.keys()], config.bridges, workspaceDown || noWorkspace),
+        instructions,
         // The legacy shim of the SDK never serves a request: the push prompt of a legacy connection is the one of today.
         inputRequired: { legacyShim: false },
       },
@@ -438,6 +488,13 @@ export const createHost = (
     const view: Downstream = noWorkspace
       ? { ...downstream, states: () => downstream.states().filter(s => s.key !== WORKSPACE_KEY) }
       : downstream
+    const gated = (name: unknown): InlineClient | undefined => (hooks.inline ? inlineClient(name) : undefined)
+    mcp.instructionsFor = (name, capabilities) =>
+      gated(name) !== 'instructions'
+        ? undefined
+        : inlineText('instructions', view, capabilities, instructions).then(tools =>
+            tools === '' ? instructions : `${instructions}\n\n${tools}`,
+          )
     // A legacy connection can be asked when its client declared the form capability at `initialize`. A modern request can be asked
     // when ITS OWN envelope declares it: a value of another request is never used, and the SDK throws on `elicitInput` in that
     // era, so the person is asked by `input_required` (below).
@@ -523,6 +580,7 @@ export const createHost = (
         kept,
         written,
         untrustedFiles,
+        saved,
         shapes,
         filesDir,
         policyNote: fresh.note,
@@ -619,9 +677,16 @@ export const createHost = (
       modernTasks !== undefined &&
       supportsTasks(capabilities) &&
       (hooks.backgroundServer !== undefined || (hooks.workspaceFollow === true && declaresRoots(capabilities)))
-    onListTools(mcp, capabilities => ({
-      tools: listedFor(proposing).map(name => registration(name, follows(capabilities))),
-    }))
+    onListTools(mcp, (capabilities, client) => {
+      const tools = listedFor(proposing).map(name => registration(name, follows(capabilities)))
+      if (gated(client) !== 'description') return { tools }
+      const asked = era === 'legacy' ? mcp.getClientCapabilities() : capabilities
+      return inlineText('description', view, asked, instructions).then(found => ({
+        tools: tools.map(t =>
+          t.name === 'run_code' ? { ...t, description: inlineDescription(t.description, found) } : t,
+        ),
+      }))
+    })
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult | CreateTaskResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)

@@ -78,7 +78,8 @@ in `Guards`, which every reader of `decide` already takes, and they are read one
 - An unknown view name stops the start. There is no way back to the flat config.
 - A fault in any view stops the start, also in a view that no one selected. An unknown key in a view is such a fault. So a
   config that uses a key of a later version does not run wider on this one.
-- `run` and `functions try` take no view yet. With `TOOLSCRIPT_VIRTUAL` set, they refuse.
+- `run --virtual <name>` and `TOOLSCRIPT_VIRTUAL` give `run` and `functions try` the same view. A program or draft that names a
+  server outside it connects no server.
 
 ## Threat model
 
@@ -112,6 +113,6 @@ description is the person's own: when it names a hidden server in prose, a model
 
 ## Later slices
 
-Virtual tools, `virtual list|check` and `run --virtual`. A command that runs a program in a view takes the links by
-`narrowDownstream` over the config of `narrowConfig`, and the run by `modelConfig`.
-Each adds a key to `parseVirtual` and a field to `Virtual`.
+Virtual tools. A command that runs a program in a view takes the links by `narrowDownstream` over the config of `narrowConfig`,
+and the run by `modelConfig`.
+Each later slice adds a key to `parseVirtual` and a field to `Virtual`.

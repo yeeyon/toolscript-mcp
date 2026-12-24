@@ -30,6 +30,7 @@ export const CHECK_NAMES = [
   'servers',
   'workspace',
   'protocol',
+  'inline',
   'skills',
   'skills-export',
   'functions',

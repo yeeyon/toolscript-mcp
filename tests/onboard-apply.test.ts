@@ -9,7 +9,7 @@ import { after, describe, test } from 'node:test'
 import { parseConfig } from '../src/core/config.ts'
 import { oldPin } from '../src/core/onboardtasks.ts'
 import type { CheckIo } from '../src/host/diagnose.ts'
-import { runOnboardTasks, type Hooks } from '../src/host/onboardtasks.ts'
+import { isConfig, runOnboardTasks, type Hooks } from '../src/host/onboardtasks.ts'
 import { bindStep } from '../src/host/workspace/bind.ts'
 
 const WIN = process.platform === 'win32'
@@ -355,6 +355,52 @@ describe('onboard tasks --apply: a client entry that pins an old version (criter
       assert.equal(r.code, 0, r.text)
     }
   })
+
+  test(
+    'a network path in an entry of the project is never opened',
+    { skip: WIN ? false : 'network paths of Windows' },
+    async t => {
+      const w = world()
+      const remote = '\\\\host.invalid\\share\\config.json'
+      for (const [name, args, env] of [
+        ['flag', ['--config', remote], {}],
+        ['slashes', ['--config', '//host.invalid/share/config.json'], {}],
+        ['variable', [], { TOOLSCRIPT_CONFIG: remote }],
+      ] as const)
+        put(
+          path.join(w.repo, name, '.mcp.json'),
+          JSON.stringify({
+            mcpServers: { ts: { command: 'npx', args: ['toolscript-mcp@1.1.4', ...args], env } },
+          }),
+        )
+      const asked: string[] = []
+      const real = fs.realpathSync.native
+      t.mock.method(fs.realpathSync, 'native', (file: string) => {
+        if (/^[\\/]{2}/.test(file)) {
+          asked.push(file)
+          throw new Error('opened')
+        }
+        return real(file)
+      })
+      for (const name of ['flag', 'slashes', 'variable']) {
+        fs.copyFileSync(path.join(w.repo, name, '.mcp.json'), path.join(w.repo, '.mcp.json'))
+        fs.rmSync(w.file, { force: true })
+        const { plan } = await planOf(w)
+        const r = await apply(w, 'build', plan)
+        assert.equal(r.code, 0, r.text)
+      }
+      // A person whose own config is on a share still gets the refusal, by the text of the path.
+      const config = '\\\\host.invalid\\home\\config.json'
+      assert.equal(
+        isConfig('\\\\HOST.invalid\\home\\config.json', '//host.invalid/home/config.json', config, 'win32'),
+        true,
+      )
+      assert.equal(isConfig(remote, w.file, w.file, 'win32'), false)
+      // The long form of a local path is the local file.
+      assert.equal(isConfig('\\\\?\\' + w.file, w.file, real(w.file), 'win32'), true)
+      assert.deepEqual(asked, [])
+    },
+  )
 
   test('oldPin reads the version that a command pins', () => {
     for (const spec of ['1.1.4', '1.0', '~1.0.0', '=1.0.5', 'v1.1.5', '1.1.5', '0.9.0'])

@@ -581,6 +581,10 @@ const IMAGE_HEADS: Readonly<Record<string, (bytes: Uint8Array) => boolean>> = {
 
 export const SHOWN_IMAGE_TYPES: ReadonlySet<string> = new Set(Object.keys(IMAGE_HEADS))
 
+/** The type of an image that shows, from the first bytes alone, or undefined. */
+export const imageTypeOf = (bytes: Uint8Array): string | undefined =>
+  Object.keys(IMAGE_HEADS).find(type => IMAGE_HEADS[type]!(bytes))
+
 /** True when `bytes` start as an image of `mimeType` does, and that type shows. */
 export const holdsImage = (mimeType: string, bytes: Uint8Array): boolean =>
   Object.hasOwn(IMAGE_HEADS, mimeType) && IMAGE_HEADS[mimeType]!(bytes)
@@ -734,10 +738,11 @@ export const formatOutcome = (
   if (imageNote !== '') parts.push(imageNote)
   if (changes !== '') parts.push(changes)
   if (nonce !== undefined && notes !== '') parts.push(notes)
-  const footer =
+  const head =
     projection === undefined
       ? `--- ${calls} MCP call${calls === 1 ? '' : 's'} ---`
       : projectionFooter(projection, outcome)
+  const footer = projection?.saved ? `${head}\n${projection.saved}` : head
   const shown = parts.join('\n\n')
   const tail = hints === '' ? '' : `\n\n${hints}`
   if (nonce === undefined)
@@ -780,6 +785,8 @@ export type Projection = {
   serial?: { readonly calls: number; readonly ms: number; readonly tool?: string }
   /** Calls of the built-in Workspace `list` and `search` that stopped early: how many were cut, of how many that worked. */
   cut?: { readonly list?: CutCount; readonly search?: CutCount }
+  /** The line about the files that saveFile wrote (savedLine), or ''. It comes after the footer. */
+  saved?: string
 }
 
 /** `notStarted`: calls that left the queue for a walk slot before they began, counted apart from the cut ones. */
@@ -1134,6 +1141,80 @@ export const fileNameError = (name: string): string | undefined =>
   /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(name) && !name.includes('..')
     ? undefined
     : `saveFile: "${name.slice(0, 60)}" is not a file name; use a name with no folder, such as "issues.csv"`
+
+// State between programs (issue #90) is a file of saveFile, read back by its name. No file leaves by itself: past a
+// cap the write fails.
+export const SAVE_CAPS = { names: 256, chars: 268_435_456 } as const
+export type SavedCaps = { readonly names: number; readonly chars: number }
+
+/**
+ * The characters of one name: `held` count against the cap, `disk` are those of the last write that landed, and
+ * `pending` writes are not settled.
+ */
+type SavedName = { held: number; disk?: number; pending: number }
+
+/** What saveFile wrote and writes in one session. `turns` holds the end of the chain of writes of each name. */
+export type SavedFiles = {
+  readonly names: Map<string, SavedName>
+  readonly caps: SavedCaps
+  readonly turns: Map<string, Promise<unknown>>
+}
+
+export const savedFiles = (caps: SavedCaps = SAVE_CAPS): SavedFiles => ({ names: new Map(), caps, turns: new Map() })
+
+/**
+ * Counts a write of `length` characters to `name` before it starts, so writes that run at once cannot pass a cap. Gives
+ * why it cannot, or the function to call when the write ended, with whether it landed. A name counts by its exact
+ * spelling, so names that differ only in case count two times where the disk holds one file. While a name has a write
+ * that is not settled, it counts the largest of its sizes.
+ */
+export const reserveSave = (
+  { names, caps }: SavedFiles,
+  name: string,
+  length: number,
+): string | ((landed: boolean) => void) => {
+  const known = names.get(name)
+  if (known === undefined && names.size >= caps.names)
+    return `saveFile: this session already has ${caps.names} file names, the most it keeps; write over a name that you saved`
+  const entry = known ?? { held: 0, pending: 0 }
+  const held = Math.max(entry.held, length)
+  const total = [...names.values()].reduce((sum, n) => sum + n.held, held - entry.held)
+  if (total > caps.chars)
+    return `saveFile: the files of this session would hold ${total} characters, more than ${caps.chars}; write over a name with less data`
+  entry.held = held
+  entry.pending++
+  names.set(name, entry)
+  return landed => {
+    if (landed) entry.disk = length
+    if (--entry.pending > 0) return
+    if (entry.disk === undefined) names.delete(name)
+    else entry.held = entry.disk
+  }
+}
+
+const SAVED_LINE_MAX = 120
+
+/**
+ * The footer line of a run that saved files, or ''. The footer is outside the wrapper of untrusted content, so after
+ * such content (`untrusted`) the line holds no name.
+ */
+export const savedLine = (names: readonly string[], untrusted: boolean): string => {
+  const n = names.length
+  if (n === 0) return ''
+  const line = (what: string, read = 'readFile(name)') =>
+    `[saved ${what}: a later program of this session reads ${n === 1 ? 'it' : 'one'} with await ${read}]`
+  const files = `${n} file${n === 1 ? '' : 's'}`
+  if (untrusted) return line(files)
+  const listed = [3, 2, 1]
+    .filter(k => k <= n)
+    .map(k => `${names.slice(0, k).join(', ')}${n > k ? ` and ${n - k} more` : ''}`)
+  const [first = ''] = names
+  const full = [...(n === 1 ? [line(first, `readFile("${first}")`)] : []), ...listed.map(l => line(l))]
+  const fits = full.find(l => l.length <= SAVED_LINE_MAX)
+  if (fits !== undefined) return fits
+  const room = SAVED_LINE_MAX - line(`${files}, ...`).length
+  return line(`${files}, ${first.slice(0, room)}...`)
+}
 
 const csvCell = (v: unknown): string => {
   const text = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
@@ -2201,10 +2282,21 @@ export const RUN_DESCRIPTION_FOLLOWING = RUN_DESCRIPTION.replace(
   '- await sleep(ms) -> waits, within the time limit of the run. Never sleep or recall for a call that moved to the background: end your turn, its result comes by itself',
 )
 
+// The two lines of RUN_DESCRIPTION that the description of Codex replaces (1.1.7, the tools shown up front).
+const FIND_LINE = 'Find tools and their argument types with search_tools first.'
+const RECALL_LINE = '- await recall(n) -> result #n of an earlier run, with no new call'
+// A model read the line above as "what my last program returned".
+const RECALL_LINE_CODEX =
+  '- await recall(n) -> the result of tool call #n of an earlier run, as call() returned it (not what that program returned), with no new call'
+
+/** The `run_code` description of Codex: `tools`, when there are any, in the place of the line about search_tools. */
+export const inlineDescription = (description: string, tools: string): string =>
+  description.replace(FIND_LINE, () => tools || FIND_LINE).replace(RECALL_LINE, RECALL_LINE_CODEX)
+
 export const SEARCH_DESCRIPTION = `Find the tools of the MCP servers that toolscript connects to, to call them in run_code. Give keywords (for example "jira issue create"); get the matching tool names, their descriptions and argument types, and the servers that failed to connect. An empty query lists the servers, and "Not connected" the ones still down after a reconnect. A server key lists its tools.`
 
 // Claude Code cuts the instructions of a server at this length.
-const INSTRUCTIONS_MAX = 4096
+export const INSTRUCTIONS_MAX = 4096
 // A session that also had the servers as direct tools never called run_code (#47), so the text names when to prefer it.
 const INSTRUCTIONS_USE = `Find their tools with search_tools, then call them from one JavaScript program with run_code: only what the program returns comes back. Prefer run_code to their direct tools for several calls, a write and its check, or a part of a large result.`
 // The built-in workspace could not bind from the config at the start. The model reads that it is gone, not why.

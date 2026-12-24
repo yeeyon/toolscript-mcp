@@ -96,6 +96,8 @@ import {
   recordWritten,
   returnedImages,
   runFiles,
+  reserveSave,
+  savedLine,
   shapeOf,
   shownText,
   renameTool,
@@ -106,6 +108,7 @@ import {
   type Kept,
   type PendingFile,
   type Reply,
+  type SavedFiles,
   type StoredShape,
   type RunnerDone,
   type RunnerError,
@@ -197,6 +200,8 @@ export type RunContext = {
    * that saveFile wrote after its run read untrusted content.
    */
   readonly untrustedFiles: Set<string>
+  /** The names and sizes of the files that saveFile wrote in the session, with its caps. */
+  readonly saved: SavedFiles
   /** The shape of each tool's result, by tool name, for search_tools. */
   readonly shapes: Map<string, string>
   /** The folder of saveFile in this session, as an absolute path. */
@@ -580,21 +585,56 @@ const isInside = (file: string, dir: string): boolean => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
 
-// saveFile writes only a plain file name in the session's folder.
-const saveFile = async (dir: string, name: string, data: unknown): Promise<Reply> => {
+// saveFile writes only a plain file name in the session's folder. A write waits for the earlier writes of its name, in
+// any case of letters. `abandoned`: the run no longer takes writes, so one that has not started is dropped. `readable`
+// gets the name of each write that readFile can load.
+const saveFile = async (
+  dir: string,
+  saved: SavedFiles,
+  abandoned: () => boolean,
+  readable: Set<string>,
+  name: string,
+  data: unknown,
+): Promise<Reply> => {
   const problem = fileNameError(name)
   if (problem !== undefined) return { ok: false, error: problem }
   const text = fileText(name, data)
   if (text.length > MAX_FILE_SIZE)
     return { ok: false, error: `saveFile: ${text.length} characters is more than ${MAX_FILE_SIZE}; save less data` }
-  // Only the person can read the saved data: a program can save what its calls returned.
-  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
-  const file = path.join(dir, name)
-  const old = await fs.promises.lstat(file).catch(() => undefined)
-  if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
-  // As for config files, publish a new private file by rename. Never open the old name for writing.
-  await writeConfig(file, text, true)
-  return { ok: true, value: file }
+  const end = reserveSave(saved, name, text.length)
+  if (typeof end === 'string') return { ok: false, error: end }
+  return inTurn(saved, name.toLowerCase(), async (): Promise<Reply> => {
+    let landed = false
+    try {
+      if (abandoned()) return { ok: false, error: `saveFile: the run ended before ${name} was written` }
+      // Only the person can read the saved data: a program can save what its calls returned.
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
+      const file = path.join(dir, name)
+      const old = await fs.promises.lstat(file).catch(() => undefined)
+      if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
+      // As for config files, publish a new private file by rename. Never open the old name for writing. On Windows a
+      // program that holds the name open, also a readFile of this session, can block the rename for a moment.
+      await writeConfig(file, text, true, true)
+      landed = true
+      if (Buffer.byteLength(text) > MAX_READ_BYTES) readable.delete(name)
+      else readable.add(name)
+      return { ok: true, value: file }
+    } finally {
+      end(landed)
+    }
+  })
+}
+
+/** Runs `op` after the writes of the name `key` that started before it. The entry goes when its chain is empty. */
+const inTurn = <T>({ turns }: SavedFiles, key: string, op: () => Promise<T>): Promise<T> => {
+  const done = (turns.get(key) ?? Promise.resolve()).then(op)
+  const tail: Promise<void> = done
+    .catch(() => {})
+    .then(() => {
+      if (turns.get(key) === tail) turns.delete(key)
+    })
+  turns.set(key, tail)
+  return done
 }
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -834,6 +874,8 @@ const execute = async (
   let alone: number | undefined
   const recalled: { ref: number; ageMs: number }[] = []
   let recalls = 0
+  // The names that saveFile wrote in this run and that readFile can load, for the footer.
+  const savedNames = new Set<string>()
   // Set before the program gets untrusted content, so a saveFile after it marks its file.
   let untrusted = false
   // Untrusted content of any source but a call of the built-in Workspace.
@@ -877,7 +919,8 @@ const execute = async (
   }
 
   const reply = async (id: number, r: Reply | string): Promise<void> => {
-    if (closed) return
+    // A sandbox that ended or was cancelled reads no reply. Thousands of them would keep the file threads from the next run.
+    if (ended || ctx.signal.aborted) return
     await fs.promises.writeFile(path.join(xdir, `r${id}.json`), typeof r === 'string' ? r : JSON.stringify(r))
   }
 
@@ -1364,6 +1407,11 @@ const execute = async (
   const answerLocal = async (id: number, op: () => Promise<Reply>): Promise<void> =>
     reply(id, await op().catch((err): Reply => ({ ok: false, error: errorText(err) })))
 
+  // A write of saveFile that has not started is dropped once the run was cancelled, timed out or ended. After a normal
+  // end of the program, the writes that it did not await still land within the settle time.
+  const abandoned = (): boolean =>
+    closed || ctx.signal.aborted || ending?.kind === 'timeout' || (outcome?.t === 'error' && outcome.timedOut === true)
+
   const dispatch = (m: RunnerMessage): void => {
     switch (m.t) {
       case 'call': {
@@ -1406,7 +1454,7 @@ const execute = async (
           answerLocal(m.id, async () => {
             // Marked before the write: the program can read the file as soon as it is there.
             if (untrusted) ctx.untrustedFiles.add(m.name.toLowerCase())
-            return saveFile(ctx.filesDir, m.name, m.data)
+            return saveFile(ctx.filesDir, ctx.saved, abandoned, savedNames, m.name, m.data)
           }),
           m.id,
         )
@@ -1553,6 +1601,7 @@ const execute = async (
       recalled,
       wholeRef,
       serial,
+      saved: savedLine([...savedNames], untrusted),
       ...(Object.values(cutCounts).some(c => c.cut + c.notStarted + c.unreachable > 0) && {
         cut: { list: cutCounts.list, search: cutCounts.search },
       }),

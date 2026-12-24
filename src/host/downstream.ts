@@ -675,6 +675,10 @@ const shownTools = (view: Virtual | undefined, key: string, tools: readonly Down
 export const narrowStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>
   states.map(s => ('tools' in s ? { ...s, tools: shownTools(view, s.key, s.tools) } : s))
 
+/** The states of the links as the model reads them: the tools of the view, under the names of the view. */
+export const seenStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>
+  narrowStates(states, view).map(s => ({ ...s, key: viewKey(view, s.key) as ServerKey }))
+
 /**
  * The downstream of a virtual server (issue #203), the one boundary of its two names: it answers to the view names, asks each
  * link by the server key, and each list of tools holds the tools of the view only. So the catalog, the search, the
@@ -697,7 +701,7 @@ export const narrowDownstream = (downstream: Downstream, view: Virtual | undefin
         keys.map(name => keyOf(name) ?? NONE),
         waitMs,
       ),
-    states: () => narrowStates(downstream.states(), view).map(s => ({ ...s, key: viewKey(view, s.key) as ServerKey })),
+    states: () => seenStates(downstream.states(), view),
     retry: (names, signal, mode) =>
       downstream.retry(
         names?.flatMap(name => keyOf(name) ?? []),

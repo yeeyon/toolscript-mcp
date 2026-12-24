@@ -22,7 +22,7 @@ import { functionsFolder, runLogFile, shapesFile } from '../src/core/paths.ts'
 import { guardedText, type Rule } from '../src/core/policy.ts'
 import type { TaskConfig } from '../src/core/task.ts'
 import type { RunRecord } from '../src/core/runlog.ts'
-import { newKept, type Kept } from '../src/core/protocol.ts'
+import { newKept, savedFiles, type Kept } from '../src/core/protocol.ts'
 import { USAGE_LINE, type SkillHintFile } from '../src/core/skills.ts'
 import { TOOL } from '../src/core/tools.ts'
 import { LIMITS, WORKSPACE_KEY, WORKSPACE_TOOLS, queueWaitMs } from '../src/core/workspace.ts'
@@ -375,6 +375,7 @@ const setup = (o: Options = {}) => {
     kept: o.kept ?? newKept(1),
     written: o.written ?? new Map(),
     untrustedFiles: new Set(),
+    saved: savedFiles(),
     shapes: new Map(),
     filesDir,
     policyNote: o.policyNote ?? '',

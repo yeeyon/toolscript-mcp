@@ -105,6 +105,7 @@ export type WorkspaceCode =
   | 'not-folder'
   | 'too-large'
   | 'binary'
+  | 'not-image'
   | 'encoding'
   | 'root-changed'
   | 'unavailable'
@@ -685,6 +686,18 @@ export const WORKSPACE_TOOLS = {
       required: ['path', 'content', 'hash', 'encoding', 'size'],
     },
   },
+  // No outputSchema: call() gives { value, attachments } for an image, so a schema of the value alone would mislead.
+  read_image: {
+    class: 'read',
+    description:
+      'Read one image file, such as a screenshot: PNG, JPEG, GIF or WebP, at most 4 MiB, typed by its first bytes. call() returns { value: { path, mimeType, bytes, hash }, attachments: [image] }. readFile(attachments[0].file, "base64") gives a tool its bytes. Return the image to see it.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: pathArg('The file, relative to the workspace root, with /.') },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
   stat: {
     class: 'read',
     description: 'Tell what a path is: file, folder, other or missing, and the size of a file. A link is refused.',
@@ -850,6 +863,19 @@ export const WORKSPACE_TOOLS = {
 export type WorkspaceToolName = keyof typeof WORKSPACE_TOOLS
 
 export const WORKSPACE_TOOL_NAMES = Object.keys(WORKSPACE_TOOLS) as WorkspaceToolName[]
+
+/** The full names of the tools that the Workspace of this section can list: a change tool and a task tool need a grant. */
+export const workspaceNames = ({ roots }: WorkspaceConfig): string[] => {
+  const tasks = roots.flatMap(r => r.tasks ?? [])
+  const has: Partial<Record<WorkspaceToolName, boolean>> = {
+    edit: roots.some(r => r.write),
+    write: roots.some(r => r.write),
+    run_task: tasks.some(t => !t.background),
+    start_task: tasks.some(t => t.background),
+    read_task: tasks.some(t => t.background),
+  }
+  return WORKSPACE_TOOL_NAMES.filter(name => has[name] ?? true).map(name => `mcp__${WORKSPACE_KEY}__${name}`)
+}
 
 /** The full names of the tools of one class, as a program calls them. */
 export const toolsOfClass = (toolClass: ToolClass): string[] =>

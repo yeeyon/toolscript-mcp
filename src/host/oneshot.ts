@@ -3,16 +3,18 @@
 // code does not name is refused at the call, and without `writes` so is a tool that its server does not mark read-only.
 
 import fs from 'node:fs'
+import path from 'node:path'
+import { functionsInView, modelConfig, realKey, type Virtual } from '../core/virtual.ts'
 import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
 import { loginReason, protocolOf, type Config, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { usedFunctions, type SavedFunction } from '../core/functions.ts'
 import { buildsNames, toolsNamed, writeTools } from '../core/functionstry.ts'
 import { printableText } from '../core/policy.ts'
-import { splitToolName, type RunnerDone, type RunnerError } from '../core/protocol.ts'
+import { savedFiles, splitToolName, typoOf, type RunnerDone, type RunnerError } from '../core/protocol.ts'
 import type { CallLog, RunEnding } from '../core/runlog.ts'
 import type { Guard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
-import { connectAll } from './downstream.ts'
+import { connectAll, narrowDownstream } from './downstream.ts'
 import { runCode, sessionKept, type RunResult } from './run.ts'
 import { readFunctions } from './skills.ts'
 import { loginFor } from './start.ts'
@@ -76,7 +78,11 @@ export type Plan = {
  * `drafts` wins by name, as `libOf` of the run does: one resolution, so the gate checks the function that runs.
  */
 export const planOne = (program: string, config: Config, home: string, drafts: readonly SavedFunction[] = []): Plan => {
-  const saved = new Map<string, SavedFunction>(readFunctions(home, () => {}).map(s => [s.name, s]))
+  const views = functionsInView(
+    readFunctions(home, () => {}),
+    config.virtual,
+  )
+  const saved = new Map<string, SavedFunction>(views.map(s => [s.name, s]))
   for (const draft of drafts) saved.set(draft.name, draft)
   const used = usedFunctions(program, saved).map(n => saved.get(n)!)
   const builder = used.find(u => buildsNames(u.code))
@@ -91,10 +97,45 @@ export const planOne = (program: string, config: Config, home: string, drafts: r
   }
 }
 
+/**
+ * The refusal of the tools whose server the config does not hold, one line for each server, before any server is connected.
+ * In a view, a server outside it gets the same text as a key that no config holds. Undefined when each server is there.
+ */
+export const missingServers = (
+  tools: readonly string[],
+  config: Config,
+  file: string,
+): { readonly lines: readonly string[]; readonly tools: readonly string[] } | undefined => {
+  // A name with no server part is left to the check of the run, which says what is wrong with it.
+  const missing = tools.filter(t => {
+    const server = splitToolName(t)?.server
+    return server !== undefined && !config.servers.has(server as ServerKey)
+  })
+  if (missing.length === 0) return undefined
+  const lines = [...new Set(missing.map(t => splitToolName(t)!.server))].map(key => {
+    const near = typoOf(key, [...config.servers.keys()])
+    return `not run: no server ${printableText(key)} in ${printableText(path.resolve(file))}${near === undefined ? '' : ` (did you mean ${printableText(near)}?)`}. No server was connected and no call was made.`
+  })
+  return { lines, tools: missing }
+}
+
+/** Why the view leaves the function `fn` out, for the person who asked for it by name. Undefined when the view has it. */
+export const leftOut = (fn: SavedFunction, view: Virtual | undefined, home: string): string | undefined => {
+  let why: string | undefined
+  const others = readFunctions(home, () => {}).filter(f => f.name !== fn.name)
+  functionsInView([fn, ...others], view, (name, key, holder) => {
+    if (name !== fn.name) return
+    const who = holder === name ? 'it' : `lib.${holder}, which it uses,`
+    why = `lib.${name} is left out of the virtual server ${view!.name}: ${who} names the server ${key}, which is outside it`
+  })
+  return why
+}
+
 export type OneShot = {
   /** The command as a person typed it, for the refusal texts: `functions try` or `run`. */
   readonly command: string
   readonly io: CheckIo
+  /** The config with the server keys (of `narrowConfig` in a view). The program and `plan` use the names of `modelConfig`. */
   readonly config: Config
   /** The path of the config file. */
   readonly file: string
@@ -127,14 +168,17 @@ export type Outcome =
       readonly seconds: number
     }
 
-/** Connects `servers` and waits until each one connected or failed, or the signal aborts. The caller closes the result. */
+/**
+ * Connects `servers` (by their keys) and waits until each one connected or failed, or the signal aborts. It answers to the names
+ * of the view. The caller closes the result.
+ */
 const connectLive = async (
   o: OneShot,
   servers: ReadonlyMap<ServerKey, ServerEntry>,
   workspace: WorkspaceLink | undefined,
 ) => {
   const { io } = o
-  const downstream = connectAll(servers, io.version, () => {}, {
+  const linked = connectAll(servers, io.version, () => {}, {
     home: io.home,
     login: loginFor(io.launch, o.file, io.env, io.platform, io.home),
     childStderr: () => {},
@@ -144,6 +188,7 @@ const connectLive = async (
     ...(workspace !== undefined && { workspace }),
     ...(o.guard !== undefined && { guard: o.guard }),
   })
+  const downstream = narrowDownstream(linked, o.config.virtual)
   const aborted = new Promise<void>(resolve => o.signal.addEventListener('abort', () => resolve(), { once: true }))
   for (;;) {
     const states = downstream.states()
@@ -157,7 +202,8 @@ const connectLive = async (
 /** Connects what the plan names and runs the program once. It closes all that it opened. */
 export const runOne = async (o: OneShot): Promise<Outcome> => {
   const { io, config, plan } = o
-  const servers = new Map(plan.keys.map(k => [k, config.servers.get(k)!] as const))
+  const seen = modelConfig(config)
+  const servers = new Map(plan.keys.map(k => realKey(config.virtual, k)).map(k => [k, config.servers.get(k)!] as const))
   // The Workspace binds its root here as `tools` does: from the folder where this command runs.
   const needsWorkspace = [...servers.values()].some(s => s.kind === 'workspace')
   const binding = needsWorkspace ? await bindFromConfig(config, o.file, io) : undefined
@@ -166,7 +212,7 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
     if (o.signal.aborted) return { kind: 'aborted' }
     const failed = live.states.find(s => s.status === 'failed')
     if (failed?.status === 'failed') {
-      const command = loginFor(io.launch, o.file, io.env, io.platform, io.home)(failed.key)
+      const command = loginFor(io.launch, o.file, io.env, io.platform, io.home)(realKey(config.virtual, failed.key))
       return {
         kind: 'unreachable',
         key: failed.key,
@@ -177,7 +223,7 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
     const marks = new Map(
       live.states
         .filter((s): s is Extract<ServerState, { status: 'connected' }> => s.status === 'connected')
-        .flatMap(s => toolLines(s, config.policy, config.guards).map(l => [l.name, l.hint] as const)),
+        .flatMap(s => toolLines(s, seen.policy, seen.guards).map(l => [l.name, l.hint] as const)),
     )
     const blocked = writeTools(plan.tools, t => marks.get(t))
     if (blocked.length > 0 && !o.writes) return { kind: 'writes', tools: blocked }
@@ -191,10 +237,11 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
     const result = await runCode(
       {
         downstream: live.downstream,
-        config,
+        config: seen,
         kept: sessionKept(),
         written: new Map(),
         untrustedFiles: new Set(),
+        saved: savedFiles(),
         shapes: new Map(),
         filesDir: o.filesDir,
         keepShapes: o.keepShapes,

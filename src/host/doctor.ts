@@ -9,10 +9,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
-import type { SettledState } from '../core/catalog.ts'
+import type { ServerState, SettledState } from '../core/catalog.ts'
 import { configPath, launchText, pathWord, type ServerKey } from '../core/config.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
-import { modelConfig, viewKey } from '../core/virtual.ts'
+import { modelConfig, viewKey, viewShapes } from '../core/virtual.ts'
 import {
   aclFinding,
   brokerFail,
@@ -41,13 +41,13 @@ import {
 } from '../core/doctor.ts'
 import { appPath, brokerFolder, oauthFolder, runLogFile } from '../core/paths.ts'
 import { shownName } from '../core/policy.ts'
-import { errorText, takeMessages, type RunnerDone, type RunnerError } from '../core/protocol.ts'
+import { errorText, serverInstructions, takeMessages, type RunnerDone, type RunnerError } from '../core/protocol.ts'
 import { futureLine, isFuture } from '../core/runlog.ts'
 import { classify } from '../core/share.ts'
 import { isLazy, lazyIdleMs } from '../core/lazy.ts'
 import { brokerFileBeside, idOf, openLink } from './brokerlink.ts'
 import { connectStates, readRunLog, type CheckIo } from './diagnose.ts'
-import { narrowStates } from './downstream.ts'
+import { narrowStates, seenStates } from './downstream.ts'
 import { LAYERS, RUNNER, launch, makeExchangeDir, removeExchangeDir } from './launch.ts'
 import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
@@ -55,13 +55,23 @@ import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { describeSkills } from '../core/skills.ts'
 import { functionsOf } from '../core/functions.ts'
+import { functionsInView } from '../core/virtual.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
 import { listMarkdown } from './hintpending.ts'
 import { pendingHintsFolder } from '../core/paths.ts'
 import { pendingLine } from '../core/proposal.ts'
-import { readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
+import {
+  readFunctionFiles,
+  readFunctionFolder,
+  readFunctions,
+  readHintFiles,
+  readSkillFiles,
+  someSkillApplies,
+} from './skills.ts'
+import { inlineFor } from './inline.ts'
+import { loadShapes } from './shapes.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
 import { loadViewConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
@@ -255,9 +265,16 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const { loaded, file } = c
     if (loaded.ok) {
       const view = loaded.config.virtual
-      return view === undefined
+      if (view !== undefined) return [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`)]
+      const views = loaded.config.virtuals?.size ?? 0
+      return views === 0
         ? [ok(file)]
-        : [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`)]
+        : [
+            ok(file),
+            info(
+              `${views} virtual server${views === 1 ? '' : 's'}: run \`${command(c, 'virtual check')}\` to check them`,
+            ),
+          ]
     }
     if (loaded.missing)
       return [
@@ -314,6 +331,56 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   },
 
   protocol: async ({ loaded }) => (loaded.ok ? protocolFindings(loaded.config) : []),
+
+  // What Claude Code and Codex read before their first search (1.1.7). A running server computes it at its start.
+  inline: async ({ io, loaded, states }) => {
+    if (!loaded.ok || states === undefined) return []
+    if (io.env.TOOLSCRIPT_INLINE === '0') return [info('off by TOOLSCRIPT_INLINE=0')]
+    const { config } = loaded
+    // What a session has at a cold start: a lazy server with a stored list is asleep and shows that list.
+    const cache = await loadToolsCache(io.home, () => {})
+    const cold = (await states).map((s): ServerState => {
+      const server = config.servers.get(s.key)
+      const lazy = config.lazy && server !== undefined && isLazy(s.key, server, config.bridges, true)
+      const hit = lazy ? cache.get(toolsKey(server)) : undefined
+      return hit === undefined ? s : { key: s.key, status: 'asleep', tools: hit.tools }
+    })
+    // As the session has it: the tools and the shapes under the names of the view.
+    const seen = modelConfig(config)
+    const from = {
+      config: seen,
+      states: seenStates(cold, config.virtual),
+      policy: seen.policy,
+      learned: new Map<string, string>(),
+      stored: viewShapes(await loadShapes(io.home, () => {}), config.virtual),
+      canAsk: true,
+      functions: () =>
+        functionsInView(
+          readFunctions(io.home, () => {}),
+          config.virtual,
+          () => {},
+        ),
+      hints: () =>
+        readHintFiles({
+          home: io.home,
+          bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)),
+          log: () => {},
+        }),
+    }
+    const base = serverInstructions([...seen.servers.keys()], seen.bridges)
+    const parts = (
+      [
+        ['claude-code', 'instructions', 'in the server instructions'],
+        ['codex-mcp-client', 'description', 'in the run_code description'],
+      ] as const
+    ).map(([name, client, where]) => {
+      const { text, shown, why } = inlineFor(from, client, base)
+      return why === undefined
+        ? `${name}: ${shown} ${shown === 1 ? 'tool' : 'tools'}, ${text.length} characters ${where}`
+        : `${name}: nothing, ${why}`
+    })
+    return [info(parts.join('; '))]
+  },
 
   // The names come from the reader of S1 for the keys of the config and the tools of the servers that connected: the same list
   // that a request of a modern connection gives. Nothing is read when Skills are off, and no line of the reader is printed.

@@ -30,6 +30,7 @@ export type ViewServer = { readonly from: ServerKey; readonly tools: readonly st
  */
 export type Virtual = {
   readonly name: string
+  readonly description?: string
   readonly servers: ReadonlyMap<ViewKey, ViewServer>
   readonly hidden: ReadonlySet<ServerKey>
   /** The rules of the view: `deny` and `ask` only (`parseVirtual`). */
@@ -56,6 +57,13 @@ export const inViewTool = (view: Virtual | undefined, name: string, tool: string
   if (server === undefined) return false
   return server.tools === undefined || server.tools.some(glob => matches(glob, tool))
 }
+
+/** The key in `mcpServers` of the server that the model calls `name`. A name that the view does not have stays. */
+export const realKey = (view: Virtual | undefined, name: ServerKey): ServerKey =>
+  (view && serverOf(view, name)?.from) ?? name
+
+/** The server keys of the view, for the commands that speak of the config. */
+export const realKeys = (view: Virtual): ServerKey[] => [...view.servers.values()].map(s => s.from)
 
 /** Each server that the view renames: its view name, then its key. */
 const renamedOf = (view: Virtual): [ViewKey, ServerKey][] =>
@@ -146,10 +154,6 @@ export const unknownViewText = (
   const listed = names.length === 0 ? 'It has none' : `Its virtual servers: ${names.slice(0, SHOWN_VIEWS).join(', ')}`
   return `${asked.from}: the config ${file} has no virtual server ${printable(JSON.stringify(asked.name))}. ${listed}${more > 0 ? `, and ${more} more` : ''}`
 }
-
-/** Why a command that runs a program without the server refuses while the environment asks for a view: it would run wider. */
-export const noViewText = (command: string): string =>
-  `${command} does not take a virtual server yet, and TOOLSCRIPT_VIRTUAL is set: unset it to run on the whole config`
 
 /**
  * The config as the view `name` has it, or undefined when the config has no such view. Only the servers of the view stay, so

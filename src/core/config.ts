@@ -5,7 +5,7 @@
 
 import { ACTIONS, onlyByName, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
 import { normalize } from './hints.ts'
-import { SERVER_NAME } from './tools.ts'
+import { SERVER_NAME } from './paths.ts'
 import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
@@ -990,12 +990,17 @@ const parseVirtual = (
       const renamed = [...inside].find(([as, s]) => as !== (s.from as string) && onlyByName(rule.match, as, s.from))
       if (renamed)
         errors.push(
-          `${path}.policy[${rule.index}].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__${renamed[1].from}__`,
+          `${path}.policy[${rule.index}].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__${renamed[1].from}__, or for a word of a tool name start with mcp__*__`,
         )
     }
     const froms = new Set([...inside.values()].map(s => s.from))
-    const hidden = new Set([...servers.keys()].filter(key => !froms.has(key)))
-    views.set(name, { name, servers: inside, hidden, policy })
+    views.set(name, {
+      name,
+      ...(typeof view.description === 'string' && { description: view.description }),
+      servers: inside,
+      hidden: new Set([...servers.keys()].filter(key => !froms.has(key))),
+      policy,
+    })
   }
   return views
 }

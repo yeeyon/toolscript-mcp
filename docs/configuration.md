@@ -163,6 +163,29 @@ and unhandled when the program ends is the error of the run, also when the progr
 left to wait for, the run ends with that error at once.
 This holds for a `call()` that the program never awaits. To ignore a failed call, write `call(...).catch(() => {})`.
 
+## State between programs
+
+A program can leave a value for a later program of the same session. Save it with `saveFile`, then read it back by its name:
+
+```js
+// One run_code call
+await saveFile("state.json", { cursor: "p7", done: ["FAKE-1", "FAKE-2"] })
+// A later run_code call
+const state = JSON.parse(await readFile("state.json"))
+return state.done.length
+```
+
+The result of a run that saved a file says so in one line. After untrusted content, that line gives a count and no name.
+The line leaves out a file over 4 MiB, because `readFile` cannot load it.
+
+- A session keeps at most 256 file names and 268,435,456 characters in these files. Attachment files do not count.
+- No file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
+- `readFile` loads at most 4 MiB, so keep a value that you read back below that size.
+- If two programs write one name, the last write wins. There is no merge. Each read gets one whole value.
+- Await each `saveFile`. A write that did not start when its run ended, was cancelled or timed out is dropped.
+- A file that a run wrote after untrusted content stays untrusted for the session, also after a new write.
+- A restart ends the state. The new process reads no file, name or recall number of the old one.
+
 ## Non-text results
 
 A tool result can hold images, audio and resources. A program value never holds their base64 data.
@@ -217,6 +240,41 @@ return panel.attachments[0]
 - One result shows at most 4 images, each at most 3,750,000 bytes, and at most 8,000,000 bytes in total.
 - The result text names each returned image that does not show, and the reason. It does not copy a reference
   that no call of the session wrote.
+
+### Image files of the project
+
+The `read_image` tool of [Workspace](workspace.md) gives a program an image file of the project. It takes a PNG, JPEG,
+GIF or WebP file of at most 4 MiB. The first bytes decide the type, not the file name.
+
+```js
+const shot = await call("mcp__workspace__read_image", { path: "docs/diagram.png" })
+const img = shot.attachments[0]
+const text = await call("mcp__vision__ocr", { image: await readFile(img.file, "base64"), mimeType: img.mimeType })
+return { text, img }
+```
+
+`shot.value` holds `path`, `mimeType`, `bytes` and `hash`. Each call writes one attachment, so the limits above apply.
+A program cannot resize, crop or compare pixels. For that work, use a tool of an image server.
+
+### Frames
+
+To poll for frames, take snapshots in a loop and keep each changed one:
+```js
+const picked = []
+let prev
+for (let i = 0; i < 20 && picked.length < 4; i++) {
+  const frame = (await call("mcp__cam__snapshot", {})).attachments[0]
+  const data = await readFile(frame.file, "base64")
+  if (data !== prev) picked.push({ at: new Date().toISOString(), image: frame })
+  prev = data
+  await sleep(500)
+}
+return picked
+```
+
+The program compares the exact bytes, which fits screenshots. Camera frames always differ, so choose them by time.
+A run ends at `sandbox.timeoutSeconds`. Continuous video and model checkpoints inside a program are not supported:
+use the loop above instead. The MCP SDK client ran both programs. Claude Code, Codex and Cursor are not tested.
 
 ## Untrusted text
 
@@ -415,7 +473,8 @@ A variable that is set but empty stops the start: unset it, or name a view.
 - With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only.
 - Each [run log](#run-log) line of a view has `virtual`. A call that a rule of the view stopped has `view`, and `runs`
   says so.
-- `run` and `functions try` do not take a view yet. With `TOOLSCRIPT_VIRTUAL` set, they stop.
+- `run --virtual <name>` and `tools <server> --virtual <name>` use a view in a shell. So does `TOOLSCRIPT_VIRTUAL` with `run` and `functions try`.
+- `virtual list` shows the views, and `virtual check` shows their problems. See [virtual list and virtual check](cli.md#virtual-list-and-virtual-check).
 
 ### One name for twins
 
@@ -444,6 +503,7 @@ environments. A hint file with `identify` matches by the tool names, as before.
 - Inside the view, the key of a renamed server is a name that no server lists. A saved function that writes it is left out.
 - A rule of a view must name a server by its key. A rule that matches only by the view name is a fault, such as
   `*__grafana__delete*` where `grafana` is `grafana-uat`. The key is what rules read.
+  For a word of a tool name that is also a view name, start the rule with `mcp__*__`, as `mcp__*__*search*`.
 - A new name must differ from each server key and each other name of the view. Case, hyphens and
   underscores do not count, as when a hint file compares a server name.
 - A refusal names the tool by the name of the view, and the rule or the `allow` line by the key. So the model reads that

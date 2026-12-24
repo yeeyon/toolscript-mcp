@@ -162,7 +162,9 @@ checks come in this order:
    This check reads the command arguments. It does not verify installed versions or prevent startup.
 4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).
-5. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
+5. `inline`: the number of tools and characters that Claude Code and Codex read before they search, or why none
+   show. It is `off` with `TOOLSCRIPT_INLINE=0`. See [Tools up front](show-tools.md).
+6. `skills`: one line. It is `on` with the number and the names of the [skills](skills.md) that a 2026-07-28 connection gets, or `off`
    with the reason. The line shows no path and no text of a file. Doctor opens no connection for it.
    When [`skills export`](#skills-export-and-skills-remove) has written a manifest, a `skills-export` line follows. It is `ok` with the number of skills and the target. It is `warn` with `drift` and the folder names by kind: `stale`, `changed by hand`, `missing`, `orphan` (no such function) or `no longer its own skill`. It also gives the command to run.
    A `functions` line (`info`) follows only when the function folder holds a `*.md` file. It gives the number of saved functions.
@@ -171,14 +173,14 @@ checks come in this order:
    no skill of its own, and the next `skills export` leaves it out. Until then it can still show `exported`, from an earlier export. The export state is `exported` when the manifest of `skills export` names the function.
    Else it is `not exported`, or `export unknown` when the manifest cannot be read. A function with `skill: off` shows
    `<name> (skill off)` in place of both states. Until the next `skills export`, the `skills-export` line shows `no longer its own skill` for it, while this line shows `skill off`. The line holds names and fixed texts only.
-6. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
-7. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
-8. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
+7. `share`: the share switch, and the class of each stdio server and the rule that decided. All lines are `info`.
+8. `broker`: only when sharing is on and a server is `shared` or `folder`. Doctor finds the build of the broker and connects to it. It starts the broker when none runs. It checks the proof of the key in both directions. One line: `ok`, or `fail` with the reason and the ways out. For a peer that is not the broker, the line also names the way out for a taken name. On Windows, a second line shows the access rules of the broker folder. It is `warn` when a principal other than you, SYSTEM and Administrators has access. It starts no server.
+9. `policy`: hidden rules, allow rules that match no tool, allow rules that skip a
    [Claude Code bridge](claude-code-bridge.md#claude-code-as-a-downstream-server), and the tools that require a person.
-9. `sandbox`: the layers of this system, and a run of `return 1` in the real sandbox.
-10. `run-log`: on or off, the path of the [run log](configuration.md#run-log), and the ending of the newest run. As in `runs`, it
+10. `sandbox`: the layers of this system, and a run of `return 1` in the real sandbox.
+11. `run-log`: on or off, the path of the [run log](configuration.md#run-log), and the ending of the newest run. As in `runs`, it
    skips a run with a time more than 5 minutes after now, and counts these runs.
-11. `files`: doctor can write to `~/.toolscript-mcp`. If that path or a folder above it is a file, the check fails. An
+12. `files`: doctor can write to `~/.toolscript-mcp`. If that path or a folder above it is a file, the check fails. An
    `info` line names the OAuth tokens that no server of the config uses. They can belong to another config.
 
 doctor skips the check for allow rules that match no tool when a server does not connect. The output never shows
@@ -193,7 +195,7 @@ the OAuth tokens of a server, it writes the new tokens to the token store, as th
 Two commands check a setup, and `allow` adds the rules of a first task. Start them as you start `init`. They print to
 stderr.
 
-`toolscript-mcp tools <server> [--config <path>]` connects to one server of the config and lists its tools. The first
+`toolscript-mcp tools <server> [--virtual <name>] [--config <path>]` connects to one server of the config and lists its tools. The first
 line is `<server>: connected, <n> tools`. Each next line shows one tool:
 
 - the full name, such as `mcp__demo__list_pull_requests`
@@ -555,12 +557,44 @@ Without `--writes`, a function that names a tool that its server does not mark r
 
 The output is `ok` or `failed` with the seconds, the calls for each tool, the result and the SHA-256 of the file. The result is shown as printable text and cut at 2,000 characters. A failure in the function gives the error text of a run. The output never holds the code, an argument value, an `env` value, a header or a token. The exit code is 0 for `ok` and 2 for a usage error. It is 1 for a check that failed, a run that failed or a run that was not made.
 
+## virtual list and virtual check
+
+These commands read the [virtual servers](configuration.md#virtual-servers) of the config. They need package 1.1.7 or later. They start no server and write nothing.
+
+- `toolscript-mcp virtual list [--config <path>]` prints one line for each view: name, number of servers, number of tools and description.
+- `toolscript-mcp virtual check [<name>] [--config <path>]` prints the problems of the views.
+
+`virtual list` names each client entry that selects a view, by its name, client and scope. It reads the client files that `init` reads.
+The number of tools comes from the stored tool lists. Only a [lazy server](sharing.md) has a stored list. The number is the sum of the known lists, and the line says how many servers are not counted, such as `61 tools, 2 servers not counted`. With no list, it says `tools not counted`.
+
+A client entry of this config is one that starts toolscript-mcp with it, by `--config`, `TOOLSCRIPT_CONFIG` of the entry or the usual place. The commands look at the path of no other entry. A network path is compared as text, so that a `.mcp.json` of a repository cannot make them contact a host.
+
+`virtual check` reports these problems and exits 1:
+
+- A fault in the config that stops a start.
+- A name that the config does not have.
+- A view of which every server has errors in the config.
+- A client entry that selects a view that the config does not have, or gives `--virtual` two times.
+- A client entry that runs a version older than 1.1.7: a pin, a range, or an installed copy. Such a version does not start with the key `virtual`.
+
+The check does not recognise a renamed clone, a tarball URL or a `github:` spec as an old version.
+
+It warns when a view holds a bridge, the Workspace tasks, or a tool with a name such as `bash`, `run_command`, `fetch` or `http_request`.
+A warning does not change the exit code. The check of tool names uses the stored lists only.
+
+A line `not checked:` names each thing that the check did not judge. Examples are a client file that is not valid JSON and a server with no stored tool list. A value with a variable and a version that the entry does not show are two more.
+With no problem, the last line says `no problem found` and counts those things and the warnings.
+
+In a shell, `run --virtual <name>` runs a program in a view, and `tools <server> --virtual <name>` lists a server of a view.
+The flag wins over `TOOLSCRIPT_VIRTUAL`, and two flags are refused. `functions try` takes the variable only.
+A program that names a server outside the view exits 1, and no server connects. So does `run --fn` or `functions try` for a function that the view leaves out: the message names the server.
+
 ## run
 
 `toolscript-mcp run` runs a program that you have, with no model. It costs no tokens. It needs package 1.1.6 or later.
 
-- `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
-- `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
+- `toolscript-mcp run <file.js> [--args <json file>] [--writes] [--timeout <seconds>] [--virtual <name>] [--config <path>]` runs the program of a file, as `run_code` runs it. `lib.<name>` works.
+- `toolscript-mcp run --fn <name> [--args <json file>] [--writes] [--timeout <seconds>] [--virtual <name>] [--config <path>]` runs a [saved function](configuration.md#saved-functions) one time.
 
 In a program file, `args` holds the object of `--args`, or `{}` without the flag. A saved function gets the object as its argument. The file of `--args` holds one JSON object of at most 4,096 bytes. A program file is a regular file, never a link, of at most 65,536 bytes of UTF-8.
 
