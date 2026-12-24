@@ -3,6 +3,7 @@
 // links, the catalog, the search, the instructions, Skills, hints and the check of each call see no other server: a hidden name is a
 // name that no server lists. The saved functions are not in the config, so their readers pass them through `functionsInView`.
 
+import type { DownstreamTool, ServerState } from './catalog.ts'
 import type { Config, ServerKey } from './config.ts'
 import { usedFunctions, type SavedFunction } from './functions.ts'
 import { matches, printable, type Policy } from './policy.ts'
@@ -37,6 +38,31 @@ export const inViewTool = (view: Virtual | undefined, key: string, tool: string)
   const globs = view.servers.get(key as ServerKey)
   return globs === undefined || globs.some(glob => matches(glob, tool))
 }
+
+/** The Workspace tools that the view has, for the texts that name them. Undefined with no view. */
+export const workspaceShows = (view: Virtual | undefined): ((tool: string) => boolean) | undefined =>
+  view && (tool => inViewTool(view, WORKSPACE_KEY, tool))
+
+// The lists that a view filtered already: each states() of a run asks again, and a list changes only as a new array.
+const filtered = new WeakMap<readonly DownstreamTool[], Map<Virtual, DownstreamTool[]>>()
+
+/** The tools of the server `key` that the view has. */
+export const shownTools = (
+  view: Virtual | undefined,
+  key: string,
+  tools: readonly DownstreamTool[],
+): readonly DownstreamTool[] => {
+  if (view === undefined) return tools
+  let byView = filtered.get(tools)
+  if (byView === undefined) filtered.set(tools, (byView = new Map()))
+  let shown = byView.get(view)
+  if (shown === undefined) byView.set(view, (shown = tools.filter(t => inViewTool(view, key, t.name))))
+  return shown
+}
+
+/** The states with the tools of the view only. */
+export const narrowStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>
+  states.map(s => ('tools' in s ? { ...s, tools: shownTools(view, s.key, s.tools) } : s))
 
 /** The view that a process asks for: `--virtual`, else `TOOLSCRIPT_VIRTUAL`. A variable that is set but empty asks too. */
 export const askedVirtual = (
@@ -93,8 +119,9 @@ export const narrowConfig = (config: Config, name: string): Config | undefined =
 }
 
 // Each full tool name that a text writes. A tool part that is not whole (`*`, `${`, or a string that the code adds to)
-// names no tool, and a full stop or a colon at its end is of the sentence.
-const FULL_NAME = /mcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__([A-Za-z0-9_.:?*$-]*)(["'`]\s*\+)?/g
+// names no tool. A full stop, a colon or a slash at its end is of the sentence, and a string that ends in a colon or `?`
+// before `+` holds a whole name (`"mcp__a__b:" + e`).
+const FULL_NAME = /mcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*)__((?:(?!\/mcp__)[A-Za-z0-9_./:?*$-])*)(["'`]\s*\+)?/g
 // `tools.<key>.<tool>` and `tools["<key>"]["<tool>"]` of the runner: the same full name in its other form.
 const TOOLS_NAME =
   /(?<![\w$.])tools(?:\??\.([A-Za-z_$][\w$]*)|\[\s*["'`]([^"'`\]]+)["'`]\s*\])\s*(?:\??\.\s*([A-Za-z_$][\w$]*)|\[\s*["'`]([^"'`\]$]+)["'`]\s*\])/g
@@ -111,17 +138,28 @@ const keyIn = (code: string, keys: ReadonlySet<string>): string | undefined => {
   return undefined
 }
 
+// True when the view has the tool that `written` names. After a snake_case name that the view has, `.items`, `-based` or
+// `/other` is of the sentence or the code; after any other name it is part of the tool name.
+const writtenInView = (view: Virtual, server: string, written: string): boolean => {
+  if (inViewTool(view, server, written)) return true
+  const head = /^([A-Za-z0-9]+(?:_[A-Za-z0-9]+)+)[./-]/.exec(written)?.[1]
+  return head !== undefined && inViewTool(view, server, head)
+}
+
+// The `tools.<key>.<tool>` names of a text, as [key, tool].
+const toolsNames = (text: string) => [...text.matchAll(TOOLS_NAME)].map(m => [m[1] ?? m[2]!, m[3] ?? m[4]!] as const)
+
 // The first full name of a tool that the globs of a view hide, in the code or the description. A bare tool name is a common
 // word, and is no reason.
 const hiddenTool = (view: Virtual, f: SavedFunction): string | undefined => {
   const written = [
     ...[...`${f.description}\n${f.code}`.matchAll(FULL_NAME)]
-      .filter(m => m[3] === undefined)
-      .map(m => [m[1]!, m[2]!.replace(/[.:?]+$/, '')] as const),
-    ...[...f.code.matchAll(TOOLS_NAME)].map(m => [m[1] ?? m[2]!, m[3] ?? m[4]!] as const),
+      .filter(m => m[3] === undefined || /[:?]$/.test(m[2]!))
+      .map(m => [m[1]!, m[2]!.replace(/[./:?]+$/, '')] as const),
+    ...toolsNames(`${f.description}\n${f.code}`),
   ]
   const hit = written.find(
-    ([server, tool]) => tool !== '' && !/[*$]/.test(tool) && inView(view, server) && !inViewTool(view, server, tool),
+    ([server, tool]) => tool !== '' && !/[*$]/.test(tool) && inView(view, server) && !writtenInView(view, server, tool),
   )
   return hit && `mcp__${hit[0]}__${hit[1]}`
 }
@@ -131,6 +169,7 @@ const hiddenTool = (view: Virtual, f: SavedFunction): string | undefined => {
 const hiddenIn = (view: Virtual, f: SavedFunction): string | undefined =>
   keyIn(f.code, view.hidden) ??
   [...f.description.matchAll(FULL_NAME)].find(m => !inView(view, m[1]!))?.[1] ??
+  toolsNames(f.description).find(([server]) => view.hidden.has(server as ServerKey))?.[0] ??
   hiddenTool(view, f)
 
 /** What `functionsInView` says of each function that it leaves out. `key` is a server key, or the full name of a hidden tool. */

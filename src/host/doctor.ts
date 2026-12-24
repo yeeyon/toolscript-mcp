@@ -46,7 +46,7 @@ import { classify } from '../core/share.ts'
 import { isLazy, lazyIdleMs } from '../core/lazy.ts'
 import { brokerFileBeside, idOf, openLink } from './brokerlink.ts'
 import { connectStates, readRunLog, type CheckIo } from './diagnose.ts'
-import { narrowStates } from './downstream.ts'
+import { narrowStates } from '../core/virtual.ts'
 import { LAYERS, RUNNER, launch, makeExchangeDir, removeExchangeDir } from './launch.ts'
 import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
@@ -460,7 +460,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   policy: async ({ loaded, states }) => {
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
     const { policy, guards, virtual } = loaded.config
-    return policyFindings(policy, guards, await states, virtual?.hidden)
+    return policyFindings(policy, guards, await states, virtual)
   },
 
   sandbox: async ({ loaded }) => [

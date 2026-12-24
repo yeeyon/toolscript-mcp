@@ -25,6 +25,7 @@ import {
   type WorkspaceConfig,
 } from '../../core/workspace.ts'
 import { openConfined, type Hook, type Method } from './confined.ts'
+import { workspaceShows } from '../../core/virtual.ts'
 import { createProvider, type Provider, type ProviderOptions } from './provider.ts'
 import { createTaskRunner, resolveTasks, type InvalidTask, type TaskRunner, type TaskSet } from './task.ts'
 
@@ -78,6 +79,8 @@ export type BindInput = {
    */
   readonly clientRoots?: () => Promise<readonly unknown[] | 'modern'>
   /** The result of `bindStep` for this config, when the caller ran it already. Absent: `bindWorkspace` runs it. */
+  /** The Workspace tools of the virtual server of the process (issue #203). */
+  readonly shows?: ProviderOptions['shows']
   readonly step?: Step
 }
 
@@ -219,6 +222,7 @@ export const bindWorkspace = async ({
   callSeconds,
   clientRoots,
   step,
+  shows,
 }: BindInput): Promise<Binding> => {
   const refuse = (reason: string): Binding => ({ ok: false, reason })
   const stepped = step ?? (await bindStep({ workspace, start, home, configFile, platform }))
@@ -284,6 +288,7 @@ export const bindWorkspace = async ({
       ...(workspace.gitignore === false && { gitignore: false }),
       windows: platform === 'win32',
       log,
+      ...(shows !== undefined && { shows }),
       limits: { ...(callSeconds !== undefined && { callMs: callSeconds * 1000 }), ...limits },
       ...(prune === false && { prune: false }),
       ...(listedKinds === false && { listedKinds: false }),
@@ -331,6 +336,7 @@ export const bindFromConfig = (
         configFile: file,
         log: () => {},
         platform: io.platform,
+        ...(config.virtual && { shows: workspaceShows(config.virtual) }),
       })
 
 /** The link that `connectAll` takes for a binding. */

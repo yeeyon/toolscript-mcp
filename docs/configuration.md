@@ -406,13 +406,16 @@ A variable that is set but empty stops the start: unset it, or name a view.
 - A saved function is left out when its code holds the key of a server outside the view as a word. Comments count.
   The same holds for a function that it takes from `lib`. One line on stderr names it.
 - A `mcp__<key>__` name of such a server in its description leaves it out too. Plain words there do not.
-- A saved function that writes the full name of a hidden tool (`mcp__<key>__<tool>`) is left out too. A bare tool name
-  does not: the call itself is refused.
+- A saved function that writes the full name of a hidden tool (`mcp__<key>__<tool>` or `tools.<key>.<tool>`) is left
+  out too. A bare tool name does not: the call itself is refused. After a `snake_case` name of the view, `.items`,
+  `-based` or `/other` reads as prose.
 - The `policy` of the config applies as before. A view never lets a tool run with less approval.
-- Text is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
+- ToolScript's own errors and Workspace tool descriptions name only tools that the view has.
+- Text of others is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
   server's own. Such text can name other servers and tools.
 - An unknown name, or a fault in any view, stops the start. The error lists the views that you have.
-- With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only.
+- With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only. `doctor` warns about a rule or a
+  glob of the view that matches no tool of a server.
 - Each [run log](#run-log) line of a view has `virtual`. A call that a rule of the view stopped has `view`, and `runs`
   says so.
 - `run` and `functions try` do not take a view yet. With `TOOLSCRIPT_VIRTUAL` set, they stop.
