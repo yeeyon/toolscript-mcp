@@ -65,7 +65,7 @@ import {
   type StatePayload,
 } from '../core/state.ts'
 import { PROPOSING, SEARCH_LIMIT, SERVED, listedFor, parseInput, registration, type ServedName } from '../core/tools.ts'
-import { functionsInView, viewShapes } from '../core/virtual.ts'
+import { functionsInView, viewHints, viewShapes } from '../core/virtual.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { Downstream } from './downstream.ts'
 import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
@@ -337,7 +337,10 @@ export const createHost = (
     formatFunctions(functionsFor(savedFunctions(), tools, query))
   // The hint files are read at each search that can show them, not at the start: the bundled ones once for the process.
   const hintFiles: Context['hints'] = () =>
-    readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log })
+    viewHints(
+      readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log }),
+      config.virtual,
+    )
   const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()

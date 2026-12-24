@@ -1415,6 +1415,74 @@ const upFront = async (s, era, name, view) => {
   }
 }
 
+const WORKSPACE = ['list', 'search', 'read', 'stat', 'diff', 'edit', 'write', 'run_task', 'start_task', 'read_task']
+/** What names the tool `name` in a text: its full name, its own word when no sentence has it, or a clause that sends the model to it. */
+const namesIt = name => {
+  const clauses = {
+    list: 'Call list|with list',
+    read: 'Read it again|read it and|as read returns|read the file|hash that read|hash from read|with read\\b',
+    edit: 'as edit takes',
+  }
+  const word = name.includes('_') ? `|\\b${name}\\b` : ''
+  return new RegExp(`mcp__workspace__${name}\\b${word}${clauses[name] ? `|${clauses[name]}` : ''}`)
+}
+
+/** The program that provokes each error text of one Workspace tool, and the text of each answer. */
+const PROVOKE = {
+  list: ['{path: "nope"}', '{path: "a.txt"}'],
+  search: ['{query: "x", path: "nope"}', '{query: "(", regex: true}'],
+  read: ['{path: "nope"}', '{path: "../a"}'],
+  stat: ['{path: "../a"}'],
+  diff: [
+    '{path: "a.txt", content: "z"}',
+    '{path: "a.txt", expectedHash: "x", content: "z"}',
+    '{path: "a.txt", expectedHash: "sha256:" + "0".repeat(64), content: "z"}',
+    '{path: "a.txt", edits: [{old: "a", new: "b"}]}',
+  ],
+  edit: [
+    '{path: "a.txt", edits: [{old: "a", new: "b"}]}',
+    '{path: "a.txt", expectedHash: "x", edits: [{old: "a", new: "b"}]}',
+    '{path: "a.txt", expectedHash: "sha256:" + "0".repeat(64), edits: [{old: "a", new: "b"}]}',
+  ],
+  write: [
+    '{path: "a.txt", content: "z"}',
+    '{path: "a.txt", content: "z", expectedHash: "x"}',
+    '{path: "a.txt", content: "z", expectedHash: "sha256:" + "0".repeat(64)}',
+  ],
+  run_task: ['{task: "build"}', '{task: "nope"}'],
+  start_task: ['{task: "lint"}', '{task: "nope"}'],
+  read_task: ['{run: "nope"}'],
+}
+
+const workspaceSetup = () => {
+  const s = setup()
+  const project = tempDir('project')
+  fs.writeFileSync(path.join(project, 'a.txt'), 'a\n')
+  const task = (name, more) => ({ command: process.execPath, args: [TASK_CHILD, 'gate', name, '0'], ...more })
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.workspace = {
+    roots: [{ path: project, write: true, tasks: { build: task('build', { background: true }), lint: task('lint') } }],
+  }
+  config.policy = WORKSPACE.map(n => ({ match: `mcp__workspace__${n}`, action: 'allow' }))
+  for (const name of WORKSPACE)
+    config.virtual[`only-${name.replace('_', '-')}`] = { servers: { workspace: { tools: [name] } } }
+  config.virtual.every = { servers: { workspace: {} } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  return { s, project }
+}
+
+const answersOf = async (s, project, era, view, tool) => {
+  const host = await openWith(s, era, { args: ['--virtual', view], cwd: project }, { roots: {} })
+  const run = async code => (await taskRun(host, code)).content[0].text
+  try {
+    const answers = [await run('return await readFile("nope.txt")'), await host.search('workspace')]
+    for (const args of PROVOKE[tool]) answers.push(await run(`return await call("mcp__workspace__${tool}", ${args})`))
+    return answers.join('\n')
+  } finally {
+    await host.close()
+  }
+}
+
 for (const era of ['legacy', 'auto'])
   test(`from ${era}: the tools shown up front have the view names only, and count what the rules leave`, async () => {
     const s = twins()
@@ -1467,6 +1535,49 @@ test('from: virtual list counts, and virtual check reads, the stored tools of a 
   assert.match(checked.text, /warning: all: grafana-uat has tools .*: run_command/)
   assert.doesNotMatch(checked.text, /warning: some|not checked: the tools of/)
 })
+
+for (const era of ['legacy', 'auto'])
+  test(`from ${era}: a glob and an ask of the view hold for a renamed server in run_code, run and the up-front text`, async () => {
+    const s = twins({ policy: [{ match: 'mcp__*', action: 'allow' }] })
+    const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+    config.virtual.uat = {
+      servers: { grafana: { from: 'grafana-uat', tools: ['list_things', 'get_thing_1'] } },
+      policy: [{ match: 'mcp__grafana-uat__get_thing_1', action: 'ask' }],
+    }
+    fs.writeFileSync(s.file, JSON.stringify(config))
+    // A client that cannot ask a person.
+    const host = await openWith(s, era, { args: ['--virtual', 'uat'] }, {})
+    try {
+      assert.match(await host.run('return await call("mcp__grafana__list_things", {})'), /grafana-uat/)
+      const asked = await host.run('return await call("mcp__grafana__get_thing_1", {})')
+      assert.match(asked, /mcp__grafana__get_thing_1/)
+      assert.match(asked, /mcp__grafana-uat__get_thing_1/)
+      const hidden = await host.run('return await call("mcp__grafana__get_thing_2", {})')
+      assert.doesNotMatch(hidden, /"instance"|denied|asks the person/)
+      assert.doesNotMatch(await host.search('grafana'), /get_thing_2\b/)
+    } finally {
+      await host.close()
+    }
+    assert.deepEqual(callsOf(s, 'grafana-uat'), ['list_things'])
+    // The log names the server key, with the mark of the view rule on the asked call.
+    const marked = runLog(s)
+      .flatMap(l => l.calls)
+      .filter(c => c.tool === 'mcp__grafana-uat__get_thing_1')
+    assert.deepEqual(
+      marked.map(c => c.view),
+      [true],
+    )
+    const program = path.join(s.tmp, 'program.js')
+    fs.writeFileSync(program, 'return await call("mcp__grafana__get_thing_1", {})\n')
+    const ran = await cli(s, ['run', program, '--virtual', 'uat'])
+    assert.equal(ran.code, 1, ran.text)
+    assert.match(ran.text, /- mcp__grafana__get_thing_1: ask/)
+    assert.doesNotMatch(ran.text, /toolscript-mcp allow|main\.js allow/)
+    assert.equal(stdoutOf(await cli(s, ['run', '--fn', 'grafanaThings', '--virtual', 'uat'])).instance, 'grafana-uat')
+    const text = await upFront(s, era, 'claude-code', 'uat')
+    assert.match(text, /mcp__grafana__list_things\b/)
+    assert.doesNotMatch(text, /get_thing_2\b|grafana-uat|grafana-sit/)
+  })
 
 test('from (d) two names for one server, and a name that is another server, stop the start', async () => {
   await refused(
@@ -1560,6 +1671,141 @@ test('from: the background server variable takes the key, and its command become
     const handle = await host.ask('tools/call', { name: 'run_code', arguments: { code } })
     assert.equal(handle.resultType, 'task', JSON.stringify(handle))
     await until(host, handle.taskId, 'completed')
+  } finally {
+    await host.close()
+  }
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`${era}: no text of toolscript names a Workspace tool that the view does not have`, async () => {
+    const { s, project } = workspaceSetup()
+    let control = ''
+    for (const tool of WORKSPACE) {
+      control += await answersOf(s, project, era, 'every', tool)
+      const texts = await answersOf(s, project, era, `only-${tool.replace('_', '-')}`, tool)
+      assert.ok(texts.includes(`mcp__workspace__${tool}`), `the view of ${tool} does not show it`)
+      for (const other of WORKSPACE)
+        if (other !== tool) assert.doesNotMatch(texts, namesIt(other), `in the view of ${tool}`)
+    }
+    // The control: with every tool in the view the same programs give the texts that name them.
+    for (const name of ['list', 'read', 'edit', 'start_task', 'run_task', 'read_task'])
+      assert.match(control, namesIt(name), `no answer provokes a text that names ${name}`)
+  })
+
+for (const mode of ['1', 'auto'])
+  test(`TOOLSCRIPT_TASKS=${mode} on a command server whose reader the view hides: the plain result, and no name of the reader`, async () => {
+    const s = setup()
+    const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+    config.mcpServers.tracker.env.BENCH_EXTRA = JSON.stringify(['start_command', 'read_command_output'])
+    config.virtual.cmd = { servers: { tracker: { tools: ['start_command'] } } }
+    fs.writeFileSync(s.file, JSON.stringify(config))
+    const host = await openWith(
+      s,
+      'auto',
+      {
+        args: ['--virtual', 'cmd'],
+        env: {
+          TOOLSCRIPT_TASKS: mode,
+          TOOLSCRIPT_BACKGROUND_SERVER: 'tracker',
+          TOOLSCRIPT_BACKGROUND_PROMOTE_MS: '200',
+        },
+      },
+      { extensions: { 'io.modelcontextprotocol/tasks': {} }, roots: {} },
+    )
+    try {
+      const result = await taskRun(host, 'return await call("mcp__tracker__start_command", {})')
+      assert.ok(!result.isError, result.content[0].text)
+      assert.match(result.content[0].text, /out\.txt/)
+      assert.doesNotMatch(JSON.stringify(result), /read_command_output/)
+    } finally {
+      await host.close()
+    }
+  })
+
+test('a hidden name that a global deny matches is "no tool", for a literal and a built name, in the answer and the log', async () => {
+  const s = setup({ extra: true })
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.policy = [{ match: 'mcp__tracker__secret_export', action: 'deny' }, ...config.policy]
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const host = await open(s, 'legacy', NARROW)
+  const lists = () => fs.readFileSync(path.join(s.logs, 'tracker.list'), 'utf8').length
+  try {
+    await host.run('return await call("mcp__tracker__get_thing_1", {})')
+    const before = lists()
+    const literal = await host.run('return await call("mcp__tracker__secret_export", {})')
+    assert.equal(lists(), before, 'a hidden name listed the tools again')
+    const built = await host.run('const n = "secret_export"; return await call("mcp__tracker__" + n, {})')
+    for (const text of [literal, built]) {
+      assert.match(text, /no (MCP )?tool \\?"mcp__tracker__secret_export/)
+      assert.doesNotMatch(text, /denie|policy\[/)
+    }
+  } finally {
+    await host.close()
+  }
+  const lines = fs
+    .readFileSync(path.join(s.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+  // The log has no name that no server lists: it says `unknown`.
+  const calls = lines.flatMap(l => JSON.parse(l).calls ?? []).filter(c => c.tool === 'unknown')
+  assert.equal(calls.length, 2, lines.join('\n'))
+  for (const call of calls) assert.equal(call.decision, 'invalid', JSON.stringify(call))
+})
+
+test('a call that a rule of the view stops has the view mark in the run log', async () => {
+  const s = setup()
+  const host = await open(s, 'legacy', NARROW)
+  try {
+    await host.run('return await call("mcp__tracker__get_thing_3", {})')
+    await host.run('const n = "get_thing_3"; return await call("mcp__tracker__" + n, {})')
+  } finally {
+    await host.close()
+  }
+  const lines = fs
+    .readFileSync(path.join(s.home, '.toolscript-mcp', 'runs.jsonl'), 'utf8')
+    .trim()
+    .split('\n')
+  const calls = lines.flatMap(l => JSON.parse(l).calls ?? []).filter(c => c.tool === 'mcp__tracker__get_thing_3')
+  assert.equal(calls.length, 2)
+  for (const call of calls) assert.equal(call.view, true, JSON.stringify(call))
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`${era}: two lazy entries with one launch in a view each show the tools of their own globs, from the second start`, async () => {
+    const s = setup()
+    const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+    const entry = { ...config.mcpServers.tracker, lazy: true }
+    config.mcpServers = { one: entry, two: entry }
+    config.virtual = { twins: { servers: { one: { tools: ['get_thing_1'] }, two: { tools: ['list_things'] } } } }
+    fs.writeFileSync(s.file, JSON.stringify(config))
+    for (const round of [1, 2]) {
+      const host = await open(s, era, { args: ['--virtual', 'twins'] })
+      try {
+        const texts = [await host.search('get_thing_1'), await host.search('list_things')].join('\n')
+        assert.match(texts, /mcp__one__get_thing_1\b/, `start ${round}`)
+        assert.match(texts, /mcp__two__list_things\b/, `start ${round}`)
+        assert.doesNotMatch(texts, /mcp__one__list_things\b|mcp__two__get_thing_1\b/, `start ${round}`)
+      } finally {
+        await host.close()
+      }
+    }
+  })
+
+test('a bundled hint in a view names no hidden tool, in a search and after a failed call', async () => {
+  const s = setup()
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  const env = {
+    ...config.mcpServers.tracker.env,
+    BENCH_EXTRA: JSON.stringify(['getJiraIssue', 'searchJiraIssuesUsingJql']),
+  }
+  config.mcpServers = { atlassian: { ...config.mcpServers.tracker, env } }
+  config.virtual = { one: { servers: { atlassian: { tools: ['getJiraIssue', 'searchJiraIssuesUsingJql'] } } } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const host = await open(s, 'legacy', { args: ['--virtual', 'one'] })
+  try {
+    const text = await host.search('getJiraIssue')
+    assert.match(text, /## Usage hints/)
+    assert.doesNotMatch(text, /getAccessibleAtlassianResources|atlassianUserInfo/)
   } finally {
     await host.close()
   }

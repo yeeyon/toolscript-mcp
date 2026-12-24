@@ -340,8 +340,12 @@ const refused = (text: string, known: ReadonlySet<string>, calls: readonly CallL
 })
 
 /** A call that a refused program names. It never started; `error` says why the policy or its server stops it. */
-const notMade = (policy: Policy, guards: Guards, states: readonly ServerState[], tool: string): CallLog => {
-  const server = splitToolName(tool)?.server
+const notMade = ({ policy, guards, virtual }: Config, states: readonly ServerState[], tool: string): CallLog => {
+  const target = splitToolName(tool)
+  // A name outside the view is "no tool" to the model (issue #203): no rule speaks of it, in the log as in the answer.
+  if (target !== undefined && !inViewTool(virtual, target.server, target.name))
+    return { tool, decision: 'invalid', ms: 0, ok: false, error: 'invalid' }
+  const server = target?.server
   const names = server === undefined ? undefined : listedNames(states, server)
   const checked = callDecision(policy, guards, new Set(), tool, interactiveTools(states))
   const decision = checked !== 'denied' && names !== undefined && !names.includes(tool) ? 'invalid' : checked
@@ -479,7 +483,7 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
     return refused(
       withNote(text),
       known,
-      named.map(c => notMade(policy, guards, states, c.tool)),
+      named.map(c => notMade(ctx.config, states, c.tool)),
     )
   }
   // A name outside the view is not denied or asked: the check of names below calls it a name that no server lists.
@@ -747,12 +751,12 @@ const readFile = async (
   encoding: unknown,
   written: Written,
   untrustedFiles: ReadonlySet<string>,
-  workspaceOn: boolean,
+  canRead: boolean,
 ): Promise<{ reply: Reply; untrusted: boolean }> => {
   const fail = (error: string) => ({ reply: { ok: false, error } as const, untrusted: false })
   if (encoding !== undefined && encoding !== 'base64') return fail('readFile: the encoding must be "base64" or absent')
   // One text for every refused path, so it tells a program nothing about the path. It names the next step.
-  const next = workspaceOn
+  const next = canRead
     ? `, or read a file inside the Workspace root with mcp__${WORKSPACE_KEY}__${'read' satisfies keyof typeof WORKSPACE_TOOLS}`
     : ''
   const shown = asked.length > ASKED_MAX ? `${asked.slice(0, ASKED_MAX)}... (${asked.length} characters)` : asked
@@ -838,9 +842,11 @@ const execute = async (
   slot: Slot,
 ): Promise<Ran> => {
   const { config, downstream, kept } = ctx
-  // The Workspace is listed for this run: readFile may name its read tool.
-  const workspaceOn =
-    config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' && ctx.workspaceRoot !== undefined
+  // The Workspace is listed for this run, and its view has the read tool: readFile may name it.
+  const canRead =
+    config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' &&
+    ctx.workspaceRoot !== undefined &&
+    inViewTool(config.virtual, WORKSPACE_KEY, 'read' satisfies keyof typeof WORKSPACE_TOOLS)
   const limitSeconds = config.sandbox.timeoutSeconds
   // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
   const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
@@ -1016,7 +1022,7 @@ const execute = async (
       link = await downstream.client(server, sig)
     }
     if (!link.ok) {
-      decided.set(id, callDecision(config.policy, config.guards, approved, tool, interactiveNow()))
+      decided.set(id, hidden ? 'invalid' : callDecision(config.policy, config.guards, approved, tool, interactiveNow()))
       return { ok: false, error: link.reason, code: 'no-server', ...fromUntrusted() }
     }
     // A name that the server does not list can never run: say so before the policy offers a rule for it.
@@ -1225,6 +1231,8 @@ const execute = async (
   const noteReceipt = (tool: string, r: Reply): void => {
     const adapter = ctx.background
     if (adapter === undefined || tool !== `mcp__${adapter.server}__${adapter.pair.start}` || !r.ok) return
+    // A view with no reader (issue #203): no follow, and no line that names the reader.
+    if (!inViewTool(config.virtual, adapter.server, adapter.pair.read)) return
     if (adapter.auto) {
       // Never select a server by tool name or use the display-only list of a sleeping server.
       // Each actual read still goes through callTool with fresh permissions and path checks.
@@ -1462,7 +1470,7 @@ const execute = async (
       case 'read':
         answer(
           answerLocal(m.id, async () => {
-            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
+            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, canRead)
             if (read.untrusted) untrusted = foreign = true
             return read.reply
           }),

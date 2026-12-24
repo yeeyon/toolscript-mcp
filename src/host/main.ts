@@ -49,6 +49,7 @@ import { promoteAfter, waitCap } from '../core/background.ts'
 import { detectLaunch, loadViewConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
+import { workspaceShows } from '../core/virtual.ts'
 import { bindStep, bindWorkspace, linkOf, type Binding, type Step } from './workspace/bind.ts'
 import { createRoots, type Roots } from './workspace/roots.ts'
 
@@ -190,6 +191,7 @@ const bindOf = async (section: WorkspaceConfig, clientRoots: Roots, stepped: Pro
     clientRoots: clientRoots.read,
     callSeconds: config.sandbox.callTimeoutSeconds,
     step: await stepped,
+    ...(config.virtual && { shows: workspaceShows(config.virtual) }),
   })
   log(
     workspace.ok

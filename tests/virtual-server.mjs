@@ -18,7 +18,10 @@ const GROWN = ['get_new_ok', 'get_new_denied', 'secret_new']
 const tool = name => ({
   name,
   description: `Read ${name.replaceAll('_', ' ')} of this account.`,
-  inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+  inputSchema:
+    name === 'read_command_output'
+      ? { type: 'object', properties: { backgroundOutputPath: { type: 'string' } }, required: ['backgroundOutputPath'] }
+      : { type: 'object', properties: { id: { type: 'string' } } },
   annotations: { readOnlyHint: true },
 })
 const TOOLS = names.map(tool)
@@ -51,13 +54,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       TOOLS.push(...GROWN.map(tool))
       process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })}\n`)
     }
-    return send({
-      result: {
-        content: [
-          { type: 'text', text: JSON.stringify({ tool: msg.params.name, instance: process.env.BENCH_INSTANCE }) },
-        ],
-      },
-    })
+    // A command server: `start_command` gives a receipt of a background command.
+    const value =
+      msg.params.name === 'start_command'
+        ? { backgroundOutputPath: '/x/out.txt' }
+        : { tool: msg.params.name, instance: process.env.BENCH_INSTANCE }
+    return send({ result: { content: [{ type: 'text', text: JSON.stringify(value) }] } })
   }
   send({ error: { code: -32601, message: `method not found: ${msg.method}` } })
 })

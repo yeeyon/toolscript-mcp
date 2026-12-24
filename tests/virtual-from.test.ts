@@ -7,7 +7,17 @@ import assert from 'node:assert/strict'
 import { parseConfig, type Config, type ServerKey } from '../src/core/config.ts'
 import { functionsOf } from '../src/core/functions.ts'
 import { approvalNote, askText, checkCall, decide, planRun, refusedReport } from '../src/core/policy.ts'
-import { functionsInView, modelConfig, narrowConfig, realShapes, viewKey, viewShapes } from '../src/core/virtual.ts'
+import {
+  functionsInView,
+  modelConfig,
+  narrowConfig,
+  narrowStates,
+  realShapes,
+  viewHints,
+  viewKey,
+  viewShapes,
+} from '../src/core/virtual.ts'
+import { policyFindings } from '../src/core/doctor.ts'
 import { viewWarnings } from '../src/core/virtualcommand.ts'
 import { narrowDownstream, type Downstream } from '../src/host/downstream.ts'
 import { inlineFor } from '../src/host/inline.ts'
@@ -334,4 +344,68 @@ test('a view warns of a risky tool of a renamed server only when the view has th
   }
   assert.deepEqual(of(['read']), [])
   assert.match(of()[0]!, /^grafana-uat has tools .*: run_command$/)
+})
+
+test('two renamed servers that share one tool list each get the tools of their own globs', () => {
+  const servers = { one: { from: 'grafana-sit', tools: ['get_*'] }, two: { from: 'grafana-uat', tools: ['secret_*'] } }
+  const narrowed = narrowConfig(config({ ...BASE, virtual: { v: { servers } } }), 'v')!
+  const tools = [{ name: 'get_a' }, { name: 'secret_b' }] as never[]
+  const states = ['grafana-sit', 'grafana-uat'].map(key => ({
+    key: key as ServerKey,
+    status: 'connected' as const,
+    tools,
+  }))
+  assert.deepEqual(
+    narrowStates(states, narrowed.virtual).map(s => [s.key, 'tools' in s && s.tools.map(t => t.name)]),
+    [
+      ['grafana-sit', ['get_a']],
+      ['grafana-uat', ['secret_b']],
+    ],
+  )
+})
+
+test('a bundled hint that names the server key is cut by the globs of its view name', () => {
+  const text =
+    '---\nservers: [atlassian]\nidentify: [getJiraIssue]\n---\n- Use getJiraIssue.\n- Use atlassianUserInfo.\n'
+  const view = narrowConfig(
+    config({
+      mcpServers: { atlassian: SERVER, tracker: SERVER },
+      virtual: { v: { servers: { jira: { from: 'atlassian', tools: ['getJira*'] }, tracker: {} } } },
+    }),
+    'v',
+  )!.virtual
+  // The server with no globs has every name: only the globs of the server that the hint names decide.
+  const [shown] = viewHints([{ file: 'jira.md', scope: 'bundled', text }], view)
+  assert.match(shown!.text, /getJiraIssue\./)
+  assert.doesNotMatch(shown!.text, /atlassianUserInfo/)
+})
+
+test('a function that writes the server key in the tools form of its description is not in the view', () => {
+  const view = viewConfig().virtual
+  const kept = functionsInView(
+    functionsOf([
+      {
+        file: 'a.md',
+        text: '---\nname: a\ndescription: See tools["grafana-uat"].list_things\n---\n\n```js\nasync () => 1\n```\n',
+      },
+    ]),
+    view,
+  )
+  assert.deepEqual(kept, [])
+})
+
+test('doctor names a glob of a renamed server by its view name, and asks its tools by the key', () => {
+  const view = viewConfig({
+    virtual: { uat: { servers: { grafana: { from: 'grafana-uat', tools: ['list_*', 'no_*'] } } } },
+  })
+  const states = [
+    {
+      key: 'grafana-uat' as ServerKey,
+      status: 'connected' as const,
+      tools: [{ name: 'list_things', inputSchema: {} }],
+    },
+  ]
+  const warnings = policyFindings([], view.guards, states, view.virtual).filter(f => f.status === 'warn')
+  assert.equal(warnings.length, 1, JSON.stringify(warnings))
+  assert.match(warnings[0]!.detail, /virtual\.uat\.servers\.grafana\.tools: "no_\*"/)
 })

@@ -39,7 +39,7 @@ import {
   type StdioServer,
 } from '../core/config.ts'
 import type { Bridges } from '../core/policy.ts'
-import { inViewKey, viewKey, type ViewKey, type Virtual } from '../core/virtual.ts'
+import { narrowStates, shownTools, viewKey, type ViewKey, type Virtual } from '../core/virtual.ts'
 import { errorText } from '../core/protocol.ts'
 import { httpStatus, isBoundElsewhere, probeCause, sdkErrorText, type ProbeCause } from './sdk/errors.ts'
 import { metadataIssuerText } from '../core/issuer.ts'
@@ -667,13 +667,6 @@ export type ShareOptions = {
   /** The protocol of the link of a server (#154). It only keys the shared child: no byte of a message depends on it yet. */
   readonly protocol?: (key: ServerKey) => Protocol
 }
-
-const shownTools = (view: Virtual | undefined, key: string, tools: readonly DownstreamTool[]) =>
-  tools.filter(t => inViewKey(view, key, t.name))
-
-/** The states, by their server keys, with the tools of the view only. */
-export const narrowStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>
-  states.map(s => ('tools' in s ? { ...s, tools: shownTools(view, s.key, s.tools) } : s))
 
 /** The states of the links as the model reads them: the tools of the view, under the names of the view. */
 export const seenStates = <S extends ServerState>(states: readonly S[], view: Virtual | undefined): S[] =>

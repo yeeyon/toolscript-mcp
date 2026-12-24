@@ -862,6 +862,33 @@ export const WORKSPACE_TOOLS = {
 
 export type WorkspaceToolName = keyof typeof WORKSPACE_TOOLS
 
+// Each clause of a text of the Workspace that names another of its tools: the tool, the clause, and what the text says when
+// the process has no such tool (a virtual server, issue #203). The errors and the tool descriptions both pass here.
+export const NAMING: readonly (readonly [WorkspaceToolName, string, string])[] = [
+  ['list', ' Call list with no path to see the folders at the workspace root.', ''],
+  ['read', ' Read it again, then redo the change', ' Redo the change with its new hash'],
+  ['read', ' Read it again before any other change', ' Check it before any other change'],
+  ['read', ', read it and pass its hash as expectedHash', ', pass its hash as expectedHash'],
+  ['read', ', as read returns it', ''],
+  ['read', 'read the file and pass its hash', 'pass the hash of the file'],
+  ['read', 'The hash that read returned', 'The hash of the file'],
+  ['read', 'Needs the hash from read:', 'Needs the hash of the file:'],
+  ['read', 'the file as read and', 'the file and'],
+  ['edit', ', as edit takes them,', ''],
+  ['run_task', ': call run_task', ''],
+  ['start_task', ': call start_task', ''],
+  ['start_task', 'that start_task started', 'that runs in the background'],
+  ['start_task', 'that start_task returned', 'of a started task'],
+  ['read_task', 'Follow it with read_task, then call again', 'Call again'],
+  ['read_task', ', and read it with read_task in the next one', ''],
+]
+
+/** `text` with each clause that names a tool that `shows` leaves out replaced. No `shows` is the flat config: the same text. */
+export const viewText = (text: string, shows: ((tool: WorkspaceToolName) => boolean) | undefined): string =>
+  shows === undefined
+    ? text
+    : NAMING.reduce((out, [tool, named, bare]) => (shows(tool) ? out : out.replaceAll(named, bare)), text)
+
 export const WORKSPACE_TOOL_NAMES = Object.keys(WORKSPACE_TOOLS) as WorkspaceToolName[]
 
 /** The full names of the tools that the Workspace of this section can list: a change tool and a task tool need a grant. */

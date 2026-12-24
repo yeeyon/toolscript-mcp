@@ -46,6 +46,7 @@ import {
   type SearchInput,
   type WorkspaceToolName,
   type WriteInput,
+  viewText,
 } from '../../core/workspace.ts'
 import { imageTypeOf } from '../../core/protocol.ts'
 import { decide, parseIgnore, type IgnoreRules } from '../../core/ignore.ts'
@@ -74,6 +75,8 @@ export type ProviderOptions = {
   /** Tests only: `false` makes `search` take no kind from the listing, so it looks at each entry with `lstat`. */
   readonly listedKinds?: boolean
   readonly windows: boolean
+  /** The tools that the virtual server of the process has (issue #203): no text names another. Absent: all of them. */
+  readonly shows?: (tool: WorkspaceToolName) => boolean
   /** The stderr log. Never holds a path, a name or file content. */
   readonly log: (line: string) => void
   /** Tests only: smaller limits, so a test needs fewer files. */
@@ -1108,7 +1111,8 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /** The tool as `tools/list` shows it. `run_task` and `start_task` name their tasks, and say what a task is. */
-  const described = (name: WorkspaceToolName) => {
+  const described = (name: WorkspaceToolName) => JSON.parse(viewText(JSON.stringify(table(name)), options.shows))
+  const table = (name: WorkspaceToolName) => {
     const tool = WORKSPACE_TOOLS[name]
     const { description, inputSchema, class: toolClass } = tool
     // read_image has no output schema (see workspace.ts).
@@ -1167,7 +1171,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
           structuredContent: result as Record<string, unknown>,
         }
       } catch (err) {
-        if (err instanceof WorkspaceError) return fail(err.message)
+        if (err instanceof WorkspaceError) return fail(viewText(err.message, options.shows))
         // The text of an unexpected error can hold a path, so it never reaches the model or the log.
         log(
           `workspace: ${params.name} failed with an unexpected error (${(err as NodeJS.ErrnoException)?.code ?? 'no code'})`,

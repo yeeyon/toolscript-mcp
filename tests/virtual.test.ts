@@ -12,7 +12,23 @@ import { narrowDownstream, type Downstream } from '../src/host/downstream.ts'
 import { functionsOf } from '../src/core/functions.ts'
 import { markView, parseRunLine, runLine, runRecord, runsReport } from '../src/core/runlog.ts'
 import { describeSkills } from '../src/core/skills.ts'
-import { askedVirtual, unknownViewText, functionsInView, inViewTool, narrowConfig } from '../src/core/virtual.ts'
+import {
+  askedVirtual,
+  unknownViewText,
+  functionsInView,
+  inViewTool,
+  narrowConfig,
+  narrowStates,
+  viewHints,
+  HINTED_TOOLS,
+  workspaceShows,
+  type Virtual,
+} from '../src/core/virtual.ts'
+import { policyFindings } from '../src/core/doctor.ts'
+import { NAMING, WORKSPACE_TOOLS, viewText } from '../src/core/workspace.ts'
+import type { ServerState } from '../src/core/catalog.ts'
+import { runLogin } from '../src/host/login.ts'
+import { servers, startFake } from './fake-oauth.ts'
 import { oldPin, pinState } from '../src/core/onboardtasks.ts'
 import { clientLaunches } from '../src/host/onboardtasks.ts'
 import { runVirtual } from '../src/host/virtualcommand.ts'
@@ -621,4 +637,189 @@ test('runs says that a rule of the view decided a call, and never advises an all
   assert.match(view, /denied: a deny rule of the virtual server/)
   assert.doesNotMatch(view, /add an allow rule/)
   assert.match(lines([call('mcp__a__w', 'unapproved')]), /add an allow rule/)
+})
+
+const globView = (servers: Record<string, string[] | undefined>, policy: Virtual['policy'] = []): Virtual => ({
+  name: 'one',
+  servers: new Map(
+    Object.entries(servers).map(([k, tools]) => [k, { from: k, tools }]),
+  ) as unknown as Virtual['servers'],
+  hidden: new Set(),
+  policy,
+})
+
+test('a name in a function: what follows a snake_case name of the view is prose, any other name is checked whole', () => {
+  const view = globView({ a: ['get_x', 'repos/*'] })
+  const kept = (code: string, description = 'A function.'): boolean =>
+    functionsInView(functionsOf([file('f', code, description)]), view).length === 1
+  for (const description of [
+    'Reads mcp__a__get_x.items now.',
+    'An mcp__a__get_x-based report.',
+    'Uses mcp__a__get_x/more.',
+    'Uses mcp__a__repos/get.',
+    'Uses tools.a.get_x.',
+  ])
+    assert.ok(kept('async () => 1', description), description)
+  assert.ok(kept('async () => call("mcp__a__repos/get", {})'))
+  assert.ok(kept('async (p) => call("mcp__a__get_" + p, {})'))
+  for (const [code, description] of [
+    ['async (e) => "mcp__a__secret:" + e', 'A function.'],
+    ['async (e) => "mcp__a__secret?" + e', 'A function.'],
+    ['async () => 1', 'Reads what tools.a.secret gave.'],
+    ['async () => 1', 'Reads mcp__a__secret-based data.'],
+  ] as const)
+    assert.ok(!kept(code, description), `${code} ${description}`)
+  // A tool part of another style is one name: `repos.delete` is not `repos` and prose.
+  assert.ok(
+    !functionsInView(functionsOf([file('f', 'async () => tools.a["repos.delete"]({})')]), globView({ a: ['repos'] }))
+      .length,
+  )
+})
+
+test('a search alias of a hidden tool of a shown server is not in the view', () => {
+  const made = narrowConfig(
+    config(
+      { mcpServers: { a: SERVER }, virtual: { v: { servers: { a: { tools: ['get_*'] } } } } },
+      { TOOLSCRIPT_SEARCH_ALIASES: JSON.stringify({ shown: 'mcp__a__get_x', hidden: 'mcp__a__secret' }) },
+    ),
+    'v',
+  )!
+  assert.deepEqual([...made.searchAliases!.keys()], ['shown'])
+})
+
+test('a list of a server is filtered one time for a view, and a new list again', () => {
+  const view = globView({ a: ['get_*'] })
+  const tools = [{ name: 'get_x' }, { name: 'secret' }]
+  const state = { key: 'a', status: 'connected', tools } as unknown as ServerState
+  const shown = () => narrowStates([state], view)[0] as { tools: unknown }
+  assert.deepEqual(shown().tools, [{ name: 'get_x' }])
+  assert.equal(shown().tools, shown().tools)
+  const next = { ...state, tools: [...tools, { name: 'get_y' }] } as ServerState
+  assert.deepEqual((narrowStates([next], view)[0] as { tools: unknown }).tools, [{ name: 'get_x' }, { name: 'get_y' }])
+})
+
+test('each clause that names a Workspace tool is in a text of the Workspace, and with no view no text changes', () => {
+  const sources = [
+    'src/core/workspace.ts',
+    'src/core/task.ts',
+    'src/host/workspace/provider.ts',
+    'src/host/workspace/confined.ts',
+    'src/host/workspace/task.ts',
+  ]
+    .map(f => fs.readFileSync(f, 'utf8'))
+    .join('\n')
+  const table =
+    sources.slice(0, sources.indexOf('export const NAMING')) + sources.slice(sources.indexOf('export const viewText'))
+  for (const [tool, named] of NAMING) assert.ok(table.includes(named), `${tool}: ${named}`)
+  const all = JSON.stringify(WORKSPACE_TOOLS)
+  assert.equal(viewText(all, undefined), all)
+  assert.equal(viewText(all, workspaceShows(globView({ workspace: undefined }))), all)
+})
+
+test('doctor in a view: a view rule or glob that matches nothing is a warning, and no line names a hidden tool', () => {
+  const state = {
+    key: 'a',
+    status: 'connected',
+    tools: [{ name: 'get_x' }, { name: 'secret', _meta: { 'anthropic/requiresUserInteraction': true } }],
+  } as unknown as ServerState
+  const view = globView({ a: ['get_*', 'Get_*'] }, [
+    { match: 'mcp__a__gte_*', action: 'ask', index: 0, from: 'virtual.one.policy' },
+    { match: 'mcp__a__get_x', action: 'ask', index: 1, from: 'virtual.one.policy' },
+  ])
+  const policy = [
+    { match: 'mcp__a__*', action: 'allow', index: 0 },
+    { match: 'mcp__a__secret', action: 'deny', index: 1 },
+  ] as const
+  const guards = { bridges: new Set<ServerKey>(), workspace: false, view: view.policy }
+  const texts = policyFindings(policy, guards, [state], view).map(f => `${f.status} ${f.detail}`)
+  assert.equal(texts.filter(t => t.includes('matches no tool')).length, 2, texts.join('\n'))
+  assert.match(texts.join('\n'), /virtual\.one\.policy\[0\].*mcp__a__gte_\*.*matches no tool/)
+  assert.match(texts.join('\n'), /virtual\.one\.servers\.a\.tools: "Get_\*" matches no tool/)
+  assert.doesNotMatch(texts.join('\n'), /secret/)
+})
+
+test('login in a view counts the tools that the view has', async () => {
+  const fake = await startFake()
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-virtual-login-'))
+  try {
+    const file = path.join(home, 'config.json')
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        mcpServers: { fake: { type: 'http', url: fake.url, oauth: {} } },
+        virtual: { v: { servers: { fake: { tools: ['nothing'] } } } },
+      }),
+    )
+    const lines: string[] = []
+    const code = await runLogin(['fake', '--config', file], {
+      env: { TOOLSCRIPT_VIRTUAL: 'v' },
+      platform: process.platform,
+      home,
+      version: '0',
+      print: t => void lines.push(t),
+      open: url =>
+        void (async () => {
+          const answer = await fetch(url, { redirect: 'manual' })
+          await fetch(new URL(answer.headers.get('location') ?? ''))
+        })(),
+    })
+    assert.equal(code, 0, lines.join('\n'))
+    assert.match(lines.join('\n'), /\b0 tools\b/)
+  } finally {
+    for (const server of servers) (server.closeAllConnections(), server.close())
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('two servers that share one tool list each get the tools of their own globs', () => {
+  const view = globView({ one: ['get_*'], two: ['secret_*'] })
+  const tools = [{ name: 'get_a' }, { name: 'secret_b' }]
+  const states = ['one', 'two'].map(k => ({ key: k, status: 'asleep', tools }) as unknown as ServerState)
+  assert.deepEqual(
+    narrowStates(states, view).map(s => (s as { tools: unknown }).tools),
+    [[{ name: 'get_a' }], [{ name: 'secret_b' }]],
+  )
+})
+
+test('a quoted name in the code of a function is read whole, with no prose exception', () => {
+  const view = globView({ a: ['get_x'] })
+  const kept = (code: string): boolean => functionsInView(functionsOf([file('f', code)]), view).length === 1
+  for (const code of [
+    'async () => call("mcp__a__get_x.delete", {})',
+    "async () => call('mcp__a__get_x-all', {})",
+    'async () => call(`mcp__a__get_x/all`, {})',
+    'async () => tools.a["get_x.delete"]({})',
+  ])
+    assert.ok(!kept(code), code)
+  assert.ok(kept('async () => call("mcp__a__get_x", {})'))
+  assert.ok(kept('async () => (await call("mcp__a__get_x", {})).items // of mcp__a__get_x.items'))
+  assert.ok(kept('async () => tools.a.get_x({})'))
+})
+
+test('a view drops each bullet of a bundled hint that names a hidden tool, and no line of the person', () => {
+  const bundled = {
+    scope: 'bundled' as const,
+    file: 'jira.md',
+    text: '---\nservers: [Jira]\n---\n- Use a cloudId.\n- Read with getJiraIssue.\n  searchJiraIssuesUsingJql lags.\n- Call atlassianUserInfo.\n',
+  }
+  const own = { ...bundled, scope: 'user' as const }
+  const shown = (globs: string[], files = [bundled, own]) => viewHints(files, globView({ jira: globs }))
+  assert.equal(viewHints([bundled], undefined)[0], bundled)
+  assert.equal(shown(['*'])[0], bundled)
+  assert.equal(shown(['getJiraIssue'])[0]!.text, '---\nservers: [Jira]\n---\n- Use a cloudId.\n')
+  assert.equal(shown(['getJiraIssue'])[1], own)
+  assert.deepEqual(
+    shown(['other'], [{ ...bundled, text: '---\nservers: [Jira]\n---\n- Read with getJiraIssue.\n' }]),
+    [],
+  )
+})
+
+test('each tool that a bundled hint names is in the list that a view reads', () => {
+  // The words of a bundled hint that look like a tool name and are not one.
+  const other = new Set(['cloudId', 'data', 'extra_columns', 'use_log_patterns', 'graphqlErrorCode', 'from', 'to'])
+  for (const name of fs.readdirSync('hints').filter(f => f.endsWith('.md'))) {
+    const words =
+      fs.readFileSync(path.join('hints', name), 'utf8').match(/\b[a-z]+(?:_[a-z]+|[A-Z][a-z0-9]*)+\b/g) ?? []
+    for (const word of words) assert.ok(HINTED_TOOLS.includes(word) || other.has(word), `${name}: ${word}`)
+  }
 })
