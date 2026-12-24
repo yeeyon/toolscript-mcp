@@ -85,9 +85,11 @@ the server, `doctor`, `tools` and `login` apply a view. `parseVirtual` in `confi
     of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `inline.ts`: the tools shown before a search (1.1.7, `docs/show-tools.md`). The decision is `inlineCatalog` in `catalog.ts`
-    (pure): all tools that can show when their blocks are at
-    most 3,000 characters ("no other" only with nothing left out, else "except for these k of n"), else the tools with a
-    matching learned shape, newest first; hints after them (1,500). The Workspace tools count in n from the config
+    (pure): all tools that can show when their blocks are at most 3,000 characters ("These are all n" only with nothing left out,
+    else "except for these k of n"), else the tools with a matching learned shape, newest change of a shape first; hints after
+    them (1,500). Fixed lines say that the descriptions are the servers' text and that saved functions exist. Invisible
+    characters are removed (`clean` of `skills.ts`), the text is well formed, rendering stops at the budget and a schema of
+    over 2,000 values is never rendered. The Workspace tools count in n from the config
     (`workspaceNames`) and never show. `doctor` reports a cold start: a lazy server with a stored list is asleep. `inlineClient` gates by `clientInfo.name`:
     `claude-code` gets the server instructions (at most 4,096 characters, `instructionsFor` of `sdk/server.ts`, at
     `initialize` and `server/discover`), `codex-mcp-client` the `run_code` description (`inlineDescription`); any other

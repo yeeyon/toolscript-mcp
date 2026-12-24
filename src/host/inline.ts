@@ -28,6 +28,8 @@ export type InlineSources = {
   readonly stored: Shapes
   readonly canAsk: boolean
   readonly hints: () => readonly SkillHintFile[]
+  /** The saved functions of the process, those with `skill: off` too. */
+  readonly functions: () => readonly unknown[]
 }
 
 const untrusted = (config: Config, key: string): boolean => {
@@ -58,6 +60,7 @@ export const inlineFor = (from: InlineSources, client: InlineClient, base: strin
     denied: name => decide(from.policy, from.config.guards, name).action === 'deny',
     canAsk: from.canAsk,
     hints: from.hints,
+    functions: from.functions().length > 0,
     ...(client === 'instructions' && { room: INSTRUCTIONS_MAX - base.length - 2 }),
   })
 }

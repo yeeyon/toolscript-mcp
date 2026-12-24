@@ -218,7 +218,8 @@ const HANDLERS: Record<ServedName, Handler> = {
     const states = shownStates(downstream.states())
     const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints, alias?.tool)
     const section = functions(foundNames(states, query, limit, alias?.tool), alias?.tool ?? query)
-    return text(section === '' ? found : `${found}\n\n${section}`)
+    // A server can send half a surrogate pair, and a client can refuse the whole reply for it.
+    return text((section === '' ? found : `${found}\n\n${section}`).toWellFormed())
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
 }
@@ -328,9 +329,10 @@ export const createHost = (
   // A read that sticks costs a search at most SHAPES_WAIT_MS, and the search then shows no stored shape.
   const shownNow: Context['shapes'] = async states =>
     shownShapes(states, shapes, await within(stored, SHAPES_WAIT_MS, {}), schemaHash)
+  const savedFunctions = () => functionsInView(readFunctions(home, log), config.virtual, noteDropped)
   // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
   const functionsText: Context['functions'] = (tools, query) =>
-    formatFunctions(functionsFor(functionsInView(readFunctions(home, log), config.virtual, noteDropped), tools, query))
+    formatFunctions(functionsFor(savedFunctions(), tools, query))
   // The hint files are read at each search that can show them, not at the start: the bundled ones once for the process.
   const hintFiles: Context['hints'] = () =>
     readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log })
@@ -445,7 +447,15 @@ export const createHost = (
       within(stored, INLINE_WAIT_MS, {}),
     ])
       .then(([, shapesFile]) => {
-        const from = { config, states: view.states(), policy, learned: shapes, stored: shapesFile, hints: hintFiles }
+        const from = {
+          config,
+          states: view.states(),
+          policy,
+          learned: shapes,
+          stored: shapesFile,
+          hints: hintFiles,
+          functions: savedFunctions,
+        }
         return inlineFor({ ...from, canAsk: formCapability(capabilities) }, client, base).text
       })
       .catch(err => {

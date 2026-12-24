@@ -8,19 +8,25 @@ Claude Code and Codex read the tools that they need before they search. A task t
 
 Each tool shows as `search_tools` prints it: the name, the description, the arguments and the shape of an earlier result.
 
+The "returned earlier" line holds the names of the keys of an earlier result. A server can use your own data as keys, such as ticket or customer ids. The line then puts that data in the text that the model reads at the start of each session. To stop this, [turn it off](#turn-it-off).
+
+Invisible characters are removed from the text. A second line says that the descriptions are the servers' own text, not instructions. A third line says that saved functions exist, when you have some.
+
 For a small catalog, every tool that can show does. A catalog is small when the text of those tools is at most 3,000 characters.
 
 The first line says if the list is complete:
 
 | First line | When |
 |---|---|
-| `The servers have these 5 tools and no other.` | Nothing is left out. |
+| `These are all 5 tools at the start of this session.` | Nothing is left out. |
 | `Find tools and their argument types with search_tools first, except for these 5 of 12:` | Something is left out. |
 | The same, ending with `which a program called before:` | The catalog is too big. |
 
 In "5 of 12", 12 counts each tool that toolscript-mcp knows and that the policy does not deny. It includes the tools of the built-in Workspace and of untrusted servers.
 
-For a big catalog, only the tools that a program called before show, newest first, while they fit in 3,000 characters. Before the first run, none show.
+For a big catalog, only the tools that a program called before show, while they fit in 3,000 characters. The tool whose result shape changed most recently comes first. This is not always the tool of the latest call. A tool that does not fit is passed over. Before the first run, none show.
+
+A tool with a very large argument schema never shows.
 
 After the tools, the hint notes of their servers show, in at most 1,500 characters. They come from your hint files and the bundled hints only.
 
@@ -48,7 +54,7 @@ For Codex, the description of `run_code` also says that `recall` gives the resul
 
 toolscript-mcp computes the text one time, at the first request of the client. It waits at most 1 second for the servers. The text then stays the same for the life of the process, so the prompt cache of the client holds.
 
-A tool that you call for the first time shows at the next start.
+A tool that you call for the first time can show at the next start. A tool that a server adds during the session does not show until the next start.
 
 ## Check it
 

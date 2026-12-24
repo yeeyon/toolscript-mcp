@@ -53,13 +53,21 @@ import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { describeSkills } from '../core/skills.ts'
 import { functionsOf } from '../core/functions.ts'
+import { functionsInView } from '../core/virtual.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
 import { listMarkdown } from './hintpending.ts'
 import { pendingHintsFolder } from '../core/paths.ts'
 import { pendingLine } from '../core/proposal.ts'
-import { readFunctionFiles, readFunctionFolder, readHintFiles, readSkillFiles, someSkillApplies } from './skills.ts'
+import {
+  readFunctionFiles,
+  readFunctionFolder,
+  readFunctions,
+  readHintFiles,
+  readSkillFiles,
+  someSkillApplies,
+} from './skills.ts'
 import { inlineFor } from './inline.ts'
 import { loadShapes } from './shapes.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
@@ -331,6 +339,12 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       learned: new Map<string, string>(),
       stored: await loadShapes(io.home, () => {}),
       canAsk: true,
+      functions: () =>
+        functionsInView(
+          readFunctions(io.home, () => {}),
+          config.virtual,
+          () => {},
+        ),
       hints: () =>
         readHintFiles({
           home: io.home,
