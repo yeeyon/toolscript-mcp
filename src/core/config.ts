@@ -3,7 +3,8 @@
 // Parsed here, at the boundary, so the host trusts a Config. Also where the
 // file is and the self-loop guard.
 
-import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { ACTIONS, onlyByName, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { normalize } from './hints.ts'
 import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
@@ -985,7 +986,7 @@ const parseVirtual = (
     const policy = parsePolicy(view.policy, errors, `${path}.policy`)
     // A rule names the server key: one with a name of the view would match nothing, so a deny would not hold.
     for (const rule of policy) {
-      const renamed = [...inside].find(([as, s]) => as !== (s.from as string) && rule.match.startsWith(`mcp__${as}__`))
+      const renamed = [...inside].find(([as, s]) => as !== (s.from as string) && onlyByName(rule.match, as, s.from))
       if (renamed)
         errors.push(
           `${path}.policy[${rule.index}].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__${renamed[1].from}__`,
@@ -1035,14 +1036,20 @@ const parseViewServers = (
       continue
     }
     const other = named.get(key)
+    // Names are compared as a hint file compares them with its `servers` line. Two keys of the config that read alike stay.
+    const alike = [...inside].find(
+      ([as, s]) => normalize(as) === normalize(name) && (name !== from || as !== (s.from as string)),
+    )
     if (name !== from && (name === WORKSPACE_KEY || from === WORKSPACE_KEY))
       errors.push(`${place}: the built-in Workspace keeps its name`)
     else if (serverKey(name) === undefined)
       errors.push(`${place}: a name is letters, digits, hyphens and single underscores`)
-    else if (name !== from && servers.has(name as ServerKey))
+    else if (name !== from && [...servers.keys()].some(k => k !== key && normalize(k) === normalize(name)))
       errors.push(`${place}: another server of mcpServers has this name: use a name that no server has`)
     else if (other !== undefined)
       errors.push(`${place}: ${JSON.stringify(other)} names this server already: a server has one name in a view`)
+    else if (alike !== undefined)
+      errors.push(`${place}: ${JSON.stringify(alike[0])} reads as the same name: use names that differ`)
     else {
       named.set(key, name)
       inside.set(name as ViewKey, { from: key, tools })

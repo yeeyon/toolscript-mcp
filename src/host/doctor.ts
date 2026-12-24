@@ -12,6 +12,7 @@ import { parseArgs, promisify } from 'node:util'
 import type { SettledState } from '../core/catalog.ts'
 import { configPath, launchText, pathWord, type ServerKey } from '../core/config.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
+import { modelConfig, viewKey } from '../core/virtual.ts'
 import {
   aclFinding,
   brokerFail,
@@ -320,20 +321,22 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     if (!loaded.ok) return []
     const { config } = loaded
     if (!skillsMayServe(config)) return skillsFindings(config, [])
+    // A session matches the hint files by the names of its view.
+    const seen = modelConfig(config)
     const sources = { home: io.home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log: () => {} }
     // On or off is decided as the server decides at its start: by the keys of the config alone, with the same function. A hint that
     // matches only by `identify` cannot turn Skills on, so it does not here either.
     const start = await someSkillApplies(
       sources,
-      [...config.servers.keys()].map(serverKey => ({ serverKey })),
+      [...seen.servers.keys()].map(serverKey => ({ serverKey })),
       config.skillCaps,
       config.virtual,
     )
     if (start === false) return skillsFindings(config, [])
     // The names are those of a request: with the tools of the servers that connected, so an `identify` hint joins the list.
     const settled = states === undefined ? [] : narrowStates(await states, config.virtual)
-    const targets = [...config.servers.keys()].map(serverKey => {
-      const state = settled.find(s => s.key === serverKey)
+    const targets = [...seen.servers.keys()].map(serverKey => {
+      const state = settled.find(s => viewKey(config.virtual, s.key) === serverKey)
       return state?.status === 'connected' ? { serverKey, serverTools: state.tools.map(t => t.name) } : { serverKey }
     })
     const { names, functions, mergedHints } = describeSkills({

@@ -211,3 +211,74 @@ test('the downstream of a view answers to the view name only, and asks the serve
   assert.equal(view.untrusted(k('grafana-uat')), false)
   assert.deepEqual(asked, ['retry '])
 })
+
+test('a rule that can match by the view name and not by the server key is a config error', () => {
+  const errors = (match: string) => {
+    const parsed = parse({ ...BASE, virtual: { uat: { ...uat, policy: [{ match, action: 'deny' }] } } })
+    return parsed.ok ? [] : parsed.errors
+  }
+  for (const match of [
+    '*__grafana__delete*',
+    'mcp__grafana_*delete*',
+    'mcp__*na__delete*',
+    'mcp__grafana__*',
+    'mcp__g*a__delete',
+  ]) {
+    const [error, ...more] = errors(match)
+    assert.equal(more.length, 0, match)
+    assert.match(error ?? '', /^virtual\.uat\.policy\[0\]\.match: .*mcp__grafana-uat__/, match)
+  }
+  for (const match of [
+    'mcp__*',
+    '*delete*',
+    '*__delete*',
+    'mcp__*__delete*',
+    'mcp__grafana*',
+    'mcp__grafana-uat__*',
+    'mcp__*uat__delete*',
+    'mcp__tracker__*',
+    'mcp__*grafana*',
+  ])
+    assert.deepEqual(errors(match), [], match)
+})
+
+test('a view name is compared as the hint files compare it, so no two names read as one server', () => {
+  const errors = (servers: object, mcpServers: object = BASE.mcpServers) => {
+    const parsed = parse({ mcpServers, virtual: { v: { servers } } })
+    return parsed.ok ? [] : parsed.errors
+  }
+  const one = (found: string[], expected: string) => {
+    assert.equal(found.length, 1, found.join('\n'))
+    assert.ok(found[0]!.startsWith(expected), found[0])
+  }
+  one(errors({ 'Grafana-Sit': { from: 'grafana-uat' } }), 'virtual.v.servers.Grafana-Sit: another server')
+  one(errors({ grafana_sit: { from: 'grafana-uat' } }), 'virtual.v.servers.grafana_sit: another server')
+  one(
+    errors({ Grafana: { from: 'grafana-uat' }, grafana: { from: 'grafana-sit' } }),
+    'virtual.v.servers.grafana: "Grafana"',
+  )
+  // Another spelling of its own key is no other server, and two keys of the config that read alike stay as they are.
+  assert.deepEqual(errors({ 'Grafana-Uat': { from: 'grafana-uat' } }), [])
+  assert.deepEqual(errors({ 'a-b': {}, a_b: {} }, { 'a-b': SERVER, a_b: SERVER }), [])
+})
+
+test('an ask of the view, and the rule that a bridge needs, hold for a renamed server', () => {
+  const seen = modelConfig(
+    viewConfig({
+      virtual: { uat: { ...uat, policy: [{ match: 'mcp__grafana-uat__add', action: 'ask' }] } },
+    }),
+  )
+  const report = refusedReport({ ask: ['mcp__grafana__add'], interactive: [] }, 'decline', seen.guards)
+  assert.match(report, /asks the person for mcp__grafana__add/)
+  assert.doesNotMatch(report, /No allow rule/)
+  const bridged = modelConfig(
+    viewConfig({
+      mcpServers: { 'claude-code': SERVER },
+      virtual: { uat: { servers: { cc: { from: 'claude-code' } } } },
+    }),
+  )
+  const refused = checkCall([], bridged.guards, new Set(), 'mcp__cc__Bash', new Set())
+  assert.ok(!refused.ok)
+  assert.match(refused.error, /must start with mcp__claude-code__/)
+  assert.match(refused.error, /\{"match": "mcp__claude-code__Bash", "action": "allow"\}/)
+})

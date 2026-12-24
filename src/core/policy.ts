@@ -167,6 +167,16 @@ const shownRule = ({ match, action }: Rule, whole = false): string => {
   return `{"match": ${shown}, "action": "${action}"}`
 }
 
+/**
+ * True when `glob` matches `mcp__<name>__<tool>` for a tool of which it does not match `mcp__<key>__<tool>`: the rules read
+ * the key, so such a rule of a view would never hold for what it says of the name. It tries each rest of the glob as the tool
+ * name, with a character of no name for each `*`, which is enough for globs with `*` alone.
+ */
+export const onlyByName = (glob: string, name: string, key: string): boolean =>
+  Array.from({ length: glob.length }, (_, i) => glob.slice(i).replace(/\*/g, '\x01')).some(
+    tool => matches(glob, `mcp__${name}__${tool}`) && !matches(glob, `mcp__${key}__${tool}`),
+  )
+
 /** A rule as the config writes it, with its place: `policy[2] {"match": "mcp__x__*", "action": "deny"}`. */
 export const ruleText = (rule: Rule): string => `${rule.from ?? 'policy'}[${rule.index}] ${shownRule(rule)}`
 

@@ -1028,7 +1028,8 @@ const execute = async (
       for (let round = 0; isInputRequired(r); round++) {
         const inputs = Object.entries(r.inputRequests ?? {})
         const entry = inputs[0]
-        const form = entry === undefined ? undefined : formOf(entry[1], server)
+        // The person reads the server key, as in the approval prompt: with twins, the view name does not say which one.
+        const form = entry === undefined ? undefined : formOf(entry[1], config.guards.renamed?.get(server) ?? server)
         if (
           relay === undefined ||
           round >= 4 ||

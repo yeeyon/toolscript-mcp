@@ -887,6 +887,8 @@ for (const era of ['legacy', 'auto']) {
         // A server that cannot start has its view name in the list of failures.
         if (view === 'uat') assert.match(overview, /gone/)
         if (era === 'auto') {
+          const { skills } = await host.ask('skills/list')
+          assert.match(JSON.stringify(skills), /grafana-hints/)
           await host.ask('tools/call', {
             name: 'add_hint',
             arguments: { server: 'grafana', text: 'Ask for one day.', why: 'seen', tools: ['list_things'] },
@@ -973,6 +975,105 @@ test('from: doctor and tools keep the server keys in a view that renames them', 
   const shown = await cli(s, ['tools', 'grafana-uat'], { TOOLSCRIPT_VIRTUAL: 'uat' })
   assert.match(shown.text, /mcp__grafana-uat__list_things/)
   assert.doesNotMatch(shown.text, /mcp__grafana__/)
+})
+
+// The task variables take the server key, and a form that a server asks names the key, as the approval prompt does.
+const TASKS_ID = 'io.modelcontextprotocol/tasks'
+const TASK_CAPABILITIES = { extensions: { [TASKS_ID]: {} }, elicitation: { form: {} } }
+
+/** A view that renames the one server `bench`, with a task fixture as that server. */
+const taskTwin = (name, args) => {
+  const s = setup()
+  const fixture = args(s)
+  fs.writeFileSync(
+    s.file,
+    JSON.stringify({
+      mcpServers: { bench: { command: process.execPath, args: fixture } },
+      policy: [{ match: 'mcp__bench__*', action: 'allow' }],
+      virtual: { v: { servers: { [name]: { from: 'bench' } } } },
+    }),
+  )
+  return s
+}
+
+const until = async (host, taskId, status) => {
+  const end = Date.now() + 60_000
+  while (Date.now() < end) {
+    const task = await host.ask('tasks/get', { taskId })
+    if (task.status === status) return task
+    assert.equal(task.status, 'working', JSON.stringify(task))
+    await new Promise(resolve => setTimeout(resolve, task.pollIntervalMs))
+  }
+  assert.fail(`no ${status} task`)
+}
+
+test('from: a form of a downstream server names the server key, also when the variable and the view differ', async () => {
+  const s = taskTwin('forms', s => [path.join(ROOT, 'bench', 'task-input-server.mjs'), path.join(s.logs, 'calls')])
+  const host = await openWith(
+    s,
+    'auto',
+    { args: ['--virtual', 'v'], env: { TOOLSCRIPT_TASKS: '1', TOOLSCRIPT_TASK_ELICIT_SERVER: 'bench' } },
+    TASK_CAPABILITIES,
+  )
+  try {
+    const code =
+      'const p = await call("mcp__forms__prepare", {}); return await call("mcp__forms__finish", {receipt: p.receipt})'
+    const handle = await host.ask('tools/call', { name: 'run_code', arguments: { code } })
+    assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+    const task = await until(host, handle.taskId, 'input_required')
+    const [[key, request]] = Object.entries(task.inputRequests)
+    assert.match(request.params.message, /^Request from bench \(/)
+    await host.ask('tasks/update', { taskId: handle.taskId, inputResponses: { [key]: { action: 'decline' } } })
+  } finally {
+    await host.close()
+  }
+})
+
+test('from: the background server variable takes the key, and its command becomes a task under the view name', async () => {
+  const s = taskTwin('jobs', s => [path.join(ROOT, 'bench', 'background-command-server.mjs'), s.home, '{"jobMs": 500}'])
+  const host = await openWith(
+    s,
+    'auto',
+    {
+      args: ['--virtual', 'v'],
+      env: {
+        TOOLSCRIPT_TASKS: 'auto',
+        TOOLSCRIPT_BACKGROUND_SERVER: 'bench',
+        TOOLSCRIPT_BACKGROUND_PROMOTE_MS: '100',
+      },
+    },
+    TASK_CAPABILITIES,
+  )
+  try {
+    const code = 'await call("mcp__jobs__start_command", {exitCode: 23})'
+    const handle = await host.ask('tools/call', { name: 'run_code', arguments: { code } })
+    assert.equal(handle.resultType, 'task', JSON.stringify(handle))
+    await until(host, handle.taskId, 'completed')
+  } finally {
+    await host.close()
+  }
+})
+
+test('from: a session reads the shapes that an earlier one learned by the server key', async () => {
+  const s = twins()
+  const first = await open(s, 'legacy', { args: ['--virtual', 'uat'] })
+  try {
+    await first.run('return await call("mcp__grafana__list_things", {})')
+  } finally {
+    await first.close()
+  }
+  const second = await open(s, 'legacy', { args: ['--virtual', 'uat'] })
+  try {
+    assert.match(await second.search('mcp__grafana__list_things'), /instance/)
+  } finally {
+    await second.close()
+  }
+})
+
+test('from: doctor names the skills that the session of the view serves', async () => {
+  const s = twins()
+  const { text } = await cli(s, ['doctor'], { TOOLSCRIPT_VIRTUAL: 'uat' })
+  assert.match(text, /skills +on.*grafana-hints/)
 })
 
 let failed = 0

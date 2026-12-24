@@ -440,9 +440,12 @@ environments. A hint file with `identify` matches by the tool names, as before.
 | Saved functions and the `servers` line of a hint file | The approval prompt and the run log |
 | A hint that the model proposes with `add_hint` | `allow` lines, `login`, `tools`, `doctor` |
 
-- A server has one name in a view. The name is not the key of another server. `workspace` keeps its name.
+- A server has one name in a view. `workspace` keeps its name.
 - Inside the view, the key of a renamed server is a name that no server lists. A saved function that writes it is left out.
-- A rule of a view that starts with `mcp__<name of the view>__` is a fault, because it matches nothing.
+- A rule of a view that can match a tool by the name of the view and not by the key is a fault, such as
+  `*__grafana__delete*` where `grafana` is `grafana-uat`. The key is what rules read.
+- A new name must differ from each server key, and from each other name of the view, also without case, hyphens and
+  underscores. That is how a hint file compares a server name.
 - A refusal names the tool by the name of the view, and the rule or the `allow` line by the key. So the model reads that
   one key. The reason that a server did not connect can also name it, in its `login` command.
 - A rule of the config that names a server by a view name matches nothing.
