@@ -226,7 +226,10 @@ the server, `doctor`, `tools`, `login`, `run` and `functions try` apply a view. 
   `workspace` commands of `config.mjs`. The skill `functions` (issue #278, text only, no helper file) turns the fixed MCP steps of one named local skill into a saved function with `skill: off`: it runs `functions check` and `functions try`, asks before the trial, shows the function file and a diff, and after a second yes writes two files with the Write or Edit tool. `tests/plugin-functions.test.ts` checks its text and the fixtures `tests/fixtures/local-skills/`, `tests/plugin-functions.e2e.mjs` runs the expected function files on the built host. The npm package does not hold them.
 - `bench/` holds the token and cost bench. `run.mjs` and `interactive.mjs` start Claude Code and spend money.
   - `run.mjs`: direct MCP tools against toolscript-mcp in headless Claude Code, and the arm `both`, which lists both
-    and counts how often the model picks `run_code`. `--dry-run` starts no run. Results in `RESULTS.md`.
+    and counts how often the model picks `run_code`. `--dry-run` starts no run. Results in `RESULTS.md`. The view arms
+    `flat`, `flat-aa` and `view` (issue #203) run toolscript over the 14 fake servers of `virtual-data.mjs` (850 tools;
+    `virtual-server.mjs` serves all but `bench`), and count wrong-tool and wrong-environment calls from one log for each
+    server (`tally`, `tests/bench-virtual.test.ts`). Results in `RESULTS-virtual.md`.
   - `interactive.mjs`: direct tools, Claude Code Code Mode and toolscript-mcp in the interactive TUI. Results in
     `RESULTS-codemode.md`. `spend.mjs` holds its spend cap. `arms.mjs` holds the pure parts of the 1.1.0 regression bench (no pty,
     no spend; `tests/bench-arms.test.ts`): the arms `toolscript-1.0.5` (the build of `--base`), `toolscript-legacy` (the build of

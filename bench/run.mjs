@@ -11,8 +11,12 @@
 //               something out ("except for these k of n")
 //   both        the direct tools and toolscript-mcp, as in a client that keeps the server it moved behind
 //               toolscript-mcp (#47). Its report counts how often the model picks run_code.
+//   flat / flat-aa / view   the view bench of issue #203 (bench/virtual-data.mjs): toolscript-mcp over 14 fake servers, as the
+//               whole config, the same again for the spread, and as a view of three servers. Their tasks are the six old
+//               ones and the three twin tasks, and they never mix with the other arms.
 //
 //   node bench/run.mjs                              5 reps of every task, arms direct and toolscript
+//   node bench/run.mjs --arms flat,view --twin-reps 10 --model haiku --parallel 1 --max-spend 1
 //   node bench/run.mjs --reps 1 --tasks logs,ticket --arms toolscript
 //   node bench/run.mjs --arms both --reps 3
 //   node bench/run.mjs --model haiku --parallel 3 --max-spend 3
@@ -37,15 +41,21 @@ import { parseArgs } from 'node:util'
 import { BENCH_HINT, TASKS } from './data.mjs'
 import { forgetRuns } from './forget.mjs'
 import { scrubHome } from './scrub.mjs'
+import { SIZES, VIEW_TASKS, VIRTUAL_ARMS, promptOf, tally, viewServers, virtualConfig } from './virtual-data.mjs'
 
 const REPO = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const FAKE_SERVER = path.join(REPO, 'bench', 'fake-server.mjs')
+const VIRTUAL_SERVER = path.join(REPO, 'bench', 'virtual-server.mjs')
+// What --dry-run counts for one Haiku run of a view arm, and what one run may spend at most.
+const EST_RUN_USD = 0.0025
+const MAX_VIRTUAL_RUN_USD = 0.1
 const TOOLSCRIPT = path.join(REPO, 'dist', 'host', 'main.js')
 const OTHER_SERVER = path.join(REPO, 'tests', 'virtual-server.mjs')
 const NODE = process.execPath
 
 const USAGE = `usage: node bench/run.mjs [--reps N] [--parallel N] [--max-spend USD] [--model NAME]
        [--tasks ${TASKS.map(t => t.id).join(',')}] [--arms direct,toolscript,both,direct-lean,toolscript-lean,toolscript-hint,toolscript-nohint,toolscript-noinline,toolscript-big,toolscript-big-noinline,toolscript-ws,toolscript-ws-noinline] [--out DIR] [--dry-run]
+       [--arms flat,flat-aa,view] [--twin-reps N]   tasks: ${VIEW_TASKS.map(t => t.id).join(',')}
        node bench/run.mjs --report DIR
 Each run starts headless Claude Code and costs money. --max-spend stops the bench (default 3).
 --dry-run lists the tools and instructions of each arm, writes definitions.json and starts no run.`
@@ -58,6 +68,7 @@ try {
     options: {
       help: { type: 'boolean', short: 'h' },
       reps: { type: 'string' },
+      'twin-reps': { type: 'string' },
       parallel: { type: 'string' },
       'max-spend': { type: 'string' },
       model: { type: 'string' },
@@ -80,9 +91,45 @@ const reps = Number(opts.reps ?? 5)
 const parallel = Number(opts.parallel ?? 3)
 const maxSpend = Number(opts['max-spend'] ?? 3)
 const model = opts.model
-// The hint tasks need a hint file in the HOME of the toolscript entry (arm toolscript-hint): they run only when --tasks names them.
-const taskIds = opts.tasks?.split(',') ?? TASKS.filter(t => !t.hint).map(t => t.id)
 const armIds = (opts.arms ?? 'direct,toolscript').split(',')
+const virtual = armIds.some(a => Object.hasOwn(VIRTUAL_ARMS, a))
+if (virtual && !armIds.every(a => Object.hasOwn(VIRTUAL_ARMS, a))) {
+  console.error(`the arms ${Object.keys(VIRTUAL_ARMS).join(', ')} do not mix with other arms\n${USAGE}`)
+  process.exit(2)
+}
+const known = virtual ? VIEW_TASKS : TASKS
+// The hint tasks need a hint file in the HOME of the toolscript entry (arm toolscript-hint): they run only when --tasks names them.
+const taskIds = opts.tasks?.split(',') ?? known.filter(t => !t.hint).map(t => t.id)
+const tasksToRun = known.filter(t => taskIds.includes(t.id))
+const repsOf = task => (task.twin ? Number(opts['twin-reps'] ?? reps) : reps)
+// Arms alternate inside each rep, and their order flips every rep, so drift in model load hits both.
+const plan = () => {
+  const jobs = []
+  for (let rep = 1; rep <= Math.max(...tasksToRun.map(repsOf)); rep++)
+    for (const task of tasksToRun)
+      if (rep <= repsOf(task)) for (const arm of rep % 2 ? armIds : [...armIds].reverse()) jobs.push({ task, arm, rep })
+  return jobs
+}
+// A dry run of the view arms starts nothing: no server, no toolscript and no Claude Code.
+if (virtual && opts['dry-run']) {
+  const jobs = plan()
+  console.log(
+    `servers: ${Object.entries(SIZES)
+      .map(([k, n]) => `${k} ${n}`)
+      .join(', ')}`,
+  )
+  console.log(`tools in the flat config: ${Object.values(SIZES).reduce((a, b) => a + b, 0)}`)
+  for (const env of ['uat', 'sit']) console.log(`view ${env}: ${viewServers(env).join(', ')}`)
+  for (const task of tasksToRun)
+    for (const arm of armIds)
+      console.log(
+        `${task.id} ${arm} x${repsOf(task)}${VIRTUAL_ARMS[arm].view ? ` --virtual ${task.env}` : ''}: ${promptOf(arm, task)}`,
+      )
+  console.log(
+    `${jobs.length} runs, estimate $${(jobs.length * EST_RUN_USD).toFixed(2)} at $${EST_RUN_USD} each (the mean of 360 runs on 2026-12-24), stop after $${maxSpend}`,
+  )
+  process.exit(0)
+}
 const reportOnly = opts.report
 const outArg =
   reportOnly ?? opts.out ?? path.join(os.tmpdir(), `toolscript-bench-${new Date().toISOString().replace(/[:.]/g, '-')}`)
@@ -162,6 +209,26 @@ const warmUp = ({ command, args, env }) =>
     send({ method: 'notifications/initialized' })
     send({ id: 2, method: 'tools/call', params: { name: 'run_code', arguments: { code: WARM_CODE } } })
   })
+
+// The toolscript entry of a view arm: the same config of 14 servers in every arm, each server with its own call log, and the view
+// arm adds --virtual.
+const virtualEntry = ({ dir, task }, { view }) => {
+  const home = path.join(dir, 'home')
+  fs.mkdirSync(home, { recursive: true })
+  const config = path.join(dir, 'toolscript.json')
+  const server = key => ({
+    command: NODE,
+    args: key === 'bench' ? [FAKE_SERVER] : [VIRTUAL_SERVER, key],
+    env: { BENCH_LOG: path.join(dir, `calls-${key}.jsonl`) },
+  })
+  fs.writeFileSync(config, JSON.stringify(virtualConfig(server)))
+  return {
+    command: NODE,
+    args: [TOOLSCRIPT, '--config', config, ...(view ? ['--virtual', task.env] : [])],
+    env: { HOME: home, USERPROFILE: home },
+  }
+}
+
 const directTools = benchTools => benchTools.map(t => `mcp__bench__${t}`)
 const toolscriptTools = ['mcp__toolscript__run_code', 'mcp__toolscript__search_tools']
 
@@ -224,6 +291,12 @@ const ARMS = {
     servers: run => ({ toolscript: toolscriptServer(run) }),
     allowed: () => toolscriptTools,
   },
+  ...Object.fromEntries(
+    Object.entries(VIRTUAL_ARMS).map(([arm, how]) => [
+      arm,
+      { virtual: true, servers: run => ({ toolscript: virtualEntry(run, how) }), allowed: () => toolscriptTools },
+    ]),
+  ),
 }
 
 const readLines = file =>
@@ -333,6 +406,7 @@ const measure = ({ task, arm, rep, events, calls, ms }) => {
     initPlugins: (init.plugins ?? []).map(p => p.name ?? p),
     models: Object.keys(result.modelUsage ?? {}),
     answer: scrubHome(answer).slice(0, 400),
+    ...(ARMS[arm].virtual && tally(calls, task)),
   }
 }
 
@@ -342,7 +416,7 @@ const runOne = async ({ task, arm, rep, benchTools }) => {
   fs.mkdirSync(cwd, { recursive: true })
   const log = path.join(dir, 'calls.jsonl')
   const mcp = path.join(dir, 'mcp.json')
-  const servers = ARMS[arm].servers({ dir, log })
+  const servers = ARMS[arm].servers({ dir, log, task })
   if (ARMS[arm].warm) {
     await warmUp(servers.toolscript)
     fs.rmSync(log, { force: true })
@@ -350,8 +424,10 @@ const runOne = async ({ task, arm, rep, benchTools }) => {
   fs.writeFileSync(mcp, JSON.stringify({ mcpServers: servers }))
   const argv = [
     '-p',
-    task.prompt,
+    ARMS[arm].virtual ? promptOf(arm, task) : task.prompt,
     '--restricted',
+    // The view arms also load no CLAUDE.md of the person: an empty list of setting sources.
+    ...(ARMS[arm].virtual ? ['--setting-sources', ''] : []),
     ...(ARMS[arm].lean ? ['--tools', ''] : []),
     '--strict-mcp-config',
     '--mcp-config',
@@ -364,7 +440,7 @@ const runOne = async ({ task, arm, rep, benchTools }) => {
     '--verbose',
     '--include-hook-events',
     '--max-budget-usd',
-    '0.5',
+    String(ARMS[arm].virtual ? MAX_VIRTUAL_RUN_USD : 0.5),
     ...(model ? ['--model', model] : []),
   ]
   const started = Date.now()
@@ -391,15 +467,23 @@ const measureDir = ({ task, arm, rep, dir, ms }) => {
         return []
       }
     })
-  return measure({ task, arm, rep, events, calls: readLines(path.join(dir, 'calls.jsonl')), ms })
+  return measure({ task, arm, rep, events, calls: callsOf(dir, arm), ms })
 }
+
+// The logged calls of one run. A view arm has one log for each server, and each call gets the key of its server.
+const callsOf = (dir, arm) =>
+  ARMS[arm].virtual
+    ? Object.keys(SIZES)
+        .flatMap(server => readLines(path.join(dir, `calls-${server}.jsonl`)).map(c => ({ ...c, server })))
+        .sort((a, b) => a.ts - b.ts)
+    : readLines(path.join(dir, 'calls.jsonl'))
 
 // The rows again from each run's stream and BENCH_LOG, so a metric added later covers old runs.
 // Wall time is not in the stream, so it comes from the saved row.
 const remeasure = rows =>
   rows.map(r =>
     measureDir({
-      task: TASKS.find(t => t.id === r.task),
+      task: (ARMS[r.arm].virtual ? VIEW_TASKS : TASKS).find(t => t.id === r.task),
       arm: r.arm,
       rep: r.rep,
       dir: path.join(out, `${r.task}-${r.arm}-${r.rep}`),
@@ -442,6 +526,37 @@ const median = xs => {
 }
 const mean = xs => (xs.length === 0 ? NaN : xs.reduce((a, b) => a + b, 0) / xs.length)
 const fmt = (v, d = 1) => (Number.isNaN(v) ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(d))
+
+// The view arms: median (min to max) of each measure for each task and arm, and the wrong calls from the server logs as sums.
+const virtualTable = (rows, arms, tasks) => {
+  const spread = (rs, f, d = 0) => {
+    const xs = rs.map(f)
+    return `${fmt(median(xs), d)} (${fmt(Math.min(...xs), d)} to ${fmt(Math.max(...xs), d)})`
+  }
+  const sum = (rs, f) => rs.reduce((n, r) => n + f(r), 0)
+  console.log('\n### view arms: median (min to max) per run, wrong calls as sums\n')
+  console.log(
+    '| task | arm | correct | cost USD | turns | search_tools | tool result chars | seconds | wrong-tool calls | wrong-env calls | runs with a wrong-env call | calls per server |',
+  )
+  console.log('|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|')
+  const groups = [...tasks.map(t => [t, r => r.task === t])]
+  const isTwin = r => VIEW_TASKS.find(t => t.id === r.task).twin
+  groups.push(['all twin', isTwin], ['all old', r => !isTwin(r)], ['all', () => true])
+  for (const [label, pick] of groups)
+    for (const arm of arms) {
+      const rs = rows.filter(r => r.arm === arm && pick(r))
+      if (rs.length === 0) continue
+      const servers = {}
+      for (const r of rs) for (const [k, n] of Object.entries(r.byServer)) servers[k] = (servers[k] ?? 0) + n
+      console.log(
+        `| ${label} | ${arm} | ${rs.filter(r => r.correct).length}/${rs.length} | ${spread(rs, r => r.costUsd, 4)} | ${spread(rs, r => r.turns)} | ${spread(rs, r => r.searchTools)} | ${spread(rs, r => r.toolResultChars)} | ${spread(rs, r => r.seconds, 1)} | ${sum(rs, r => r.wrongTool)} | ${sum(rs, r => r.wrongEnv)} | ${rs.filter(r => r.wrongEnv > 0).length} | ${Object.entries(
+          servers,
+        )
+          .map(([k, n]) => `${k} ${n}`)
+          .join(', ')} |`,
+      )
+    }
+}
 
 const report = rows => {
   const arms = Object.keys(ARMS).filter(a => rows.some(r => r.arm === a))
@@ -515,6 +630,12 @@ const report = rows => {
       console.log(`| ${task ?? 'all'} | ${cells.join(' | ')} |`)
     }
   }
+  if (rows.some(r => r.byServer))
+    virtualTable(
+      rows.filter(r => r.byServer),
+      arms,
+      tasks,
+    )
   const wrong = rows.filter(r => !r.correct)
   if (wrong.length > 0) {
     console.log('\n### wrong answers\n')
@@ -544,7 +665,7 @@ if (reportOnly) {
     // One folder for each arm, so the fresh HOME of an arm never holds the hint file of another.
     const armDir = path.join(probeDir, arm)
     fs.mkdirSync(armDir, { recursive: true })
-    const servers = ARMS[arm].servers({ dir: armDir, log: path.join(armDir, 'calls.jsonl') })
+    const servers = ARMS[arm].servers({ dir: armDir, log: path.join(armDir, 'calls.jsonl'), task: tasksToRun[0] })
     const listed = await Promise.all(Object.values(servers).map(listServer))
     defs[arm] = {
       tools: listed.flatMap(l => l.tools.map(t => t.name)),
@@ -566,11 +687,7 @@ if (reportOnly) {
     process.exit(0)
   }
 
-  // Arms alternate inside each rep, and their order flips every rep, so drift in model load hits both.
-  const jobs = []
-  for (let rep = 1; rep <= reps; rep++)
-    for (const task of TASKS.filter(t => taskIds.includes(t.id)))
-      for (const arm of rep % 2 ? armIds : [...armIds].reverse()) jobs.push({ task, arm, rep, benchTools })
+  const jobs = plan().map(job => ({ ...job, benchTools }))
   console.log(`${jobs.length} runs, ${parallel} at a time, stop after $${maxSpend}, into ${scrubHome(out)}`)
   const rows = []
   let spent = 0
