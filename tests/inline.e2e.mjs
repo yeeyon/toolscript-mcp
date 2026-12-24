@@ -254,8 +254,8 @@ for (const era of ['legacy', 'auto']) {
     const root = tempDir('root')
     const s = setup({ extra: { workspace: { roots: [{ path: root }] } } })
     const after = descriptionOf(await read(s, era, CODEX, { cwd: root }))
-    // list, search, read, stat and diff, and the two of the shop.
-    assert.ok(after.includes(`${rest(2, 7)}mcp__shop__get_orders\n`), after)
+    // list, search, read, read_image, stat and diff, and the two of the shop.
+    assert.ok(after.includes(`${rest(2, 8)}mcp__shop__get_orders\n`), after)
     assert.ok(!after.includes('mcp__workspace__read\n'))
   })
 
