@@ -32,7 +32,13 @@ node bench/run.mjs --arms flat,view,view-tools --reps 10 --dry-run
 node bench/run.mjs --arms flat,view,view-tools --reps 10 --model claude-haiku-5-5 --parallel 1 --max-spend 2
 ```
 
-Not run yet.
+Written after the pairs (1 rep of `flat` and `view-tools`, 24 runs, read by hand) and before the full run:
+
+- A tool of a view can also answer an old task: `release_report` covers `messages` and `deploys`, and in the pairs
+  `critical_alert` was used for `alerts`. **The gate uses all nine others.** Also reported, and not deciding: the ratio
+  of the others without `messages` and `deploys`, and without every old task in which a `view-tools` run called a view tool.
+- The pairs showed no fault of the bench. The one wrong answer (`messages`, `view-tools`) left out the bot messages, which
+  the question does not ask. The first run of each tool list writes the prompt cache, so one rep says nothing about cost.
 
 ## Setup
 
