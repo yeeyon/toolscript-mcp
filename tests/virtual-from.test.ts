@@ -257,6 +257,13 @@ test('a view name is compared as the hint files compare it, so no two names read
     errors({ Grafana: { from: 'grafana-uat' }, grafana: { from: 'grafana-sit' } }),
     'virtual.v.servers.grafana: "Grafana"',
   )
+  // Our own name, whose calls no run makes, and the name of the built-in Workspace in any spelling.
+  one(
+    errors({ toolscript: { from: 'tracker' } }),
+    'virtual.v.servers.toolscript: toolscript-mcp keeps this name for itself',
+  )
+  one(errors({ ToolScript: { from: 'tracker' } }), 'virtual.v.servers.ToolScript: toolscript-mcp keeps this name')
+  one(errors({ WorkSpace: { from: 'tracker' } }), 'virtual.v.servers.WorkSpace: the built-in Workspace keeps its name')
   // Another spelling of its own key is no other server, and two keys of the config that read alike stay as they are.
   assert.deepEqual(errors({ 'Grafana-Uat': { from: 'grafana-uat' } }), [])
   assert.deepEqual(errors({ 'a-b': {}, a_b: {} }, { 'a-b': SERVER, a_b: SERVER }), [])

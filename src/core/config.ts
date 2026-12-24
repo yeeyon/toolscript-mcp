@@ -5,6 +5,7 @@
 
 import { ACTIONS, onlyByName, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
 import { normalize } from './hints.ts'
+import { SERVER_NAME } from './tools.ts'
 import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
@@ -1040,8 +1041,11 @@ const parseViewServers = (
     const alike = [...inside].find(
       ([as, s]) => normalize(as) === normalize(name) && (name !== from || as !== (s.from as string)),
     )
-    if (name !== from && (name === WORKSPACE_KEY || from === WORKSPACE_KEY))
+    if (name !== from && (normalize(name) === WORKSPACE_KEY || from === WORKSPACE_KEY))
       errors.push(`${place}: the built-in Workspace keeps its name`)
+    // No run makes a call of a server with our own name, so such a view name would never work.
+    else if (name !== from && normalize(name) === SERVER_NAME)
+      errors.push(`${place}: toolscript-mcp keeps this name for itself: use another name`)
     else if (serverKey(name) === undefined)
       errors.push(`${place}: a name is letters, digits, hyphens and single underscores`)
     else if (name !== from && [...servers.keys()].some(k => k !== key && normalize(k) === normalize(name)))

@@ -440,7 +440,7 @@ environments. A hint file with `identify` matches by the tool names, as before.
 | Saved functions and the `servers` line of a hint file | The approval prompt and the run log |
 | A hint that the model proposes with `add_hint` | `allow` lines, `login`, `tools`, `doctor` |
 
-- A server has one name in a view. `workspace` keeps its name.
+- A server has one name in a view. `workspace` keeps its name, and no server takes the name `toolscript`.
 - Inside the view, the key of a renamed server is a name that no server lists. A saved function that writes it is left out.
 - A rule of a view must name a server by its key. A rule that matches only by the view name is a fault, such as
   `*__grafana__delete*` where `grafana` is `grafana-uat`. The key is what rules read.
