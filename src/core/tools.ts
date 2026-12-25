@@ -6,13 +6,13 @@
 
 import { SAVE_FUNCTION_DESCRIPTION } from './functions.ts'
 import { EDIT_HINT_DESCRIPTION, PROPOSE_DESCRIPTION, REMOVE_HINT_DESCRIPTION } from './hints.ts'
+import { SERVER_NAME } from './paths.ts'
 import { RUN_DESCRIPTION, RUN_DESCRIPTION_FOLLOWING, SEARCH_DESCRIPTION } from './protocol.ts'
 
 /** The tools search_tools returns when the model gives no limit. */
 export const SEARCH_LIMIT = 15
 
-/** The server key that `docs/install.md` gives toolscript-mcp in a client config. */
-export const SERVER_NAME = 'toolscript'
+export { SERVER_NAME }
 
 type Property =
   | { type: 'string'; description: string; enum?: readonly string[] }

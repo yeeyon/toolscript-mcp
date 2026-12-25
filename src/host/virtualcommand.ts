@@ -18,7 +18,7 @@ import {
   VIRTUAL_USAGE,
   type ClientEntry,
 } from '../core/virtualcommand.ts'
-import type { Virtual } from '../core/virtual.ts'
+import { inViewKey, realKeys, type Virtual } from '../core/virtual.ts'
 import { viewToolFaults } from './viewtools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { CheckIo } from './diagnose.ts'
@@ -82,7 +82,8 @@ const viewFindings = (config: Config, views: readonly Virtual[], stored: Readonl
   const problems: string[] = []
   const unchecked = new Set<string>()
   for (const view of views) {
-    const invalid = [...view.servers].flatMap(key => {
+    const keys = realKeys(view)
+    const invalid = keys.flatMap(key => {
       const entry = config.servers.get(key)!
       return entry.kind === 'invalid' ? [{ key, reason: printableText(invalidReason(entry.errors)) }] : []
     })
@@ -92,7 +93,7 @@ const viewFindings = (config: Config, views: readonly Virtual[], stored: Readonl
         `${view.name}: ${one ? 'its only server' : 'each of its servers'} ${invalid.map(i => i.key).join(', ')} has errors in the config: ${invalid[0]!.reason}`,
       )
     } else for (const { key, reason } of invalid) unchecked.add(`the server ${key}, which has errors: ${reason}`)
-    for (const key of view.servers) {
+    for (const key of keys) {
       const judged = config.bridges.has(key) || key === WORKSPACE_KEY || config.servers.get(key)!.kind === 'invalid'
       if (!judged && !stored.has(key)) unchecked.add(`the tools of ${key}: no stored tool list`)
     }
@@ -165,7 +166,7 @@ export const runVirtual = async (args: readonly string[], io: CheckIo): Promise<
     const lines = views.flatMap(view =>
       viewLines(
         view,
-        [...view.servers].map(key => stored.get(key)?.length),
+        realKeys(view).map(key => stored.get(key)?.filter(tool => inViewKey(view, key, tool)).length),
         launches.filter(({ launch }) => selectedView(launch)?.view === view.name).map(l => l.who),
       ),
     )

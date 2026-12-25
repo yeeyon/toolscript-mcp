@@ -16,7 +16,7 @@ import {
   type Group,
   type SavedFunction,
 } from './functions.ts'
-import { functionsInView, type Dropped, type Virtual } from './virtual.ts'
+import { functionsInView, type Dropped, type Virtual, viewHints } from './virtual.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
 import { splitToolName } from './protocol.ts'
 import { SKILLS_LIST_CHARS, SKILLS_MAX, type SkillCaps } from './skilloptions.ts'
@@ -523,7 +523,7 @@ type Plan = { readonly list: readonly Part[]; readonly functions: readonly Funct
 // become one `more-hints`. A function with no description of its own is always in it.
 const planOf = (input: SkillInput): Plan => {
   const { max, chars } = input.caps ?? { max: SKILLS_MAX, chars: SKILLS_LIST_CHARS }
-  const hints = hintSkills(input.hints, input.targets)
+  const hints = hintSkills(viewHints(input.hints, input.view), input.targets)
   const functions = functionParts(
     input.functions,
     new Set([MORE_HINTS, ...hints.map(h => h.name)]),

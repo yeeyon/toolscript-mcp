@@ -7,15 +7,18 @@
 
 import type { ServerKey } from './config.ts'
 import { GUARD_LINES } from './guard.ts'
-import { splitToolName, type LiteralCall } from './protocol.ts'
+import { renameTool, splitToolName, type LiteralCall } from './protocol.ts'
 import { toolsOfClass, WORKSPACE_KEY, workspaceClass } from './workspace.ts'
 
 export type Action = 'allow' | 'deny' | 'ask'
 
 export const ACTIONS: readonly Action[] = ['allow', 'deny', 'ask']
 
-/** One rule of the config. `index` is its place in `policy`, from 0, so a message can name it. */
-export type Rule = { readonly match: string; readonly action: Action; readonly index: number }
+/**
+ * One rule of the config. `index` is its place in its list, from 0, so a message can name it. `from` is the list of a
+ * virtual server (`virtual.uat.policy`); a rule of the config has none.
+ */
+export type Rule = { readonly match: string; readonly action: Action; readonly index: number; readonly from?: string }
 
 export type Policy = readonly Rule[]
 
@@ -49,9 +52,16 @@ export const matches = (glob: string, tool: string): boolean => {
  * What the policy knows of the servers besides its rules, in one value so no call site passes one part without the
  * other. `bridges`: the keys of the servers that serve the client's own tools, such as Claude Code with
  * `claude mcp serve` (`bridges` in config.ts): a program that calls such a tool skips the client's permission rules
- * and hooks. `workspace`: the built-in Workspace is on (issue #144), so its read tools run with no rule.
+ * and hooks. `workspace`: the built-in Workspace is on (issue #144), so its read tools run with no rule. `view`: the
+ * rules of the virtual server (issue #203), fixed at the start, so no reload of the policy changes them.
  */
-export type Guards = { readonly bridges: Bridges; readonly workspace: boolean }
+export type Guards = {
+  readonly bridges: Bridges
+  readonly workspace: boolean
+  readonly view?: Policy
+  /** The view names that are not the server keys, with their keys. The rules and the bridges name the keys. */
+  readonly renamed?: ReadonlyMap<string, string>
+}
 
 /** The keys of the servers that serve the client's own tools. */
 export type Bridges = ReadonlySet<ServerKey>
@@ -103,10 +113,19 @@ const fallback = (tool: string, guards: Guards): Verdict =>
  */
 const execOf = (tool: string, { workspace }: Guards): boolean => workspace && workspaceClass(tool) === 'exec'
 
-export const decide = (policy: Policy, guards: Guards, tool: string): Verdict => {
+/** The strictest rule of the virtual server that matches `tool`: a deny wherever it stands, else the first ask. */
+const viewRule = ({ view }: Guards, tool: string): Rule | undefined =>
+  view?.find(r => r.action === 'deny' && matches(r.match, tool)) ?? view?.find(r => matches(r.match, tool))
+
+export const decide = (policy: Policy, guards: Guards, written: string): Verdict => {
+  // The name as the rules have it: the program can write the name of a view for the server.
+  const tool = renameTool(guards.renamed, written)
   const need = needs(tool, guards)
   const rule = policy.find(r => matches(r.match, tool) && counts(r, need))
-  return rule === undefined ? fallback(tool, guards) : { action: rule.action, rule }
+  const flat = rule === undefined ? fallback(tool, guards) : { action: rule.action, rule }
+  // The stricter of the two wins. A rule of a view is deny or ask, so only a deny of the config is above it.
+  const own = viewRule(guards, tool)
+  return own === undefined || flat.action === 'deny' ? flat : { action: own.action, rule: own }
 }
 
 const escape = (c: string): string => {
@@ -148,8 +167,25 @@ const shownRule = ({ match, action }: Rule, whole = false): string => {
   return `{"match": ${shown}, "action": "${action}"}`
 }
 
+/**
+ * True when `glob` matches `mcp__<name>__<tool>` for a tool of which it does not match `mcp__<key>__<tool>`: the rules read
+ * the key, so such a rule of a view would never hold for what it says of the name. It tries each rest of the glob as the tool
+ * name, with a character of no name for each `*`, which is enough for globs with `*` alone.
+ */
+export const onlyByName = (glob: string, name: string, key: string): boolean =>
+  Array.from({ length: glob.length }, (_, i) => glob.slice(i).replace(/\*/g, '\x01')).some(
+    tool => matches(glob, `mcp__${name}__${tool}`) && !matches(glob, `mcp__${key}__${tool}`),
+  )
+
 /** A rule as the config writes it, with its place: `policy[2] {"match": "mcp__x__*", "action": "deny"}`. */
-export const ruleText = (rule: Rule): string => `policy[${rule.index}] ${shownRule(rule)}`
+export const ruleText = (rule: Rule): string => `${rule.from ?? 'policy'}[${rule.index}] ${shownRule(rule)}`
+
+/** One line for each tool that a rule of the virtual server asks for: no allow rule lifts it. */
+const viewAsks = (guards: Guards, tools: readonly string[]): { tool: string; line: string }[] =>
+  tools.flatMap(tool => {
+    const rule = viewRule(guards, renameTool(guards.renamed, tool))
+    return rule?.action === 'ask' ? [{ tool, line: `${ruleText(rule)} asks the person for ${tool} at each run.` }] : []
+  })
 
 const allowRule = (tool: string): string => `{"match": ${JSON.stringify(tool)}, "action": "allow"}`
 
@@ -395,6 +431,8 @@ export const checkCall = (
 ): CallCheck => {
   const { action, rule } = decide(policy, guards, tool)
   if (action === 'deny' && rule !== undefined) return { ok: false, error: `denied by ${ruleText(rule)}` }
+  // `approved` and `interactive` hold the names of the program. An allow rule, and the text of one, hold the server key.
+  const real = renameTool(guards.renamed, tool)
   if (approved.has(tool) || (action === 'allow' && !interactive.has(tool))) return { ok: true }
   if (interactive.has(tool))
     return {
@@ -402,13 +440,18 @@ export const checkCall = (
       error: `not approved: ${tool} needs the person's approval at each run, and an allow rule does not replace it`,
       needs: 'person',
     }
-  const bridge = bridgeOf(tool, guards)
-  const missing = execOf(tool, guards)
-    ? `an allow rule for ${tool} must name it exactly, such as ${allowRule(tool)}`
+  if (action === 'ask' && rule?.from !== undefined)
+    return {
+      ok: false,
+      error: `not approved: ${ruleText(rule)} asks the person at each run, and an allow rule does not replace it. Only the prompt before a run asks, for a name written as a string in call("…")`,
+    }
+  const bridge = bridgeOf(real, guards)
+  const missing = execOf(real, guards)
+    ? `an allow rule for ${real} must name it exactly, such as ${allowRule(real)}`
     : bridge !== undefined
-      ? `an ${bridgeRule(bridge)}, such as ${allowRule(tool)}`
-      : needs(tool, guards) !== undefined
-        ? `an ${changeRule}, such as ${allowRule(tool)}`
+      ? `an ${bridgeRule(bridge)}, such as ${allowRule(real)}`
+      : needs(real, guards) !== undefined
+        ? `an ${changeRule}, such as ${allowRule(real)}`
         : `no policy rule allows ${tool}`
   return {
     ok: false,
@@ -499,22 +542,30 @@ const clipped = (code: string): string =>
 
 /** The message of the approval prompt: the tools, and the program they run in, with the saved functions it uses. */
 export const askText = (
-  { ask, interactive }: Asks,
+  needed: Asks,
   code: string,
   guards: Guards,
   scope: Scope = {},
   libs: readonly UsedLib[] = [],
 ): string => {
+  // The person reads the server keys, which the rules and the `allow` command take. The program keeps its own names.
+  const real = (tool: string) => renameTool(guards.renamed, tool)
+  const ask = needed.ask.map(real)
+  const interactive = needed.interactive.map(real)
   const workspaceRoot = scope.root
   const program = clipped(code)
   const one = interactive.length === 1
   const bridged = [...new Set(ask.flatMap(t => bridgeOf(t, guards) ?? []))]
   const changes = ask.some(t => guards.workspace && workspaceClass(t) === 'write')
+  const byView = viewAsks(guards, ask)
   return [
     ...(ask.length > 0
       ? [
-          `A toolscript program wants to call ${these(ask)}, which no policy rule allows:`,
+          byView.length === 0
+            ? `A toolscript program wants to call ${these(ask)}, which no policy rule allows:`
+            : `A toolscript program wants to call ${these(ask)}, which the policy asks you about:`,
           ...ask.map(t => `- ${t}`),
+          ...byView.map(v => v.line),
           ...bridged.map(b => `An ${bridgeRule(b)}.`),
           ...execLines(ask, guards, scope),
           ...(changes
@@ -554,13 +605,22 @@ export const stalePolicyNote = (errors: readonly string[]): string =>
   ].join('\n')
 
 /** The result of a program that did not run because the person was not asked or said no. */
-export const refusedReport = ({ ask, interactive }: Asks, why: Refusal): string => {
+export const refusedReport = ({ ask, interactive }: Asks, why: Refusal, guards: Guards = NO_GUARDS): string => {
   const head =
     why === 'decline'
       ? 'Error: the program did not run, because the person did not approve the tools that need approval. No call was made.'
       : 'Error: the program did not run, because some tools need approval and this MCP client cannot ask the person. No call was made.'
   const canAsk = why === 'decline'
-  return [head, approvalNote(ask, canAsk, canAsk), interactiveNote(interactive, canAsk ? 'declined' : 'cannot-ask')]
+  // An allow rule does not lift the ask of a virtual server, so those tools get no advice to add one.
+  const byView = viewAsks(guards, ask)
+  const viewNote = byView.length === 0 ? '' : ['## The virtual server asks', '', ...byView.map(v => v.line)].join('\n')
+  const rest = ask.filter(t => !byView.some(v => v.tool === t))
+  return [
+    head,
+    viewNote,
+    approvalNote(rest, canAsk, canAsk, guards),
+    interactiveNote(interactive, canAsk ? 'declined' : 'cannot-ask'),
+  ]
     .filter(t => t !== '')
     .join('\n\n')
 }
@@ -612,7 +672,12 @@ const askNextRun = (tools: readonly string[], written: ReadonlySet<string>): str
  * person approves the new rule in a prompt. Without one, the new rule is a
  * looser policy that waits for a restart.
  */
-export const approvalNote = (tools: readonly string[], canAsk: boolean, declined = false): string => {
+export const approvalNote = (
+  tools: readonly string[],
+  canAsk: boolean,
+  declined = false,
+  guards: Guards = NO_GUARDS,
+): string => {
   if (tools.length === 0) return ''
   const one = tools.length === 1
   // After a decline the person has answered: no instruction to run again.
@@ -624,5 +689,5 @@ export const approvalNote = (tools: readonly string[], canAsk: boolean, declined
   const restart = canAsk
     ? ''
     : ' This MCP client cannot ask the person, so the new rule applies only after they restart toolscript-mcp.'
-  return `## No allow rule\n\nNo policy rule allows ${tools.join(', ')}.${ask} If the person wants programs to call ${one ? 'this tool' : 'these tools'} with no prompt, ask them to add ${tools.map(allowRule).join(', ')} to "policy" in the toolscript-mcp config.${restart} Do not change the config yourself.`
+  return `## No allow rule\n\nNo policy rule allows ${tools.join(', ')}.${ask} If the person wants programs to call ${one ? 'this tool' : 'these tools'} with no prompt, ask them to add ${tools.map(t => allowRule(renameTool(guards.renamed, t))).join(', ')} to "policy" in the toolscript-mcp config.${restart} Do not change the config yourself.`
 }

@@ -12,8 +12,9 @@ import { configPath, invalidReason, type ServerKey } from '../core/config.ts'
 import { MAX_DRAFT_BYTES, MAX_ARGS_BYTES, argsFrom, tryProgram, withoutFooter } from '../core/functionstry.ts'
 import { appPath } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
-import { errorText, splitToolName } from '../core/protocol.ts'
+import { errorText, renameTool, splitToolName } from '../core/protocol.ts'
 import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
+import { modelConfig } from '../core/virtual.ts'
 import {
   MAX_RUN_SECONDS,
   TASK_ENDED,
@@ -111,6 +112,9 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       ? loaded.config
       : { ...loaded.config, sandbox: { ...loaded.config.sandbox, timeoutSeconds: timeout } }
 
+  // The program, the plan and each line about a tool use the names of the view; only the links take the server keys.
+  const seen = modelConfig(config)
+
   let callArgs: Record<string, unknown> = {}
   if (values.args !== undefined) {
     const text = readText(values.args, MAX_ARGS_BYTES, 'the arguments file')
@@ -141,8 +145,10 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     }
     program = fileProgram(text.text, callArgs)
   }
-  const plan = planOne(program, config, io.home)
+  const plan = planOne(program, seen, io.home)
   const startedAt = performance.now()
+
+  const real = (tool: string): string => renameTool(seen.guards.renamed, tool)
 
   // A run that is refused here gets its line in the run log, as a refused run of a session does. No server was asked for its tools,
   // so only the names that the code holds are known.
@@ -151,8 +157,9 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     io.print(text)
     if (config.log) {
       const calls = tools.map((tool): CallLog => {
-        const decision = callDecision(config.policy, config.guards, new Set(), tool, new Set())
-        return { tool, decision, ms: 0, ok: false, ...(decision !== 'allow' && { error: decision }) }
+        const decision = callDecision(seen.policy, seen.guards, new Set(), tool, new Set())
+        // The log names the server key, as for a session.
+        return { tool: real(tool), decision, ms: 0, ok: false, ...(decision !== 'allow' && { error: decision }) }
       })
       const record = runRecord({
         now: new Date(),
@@ -161,7 +168,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
         ending: 'refused',
         chars: text.length,
         calls,
-        known: new Set(tools),
+        known: new Set(tools.map(real)),
         ...(config.virtual !== undefined && { virtual: config.virtual.name }),
         ...(plan.used.length > 0 && { functions: plan.used }),
       })
@@ -176,12 +183,12 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       `not run: a name built at run time in ${where} cannot be checked before the run. Name each tool as a literal in call(...).`,
     ])
   }
-  const missing = missingServers(plan.tools, config, file)
+  const missing = missingServers(plan.tools, seen, file)
   if (missing !== undefined) return refuse(missing.lines, missing.tools)
   const named = plan.tools.filter(t => splitToolName(t) !== undefined)
   // An entry with errors never connects, so no allow rule would help: the reason is the one of a session.
   const broken = [...new Set(named.map(t => splitToolName(t)!.server as ServerKey))].flatMap(key => {
-    const entry = config.servers.get(key)!
+    const entry = seen.servers.get(key)!
     return entry.kind === 'invalid'
       ? [
           `not run: the MCP server "${printableText(key)}" is not connected: ${printableText(invalidReason(entry.errors))}. No server was connected and no call was made.`,
@@ -189,10 +196,10 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
       : []
   })
   if (broken.length > 0) return refuse(broken, named)
-  const stopped = notAllowed(config.policy, config.guards, named)
+  const stopped = notAllowed(seen.policy, seen.guards, named)
   if (stopped.length > 0) {
     const start = commandStart(path.resolve(file), io.platform, io.launch, 'run')
-    return refuse(allowAdvice(config.policy, config.guards, stopped, start), stopped)
+    return refuse(allowAdvice(seen.policy, seen.guards, stopped, start), stopped)
   }
 
   const stop = new AbortController()

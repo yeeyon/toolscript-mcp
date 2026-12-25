@@ -4,7 +4,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { functionsInView, type Virtual } from '../core/virtual.ts'
+import { functionsInView, modelConfig, realKey, type Virtual } from '../core/virtual.ts'
 import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
 import { loginReason, protocolOf, type Config, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { usedFunctions, type SavedFunction } from '../core/functions.ts'
@@ -14,7 +14,7 @@ import { savedFiles, splitToolName, typoOf, type RunnerDone, type RunnerError } 
 import type { CallLog, RunEnding } from '../core/runlog.ts'
 import type { Guard } from './childguard.ts'
 import type { CheckIo } from './diagnose.ts'
-import { connectAll } from './downstream.ts'
+import { connectAll, narrowDownstream } from './downstream.ts'
 import { runCode, sessionKept, type RunResult } from './run.ts'
 import { readFunctions } from './skills.ts'
 import { loginFor } from './start.ts'
@@ -135,6 +135,7 @@ export type OneShot = {
   /** The command as a person typed it, for the refusal texts: `functions try` or `run`. */
   readonly command: string
   readonly io: CheckIo
+  /** The config with the server keys (of `narrowConfig` in a view). The program and `plan` use the names of `modelConfig`. */
   readonly config: Config
   /** The path of the config file. */
   readonly file: string
@@ -167,14 +168,17 @@ export type Outcome =
       readonly seconds: number
     }
 
-/** Connects `servers` and waits until each one connected or failed, or the signal aborts. The caller closes the result. */
+/**
+ * Connects `servers` (by their keys) and waits until each one connected or failed, or the signal aborts. It answers to the names
+ * of the view. The caller closes the result.
+ */
 const connectLive = async (
   o: OneShot,
   servers: ReadonlyMap<ServerKey, ServerEntry>,
   workspace: WorkspaceLink | undefined,
 ) => {
   const { io } = o
-  const downstream = connectAll(servers, io.version, () => {}, {
+  const linked = connectAll(servers, io.version, () => {}, {
     home: io.home,
     login: loginFor(io.launch, o.file, io.env, io.platform, io.home),
     childStderr: () => {},
@@ -184,6 +188,7 @@ const connectLive = async (
     ...(workspace !== undefined && { workspace }),
     ...(o.guard !== undefined && { guard: o.guard }),
   })
+  const downstream = narrowDownstream(linked, o.config.virtual)
   const aborted = new Promise<void>(resolve => o.signal.addEventListener('abort', () => resolve(), { once: true }))
   for (;;) {
     const states = downstream.states()
@@ -197,7 +202,8 @@ const connectLive = async (
 /** Connects what the plan names and runs the program once. It closes all that it opened. */
 export const runOne = async (o: OneShot): Promise<Outcome> => {
   const { io, config, plan } = o
-  const servers = new Map(plan.keys.map(k => [k, config.servers.get(k)!] as const))
+  const seen = modelConfig(config)
+  const servers = new Map(plan.keys.map(k => realKey(config.virtual, k)).map(k => [k, config.servers.get(k)!] as const))
   // The Workspace binds its root here as `tools` does: from the folder where this command runs.
   const needsWorkspace = [...servers.values()].some(s => s.kind === 'workspace')
   const binding = needsWorkspace ? await bindFromConfig(config, o.file, io) : undefined
@@ -206,7 +212,7 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
     if (o.signal.aborted) return { kind: 'aborted' }
     const failed = live.states.find(s => s.status === 'failed')
     if (failed?.status === 'failed') {
-      const command = loginFor(io.launch, o.file, io.env, io.platform, io.home)(failed.key)
+      const command = loginFor(io.launch, o.file, io.env, io.platform, io.home)(realKey(config.virtual, failed.key))
       return {
         kind: 'unreachable',
         key: failed.key,
@@ -217,7 +223,7 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
     const marks = new Map(
       live.states
         .filter((s): s is Extract<ServerState, { status: 'connected' }> => s.status === 'connected')
-        .flatMap(s => toolLines(s, config.policy, config.guards).map(l => [l.name, l.hint] as const)),
+        .flatMap(s => toolLines(s, seen.policy, seen.guards).map(l => [l.name, l.hint] as const)),
     )
     const blocked = writeTools(plan.tools, t => marks.get(t))
     if (blocked.length > 0 && !o.writes) return { kind: 'writes', tools: blocked }
@@ -231,7 +237,7 @@ export const runOne = async (o: OneShot): Promise<Outcome> => {
     const result = await runCode(
       {
         downstream: live.downstream,
-        config,
+        config: seen,
         kept: sessionKept(),
         written: new Map(),
         untrustedFiles: new Set(),

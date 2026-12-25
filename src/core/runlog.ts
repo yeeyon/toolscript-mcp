@@ -128,7 +128,16 @@ export type CallLog = {
   readonly error?: CallError
   /** Set only for a `tool-error` or a `failed` call that reached its server. */
   readonly class?: CallClass
+  /** Set on a `denied` or `unapproved` call that a rule of the virtual server decided (issue #203). */
+  readonly view?: true
 }
+
+/** The call, marked when a rule of the virtual server is why it did not run: no allow rule lifts that rule. */
+export const markView = (call: CallLog, policy: Policy, guards: Guards): CallLog =>
+  (call.decision === 'denied' || call.decision === 'unapproved') &&
+  decide(policy, guards, call.tool).rule?.from !== undefined
+    ? { ...call, view: true }
+    : call
 
 /** How the wait for a background command ended (issue #91): `exit`, `limit`, `cancelled`, `expired` or `stopped`, the wait in ms and the number of reads. */
 export type BackgroundRecord = {
@@ -243,6 +252,7 @@ export const runRecord = (input: RunInput): RunRecord => {
       ok: c.ok,
       ...(c.error === undefined ? {} : { error: c.error }),
       ...(classAllowed(c.error) && oneOf(CALL_CLASSES, c.class) ? { class: c.class } : {}),
+      ...(c.view === true ? { view: true as const } : {}),
     }),
   )
   const omitted = input.calls.length - calls.length
@@ -317,6 +327,7 @@ const readCall = (v: unknown): ReadCall => {
     ok,
     ...(error === undefined ? {} : { error }),
     ...(oneOf(CALL_CLASSES, cls) ? { class: cls } : {}),
+    ...(v.view === true ? { view: true as const } : {}),
   }
 }
 
@@ -424,6 +435,13 @@ const CALL_FIXES: Record<CallError, ((tools: string | undefined) => string) | un
   cancelled: () => 'cancelled: the run stopped before the call ended.',
   failed: () => 'failed: toolscript-mcp could not complete the call.',
   unfinished: () => 'unfinished: the program ended before the call answered. Await each call.',
+}
+
+/** The next step for a call that a rule of the virtual server stopped: the advice of the config would not lift it. */
+const VIEW_FIXES: Partial<Record<CallError, string>> = {
+  denied: 'denied: a deny rule of the virtual server matches the tool. An allow rule does not lift it.',
+  unapproved:
+    'unapproved: an ask rule of the virtual server asks for the tool, so only the prompt before a run approves it. An allow rule does not lift it.',
 }
 
 /** The next step for each ending of a run that did not work. */
@@ -688,7 +706,8 @@ const reportRuns = (
     if (!counts(c) || c.ok) return undefined
     if ('unreadable' in c) return UNREADABLE_CALL
     const key = serverKey(serverOf(c) ?? '')
-    return c.error === undefined ? undefined : CALL_FIXES[c.error]?.(key === undefined ? undefined : tools(key))
+    if (c.error === undefined) return undefined
+    return (c.view && VIEW_FIXES[c.error]) || CALL_FIXES[c.error]?.(key === undefined ? undefined : tools(key))
   }
   const lines = shown.flatMap(({ run }) => [
     `${shownName(run.time)} ${run.ending} ${run.ms} ms`,

@@ -3,7 +3,7 @@
 
 import type { Config, ServerKey } from './config.ts'
 import { printableText } from './policy.ts'
-import type { Virtual } from './virtual.ts'
+import { inViewKey, realKeys, type Virtual } from './virtual.ts'
 import { WORKSPACE_KEY } from './workspace.ts'
 
 export const VIRTUAL_USAGE =
@@ -96,14 +96,14 @@ export const viewWarnings = (
   config: Config,
   toolsOf: (key: ServerKey) => readonly string[] | undefined,
 ): string[] =>
-  [...view.servers].flatMap(key => {
+  realKeys(view).flatMap(key => {
     if (config.bridges.has(key))
       return [`it holds the bridge ${key}, whose tools run shell commands and write files with your rights`]
     if (key === WORKSPACE_KEY)
-      return config.workspace?.roots.some(root => (root.tasks?.length ?? 0) > 0)
+      return inViewKey(view, key, 'run_task') && config.workspace?.roots.some(root => (root.tasks?.length ?? 0) > 0)
         ? ['it holds the Workspace tasks (run_task), which run project code with your rights']
         : []
-    const risky = (toolsOf(key) ?? []).filter(name => SHELL_OR_HTTP.test(name))
+    const risky = (toolsOf(key) ?? []).filter(name => SHELL_OR_HTTP.test(name) && inViewKey(view, key, name))
     return risky.length === 0
       ? []
       : [`${key} has tools that run a shell command or send any request: ${risky.map(printableText).join(', ')}`]
@@ -111,7 +111,7 @@ export const viewWarnings = (
 
 export const counted = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`
 
-/** The lines of one view of `virtual list`. `counts`: the tools of each server, undefined with no stored tool list. */
+/** The lines of one view of `virtual list`. `counts`: the tools that the view has of each server, undefined with no stored tool list. */
 export const viewLines = (
   view: Virtual,
   counts: readonly (number | undefined)[],

@@ -421,7 +421,8 @@ Aliases change search only. The policy and approvals still apply to the real too
 
 ## Virtual servers
 
-A virtual server is a named set of the servers in your config. A client entry picks one, and the model sees no other server.
+A virtual server is a named set of the servers in your config, and of their tools. A client entry picks one, and the model
+sees no other server and no other tool.
 Use one for each environment or account. There is nothing to run or host.
 
 ```json
@@ -433,7 +434,11 @@ Use one for each environment or account. There is nothing to run or host.
   },
   "virtual": {
     "sit": { "servers": { "grafana-sit": {}, "tracker": {} } },
-    "uat": { "description": "Work, UAT", "servers": { "grafana-uat": {}, "tracker": {} } }
+    "uat": {
+      "description": "Work, UAT",
+      "servers": { "grafana-uat": {}, "tracker": { "tools": ["get_*", "search_*", "add_comment"] } },
+      "policy": [{ "match": "mcp__tracker__add_comment", "action": "ask" }]
+    }
   }
 }
 ```
@@ -448,19 +453,69 @@ If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wi
 A variable that is set but empty stops the start: unset it, or name a view.
 
 - A name has 1 to 32 lower-case letters, digits and hyphens.
-- A view has `servers`, an optional `description` and optional [`tools`](#saved-functions-as-tools). A server entry is `{}`.
+- A view has `servers`, with optional `description`, `policy` and [`tools`](#saved-functions-as-tools).
+- A server entry is `{}` or takes `from` and a `tools` list.
+- The `tools` list of a server holds globs over the tool name alone, without `mcp__<server>__`. Only `*` is special, and case counts.
+  A tool that no glob matches gets the answer for a name that the server does not list. A tool that the server adds later
+  is in the view when a glob matches it.
+- The `policy` of a view takes `deny` and `ask` only. The stricter of it and the `policy` of the config wins. No `allow`
+  rule lifts an `ask` of a view: the person is asked before the run, for a name that the program writes as a string.
 - List `workspace` to keep the built-in [Workspace](workspace.md) in a view.
 - Only the servers of the view start. A call to another server gets the answer for a name that no server lists.
 - A saved function is left out when its code holds the key of a server outside the view as a word. Comments count.
   The same holds for a function that it takes from `lib`. One line on stderr names it.
 - A `mcp__<key>__` name of such a server in its description leaves it out too. Plain words there do not.
+- A saved function that writes the full name of a hidden tool (`mcp__<key>__<tool>` or `tools.<key>.<tool>`) is left
+  out too. A bare tool name does not: the call itself is refused. After a `snake_case` name of the view, `.items`,
+  `-based` or `/other` reads as prose.
 - The `policy` of the config applies as before. A view never lets a tool run with less approval.
-- A hint file that applies to a server of the view shows whole. Its text can name other servers.
+- ToolScript's own errors and Workspace tool descriptions name only tools that the view has.
+- A bullet of a bundled hint that names a tool the view hides is left out. Your own hint files stay whole.
+- Text of others is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
+  server's own. Such text can name other servers and tools.
 - An unknown name, or a fault in any view, stops the start. The error lists the views that you have.
-- With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the servers of the view only.
-- Each [run log](#run-log) line of a view has `virtual`.
+- With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only. `doctor` warns about a rule or a
+  glob of the view that matches no tool of a server.
+- Each [run log](#run-log) line of a view has `virtual`. A call that a rule of the view stopped has `view`, and `runs`
+  says so.
 - `run --virtual <name>` and `tools <server> --virtual <name>` use a view in a shell. So does `TOOLSCRIPT_VIRTUAL` with `run` and `functions try`.
 - `virtual list` shows the views, and `virtual check` shows their problems. See [virtual list and virtual check](cli.md#virtual-list-and-virtual-check).
+
+### One name for twins
+
+`from` gives a server of a view another name. The key is the name that the model sees, and `from` is the key in `mcpServers`.
+
+```json
+"virtual": {
+  "sit": { "servers": { "grafana": { "from": "grafana-sit" } } },
+  "uat": {
+    "servers": { "grafana": { "from": "grafana-uat" } },
+    "policy": [{ "match": "mcp__grafana-uat__delete*", "action": "deny" }]
+  }
+}
+```
+
+One saved function that calls `mcp__grafana__list_things`, and one hint file with `servers: [grafana]`, now serve both
+environments. A hint file with `identify` matches by the tool names, as before.
+
+| Uses the name of the view | Uses the key in `mcpServers` |
+| --- | --- |
+| Calls, `search_tools`, results, the instructions, Skills | `policy`, of the config and of a view |
+| Saved functions and the `servers` line of a hint file | The approval prompt and the run log |
+| A hint that the model proposes with `add_hint` | `allow` lines, `login`, `tools`, `doctor` |
+
+- A server has one name in a view. `workspace` keeps its name, and no server takes the name `toolscript`.
+- Inside the view, the key of a renamed server is a name that no server lists. A saved function that writes it is left out.
+- A rule of a view must name a server by its key. A rule that matches only by the view name is a fault, such as
+  `*__grafana__delete*` where `grafana` is `grafana-uat`. The key is what rules read.
+  For a word of a tool name that is also a view name, start the rule with `mcp__*__`, as `mcp__*__*search*`.
+- A new name must differ from each server key and each other name of the view. Case, hyphens and
+  underscores do not count, as when a hint file compares a server name.
+- A refusal names the tool by the name of the view, and the rule or the `allow` line by the key. So the model reads that
+  one key. The reason that a server did not connect can also name it, in its `login` command.
+- A rule of the config that names a server by a view name matches nothing.
+- A hint file that names only the key of a renamed server does not show in that view. Give it the name of the view too.
+- `TOOLSCRIPT_TASK_ELICIT_SERVER` and `TOOLSCRIPT_BACKGROUND_SERVER` take the key.
 
 Before you add `virtual`, update each client entry that reads this config. 1.1.6 and older do not start with that key.
 

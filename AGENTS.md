@@ -35,9 +35,10 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
   `policy.ts`). `policy.ts` takes one `Guards` value: the bridges, and whether the built-in Workspace is on, so that
   its read tools run with no rule and its change and exec tools ask. `runlog.ts` also holds the applied changes of a
   run and their text. `virtual.ts` (issue #203, `docs/adr/0203-virtual-mcp.md`) holds the views (`viewtools.ts`: the saved functions that a view offers as tools, `tools` of a view, read one time at the start; `src/host/viewtools.ts` loads them and checks the arguments): `inView`, the one decision of what a view holds,
-  `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, and `functionsInView`, which the three
+  `narrowConfig`, which `main.ts` applies one time so that no reader of the config sees another server, `inViewTool` (the tool globs of a view),
+  which `narrowDownstream` of `src/host/downstream.ts` applies to every tool list, and `functionsInView`, which the three
   readers of the saved functions apply (`run.ts`, `server.ts`, `skills.ts`). `loadViewConfig` of `src/host/start.ts` is where
-the server, `doctor`, `tools`, `login`, `run` and `functions try` apply a view. `parseVirtual` in `config.ts` reads the section. `virtualcommand.ts` holds the pure parts of `virtual list|check` (the view that a client entry selects, the warnings, the lines). Tests: `tests/virtual.test.ts`,
+  the server, `doctor`, `tools`, `login`, `run` and `functions try` apply a view. `parseVirtual` in `config.ts` reads the section. `virtualcommand.ts` holds the pure parts of `virtual list|check` (the view that a client entry selects, the warnings, the lines). Tests: `tests/virtual.test.ts`,
   `tests/virtual.e2e.mjs` (with `tests/virtual-server.mjs`). `doctor.ts` holds the line shape of `toolscript-mcp doctor` and the pure parts of its
   checks, such as `hiddenBy` (one glob covers another). `skills.ts` (issue #92, S1) is the pure mapping from hint files and saved
   functions to skill entries (`skillsOf`): which hint files apply, the name, the fixed description and the `SKILL.md` text of each

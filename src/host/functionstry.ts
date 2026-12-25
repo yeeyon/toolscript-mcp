@@ -31,6 +31,7 @@ import {
 } from '../core/functionstry.ts'
 import { decide, printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
+import { modelConfig } from '../core/virtual.ts'
 import type { CheckIo } from './diagnose.ts'
 import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
 import { loadConfig, loadViewConfig } from './start.ts'
@@ -156,11 +157,13 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
     return 1
   }
   const { config } = loaded
+  // The draft and each line about a tool use the names of the view; only the links take the server keys.
+  const seen = modelConfig(config)
   const named = toolsNamed(fn.code)
   const report = checkLines({
     fn,
     sha: hash,
-    tools: named.map(tool => ({ tool, action: decide(config.policy, config.guards, tool).action })),
+    tools: named.map(tool => ({ tool, action: decide(seen.policy, seen.guards, tool).action })),
     dynamic: buildsNames(fn.code),
   })
   if (sub === 'check') {
@@ -194,9 +197,9 @@ export const runFunctions = async (args: readonly string[], io: CheckIo): Promis
 
   // The functions that the program uses (the draft, and the saved ones that it calls): their tools decide what is connected and
   // whether the trial may run.
-  const plan = planOne(program, config, io.home, [fn])
+  const plan = planOne(program, seen, io.home, [fn])
   // In a view, a draft that names a server outside it connects nothing, as `run` does.
-  const missing = config.virtual && missingServers(plan.tools, config, file)
+  const missing = config.virtual && missingServers(plan.tools, seen, file)
   if (missing) {
     io.print(missing.lines.join('\n'))
     return 1

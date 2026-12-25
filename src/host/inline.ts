@@ -12,6 +12,7 @@ import type { Config } from '../core/config.ts'
 import { decide, type Policy } from '../core/policy.ts'
 import { INSTRUCTIONS_MAX, type Shapes } from '../core/protocol.ts'
 import type { SkillHintFile } from '../core/skills.ts'
+import { inViewTool } from '../core/virtual.ts'
 import { WORKSPACE_KEY, workspaceNames } from '../core/workspace.ts'
 import { schemaHash } from './shapes.ts'
 
@@ -44,7 +45,10 @@ const untrusted = (config: Config, key: string): boolean => {
 const statesOf = ({ config, states }: InlineSources): readonly ServerState[] =>
   states.map(s => {
     if (s.key !== WORKSPACE_KEY || config.workspace === undefined || s.status === 'failed') return s
-    return { key: s.key, status: 'connected', tools: workspaceNames(config.workspace).map(toolOf) }
+    const tools = workspaceNames(config.workspace)
+      .map(toolOf)
+      .filter(t => inViewTool(config.virtual, WORKSPACE_KEY, t.name))
+    return { key: s.key, status: 'connected', tools }
   })
 const toolOf = (full: string) => ({ name: full.slice(`mcp__${WORKSPACE_KEY}__`.length), inputSchema: {} })
 

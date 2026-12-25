@@ -3,14 +3,16 @@
 // Parsed here, at the boundary, so the host trusts a Config. Also where the
 // file is and the self-loop guard.
 
-import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { ACTIONS, onlyByName, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { normalize } from './hints.ts'
+import { SERVER_NAME } from './paths.ts'
 import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
 import { TOOL_NAMES } from './tools.ts'
 import type { ViewTool } from './viewtools.ts'
-import { isVirtualName, type Virtual } from './virtual.ts'
+import { isVirtualName, type ViewKey, type ViewServer, type Virtual } from './virtual.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
 
 // The WHATWG URL and btoa of every JavaScript runtime. The core loads no DOM or Node types, so it declares what it uses.
@@ -994,10 +996,20 @@ const parseNativeTools = (raw: unknown, path: string, errors: string[]): Map<str
   return tools
 }
 
+// The globs of one server of a view. A full name would match no tool, so it is an error and not a hidden server.
+const parseViewTools = (raw: unknown, path: string, errors: string[]): readonly string[] | undefined => {
+  if (raw === undefined) return undefined
+  const ok = (t: unknown): t is string => typeof t === 'string' && t !== '' && !t.startsWith('mcp__')
+  if (Array.isArray(raw) && raw.length > 0 && raw.every(ok)) return raw
+  errors.push(
+    `${path}: must be a list of one or more globs over the tool name alone, without mcp__<server>__, such as ["get_*"]`,
+  )
+  return []
+}
+
 /**
- * The `virtual` section: one view for each name, each with the servers that it holds. A view takes `description`,
- * `servers` and `tools`, and a server entry takes nothing yet: any other key is an error, as is an error in a view that no one
- * selected. So no view is ever wider than its text says.
+ * A view can set a description, server entries, stricter rules and saved functions as tools. Each server entry can
+ * set a source key and tool globs. Check every view, even an unselected one, so no view is wider than its text.
  */
 const parseVirtual = (
   raw: unknown,
@@ -1018,45 +1030,113 @@ const parseVirtual = (
       errors.push(`${path}: must be an object`)
       continue
     }
-    unknownKeys(view, ['description', 'servers', 'tools'], path, errors)
+    unknownKeys(view, ['description', 'servers', 'policy', 'tools'], path, errors)
     if (view.description !== undefined && typeof view.description !== 'string')
       errors.push(`${path}.description: must be a string`)
     const listed = isObject(view.servers) ? Object.entries(view.servers) : []
     if (listed.length === 0) errors.push(`${path}.servers: must be an object with one server or more`)
-    const keys = new Set<ServerKey>()
-    for (const [key, entry] of listed) {
-      const place = at(`${path}.servers`, key)
-      const server = serverKey(key)
-      if (server !== undefined && servers.has(server)) keys.add(server)
-      else if (key === WORKSPACE_KEY) errors.push(`${place}: the config has no "workspace" section`)
-      else errors.push(`${place}: mcpServers has no server of this key`)
-      if (!isObject(entry)) errors.push(`${place}: must be an object`)
-      else for (const option of Object.keys(entry)) errors.push(`${at(place, option)}: unknown key`)
+    const inside = parseViewServers(listed, `${path}.servers`, servers, errors)
+    const policy = parsePolicy(view.policy, errors, `${path}.policy`)
+    // A rule names the server key: one with a name of the view would match nothing, so a deny would not hold.
+    for (const rule of policy) {
+      const renamed = [...inside].find(([as, s]) => as !== (s.from as string) && onlyByName(rule.match, as, s.from))
+      if (renamed)
+        errors.push(
+          `${path}.policy[${rule.index}].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__${renamed[1].from}__, or for a word of a tool name start with mcp__*__`,
+        )
     }
     const tools = parseNativeTools(view.tools, `${path}.tools`, errors)
+    const froms = new Set([...inside.values()].map(s => s.from))
     views.set(name, {
       name,
       ...(tools !== undefined && { tools }),
       ...(typeof view.description === 'string' && { description: view.description }),
-      servers: keys,
-      hidden: new Set([...servers.keys()].filter(key => !keys.has(key))),
+      servers: inside,
+      hidden: new Set([...servers.keys()].filter(key => !froms.has(key))),
+      policy,
     })
   }
   return views
+}
+
+/**
+ * The servers of one view, by the names that the model writes. `from` is the key in `mcpServers`, the name itself without it.
+ * A server has one name in a view, and a name of the view is never the key of another server, so each of the two names
+ * gives the other. The built-in Workspace keeps its name, which its rules and the host know.
+ */
+const parseViewServers = (
+  listed: readonly [string, unknown][],
+  path: string,
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  errors: string[],
+): Map<ViewKey, ViewServer> => {
+  const inside = new Map<ViewKey, ViewServer>()
+  const named = new Map<ServerKey, string>()
+  for (const [name, entry] of listed) {
+    const place = at(path, name)
+    if (!isObject(entry)) {
+      errors.push(`${place}: must be an object`)
+      continue
+    }
+    unknownKeys(entry, ['from', 'tools'], place, errors)
+    const tools = parseViewTools(entry.tools, `${place}.tools`, errors)
+    const { from = name } = entry
+    const fromPlace = entry.from === undefined ? place : `${place}.from`
+    if (typeof from !== 'string') {
+      errors.push(`${fromPlace}: must be a server key`)
+      continue
+    }
+    const key = serverKey(from)
+    if (key === undefined || !servers.has(key)) {
+      errors.push(
+        from === WORKSPACE_KEY
+          ? `${fromPlace}: the config has no "workspace" section`
+          : `${fromPlace}: mcpServers has no server of this key`,
+      )
+      continue
+    }
+    const other = named.get(key)
+    // Names are compared as a hint file compares them with its `servers` line. Two keys of the config that read alike stay.
+    const alike = [...inside].find(
+      ([as, s]) => normalize(as) === normalize(name) && (name !== from || as !== (s.from as string)),
+    )
+    if (name !== from && (normalize(name) === WORKSPACE_KEY || from === WORKSPACE_KEY))
+      errors.push(`${place}: the built-in Workspace keeps its name`)
+    // No run makes a call of a server with our own name, so such a view name would never work.
+    else if (name !== from && normalize(name) === SERVER_NAME)
+      errors.push(`${place}: toolscript-mcp keeps this name for itself: use another name`)
+    else if (serverKey(name) === undefined)
+      errors.push(`${place}: a name is letters, digits, hyphens and single underscores`)
+    else if (name !== from && [...servers.keys()].some(k => k !== key && normalize(k) === normalize(name)))
+      errors.push(`${place}: another server of mcpServers has this name: use a name that no server has`)
+    else if (other !== undefined)
+      errors.push(`${place}: ${JSON.stringify(other)} names this server already: a server has one name in a view`)
+    else if (alike !== undefined)
+      errors.push(`${place}: ${JSON.stringify(alike[0])} reads as the same name: use names that differ`)
+    else {
+      named.set(key, name)
+      inside.set(name as ViewKey, { from: key, tools })
+    }
+  }
+  return inside
 }
 
 const MATCH = 'a glob over mcp__<server>__<tool>, such as "mcp__github__*"'
 
 // The errors name places and hold no text of the file: a program can write the config through a tool, and the note
 // of the next run shows them to the model.
-const parsePolicy = (raw: unknown, errors: string[]): Rule[] => {
+// The rules of the config, or of one virtual server with `view`, its place: a view has `deny` and `ask` only.
+const parsePolicy = (raw: unknown, errors: string[], view?: string): Rule[] => {
   if (raw === undefined) return []
+  const place = view ?? 'policy'
+  const actions: readonly string[] = view === undefined ? ACTIONS : ACTIONS.filter(a => a !== 'allow')
   if (!Array.isArray(raw)) {
-    errors.push(`policy: must be an array of rules, such as [{ "match": "mcp__github__*", "action": "allow" }]`)
+    const action = view === undefined ? 'allow' : 'ask'
+    errors.push(`${place}: must be an array of rules, such as [{ "match": "mcp__github__*", "action": "${action}" }]`)
     return []
   }
   return raw.flatMap((entry, index): Rule[] => {
-    const path = `policy[${index}]`
+    const path = `${place}[${index}]`
     if (!isObject(entry)) {
       errors.push(`${path}: must be an object with "match" and "action"`)
       return []
@@ -1066,9 +1146,15 @@ const parsePolicy = (raw: unknown, errors: string[]): Rule[] => {
     const { match, action } = entry
     const okMatch = typeof match === 'string' && /^(mcp__|\*)/.test(match)
     if (!okMatch) errors.push(`${path}.match: must be ${MATCH}`)
-    const okAction = typeof action === 'string' && (ACTIONS as readonly string[]).includes(action)
-    if (!okAction) errors.push(`${path}.action: must be "allow", "deny" or "ask"`)
-    return okMatch && okAction ? [{ match: match as string, action: action as Action, index }] : []
+    const okAction = typeof action === 'string' && actions.includes(action)
+    if (!okAction)
+      errors.push(
+        view === undefined
+          ? `${path}.action: must be "allow", "deny" or "ask"`
+          : `${path}.action: must be "deny" or "ask": a virtual server only narrows`,
+      )
+    if (!okMatch || !okAction) return []
+    return [{ match: match as string, action: action as Action, index, ...(view !== undefined && { from: view }) }]
   })
 }
 

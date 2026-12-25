@@ -3,7 +3,7 @@
 
 import { PLAIN_NAME, allowCommand, planAllow, type CommandStart } from './commands.ts'
 import { decide, printableText, type Guards, type Policy } from './policy.ts'
-import { MAX_FILE_SIZE } from './protocol.ts'
+import { MAX_FILE_SIZE, renameTool } from './protocol.ts'
 import type { CallLog } from './runlog.ts'
 
 /** The most characters of the console lines of a program that go to stderr. */
@@ -40,12 +40,14 @@ export const allowAdvice = (
   ...tools.flatMap(tool => {
     const { action } = decide(policy, guards, tool)
     const head = `- ${printableText(tool)}: ${action}`
-    const [step] = planAllow(policy, guards, [tool]).steps
+    // `allow` writes the key of the server, not its name in a view.
+    const real = renameTool(guards.renamed, tool)
+    const [step] = planAllow(policy, guards, [real]).steps
     if (step?.kind === 'refuse')
       return [head, `    no command: ${step.why}. To allow it, edit the policy: ${step.edit}.`]
     if (!PLAIN_NAME.test(tool)) return [head, '    no command: the name holds a character that a command cannot carry.']
     if (!start.ok) return [head, ...start.lines]
-    return [head, allowCommand(start, [tool], false)]
+    return [head, allowCommand(start, [real], false)]
   }),
   'Each command shows the change and prints the command that writes it.',
 ]

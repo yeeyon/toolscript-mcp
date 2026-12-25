@@ -26,6 +26,7 @@ import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { parseRunLine, parseSince, runsReport, runsSummary, type LogEntry } from '../core/runlog.ts'
 import { connectAll } from './downstream.ts'
+import { narrowStates } from '../core/virtual.ts'
 import { readLog } from './runlog.ts'
 import { configOf, loadConfig, loadViewConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
@@ -146,7 +147,8 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
     )
     return 1
   }
-  const lines = toolLines(state, config.policy, config.guards)
+  const [shown = state] = narrowStates([state], config.virtual)
+  const lines = toolLines(shown, config.policy, config.guards)
   const start = commandStart(path.resolve(file), io.platform, io.launch, 'tools')
   io.print(
     [

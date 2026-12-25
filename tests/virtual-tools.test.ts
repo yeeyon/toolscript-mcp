@@ -292,3 +292,31 @@ test('no hidden name is in the finished listing, also one that the cleaning join
   const input = { properties: { q: { description: 'As mcp__b\u200b__x gives it.' } } }
   assert.match(errors('t', { function: 'plain', input }), hidden)
 })
+
+test('a listing uses the view name and the tool globs after cleaning, including keys and bracket notation', () => {
+  const read = parsed({ one: { servers: { site: { from: 'a', tools: ['get_*'] } } } })
+  assert.ok(read.ok)
+  const view = narrowConfig(read.config, 'one')!.virtual!
+  const saved = functionsOf([
+    file('plain', 'async () => 1'),
+    file('inner', 'async () => call("mcp__site__delete", {})'),
+    file('outer', 'async () => lib.inner()'),
+  ])
+  const plan = (input: Record<string, unknown>, name = 'plain') =>
+    planViewTools({ ...view, tools: new Map([['t', { function: name, input }]]) }, saved)
+  assert.ok(plan({ description: 'Uses mcp__site__get_x.' }).ok)
+  for (const input of [
+    { title: 'Uses mcp__a__get_x.' },
+    { description: 'Uses mcp__site__del\u200bete.' },
+    { properties: { mcp__site__delete: {} } },
+    { examples: ['tools.site.delete', 'ok'] },
+    { description: 'Uses tools["site"]["delete"].' },
+  ]) {
+    const result = plan(input)
+    assert.ok(!result.ok, JSON.stringify(input))
+    assert.match(result.errors[0]!, /virtual\.one\.tools\.t: .*outside/)
+  }
+  const nested = plan({}, 'outer')
+  assert.ok(!nested.ok)
+  assert.match(nested.errors[0]!, /lib\.inner.*tool mcp__site__delete/)
+})

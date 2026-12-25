@@ -7,7 +7,9 @@ import { loginReason, type Config, type ServerKey, type StdioServer } from './co
 import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
+import { splitToolName } from './protocol.ts'
 import { ownDescription } from './skills.ts'
+import { narrowStates, type Virtual } from './virtual.ts'
 import {
   decide,
   matches,
@@ -178,6 +180,32 @@ const canStart = (glob: string, prefix: string): boolean => {
   return first.startsWith(prefix) || (rest.length > 0 && prefix.startsWith(first))
 }
 
+/** The rules and the globs of a virtual server that match no tool of the servers that connected. */
+const viewFindings = (states: readonly ServerState[], view: Virtual | undefined): Finding[] => {
+  if (view === undefined) return []
+  const names = catalogOf(states).map(t => t.name)
+  const connected = (key: string): boolean => states.some(s => s.key === key && s.status === 'connected')
+  // A rule can speak of a server that did not connect: then nothing says that it matches nothing.
+  const rules = states.every(s => s.status === 'connected')
+    ? view.policy
+        .filter(rule => !names.some(name => matches(rule.match, name)))
+        .map(rule => warn(`${ruleText(rule)} matches no tool of the servers: check the name, or remove the rule`))
+    : []
+  // A server is named as the config of the view writes it, and its tools are asked by its key.
+  const globs = [...view.servers].flatMap(([name, { from, tools }]) => {
+    if (tools === undefined || !connected(from)) return []
+    const own = catalogOf(states.filter(s => s.key === from)).map(t => splitToolName(t.name)?.name ?? '')
+    return tools
+      .filter(glob => !own.some(tool => matches(glob, tool)))
+      .map(glob =>
+        warn(
+          `virtual.${view.name}.servers.${shownName(name)}.tools: ${printable(JSON.stringify(glob))} matches no tool of the server: check the name (the case counts)`,
+        ),
+      )
+  })
+  return [...rules, ...globs]
+}
+
 /**
  * The findings of the policy: each rule that an earlier rule hides, each allow rule that matches no listed tool (only
  * when every server connected), each allow rule that skips a bridge, and each tool that needs a person at each run.
@@ -186,13 +214,21 @@ export const policyFindings = (
   policy: Policy,
   guards: Guards,
   states: readonly ServerState[],
-  /** The servers that a view leaves out: a rule that can match a tool of one matches nothing here and is not stale. */
-  outside: ReadonlySet<string> = new Set(),
+  /** The virtual server of the process: its own rules and globs are checked too, and no line names a tool outside it. */
+  view?: Virtual,
 ): Finding[] => {
   const { bridges } = guards
+  // The names that the servers list, and those of them that the view has. With no view the two are the same.
+  const names = catalogOf(states).map(t => t.name)
+  const shown = catalogOf(narrowStates(states, view)).map(t => t.name)
+  const seen = new Set(shown)
+  const out = names.filter(name => !seen.has(name))
+  // A rule that matches only tools outside the view names one of them, maybe: it has no line here.
+  const outOnly = (rule: Rule): boolean =>
+    view !== undefined && out.some(name => matches(rule.match, name)) && !shown.some(name => matches(rule.match, name))
   const hidden = policy.flatMap((later, j) => {
     const earlier = policy.slice(0, j).find(rule => hides(rule, later, bridges))
-    return earlier === undefined
+    return earlier === undefined || outOnly(later) || outOnly(earlier)
       ? []
       : [
           warn(
@@ -201,11 +237,10 @@ export const policyFindings = (
         ]
   })
   const allConnected = states.every(s => s.status === 'connected')
-  const names = catalogOf(states).map(t => t.name)
   const unused = allConnected
     ? policy
         .filter(rule => rule.action === 'allow' && !names.some(name => matches(rule.match, name)))
-        .filter(rule => ![...outside].some(key => canStart(rule.match, `mcp__${key}__`)))
+        .filter(rule => ![...(view?.hidden ?? [])].some(key => canStart(rule.match, `mcp__${key}__`)))
         .map(rule =>
           warn(
             `${ruleText(rule)} matches no tool of the servers: check the name, or remove the rule if the tool is gone`,
@@ -222,14 +257,14 @@ export const policyFindings = (
     ),
   )
   // A deny rule wins over the mark, as in the tools command.
-  const person = [...interactiveTools(states)]
+  const person = [...interactiveTools(narrowStates(states, view))]
     .filter(name => decide(policy, guards, name).action !== 'deny')
     .map(name =>
       info(
         `${shownName(name)} needs a person at each run: its server marks it, and an allow rule does not replace that`,
       ),
     )
-  const found = [...hidden, ...unused, ...bridged, ...person]
+  const found = [...hidden, ...unused, ...viewFindings(states, view), ...bridged, ...person]
   if (found.some(f => f.status === 'warn')) return found
   const summary =
     policy.length === 0

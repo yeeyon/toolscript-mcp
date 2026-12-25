@@ -12,6 +12,7 @@ import { parseArgs, promisify } from 'node:util'
 import type { ServerState, SettledState } from '../core/catalog.ts'
 import { configPath, launchText, pathWord, type ServerKey } from '../core/config.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
+import { modelConfig, narrowStates, viewHints, viewKey, viewShapes } from '../core/virtual.ts'
 import {
   aclFinding,
   brokerFail,
@@ -46,6 +47,7 @@ import { classify } from '../core/share.ts'
 import { isLazy, lazyIdleMs } from '../core/lazy.ts'
 import { brokerFileBeside, idOf, openLink } from './brokerlink.ts'
 import { connectStates, readRunLog, type CheckIo } from './diagnose.ts'
+import { seenStates } from './downstream.ts'
 import { LAYERS, RUNNER, launch, makeExchangeDir, removeExchangeDir } from './launch.ts'
 import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
@@ -292,7 +294,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   servers: async c => {
     const { io, file, loaded, states } = c
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
-    const settled = await states
+    const settled = narrowStates(await states, loaded.config.virtual)
     if (settled.length === 0)
       return [
         warn(
@@ -349,12 +351,14 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
       const hit = lazy ? cache.get(toolsKey(server)) : undefined
       return hit === undefined ? s : { key: s.key, status: 'asleep', tools: hit.tools }
     })
+    // As the session has it: the tools and the shapes under the names of the view.
+    const seen = modelConfig(config)
     const from = {
-      config,
-      states: cold,
-      policy: config.policy,
+      config: seen,
+      states: seenStates(cold, config.virtual),
+      policy: seen.policy,
       learned: new Map<string, string>(),
-      stored: await loadShapes(io.home, () => {}),
+      stored: viewShapes(await loadShapes(io.home, () => {}), config.virtual),
       canAsk: true,
       functions: () =>
         functionsInView(
@@ -363,13 +367,16 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
           () => {},
         ),
       hints: () =>
-        readHintFiles({
-          home: io.home,
-          bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)),
-          log: () => {},
-        }),
+        viewHints(
+          readHintFiles({
+            home: io.home,
+            bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)),
+            log: () => {},
+          }),
+          config.virtual,
+        ),
     }
-    const base = serverInstructions([...config.servers.keys()], config.bridges)
+    const base = serverInstructions([...seen.servers.keys()], seen.bridges)
     const parts = (
       [
         ['claude-code', 'instructions', 'in the server instructions'],
@@ -390,20 +397,22 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     if (!loaded.ok) return []
     const { config } = loaded
     if (!skillsMayServe(config)) return skillsFindings(config, [])
+    // A session matches the hint files by the names of its view.
+    const seen = modelConfig(config)
     const sources = { home: io.home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log: () => {} }
     // On or off is decided as the server decides at its start: by the keys of the config alone, with the same function. A hint that
     // matches only by `identify` cannot turn Skills on, so it does not here either.
     const start = await someSkillApplies(
       sources,
-      [...config.servers.keys()].map(serverKey => ({ serverKey })),
+      [...seen.servers.keys()].map(serverKey => ({ serverKey })),
       config.skillCaps,
       config.virtual,
     )
     if (start === false) return skillsFindings(config, [])
     // The names are those of a request: with the tools of the servers that connected, so an `identify` hint joins the list.
-    const settled = states === undefined ? [] : await states
-    const targets = [...config.servers.keys()].map(serverKey => {
-      const state = settled.find(s => s.key === serverKey)
+    const settled = states === undefined ? [] : narrowStates(await states, config.virtual)
+    const targets = [...seen.servers.keys()].map(serverKey => {
+      const state = settled.find(s => viewKey(config.virtual, s.key) === serverKey)
       return state?.status === 'connected' ? { serverKey, serverTools: state.tools.map(t => t.name) } : { serverKey }
     })
     const { names, functions, mergedHints } = describeSkills({
@@ -530,7 +539,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   policy: async ({ loaded, states }) => {
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
     const { policy, guards, virtual } = loaded.config
-    return policyFindings(policy, guards, await states, virtual?.hidden)
+    return policyFindings(policy, guards, await states, virtual)
   },
 
   sandbox: async ({ loaded }) => [

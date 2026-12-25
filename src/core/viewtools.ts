@@ -47,6 +47,20 @@ const tidy = (value: unknown, place: string, changed: string[], key?: string, li
   )
 }
 
+const outsideName = (key: string) => (key.startsWith('mcp__') ? `tool ${key}` : `server ${key}`)
+
+// Read the keys and values before JSON escapes the quotes of tools["server"]["tool"].
+const outsideListing = (view: Virtual, value: unknown): string | undefined => {
+  if (typeof value === 'string') return namedOutside(view, value)
+  if (typeof value === 'object' && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      const outside = namedOutside(view, key) ?? outsideListing(view, item)
+      if (outside !== undefined) return outside
+    }
+  }
+  return undefined
+}
+
 /**
  * The tools of a view from the saved functions that there are now, with the functions that they run: those of the view, taken
  * one time, so a tool never runs other code than the one that its list shows. Or why a tool cannot be served, by its place.
@@ -60,7 +74,7 @@ export const planViewTools = (
   const left = new Map<string, string>()
   const inside = functionsInView([...saved], view, (name, key, holder) => {
     const who = holder === name ? 'it' : `lib.${holder}, which it uses,`
-    left.set(name, `lib.${name} is left out of this virtual server: ${who} names the server ${key}, outside it`)
+    left.set(name, `lib.${name} is left out of this virtual server: ${who} names the ${outsideName(key)}, outside it`)
   })
   const byName = new Map(inside.map(f => [f.name, f]))
   const errors: string[] = []
@@ -94,9 +108,9 @@ export const planViewTools = (
       _meta: { 'anthropic/alwaysLoad': true },
     } as const
     // What the model reads is checked as it reads it: a cleaning can join a name that the text of a file held apart.
-    const outside = namedOutside(view, JSON.stringify(listed))
+    const outside = outsideListing(view, listed)
     if (outside !== undefined) {
-      errors.push(`${place}: its listing names the server ${outside}, which is outside this virtual server`)
+      errors.push(`${place}: its listing names the ${outsideName(outside)}, which is outside this virtual server`)
       continue
     }
     for (const n of [fn.name, ...usedFunctions(fn.code, byName)]) used.add(n)
