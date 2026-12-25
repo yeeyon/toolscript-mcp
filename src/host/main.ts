@@ -31,7 +31,7 @@ import { brokerFileBeside } from './brokerlink.ts'
 import { createGuard } from './childguard.ts'
 import { connectAll, narrowDownstream } from './downstream.ts'
 import { lazyIdleMs } from '../core/lazy.ts'
-import { toolsStore } from './toolscache.ts'
+import { flushToolsCache, toolsStore } from './toolscache.ts'
 import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
@@ -365,6 +365,7 @@ const shutdown = () => {
     .then(w => (w?.ok ? w.bound.provider.close() : undefined))
     // Every child is stopped: the guard ends with nothing left in its list.
     .then(() => guard.close())
+    .then(flushToolsCache)
     .then(() => process.exit(0)))
 }
 

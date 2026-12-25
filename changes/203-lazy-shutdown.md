@@ -1,0 +1,1 @@
+- A short session now waits for pending tool lists to reach disk before it exits. The next session can show the tools of a lazy server without a new connection.
