@@ -17,6 +17,8 @@ import {
 } from '@modelcontextprotocol/server'
 
 export { Server, inputRequired, ProtocolError, ProtocolErrorCode }
+// The validator of the client package is the one of the bundle (scripts/build.mjs).
+export { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv'
 export { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio'
 export type { CallToolResult, InputRequiredResult, Transport } from '@modelcontextprotocol/server'
 

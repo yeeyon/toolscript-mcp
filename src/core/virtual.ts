@@ -5,6 +5,7 @@
 
 import type { Config, ServerKey } from './config.ts'
 import { usedFunctions, type SavedFunction } from './functions.ts'
+import type { ViewTool } from './viewtools.ts'
 import { printable } from './policy.ts'
 import { WORKSPACE_KEY } from './workspace.ts'
 
@@ -15,6 +16,8 @@ import { WORKSPACE_KEY } from './workspace.ts'
 export type Virtual = {
   readonly name: string
   readonly description?: string
+  /** The saved functions that are tools of their own, by tool name. */
+  readonly tools?: ReadonlyMap<string, ViewTool>
   readonly servers: ReadonlySet<ServerKey>
   readonly hidden: ReadonlySet<ServerKey>
 }
@@ -90,9 +93,13 @@ const keyIn = (code: string, keys: ReadonlySet<string>): string | undefined => {
   return undefined
 }
 
+/** The server outside the view of a full tool name that a text writes. */
+export const namedOutside = (view: Virtual, text: string): string | undefined =>
+  [...text.matchAll(FULL_NAME)].find(m => !inView(view, m[1]!))?.[1]
+
 // The server outside the view that a function shows: in its code, or in a tool name of its description.
 const hiddenIn = (view: Virtual, f: SavedFunction): string | undefined =>
-  keyIn(f.code, view.hidden) ?? [...f.description.matchAll(FULL_NAME)].find(m => !inView(view, m[1]!))?.[1]
+  keyIn(f.code, view.hidden) ?? namedOutside(view, f.description)
 
 /** What `functionsInView` says of each function that it leaves out. */
 export type Dropped = (name: string, key: string, holder: string) => void

@@ -126,9 +126,10 @@ const envOf = (s, extra) => {
   }
 }
 
-const spawnHost = (s, { main = MAIN, args = [], env = {} } = {}) => {
+const spawnHost = (s, { main = MAIN, args = [], env = {}, cwd } = {}) => {
   const child = spawn(process.execPath, [main, '--config', s.file, ...args], {
     env: envOf(s, env),
+    ...(cwd !== undefined && { cwd }),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -926,6 +927,303 @@ for (const dir of OLD)
     assert.match(flagged.stderr(), /--virtual/)
     assert.deepEqual(started(plain), [])
   })
+
+// The tools of a view that are saved functions. `native` holds two servers and a tool for each case.
+const SERVICE = { type: 'object', properties: { service: { type: 'string' } }, required: ['service'] }
+const NATIVE_TOOLS = {
+  seen: 'seenThings',
+  echo_args: { function: 'echoArgs', input: SERVICE },
+  ask_thing: 'askThing',
+  deny_thing: 'denyThing',
+  any_things: 'anyThings',
+}
+const ASKING = { ...CLAUDE_CODE_CAPABILITIES, elicitation: { form: {} } }
+
+/** `setup` with the view `native` and the functions of its tools. `tools` replaces the map of the view. */
+const setupNative = (tools = NATIVE_TOOLS) => {
+  const s = setup()
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.virtual.native = { servers: Object.fromEntries(IN_UAT.map(k => [k, {}])), ...(tools && { tools }) }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  const functions = path.join(s.home, '.toolscript-mcp', 'functions')
+  for (const [name, description, body] of [
+    ['echoArgs', 'Gives the arguments back.', 'async args => args'],
+    ['askThing', 'Reads a thing that needs approval.', 'async () => await call("mcp__tracker__get_thing_59", {})'],
+    ['denyThing', 'Reads a denied thing.', 'async () => await call("mcp__tracker__get_thing_60", {})'],
+    ['anyThings', 'Lists things of one server.', 'async ({ k }) => await call("mcp__" + k + "__list_things", {})'],
+  ])
+    fs.writeFileSync(path.join(functions, `${name}.md`), fn(name, description, body))
+  return s
+}
+
+const runLines = s => {
+  const file = path.join(s.home, '.toolscript-mcp', 'runs.jsonl')
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(JSON.parse) : []
+}
+const calledTools = (s, key) => (called(s, key) ? fs.readFileSync(path.join(s.logs, key), 'utf8') : '')
+
+/**
+ * A session of the view `native` whose client can be asked. `call(name, args, retry)` gives the raw result; `prompts` holds the
+ * messages that asked. On `legacy` the client answers each prompt with `action` at once.
+ */
+const openNative = async (s, era, action = 'accept', { capabilities = ASKING, cwd } = {}) => {
+  const host = spawnHost(s, { args: ['--virtual', 'native'], env: { TOOLSCRIPT_PROTOCOL: era }, cwd })
+  const transport = streamTransport(host.child.stdout, host.child.stdin)
+  const client = createClient(transport, { capabilities, timeoutMs: 60_000 })
+  const prompts = []
+  const inner = transport.onMessage
+  transport.onMessage = message => {
+    if (message.method === 'elicitation/create') {
+      prompts.push(message.params.message)
+      transport.send({ jsonrpc: '2.0', id: message.id, result: { action, content: {} } })
+    }
+    inner(message)
+  }
+  const request = (method, params) =>
+    era === 'legacy' ? client.legacyRequest(method, params) : client.request(method, params)
+  if (era === 'legacy') {
+    const opened = await client.legacyRequest('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: { elicitation: { form: {} } },
+      clientInfo: { name: 'raw-client', version: '0.0.1' },
+    })
+    assert.ok(!opened.error, JSON.stringify(opened))
+    client.notify('notifications/initialized')
+  } else await client.discover()
+  return {
+    ...host,
+    prompts,
+    list: async () => (await request('tools/list', {})).result.tools,
+    progress: () => client.notifications(m => m.method === 'notifications/progress'),
+    call: (name, args, retry = {}) => request('tools/call', { name, arguments: args, ...retry }),
+    close: async () => {
+      client.close()
+      await within(host.exited, 30_000, 'the host exit')
+    },
+  }
+}
+const said = reply => reply.result.content[0].text
+const accept = first => ({
+  inputResponses: { approve: { action: 'accept', content: {} } },
+  requestState: first.result.requestState,
+})
+
+for (const era of ['legacy', 'auto']) {
+  test(`(f) ${era}: the list of a view holds its tools, and without the flag the map changes nothing`, async () => {
+    const plain = await transcript(setupNative(null), era)
+    assert.equal(firstDiff(await transcript(setupNative(), era), plain), '')
+    const s = setupNative()
+    const host = await openNative(s, era)
+    try {
+      const tools = await host.list()
+      const own = tools.filter(t => Object.hasOwn(NATIVE_TOOLS, t.name))
+      assert.deepEqual(
+        own.map(t => t.name),
+        Object.keys(NATIVE_TOOLS),
+      )
+      assert.deepEqual(own[0], {
+        name: 'seen',
+        description: 'List things of UAT.\nParameters of the arguments object: ()',
+        inputSchema: { type: 'object' },
+        _meta: { 'anthropic/alwaysLoad': true },
+      })
+      assert.deepEqual(own[1].inputSchema, SERVICE)
+      assert.equal(own[1].description, 'Gives the arguments back.')
+      assert.equal(tools.length - own.length, era === 'auto' ? 3 : 2)
+      assert.doesNotMatch(JSON.stringify(tools), HIDDEN_WORD)
+    } finally {
+      await host.close()
+    }
+  })
+
+  test(`(g) ${era}: a call runs the function as run_code does, with the code of the start, and one run-log line`, async () => {
+    const s = setupNative()
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      const same = await host.call('run_code', { code: 'return await lib.seenThings()' })
+      // The file changes after the start: the tool keeps the code that was read.
+      fs.writeFileSync(
+        path.join(s.home, '.toolscript-mcp', 'functions', 'seen.md'),
+        fn('seenThings', 'Changed.', 'async () => "changed"'),
+      )
+      const reply = await host.call('seen', {})
+      assert.ok(!reply.result.isError, said(reply))
+      assert.match(said(reply), /list_things/)
+      assert.doesNotMatch(said(reply), /changed/)
+      // The footer is the footer of run_code.
+      // It also says that the same call came before, as a second run_code does.
+      assert.equal(masked(s, said(reply)).replace(', the same call as #<n>', ''), masked(s, said(same)))
+      assert.equal(runLines(s).length, 2)
+      const [, line] = runLines(s)
+      assert.equal(line.virtual, 'native')
+      assert.deepEqual(line.functions, ['seenThings'])
+      assert.match(said(await host.call('echo_args', { service: 'a"b) // c' })), /a\\"b\) \/\/ c/)
+    } finally {
+      await host.close()
+    }
+    assert.equal(calledTools(s, 'grafana-uat'), '{"tool":"list_things"}\n'.repeat(2))
+  })
+
+  test(`(h) ${era}: arguments that do not fit the input are refused, and the function does not run`, async () => {
+    const s = setupNative({ seen: { function: 'seenThings', input: SERVICE } })
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      for (const args of [{}, { service: 7 }]) {
+        const reply = await host.call('seen', args)
+        assert.equal(reply.result.isError, true)
+        assert.match(said(reply), /^not run: the arguments do not fit the input of seen: .*did not run\.$/)
+      }
+    } finally {
+      await host.close()
+    }
+    assert.ok(!called(s, 'grafana-uat'))
+    assert.deepEqual(runLines(s), [])
+  })
+
+  test(`(i) ${era}: a tool has the rights of the view: a denied tool and a hidden server stay refused`, async () => {
+    const s = setupNative()
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      const denied = await host.call('deny_thing', {})
+      assert.equal(denied.result.isError, true)
+      assert.match(said(denied), /get_thing_60/)
+      for (const k of ['grafana-sit', 'github-work'])
+        assert.equal((await host.call('any_things', { k })).result.isError, true)
+      assert.ok(!(await host.call('any_things', { k: 'grafana-uat' })).result.isError)
+    } finally {
+      await host.close()
+    }
+    assert.ok(!called(s, 'grafana-sit') && !called(s, 'github-work') && !called(s, 'tracker'))
+    assert.equal(host.prompts.length, 0)
+  })
+}
+
+test('(j) legacy: an ask tool inside the function asks the person, and a decline runs nothing', async () => {
+  for (const action of ['accept', 'decline']) {
+    const s = setupNative()
+    const host = await openNative(s, 'legacy', action)
+    try {
+      const reply = await host.call('ask_thing', {})
+      assert.equal(host.prompts.length, 1)
+      assert.match(host.prompts[0], /get_thing_59/)
+      assert.match(host.prompts[0], /lib\.askThing/)
+      assert.equal(reply.result.isError === true, action === 'decline', said(reply))
+      assert.equal(called(s, 'tracker'), action === 'accept')
+    } finally {
+      await host.close()
+    }
+  }
+})
+
+test('(j) auto: an ask tool gives input_required, and its state is for this tool with these arguments only', async () => {
+  const s = setupNative({ ...NATIVE_TOOLS, ask_too: 'askThing' })
+  const host = await openNative(s, 'auto')
+  try {
+    const ask = async (name, args) => {
+      const reply = await host.call(name, args)
+      assert.equal(reply.result?.resultType, 'input_required', JSON.stringify(reply).slice(0, 400))
+      return reply
+    }
+    for (const [name, args] of [
+      ['ask_too', {}],
+      ['ask_thing', { n: 2 }],
+      ['run_code', { code: 'return await lib.askThing({})' }],
+    ]) {
+      const first = await ask('ask_thing', {})
+      const other = await host.call(name, args, accept(first))
+      assert.equal(other.error?.code, -32602, `${name}: ${JSON.stringify(other).slice(0, 300)}`)
+    }
+    assert.ok(!called(s, 'tracker'))
+    const first = await ask('ask_thing', {})
+    assert.match(first.result.inputRequests.approve.params.message, /get_thing_59/)
+    const done = await host.call('ask_thing', {}, accept(first))
+    assert.ok(!done.result.isError, JSON.stringify(done).slice(0, 300))
+    assert.equal(calledTools(s, 'tracker'), '{"tool":"get_thing_59"}\n')
+  } finally {
+    await host.close()
+  }
+})
+
+test('(k) a tool that cannot be served stops the start, with its place', async () => {
+  for (const [tools, place] of [
+    [{ t: 'gone' }, /virtual\.native\.tools\.t: no saved function gone/],
+    [{ t: 'sitThings' }, /virtual\.native\.tools\.t: lib\.sitThings is left out/],
+    [{ run_code: 'seenThings' }, /virtual\.native\.tools\.run_code: toolscript-mcp has a tool/],
+    [Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`t${i}`, 'seenThings'])), /at most 8 tools/],
+    [{ t: { function: 'seenThings', input: { properties: { a: { type: 'nope' } } } } }, /not a JSON schema/],
+    [{ t: { function: 'seenThings', input: { properties: { a: 'string' } } } }, /input\/properties\/a must be/],
+  ]) {
+    const s = setupNative(tools)
+    const host = spawnHost(s, { args: ['--virtual', 'native'] })
+    assert.equal(await within(host.exited, 30_000, 'the exit'), 1, host.stderr())
+    assert.match(host.stderr(), place)
+    assert.deepEqual(started(s), [])
+  }
+})
+
+test('(l) virtual check and doctor name a tool that cannot be served, and check starts no server', async () => {
+  const s = setupNative({ t: 'gone', u: 'sitThings' })
+  const places = [/virtual\.native\.tools\.t: no saved function gone/, /virtual\.native\.tools\.u: lib\.sitThings/]
+  const checked = await cli(s, ['virtual', 'check'])
+  assert.equal(checked.code, 1, checked.text)
+  for (const place of places) assert.match(checked.text, place)
+  assert.deepEqual(started(s), [])
+  for (const env of [{}, { TOOLSCRIPT_VIRTUAL: 'native' }]) {
+    const doctor = await cli(s, ['doctor'], env)
+    assert.equal(doctor.code, 1, doctor.text)
+    for (const place of places) assert.match(doctor.text, place)
+  }
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`(m) ${era}: a tool call reports the progress of its nested calls`, async () => {
+    const s = setupNative()
+    const host = await openNative(s, era)
+    try {
+      const reply = await host.call('seen', {}, { _meta: { progressToken: 'p1' } })
+      assert.ok(!reply.result.isError, said(reply))
+      assert.equal(host.progress().length, 1)
+    } finally {
+      await host.close()
+    }
+  })
+
+test('(n) auto: the first call of a tool of a view with the Workspace asks for the roots, then runs', async () => {
+  const s = setupNative({ files: 'listsProject' })
+  const project = tempDir('project')
+  fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.workspace = { roots: [{ path: project }] }
+  config.virtual.native.servers.workspace = {}
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  fs.writeFileSync(
+    path.join(s.home, '.toolscript-mcp', 'functions', 'lists.md'),
+    fn('listsProject', 'Lists the project.', 'async () => await call("mcp__workspace__list", {})'),
+  )
+  const capabilities = { ...ASKING, roots: { listChanged: true } }
+  const host = await openNative(s, 'auto', 'accept', { capabilities, cwd: project })
+  try {
+    const first = await host.call('files', {})
+    assert.equal(first.result?.resultType, 'input_required', JSON.stringify(first).slice(0, 400))
+    assert.deepEqual(Object.keys(first.result.inputRequests), ['roots'])
+    const uri = new URL(`file:///${project.replaceAll('\\', '/')}`).href
+    const done = await host.call(
+      'files',
+      {},
+      {
+        inputResponses: { roots: { roots: [{ uri }] } },
+        requestState: first.result.requestState,
+      },
+    )
+    assert.ok(!done.result?.isError, JSON.stringify(done).slice(0, 400))
+    assert.match(said(done), /readme\.txt/)
+  } finally {
+    await host.close()
+  }
+})
 
 let failed = 0
 for (const [name, run] of cases) {

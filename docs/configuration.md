@@ -448,7 +448,7 @@ If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wi
 A variable that is set but empty stops the start: unset it, or name a view.
 
 - A name has 1 to 32 lower-case letters, digits and hyphens.
-- A view has `servers` and an optional `description`. A server entry is `{}`.
+- A view has `servers`, an optional `description` and optional [`tools`](#saved-functions-as-tools). A server entry is `{}`.
 - List `workspace` to keep the built-in [Workspace](workspace.md) in a view.
 - Only the servers of the view start. A call to another server gets the answer for a name that no server lists.
 - A saved function is left out when its code holds the key of a server outside the view as a word. Comments count.
@@ -463,6 +463,43 @@ A variable that is set but empty stops the start: unset it, or name a view.
 - `virtual list` shows the views, and `virtual check` shows their problems. See [virtual list and virtual check](cli.md#virtual-list-and-virtual-check).
 
 Before you add `virtual`, update each client entry that reads this config. 1.1.6 and older do not start with that key.
+
+### Saved functions as tools
+
+A view can offer a saved function as a tool of its own. A job that comes back is then one call with a schema: no search and no program.
+The key `tools` maps a tool name to a [saved function](#saved-functions):
+
+```json
+{
+  "virtual": {
+    "uat": {
+      "servers": { "grafana-uat": {}, "tracker": {} },
+      "tools": {
+        "open_tickets": "openTickets",
+        "errors_last_hour": {
+          "function": "errorsLastHour",
+          "input": { "type": "object", "properties": { "service": { "type": "string" } }, "required": ["service"] }
+        }
+      }
+    }
+  }
+}
+```
+
+- `tools/list` of the view holds each one with the description of its function and `input` as its schema. With no `input`, the schema is an
+  open object, and the description names the parameters as the code writes them.
+- A call runs `return await lib.<name>(<arguments>)` as `run_code` does: the same check, policy, guard, approval prompt, result and
+  run-log line. The function has the rights of the view and no more.
+- `input` is a JSON schema of 2020-12 of an object. Its `type` is `object` or absent. `anyOf`, `oneOf` and `allOf` go below
+  `properties`, and `$async` is refused. A name or a value with an invisible character is refused. A `description` or `title` is
+  cleaned.
+- Arguments that do not fit `input` are refused, and the function does not run. A key `__proto__` is refused too.
+- A view has at most 8 tools. A name has 1 to 64 letters, digits, underscores and hyphens, and is not `run_code`, `search_tools` or
+  `add_hint`. Together, the tools take at most 4,000 characters of the tool list.
+- The functions are read one time, at the start. Restart the client after you change one.
+- A function that is missing, skipped or left out of the view stops the start. So does an `input` that is not a JSON schema.
+- `virtual check` and `doctor` name a tool that cannot be served, and start no server for that. `run --virtual` does not read `tools`.
+- Without `--virtual`, the map does nothing.
 
 ## The folder of a server
 

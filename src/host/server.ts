@@ -71,6 +71,7 @@ import type { Downstream } from './downstream.ts'
 import { runCode, sessionKept, type Approval, type RunContext } from './run.ts'
 import { createProgress, type RunProgress } from './progress.ts'
 import { proposeHint } from './hintpending.ts'
+import type { NativeTool, ViewTools } from './viewtools.ts'
 import { INLINE_WAIT_MS, inlineFor } from './inline.ts'
 import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from './shapes.ts'
 import { noteDropped, readFunctions, readHintFiles } from './skills.ts'
@@ -88,7 +89,12 @@ const ASK_TIMEOUT_MS = 10 * 60_000
  * What a call reads of its request. `round` is the state of an approval that this request carries (opened, and used up), and
  * the flags of the stages that read it: a policy stage and a tools stage, in that order, share one request.
  */
-type Extra = CallExtra & { readonly round: Round; readonly progress?: RunProgress }
+type Extra = CallExtra & {
+  readonly round: Round
+  readonly progress?: RunProgress
+  /** The saved functions of the run of a tool of a view. */
+  readonly onlyFunctions?: ViewTools['functions']
+}
 
 type Round = {
   /** The hash of this call's tool name and arguments. */
@@ -273,6 +279,8 @@ export type HostHooks = {
   readonly sealer?: Sealer
   /** The id of the pending onboarding attempt (issue #216), read at the start: a run that holds its marker line gets it on its log line. */
   readonly attempt?: string
+  /** The saved functions that the view offers as tools of their own, read at the start. */
+  readonly viewTools?: ViewTools
   /** The tools up front for Claude Code and Codex (1.1.7). `TOOLSCRIPT_INLINE=0` turns it off. */
   readonly inline?: boolean
   /** Tests only: the bound in ms on the wait of a modern search for a Workspace bind that is still running. Default WORKSPACE_WAIT_MS. */
@@ -634,6 +642,7 @@ export const createHost = (
         log,
         home,
         ...(workspaceRoot !== undefined && { workspaceRoot }),
+        ...(extra.onlyFunctions !== undefined && { onlyFunctions: extra.onlyFunctions }),
         ...(hooks.attempt !== undefined && { attempt: hooks.attempt }),
       }
       const running = runCode(ctx, code)
@@ -677,7 +686,10 @@ export const createHost = (
       supportsTasks(capabilities) &&
       (hooks.backgroundServer !== undefined || (hooks.workspaceFollow === true && declaresRoots(capabilities)))
     onListTools(mcp, (capabilities, client) => {
-      const tools = listedFor(proposing).map(name => registration(name, follows(capabilities)))
+      const tools = [
+        ...listedFor(proposing).map(name => registration(name, follows(capabilities))),
+        ...[...(hooks.viewTools?.tools.values() ?? [])].map(t => t.listed),
+      ]
       if (gated(client) !== 'description') return { tools }
       const asked = era === 'legacy' ? mcp.getClientCapabilities() : capabilities
       return inlineText('description', view, asked, instructions).then(found => ({
@@ -689,6 +701,9 @@ export const createHost = (
     onCallTool(mcp, async (req, call): Promise<CallToolResult | InputRequiredResult | CreateTaskResult> => {
       const { name, arguments: args = {} } = req.params
       const hash = argsHash(sha, name, args)
+      const native: NativeTool | undefined = hooks.viewTools?.tools.get(name)
+      // A tool of a view is one run, as run_code is: the roots round, the approval and the progress are the same.
+      const isRun = name === 'run_code' || native !== undefined
       // The state that a 2026-07-28 retry carries, and its kind in the sealer (a peek: nothing is used up yet). A state that is not a
       // whole sealed state of this process is refused whatever the call is: the same -32602 for every reason, one fixed word in the log.
       const presented = call.requestState
@@ -700,7 +715,7 @@ export const createHost = (
       // The roots round comes before everything else of the call: no plan, no prompt, no sandbox, no run-log line. It uses a state of
       // its own kind. A state of the approval is not its own: it goes on once the roots are settled (the retry that comes after a
       // roots round), and it is refused, not used up, while they are not.
-      if (era === 'modern' && rootsRound !== undefined && isServed(name)) {
+      if (era === 'modern' && rootsRound !== undefined && (isServed(name) || native !== undefined)) {
         const step = rootsRound.round(name, args, call)
         if (step.kind === 'refused') throw invalidState()
         if (step.kind === 'ask')
@@ -711,12 +726,12 @@ export const createHost = (
         throw invalidState()
       }
       // The approval state: opened here, one time, and bound to this call to the byte (its tool name and its arguments). A state of
-      // the approval is for `run_code` only.
+      // the approval is for a call that runs a program only.
       let payload: StatePayload | undefined
       if (era === 'modern' && seen?.kind === APPROVAL) {
         const opened = sealer.open(APPROVAL, presented!)
         payload = opened.ok ? parseFields(opened.fields) : undefined
-        if (!opened.ok || payload === undefined || payload.a !== hash || name !== 'run_code') {
+        if (!opened.ok || payload === undefined || payload.a !== hash || !isRun) {
           log(
             `an approval state was refused: ${opened.ok ? (payload === undefined ? 'malformed' : 'program') : opened.reason}`,
           )
@@ -730,8 +745,7 @@ export const createHost = (
         used: false,
         policySeen: false,
       }
-      const progress =
-        name === 'run_code' && call.sendProgress ? createProgress(call.sendProgress, call.signal) : undefined
+      const progress = isRun && call.sendProgress ? createProgress(call.sendProgress, call.signal) : undefined
       const extra: Extra = { ...call, round, ...(progress !== undefined && { progress }) }
       try {
         if (isServed(name))
@@ -746,6 +760,11 @@ export const createHost = (
             extra,
             ...(era === 'modern' && rootsRound !== undefined && { workspaceWait: waitWorkspace }),
           })
+        if (native !== undefined) {
+          const made = await native.program(args)
+          if (!made.ok) return text(made.reason, true)
+          return await run(made.code, { ...extra, onlyFunctions: hooks.viewTools!.functions })
+        }
         // A proposal writes one file under hints/pending/ and nothing else: no approval round, no roots round, no policy check,
         // and no server is started, woken or waited for.
         if (proposing && name === PROPOSING) {

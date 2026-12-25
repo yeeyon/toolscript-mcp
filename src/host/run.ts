@@ -266,6 +266,8 @@ export type RunContext = {
    * `toolscript-mcp functions try` runs from a file. They are checked and run as any saved function and grant nothing.
    */
   readonly functions?: readonly SavedFunction[]
+  /** The only saved functions of this run, when set: the ones that a tool of a view listed. No folder is read. */
+  readonly onlyFunctions?: readonly SavedFunction[]
   /**
    * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
    * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
@@ -554,7 +556,7 @@ const failedLibNames = (
 type Source = { readonly text: string; readonly lib?: string }
 
 const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
-  const saved = functionsInView(readFunctions(ctx.home, ctx.log), ctx.config.virtual, noteDropped)
+  const saved = ctx.onlyFunctions ?? functionsInView(readFunctions(ctx.home, ctx.log), ctx.config.virtual, noteDropped)
   const all = new Map(saved.map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
   return all

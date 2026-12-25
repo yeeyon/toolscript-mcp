@@ -35,6 +35,7 @@ import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
+import { loadViewTools } from './viewtools.ts'
 import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
@@ -155,6 +156,9 @@ const file = configPath(flag, process.env, process.platform, os.homedir())
 const loaded = loadViewConfig(file, process.env, process.platform, virtualFlag)
 if (!loaded.ok) fail(loaded.lines)
 const { config } = loaded
+// The saved functions that the view offers as tools are read here, one time (issue #203).
+const offered = loadViewTools(config, os.homedir(), log)
+if (!offered.ok) fail([`the config ${file} has errors:`, ...offered.errors.map(e => `  ${e}`)])
 // An invalid TOOLSCRIPT_GAIN_DAYS is said once at the start, not at the first rotation of the run log.
 const gainNote = gainDays(process.env.TOOLSCRIPT_GAIN_DAYS).note
 if (gainNote !== undefined) log(gainNote)
@@ -293,6 +297,7 @@ const { make, stopRuns } = createHost(
   {
     ...(roots !== undefined && { roots }),
     skills: () => skills,
+    ...(offered.viewTools !== undefined && { viewTools: offered.viewTools }),
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
     inline: process.env.TOOLSCRIPT_INLINE !== '0',

@@ -1,5 +1,6 @@
 // `toolscript-mcp virtual list` and `virtual check [name]` (issue #203). They read the whole config, the stored tool lists, the
-// client files and, for an entry that runs an installed copy, its package.json. They start no server, connect to none and
+// client files and, for an entry that runs an installed copy, its package.json. `check` also reads the function folder, for the
+// tools of a view. They start no server, connect to none and
 // write nothing.
 
 import { parseArgs } from 'node:util'
@@ -18,6 +19,7 @@ import {
   type ClientEntry,
 } from '../core/virtualcommand.ts'
 import type { Virtual } from '../core/virtual.ts'
+import { viewToolFaults } from './viewtools.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
 import type { CheckIo } from './diagnose.ts'
 import { reachesNetwork } from './netpath.ts'
@@ -177,7 +179,12 @@ export const runVirtual = async (args: readonly string[], io: CheckIo): Promise<
     views.filter(view => name === undefined || view.name === name),
     stored,
   )
-  const problems = [...entries.problems, ...found.problems]
+  const faults = viewToolFaults(
+    config,
+    io.home,
+    views.flatMap(view => (name === undefined || view.name === name ? [view.name] : [])),
+  )
+  const problems = [...entries.problems, ...found.problems, ...faults]
   const unchecked = [...unread, ...unjudged, ...entries.unchecked, ...found.unchecked]
   const counts = [
     'no problem found',
