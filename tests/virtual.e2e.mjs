@@ -1415,7 +1415,19 @@ const upFront = async (s, era, name, view) => {
   }
 }
 
-const WORKSPACE = ['list', 'search', 'read', 'stat', 'diff', 'edit', 'write', 'run_task', 'start_task', 'read_task']
+const WORKSPACE = [
+  'list',
+  'search',
+  'read',
+  'read_image',
+  'stat',
+  'diff',
+  'edit',
+  'write',
+  'run_task',
+  'start_task',
+  'read_task',
+]
 /** What names the tool `name` in a text: its full name, its own word when no sentence has it, or a clause that sends the model to it. */
 const namesIt = name => {
   const clauses = {
@@ -1431,7 +1443,8 @@ const namesIt = name => {
 const PROVOKE = {
   list: ['{path: "nope"}', '{path: "a.txt"}'],
   search: ['{query: "x", path: "nope"}', '{query: "(", regex: true}'],
-  read: ['{path: "nope"}', '{path: "../a"}'],
+  read: ['{path: "nope"}', '{path: "../a"}', '{path: "a.png"}'],
+  read_image: ['{path: "a.txt"}'],
   stat: ['{path: "../a"}'],
   diff: [
     '{path: "a.txt", content: "z"}',
@@ -1458,6 +1471,7 @@ const workspaceSetup = () => {
   const s = setup()
   const project = tempDir('project')
   fs.writeFileSync(path.join(project, 'a.txt'), 'a\n')
+  fs.writeFileSync(path.join(project, 'a.png'), Buffer.from('89504e470d0a1a0a00', 'hex'))
   const task = (name, more) => ({ command: process.execPath, args: [TASK_CHILD, 'gate', name, '0'], ...more })
   const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
   config.workspace = {
@@ -1688,6 +1702,7 @@ for (const era of ['legacy', 'auto'])
         if (other !== tool) assert.doesNotMatch(texts, namesIt(other), `in the view of ${tool}`)
     }
     // The control: with every tool in the view the same programs give the texts that name them.
+    assert.match(control, /For an image, call mcp__workspace__read_image/)
     for (const name of ['list', 'read', 'edit', 'start_task', 'run_task', 'read_task'])
       assert.match(control, namesIt(name), `no answer provokes a text that names ${name}`)
   })

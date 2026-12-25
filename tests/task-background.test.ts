@@ -410,13 +410,26 @@ describe('background tasks: start_task and read_task', () => {
 })
 
 describe('a config with no background task', () => {
-  // The fixture is what `tools/list` of the provider gave before the key `background` existed. The one text that changed
-  // since then on purpose is what `list` and `search` say about ignore files (#383).
+  // The fixture is what `tools/list` of the provider gave before the key `background` existed. Keep it intact.
+  // Apply the ignore text (#383) and the new read_image entry (#287) to the expected list only.
   const before = JSON.parse(
     fs
       .readFileSync(path.join(import.meta.dirname, 'fixtures', 'workspace-tools-1.1.5.json'), 'utf8')
       .replaceAll('A .gitignore hides', 'A .gitignore or .git/info/exclude hides'),
-  ) as Record<'readOnly' | 'write', unknown>
+  ) as Record<'readOnly' | 'write', { name: string }[]>
+  const image = {
+    name: 'read_image',
+    description:
+      'Read one image file, such as a screenshot: PNG, JPEG, GIF or WebP, at most 4 MiB, typed by its first bytes. call() returns { value: { path, mimeType, bytes, hash }, attachments: [image] }. readFile(attachments[0].file, "base64") gives a tool its bytes. Return the image to see it.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'The file, relative to the workspace root, with /.' } },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }
+  for (const tools of Object.values(before)) tools.splice(tools.findIndex(t => t.name === 'read') + 1, 0, image)
 
   for (const write of [false, true])
     test(`lists the same bytes (write ${write})`, async t => {

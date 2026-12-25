@@ -811,7 +811,10 @@ export const createProvider = (options: ProviderOptions): Provider => {
     const bytes = await loadBytes(size, read)
     const text = decoded(bytes)
     if (text === 'binary') {
-      const hint = imageTypeOf(bytes) === undefined ? '' : `. For an image, call mcp__${WORKSPACE_KEY}__read_image`
+      const hint =
+        options.shows?.('read_image') === false || imageTypeOf(bytes) === undefined
+          ? ''
+          : `. For an image, call mcp__${WORKSPACE_KEY}__read_image`
       throw new WorkspaceError('binary', `the file has a NUL byte, so it is not text${hint}`)
     }
     if (text === 'encoding') throw new WorkspaceError('encoding', 'the file is not valid UTF-8')
