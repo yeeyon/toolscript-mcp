@@ -184,11 +184,12 @@ const treeProblems = root => {
 const PACKAGE = /@modelcontextprotocol\/([\w.-]*)(\/[\w-]+(?:[./][\w-]+)*)?/g
 // The packages that each place may name. The first SDK (`sdk`) is gone from src/, runtime/ and demo/ since PR 7.
 const FOLDER_PACKAGES = ['client', 'core', 'server']
-// The exact specifiers that the folder imports: no other subpath (`server/_shims` and `server/validators/*` are internals).
-// `server/ext/skills` (the Skills extension, S2) is imported by one file only.
+// Each extra entry point belongs to one adapter. The client validator is the single provider kept by scripts/build.mjs.
 const FOLDER_SPECIFIERS = ['client', 'core', 'server', 'server/stdio']
-const SKILLS_FILE = 'src/host/sdk/skills.ts'
-const SKILLS_SPECIFIER = 'server/ext/skills'
+const ADAPTER_SPECIFIERS = new Map([
+  ['src/host/sdk/skills.ts', 'server/ext/skills'],
+  ['src/host/sdk/server.ts', 'client/validators/ajv'],
+])
 const HELPER_PACKAGES = ['client', 'server']
 const HELPER_V1_PACKAGES = ['sdk']
 const lineOf = (text, index) => text.slice(0, index).split('\n').length
@@ -215,10 +216,11 @@ const sdkProblems = root =>
           return [`${at}names ${m[0]}: the first SDK is gone from src/, use the server or client package`]
         const specifier = m[1] + (m[2] ?? '')
         if (rel.startsWith(SDK_DIR) && places.includes(m[1]) && !FOLDER_SPECIFIERS.includes(specifier)) {
-          if (specifier === SKILLS_SPECIFIER && rel === SKILLS_FILE) return []
-          return [
-            `${at}names ${m[0]}: the folder imports only ${FOLDER_SPECIFIERS.join(', ')}, and ${SKILLS_SPECIFIER} in ${SKILLS_FILE}`,
-          ]
+          const extra = ADAPTER_SPECIFIERS.get(rel)
+          const quote = text.charAt(m.index - 1)
+          if (specifier === extra && /['"`]/.test(quote) && text.charAt(m.index + m[0].length) === quote) return []
+          const allowed = extra ? [...FOLDER_SPECIFIERS, extra] : FOLDER_SPECIFIERS
+          return [`${at}names ${m[0]}: this file imports only ${allowed.join(', ')}`]
         }
         return places.includes(m[1])
           ? []
@@ -414,6 +416,33 @@ const tests = {
       put('src/host/sdk/skills.ts', "import { X } from '@modelcontextprotocol/server/ext/skills/node'\n")
       assert.equal(sdkProblems(root).length, 1, 'the skills file refuses server/ext/skills/node')
       drop('src/host/sdk/skills.ts')
+      const adapter = 'src/host/sdk/server.ts'
+      const validator = '@modelcontextprotocol/client/validators/ajv'
+      const reexport = `export { AjvJsonSchemaValidator } from '${validator}'\n`
+      put(adapter, reexport)
+      assert.deepEqual(sdkProblems(root), [], 'only the server adapter re-exports the bundled validator')
+      for (const rel of [
+        'src/host/sdk/client.ts',
+        'src/host/sdk/skills.ts',
+        'src/host/viewtools.ts',
+        'src/core/viewtools.ts',
+      ]) {
+        put(rel, reexport)
+        assert.equal(sdkProblems(root).length, 1, `${rel} refuses the validator`)
+        drop(rel)
+      }
+      for (const bad of [
+        '@modelcontextprotocol/server/validators/ajv',
+        '@modelcontextprotocol/client/validators/cf-worker',
+        '@modelcontextprotocol/client/_shims',
+        `${validator}/node`,
+        `${validator}.mjs`,
+        `${validator}?other`,
+      ]) {
+        put(adapter, reexport.replace(validator, bad))
+        assert.equal(sdkProblems(root).length, 1, `the server adapter refuses ${bad}`)
+      }
+      drop(adapter)
       for (const bad of [
         '@modelcontextprotocol/server/ext/skills',
         '@modelcontextprotocol/server/ext/skills/node',

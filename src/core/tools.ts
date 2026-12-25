@@ -5,8 +5,7 @@
 // tests/code.check.mjs fails when another file types out a full id.
 
 import { SAVE_FUNCTION_DESCRIPTION } from './functions.ts'
-import { EDIT_HINT_DESCRIPTION, REMOVE_HINT_DESCRIPTION } from './hints.ts'
-import { PROPOSE_DESCRIPTION } from './proposal.ts'
+import { EDIT_HINT_DESCRIPTION, PROPOSE_DESCRIPTION, REMOVE_HINT_DESCRIPTION } from './hints.ts'
 import { RUN_DESCRIPTION, RUN_DESCRIPTION_FOLLOWING, SEARCH_DESCRIPTION } from './protocol.ts'
 
 /** The tools search_tools returns when the model gives no limit. */

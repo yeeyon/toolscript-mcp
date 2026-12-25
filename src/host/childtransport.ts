@@ -153,7 +153,7 @@ export class ChildTransport implements Transport {
       proc.stdout?.on('error', error => this.onerror?.(error))
       proc.stderr?.on('error', () => {})
       proc.stderr?.pipe(this.#stderr)
-      proc.stdout?.on('data', chunk => {
+      proc.stdout?.on('data', async chunk => {
         try {
           this.#buffer.append(chunk)
           for (;;) {
@@ -162,6 +162,9 @@ export class ChildTransport implements Transport {
             if (message === undefined) continue
             this.#seen(message)
             this.onmessage?.(message)
+            // SDK 2.5 dispatches progress in a microtask, but a reply removes its handler synchronously.
+            // Let the update run before reading a reply from the same chunk.
+            if ('method' in message && message.method === 'notifications/progress') await Promise.resolve()
           }
         } catch (error) {
           this.onerror?.(error as Error)

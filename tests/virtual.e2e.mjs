@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CLAUDE_CODE_CAPABILITIES, createClient, streamTransport, within } from './modern-client.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
@@ -950,7 +950,11 @@ const setupNative = (tools = NATIVE_TOOLS) => {
     ['echoArgs', 'Gives the arguments back.', 'async args => args'],
     ['askThing', 'Reads a thing that needs approval.', 'async () => await call("mcp__tracker__get_thing_59", {})'],
     ['denyThing', 'Reads a denied thing.', 'async () => await call("mcp__tracker__get_thing_60", {})'],
-    ['anyThings', 'Lists things of one server.', 'async ({ k }) => await call("mcp__" + k + "__list_things", {})'],
+    [
+      'anyThings',
+      'Reads from one server.',
+      'async ({ k, tool = "list_things" }) => await call("mcp__" + k + "__" + tool, {})',
+    ],
   ])
     fs.writeFileSync(path.join(functions, `${name}.md`), fn(name, description, body))
   return s
@@ -1092,6 +1096,9 @@ for (const era of ['legacy', 'auto']) {
       assert.match(said(denied), /get_thing_60/)
       for (const k of ['grafana-sit', 'github-work'])
         assert.equal((await host.call('any_things', { k })).result.isError, true)
+      // A name built at call time has no approval, even inside a saved function.
+      for (const tool of ['get_thing_59', 'get_thing_60'])
+        assert.equal((await host.call('any_things', { k: 'tracker', tool })).result.isError, true)
       assert.ok(!(await host.call('any_things', { k: 'grafana-uat' })).result.isError)
     } finally {
       await host.close()
@@ -1147,6 +1154,25 @@ test('(j) auto: an ask tool gives input_required, and its state is for this tool
   }
 })
 
+test('(j) auto: a new deny rule takes effect while a view tool waits for approval', async () => {
+  const s = setupNative()
+  const host = await openNative(s, 'auto')
+  try {
+    const first = await host.call('ask_thing', {})
+    assert.ok(first.result.inputRequests.approve)
+    assert.deepEqual(runLines(s), [])
+    const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+    config.policy.unshift({ match: 'mcp__tracker__get_thing_59', action: 'deny' })
+    fs.writeFileSync(s.file, JSON.stringify(config))
+    const denied = await host.call('ask_thing', {}, accept(first))
+    assert.equal(denied.result.isError, true)
+    assert.match(said(denied), /mcp__tracker__get_thing_59 is denied/)
+    assert.ok(!called(s, 'tracker'))
+  } finally {
+    await host.close()
+  }
+})
+
 test('(k) a tool that cannot be served stops the start, with its place', async () => {
   for (const [tools, place] of [
     [{ t: 'gone' }, /virtual\.native\.tools\.t: no saved function gone/],
@@ -1183,18 +1209,27 @@ for (const era of ['legacy', 'auto'])
     const s = setupNative()
     const host = await openNative(s, era)
     try {
+      const plain = await host.call('seen', {})
+      assert.ok(!plain.result.isError, said(plain))
+      assert.deepEqual(host.progress(), [])
       const reply = await host.call('seen', {}, { _meta: { progressToken: 'p1' } })
       assert.ok(!reply.result.isError, said(reply))
-      assert.equal(host.progress().length, 1)
+      assert.deepEqual(
+        host.progress().map(m => m.params),
+        [{ progressToken: 'p1', progress: 1, message: 'Nested call 1 reported 1 of 2' }],
+      )
     } finally {
       await host.close()
     }
   })
 
-test('(n) auto: the first call of a tool of a view with the Workspace asks for the roots, then runs', async () => {
+test('(n) auto: a view tool waits for roots and runs once inside the narrower client root', async () => {
   const s = setupNative({ files: 'listsProject' })
   const project = tempDir('project')
-  fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
+  const sub = path.join(project, 'client folder')
+  fs.mkdirSync(sub)
+  fs.writeFileSync(path.join(project, 'outside.txt'), 'outside')
+  fs.writeFileSync(path.join(sub, 'readme.txt'), 'hello')
   const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
   config.workspace = { roots: [{ path: project }] }
   config.virtual.native.servers.workspace = {}
@@ -1209,17 +1244,17 @@ test('(n) auto: the first call of a tool of a view with the Workspace asks for t
     const first = await host.call('files', {})
     assert.equal(first.result?.resultType, 'input_required', JSON.stringify(first).slice(0, 400))
     assert.deepEqual(Object.keys(first.result.inputRequests), ['roots'])
-    const uri = new URL(`file:///${project.replaceAll('\\', '/')}`).href
-    const done = await host.call(
-      'files',
-      {},
-      {
-        inputResponses: { roots: { roots: [{ uri }] } },
-        requestState: first.result.requestState,
-      },
-    )
+    assert.deepEqual(runLines(s), [])
+    const retry = {
+      inputResponses: { roots: { roots: [{ uri: pathToFileURL(sub).href }] } },
+      requestState: first.result.requestState,
+    }
+    const done = await host.call('files', {}, retry)
     assert.ok(!done.result?.isError, JSON.stringify(done).slice(0, 400))
     assert.match(said(done), /readme\.txt/)
+    assert.doesNotMatch(said(done), /outside\.txt/)
+    assert.equal((await host.call('files', {}, retry)).error?.code, -32602)
+    assert.equal(runLines(s).length, 1)
   } finally {
     await host.close()
   }

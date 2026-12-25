@@ -40,11 +40,13 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (msg.method === 'tools/call') {
     fs.appendFileSync(LOG, `${JSON.stringify({ tool: msg.params.name })}\n`)
     const progressToken = msg.params._meta?.progressToken
-    if (progressToken !== undefined) {
-      const params = { progressToken, progress: 1, total: 2 }
-      process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params })}\n`)
-    }
-    return send({ result: { content: [{ type: 'text', text: JSON.stringify({ tool: msg.params.name }) }] } })
+    const result = { content: [{ type: 'text', text: JSON.stringify({ tool: msg.params.name }) }] }
+    if (progressToken === undefined) return send({ result })
+    // The last update and the reply can arrive in the same read.
+    const params = { progressToken, progress: 1, total: 2, message: 'private text' }
+    const update = { jsonrpc: '2.0', method: 'notifications/progress', params }
+    const reply = { jsonrpc: '2.0', id: msg.id, result }
+    return process.stdout.write(`${JSON.stringify(update)}\n${JSON.stringify(reply)}\n`)
   }
   send({ error: { code: -32601, message: `method not found: ${msg.method}` } })
 })
