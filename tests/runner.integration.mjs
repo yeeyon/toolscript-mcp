@@ -303,10 +303,17 @@ let look = -1
 fs.readFileSync = (file, ...rest) => {
   const id = /r(\\d+)\\.json$/.exec(String(file))?.[1]
   if (id === undefined) return readFile(file, ...rest)
-  const all = Array.from({ length: count }, (_, i) => String(file).replace(/r\\d+\\.json$/, 'r' + (i + 1) + '.json'))
-  if (!all.every(fs.existsSync)) return readFile('')
-  if (id === '1') look++
-  return hidden[look]?.includes(Number(id)) ? readFile('') : readFile(file, ...rest)
+  // Start the schedule only at the first id of a pass, with every reply complete. A file can appear mid-pass.
+  if (id === '1') {
+    if (look < 0) {
+      for (let i = 1; i <= count; i++) {
+        const reply = String(file).replace(/r\\d+\\.json$/, 'r' + i + '.json')
+        JSON.parse(readFile(reply, 'utf8'))
+      }
+    }
+    look++
+  }
+  return look < 0 || hidden[look]?.includes(Number(id)) ? readFile('') : readFile(file, ...rest)
 }
 `
     const source = fs.readFileSync(RUNNER, 'utf8')
