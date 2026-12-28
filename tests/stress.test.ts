@@ -313,7 +313,7 @@ describe('the profiles', () => {
       entries.map(e => e.row),
       [BROKER_METRIC],
     )
-    assert.equal(entries[0].pr, 389)
+    assert.equal(entries[0].pr, 393)
     assert.ok(entries[0].fromSha256 && entries[0].toSha256)
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
