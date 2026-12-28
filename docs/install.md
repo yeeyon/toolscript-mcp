@@ -168,7 +168,7 @@ Use the config from init, or write one by hand. The config uses the `mcpServers`
 ```json
 {
   "mcpServers": {
-    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.3", "${NOTES_DIR}"] },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "--read-only", "${NOTES_DIR}"] },
     "tracker": {
       "type": "http",
       "url": "https://mcp.example.com/mcp",
@@ -190,10 +190,17 @@ Use the config from init, or write one by hand. The config uses the `mcpServers`
 5. Remove the imported servers from your client config. This prevents duplicate direct connections.
 6. Ask the model for a task that needs your tools. It finds them with `search_tools` and uses `run_code`.
 
-Check the [reference server releases](https://github.com/modelcontextprotocol/servers/releases/tag/v2.8.0) before you start a downstream server.
+Check the [reference server releases](https://github.com/modelcontextprotocol/servers/releases/tag/v2.10.0) before you start a downstream server.
 
-- Use Filesystem 2.4.3 or later for the read-only directory fix. Replace a date version explicitly.
+- Use Filesystem 2.6.0 or later. Replace a date version explicitly.
+  A whole text file can contain up to 4 MiB. For larger files, use `read_text_file` with `head` or `tail`.
+  In `read_multiple_files`, all files share the 4 MiB limit. Check each path for an error even when the call succeeds.
+  If a file fits only by itself, read it in a separate call.
 - Use Fetch 2026.12.11 or later for the response size and memory limits.
+- Pin `mcp-server-git` to [2026.12.25 or later](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-wmqp-mjqx-wrvr).
+  In a partial clone, a failed fetch can expose credentials from the remote URL in older versions.
+  Remove credentials from remote URLs. Rotate any credentials that appeared in a tool error.
+  ToolScript masks URL queries and fragments in downstream errors. A child process can still write secrets to stderr.
 - Give Git access only to repositories you trust. From 2026.12.11, Git can run programs from the repository configuration.
   Review permissions for `git_checkout` and `git_merge` before you allow them.
 

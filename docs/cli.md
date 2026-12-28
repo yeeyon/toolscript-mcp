@@ -158,7 +158,8 @@ checks come in this order:
    reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, which is the default, a connected line ends
    with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
    For common `npx` and `uvx` commands, doctor also checks the configured reference server versions.
-   It warns about old or unpinned Filesystem and Fetch versions and explains the Git trust requirement.
+   It warns about old or unpinned [Filesystem, Fetch and Git versions](install.md#configure-downstream-servers).
+   The Git trust warning also applies to the latest version.
    This check reads the command arguments. It does not verify installed versions or prevent startup.
 4. `protocol`: the host value of `TOOLSCRIPT_PROTOCOL` and where it came from, and the servers that `TOOLSCRIPT_LEGACY_SERVERS` keeps on
    the old protocol. A setup that sets neither variable gets no line. See [Protocol](protocol.md).

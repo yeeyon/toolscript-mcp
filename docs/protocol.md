@@ -24,6 +24,14 @@ Neither variable is a config key. Version 1.0.5 refuses a config with an unknown
 
 With `auto`, the default, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol. Claude Code does this. The session has the same two tools, the same instructions and the same results. A client that sends `initialize` first gets the session of 1.0.5.
 
+### Kotlin SDK 0.17.0
+
+The [Kotlin SDK 0.17.0](https://github.com/modelcontextprotocol/kotlin-sdk/releases/tag/0.17.0) client uses the legacy handshake by default.
+Keep this default if you need roots or approval prompts.
+With `VersionNegotiationMode.Auto`, check `Client.protocolVersion` after you connect.
+On 2026-07-28, this SDK version lacks roots, elicitation and Tasks.
+You can still search and run allowed tools. The Workspace stays unavailable and `ask` calls fail.
+
 ### Claude Code and MCP_PROTOCOL_NEGOTIATION
 
 Claude Code has its own variable for the question about the newer protocol. The page https://code.claude.com/docs/en/mcp, read on 2026-11-29, says:

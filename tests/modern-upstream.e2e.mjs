@@ -460,6 +460,29 @@ test('P3-2: the roots narrow the bound root, and a path outside them is refused 
   }
 })
 
+test('a stateless client with no optional capabilities can search and run allowed tools but cannot approve', async () => {
+  const host = start(CONFIGS.asking, { protocol: 'auto', capabilities: {}, workspace: WORKSPACE(tempDir('root')) })
+  try {
+    const found = await host.client.discover()
+    assert.deepEqual(found.result.supportedVersions, ['2026-07-28'])
+    const list = await host.client.request('tools/list')
+    assert.ok(list.result.tools.some(t => t.name === 'search_tools'))
+    const search = await host.modernCall('search_tools', { query: 'bench' })
+    assert.match(textOf(search), /mcp__bench__list_issues/)
+    const run = code => host.modernCall('run_code', { code })
+    const allowed = await run('return (await call("mcp__bench__list_issues", { project: "OPS" })).total')
+    assert.match(textOf(allowed), /^180\b/)
+    const refused = await run('return await call("mcp__bench__get_deploys", { date: "2026-10-09" })')
+    assert.equal(refused.isError, true)
+    assert.match(textOf(refused), /cannot ask/)
+    const workspace = await run('return await call("mcp__workspace__list", {})')
+    assert.equal(workspace.isError, true)
+    assert.match(textOf(workspace), /gives no roots/)
+  } finally {
+    await host.close()
+  }
+})
+
 test('P3-2: a client that declares no roots is never asked, and has no Workspace, with one fixed line', async () => {
   const project = tempDir('project')
   fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')

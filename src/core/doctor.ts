@@ -102,26 +102,28 @@ export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[
     // The old calendar versions sort above the fixed semantic version.
     const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(files[1] ?? '')
     if (version) {
-      const major = Number(version[1]),
-        minor = Number(version[2]),
-        patch = Number(version[3])
-      if (major < 2025 && (major > 2 || (major === 2 && (minor > 4 || (minor === 4 && patch >= 3))))) return []
+      const major = Number(version[1])
+      if (major < 2025 && (major > 2 || (major === 2 && Number(version[2]) >= 6))) return []
     }
     return [
-      warn(
-        `${key}: pin Filesystem to 2.4.3 or later for the read-only directory fix. Replace date versions explicitly`,
-      ),
+      warn(`${key}: pin Filesystem to 2.6.0 or later for the 4 MiB text read limit. Replace date versions explicitly`),
     ]
   }
   if (command !== 'uvx') return []
   const spec = args[0] ?? ''
-  if (/^mcp-server-git(?:@|[=~<>!]|$)/.test(spec))
-    return [
+  const pkg = /^mcp-server-(git|fetch)(?=@|[=~<>!]|$)/.exec(spec)
+  if (!pkg) return []
+  const pin = /^(?:@|==)(\d{4})\.(0?[1-9]|1[0-2])\.(0?[1-9]|[12]\d|3[01])$/.exec(spec.slice(pkg[0].length))
+  const date = pin ? Number(pin[1]) * 10000 + Number(pin[2]) * 100 + Number(pin[3]) : 0
+  if (pkg[1] === 'git') {
+    const findings = [
       warn(`${key}: use Git only with trusted repositories. From 2026.12.11, repository settings can run programs`),
     ]
-  if (!/^mcp-server-fetch(?:@|[=~<>!]|$)/.test(spec)) return []
-  const version = /^mcp-server-fetch(?:@|==)(\d{4})\.(\d{1,2})\.(\d{1,2})$/.exec(spec)
-  if (version && Number(version[1]) * 10000 + Number(version[2]) * 100 + Number(version[3]) >= 20261211) return []
+    if (date < 20261225)
+      findings.push(warn(`${key}: pin Git to 2026.12.25 or later to keep remote URL credentials out of tool errors`))
+    return findings
+  }
+  if (date >= 20261211) return []
   return [warn(`${key}: pin Fetch to 2026.12.11 or later for the response size and memory limits`)]
 }
 

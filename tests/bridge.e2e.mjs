@@ -10,6 +10,7 @@
 // start with mcp__claude-code__ for those four tools only, and nothing broader.
 // Case 2: the command of the bridge does not exist. The server must start, search_tools must
 // answer, and a call of a bridge tool must fail with a reason that names the key.
+// Case 3: a client without elicitation cannot run the shell through a broad allow rule.
 // Every config, HOME and project is a new folder under the temp folder. Nothing reads the real
 // home of the person who runs it. The binary is found by a PATH search for claude.exe (Windows) or
 // claude, never the claude.ps1 shim.
@@ -80,14 +81,15 @@ const runLines = home =>
 
 try {
   // Case 1: the real bridge.
+  const entry = {
+    command: claude,
+    args: ['mcp', 'serve'],
+    cwd: PROJECT,
+    env: { HOME: path.join(dir, 'claude-home'), USERPROFILE: path.join(dir, 'claude-home') },
+  }
   const real = await start(
     'real',
-    {
-      command: claude,
-      args: ['mcp', 'serve'],
-      cwd: PROJECT,
-      env: { HOME: path.join(dir, 'claude-home'), USERPROFILE: path.join(dir, 'claude-home') },
-    },
+    entry,
     TOOLS.map(t => ({ match: 'mcp__' + KEY + '__' + t, action: 'allow' })),
   )
   try {
@@ -166,6 +168,20 @@ try {
     console.log('case 2 passed')
   } finally {
     await missing.close()
+  }
+
+  // Case 3: the same real bridge and a fresh session, with no explicit shell grant.
+  const guarded = await start('guarded', entry, [{ match: '*', action: 'allow' }])
+  try {
+    const name = 'mcp__' + KEY + '__' + SHELL
+    const code = `return await call("${name}", { command: "node --version" })`
+    const result = await guarded.client.callTool({ name: 'run_code', arguments: { code } })
+    assert.equal(result.isError, true)
+    assert.ok(textOf(result).includes(name), textOf(result))
+    assert.match(textOf(result), /cannot ask the person/)
+    console.log('case 3 passed: the shell needs approval even with a broad allow rule')
+  } finally {
+    await guarded.close()
   }
   console.log('ok')
 } finally {

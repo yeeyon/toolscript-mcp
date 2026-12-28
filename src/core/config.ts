@@ -1714,7 +1714,7 @@ const encodings = (value: string): string[] => {
  * such value, each word of 8 or more in one ("Bearer <token>"), and the URL-decoded, URL-encoded and form-encoded
  * form of each, of 4 characters or more. A value in `more` and each of its forms count only with 8 or more. A number
  * shorter than 12 digits is never replaced, and a plain word only as a whole word, so `localhost:3000` stays readable.
- * The user and password of any URL in `text` are hidden too.
+ * Hide the user, password, query and fragment even on URLs absent from the config, such as a Git remote in a tool error.
  */
 export const redact = (text: string, server: ServerConfig, more: readonly string[] = []): string => {
   const client = server.kind === 'http' ? server.oauth?.client : undefined
@@ -1749,5 +1749,5 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
           : t.replaceAll(v, '***'),
       text,
     )
-  return hidden.replace(/:\/\/[^\s/?#]*@/g, '://***@')
+  return hidden.replace(/:\/\/[^\s/?#]*@/g, '://***@').replace(/:\/\/\S+/g, url => url.replace(/([?#]).*/, '$1***'))
 }

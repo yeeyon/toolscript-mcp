@@ -732,6 +732,20 @@ describe('the secrets of a server', () => {
     )
   })
 
+  test('a downstream error hides query strings and fragments of remote URLs absent from the config', () => {
+    const reason = [
+      'fetch failed for https://fake-user@h.example/repo.git?key=fake-secret&more=2#private',
+      'see ssh://h.example/path#fake-fragment or https://other.example/?fake-bare',
+      'keep https://h.example/repo.git and issue #12',
+    ].join('\n')
+    const expected = [
+      'fetch failed for https://***@h.example/repo.git?***',
+      'see ssh://h.example/path#*** or https://other.example/?***',
+      'keep https://h.example/repo.git and issue #12',
+    ].join('\n')
+    for (const server of [stdio([]), http('https://mcp.example')]) assert.equal(redact(reason, server), expected)
+  })
+
   test('a secret inside an argument of several words is hidden, and the other words stay', () => {
     const token = `ghp_fake${'0'.repeat(32)}`
     const script = ['-c', `export GITHUB_TOKEN=${token}; npx fake-server --api-key sk-fake-12345`]

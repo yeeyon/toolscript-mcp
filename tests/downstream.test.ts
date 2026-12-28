@@ -355,13 +355,15 @@ test('a tool list cut at 100 pages says so in the log', async () => {
  * initialized", or a 404, as the spec says. With `get`, each GET (the optional
  * SSE stream) gets that status, as a server with only POST /mcp gives. Like a
  * gateway that rejects one payload, it answers 400 to each call of `blocked`.
+ * Each fake bearer identifies a distinct session owner. A mismatch looks like a lost session.
  */
 const startHttp = async (port: number, unknown: 'new transport' | 404, get?: 400 | 404) => {
-  const sessions = new Map<string, StreamableHTTPServerTransport>()
-  const fresh = async () => {
+  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; owner?: string }>()
+  const calls: (string | undefined)[] = []
+  const fresh = async (owner?: string) => {
     const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
       sessionIdGenerator: randomUUID,
-      onsessioninitialized: id => void sessions.set(id, transport),
+      onsessioninitialized: id => void sessions.set(id, { transport, owner }),
     })
     const mcp = new McpServer({ name: 'fake-http', version: '1.0.0' })
     const pong = { content: [{ type: 'text' as const, text: 'pong' }] }
@@ -382,20 +384,25 @@ const startHttp = async (port: number, unknown: 'new transport' | 404, get?: 400
       return void gets++
     }
     const id = req.headers['mcp-session-id']
-    const known = typeof id === 'string' ? sessions.get(id) : undefined
-    if (known === undefined && id !== undefined && unknown === 404)
+    const owner = req.headers.authorization
+    const session = typeof id === 'string' ? sessions.get(id) : undefined
+    let body
+    if (req.method === 'POST') {
+      const chunks: Buffer[] = []
+      for await (const chunk of req) chunks.push(chunk)
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (body.method === 'tools/call') calls.push(typeof id === 'string' ? id : undefined)
+    }
+    if (id !== undefined && ((session === undefined && unknown === 404) || (session && session.owner !== owner)))
       return void res.writeHead(404).end('Session not found')
-    if (req.method !== 'POST') return void (await (known ?? (await fresh())).handleRequest(req, res))
-    const chunks: Buffer[] = []
-    for await (const chunk of req) chunks.push(chunk)
-    const body = Buffer.concat(chunks).toString('utf8')
-    if (body.includes('"name":"blocked"')) return void res.writeHead(400).end('Request blocked')
-    await (known ?? (await fresh())).handleRequest(req, res, JSON.parse(body))
+    if (body?.params?.name === 'blocked') return void res.writeHead(400).end('Request blocked')
+    await (session?.transport ?? (await fresh(owner))).handleRequest(req, res, body)
   })
   await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve))
   return {
     port: (server.address() as AddressInfo).port,
     gets: () => gets,
+    calls,
     forget: () => sessions.clear(),
     close: () =>
       new Promise<void>(resolve => {
@@ -408,12 +415,12 @@ const startHttp = async (port: number, unknown: 'new transport' | 404, get?: 400
 const PONG = JSON.stringify([{ type: 'text', text: 'pong' }])
 
 /** connectAll with one HTTP server, its log, and a call of one of its tools that gives the content or the error. */
-const connectHttp = (port: number, untrusted = false) => {
+const connectHttp = (port: number, untrusted = false, headers: Record<string, string> = {}) => {
   const lines: string[] = []
   const server: ServerConfig = {
     kind: 'http',
     url: `http://127.0.0.1:${port}/mcp`,
-    headers: {},
+    headers,
     ...(untrusted && { untrusted: true as const }),
   }
   const downstream = connectAll(new Map([[KEY, server]]), '0', line => lines.push(line))
@@ -428,6 +435,29 @@ const connectHttp = (port: number, untrusted = false) => {
 }
 
 describe('http', () => {
+  test('a change of session owner fails one call without replay and the next use opens a new session', async () => {
+    const fake = await startHttp(0, 404)
+    const headers = { Authorization: 'Bearer fake-first' }
+    const { downstream, call, lines } = connectHttp(fake.port, false, headers)
+    try {
+      await downstream.settled
+      assert.equal(await call(), PONG)
+      const first = fake.calls[0]
+      assert.ok(first)
+      headers.Authorization = 'Bearer fake-second'
+      assert.match(await call(), /Session not found/)
+      assert.equal(downstream.states()[0]?.status, 'failed')
+      assert.deepEqual(fake.calls, [first, first])
+      assert.equal(await call(), PONG)
+      assert.equal(fake.calls.length, 3)
+      assert.ok(fake.calls[2] && fake.calls[2] !== first)
+      assert.doesNotMatch(lines.join('\n'), /fake-first|fake-second/)
+    } finally {
+      await downstream.close()
+      await fake.close()
+    }
+  })
+
   for (const get of [404, 400] as const)
     test(`a server that answers ${get} to the GET stream stays connected`, async () => {
       const fake = await startHttp(0, 'new transport', get)
