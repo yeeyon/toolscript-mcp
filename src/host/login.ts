@@ -66,15 +66,15 @@ const STILL_ASKS = 'the server still asks for a login after the token exchange'
 /** A failed step of the login whose message is the whole reason: it did not end in time, or got broken metadata. */
 class Reason extends Error {}
 
-/** Why the login of a server that answered without a token did not start, as the end of a sentence. */
-const notStarted = (err: unknown, url: string): string => {
-  if (err instanceof Reason) return err.message
+/** Hide server text before adding our own help link, whose fragment must stay intact. */
+const notStarted = (err: unknown, url: string, hide: (text: string) => string): string => {
+  if (err instanceof Reason) return hide(err.message)
   const text = failure(err)
   if (text === NO_REGISTRATION)
     return 'its authorization server has no dynamic client registration. Calls that need a token need "clientId" in "oauth": see "OAuth login" at https://github.com/yeeyon/toolscript-mcp/blob/main/docs/auth.md#oauth-login'
   const other = OTHER_RESOURCE.exec(text)?.[1]
-  if (other !== undefined) return `its protected-resource metadata is for ${other}, not ${url}`
-  return `the login did not start: ${text.replace(/\.$/, '')}`
+  if (other !== undefined) return `its protected-resource metadata is for ${hide(other)}, not ${hide(url)}`
+  return `the login did not start: ${hide(text.replace(/\.$/, ''))}`
 }
 
 /**
@@ -407,10 +407,9 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
         await auth(provider, { serverUrl: server.url, fetchFn })
       } catch (err) {
         // Exit 1: the server takes OAuth tokens and login stored none, so its calls that need one still fail.
+        const why = notStarted(err, server.url, hide)
         io.print(
-          hide(
-            `login to ${key} failed: it answered without a token and has ${tools}, but ${notStarted(err, server.url)}. No tokens were stored.`,
-          ),
+          `login to ${key} failed: it answered without a token and has ${tools}, but ${why}. No tokens were stored.`,
         )
         return 1
       }

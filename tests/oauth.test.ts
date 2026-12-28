@@ -402,6 +402,18 @@ describe('login', () => {
     assert.equal(fake.seen.authorizations.length, 0)
   })
 
+  test('a resource URL from the server keeps no query or fragment in the login error', async () => {
+    const fake = await startFake()
+    fake.change.anonymous = 'list'
+    fake.change.resource = 'https://other.example.com/mcp?key=fake-query#fake-fragment'
+    const s = setup(fake)
+    assert.equal(await s.login(cancel()), 1, s.lines.join('\n'))
+    const reason = s.lines.join('\n')
+    assert.match(reason, /https:\/\/other\.example\.com\/mcp\?\*\*\*/)
+    assert.doesNotMatch(reason, /fake-query|fake-fragment/)
+    assert.equal(fake.seen.authorizations.length, 0)
+  })
+
   test('protected-resource metadata that is broken is a failed login, not "needs no login"', async () => {
     const json = { 'content-type': 'application/json' }
     for (const [body, why] of [
