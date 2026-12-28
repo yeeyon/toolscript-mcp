@@ -313,7 +313,7 @@ describe('the profiles', () => {
       entries.map(e => e.row),
       [BROKER_METRIC],
     )
-    assert.equal(entries[0].pr, 389)
+    assert.equal(entries[0].pr, 393)
     assert.ok(entries[0].fromSha256 && entries[0].toSha256)
     for (const name of PROFILES)
       for (const e of profileOf(config, name)) {
@@ -1274,6 +1274,7 @@ describe('the hash rows of the upgrade gate', () => {
     const verdict = (a: string, b: string, list: object[] = [entry]) =>
       rowOf(judgeHashes(withRow(BROKER_METRIC, a), withRow(BROKER_METRIC, b), list), BROKER_METRIC).ok
     assert.equal(verdict(from, to), true)
+    assert.equal(verdict(from, from), false, 'reviewed change missing from the head')
     assert.equal(verdict(to, from), false, 'reversed')
     assert.equal(verdict(sha256('unrelated'), sha256('other head')), false, 'unrelated base, other head')
     assert.equal(verdict(sha256('other base'), to), false, 'unrelated base, reviewed head')
@@ -1286,6 +1287,14 @@ describe('the hash rows of the upgrade gate', () => {
     assert.equal(verdict(from, sha256('any'), [{ ...unparsed, fromSha256: from }]), false, 'from only')
     assert.equal(verdict(from, to, [{ ...unparsed, toSha256: to }]), false, 'to only')
     assert.equal(rowOf(judgeHashes(same(), withRow(instruction, to), [entry]), instruction).ok, false)
+    const rows = judgeHashes(withRow(BROKER_METRIC, from), { ...withRow(BROKER_METRIC, to), [instruction]: to }, [
+      entry,
+    ])
+    assert.equal(rowOf(rows, BROKER_METRIC).differs, `${entry.reason}, PR ${entry.pr}`)
+    assert.deepEqual(
+      rows.filter(row => !row.ok).map(row => row.metric),
+      [instruction],
+    )
   })
 
   test('the six tools/list rows have no exception: the text is the one of 1.1.5', () => {
