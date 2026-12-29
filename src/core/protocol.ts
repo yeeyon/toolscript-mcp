@@ -1144,7 +1144,7 @@ export const fileNameError = (name: string): string | undefined =>
 
 // State between programs (issue #90) is a file of saveFile, read back by its name. No file leaves by itself: past a
 // cap the write fails.
-export const SAVE_CAPS = { names: 256, chars: 268_435_456 } as const
+export const SAVE_CAPS = { names: 4096, chars: 268_435_456 } as const
 export type SavedCaps = { readonly names: number; readonly chars: number }
 
 /**

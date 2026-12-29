@@ -11,7 +11,7 @@ import path from 'node:path'
 import type { ServerState } from '../src/core/catalog.ts'
 import type { Config, ServerKey } from '../src/core/config.ts'
 import { runLogFile } from '../src/core/paths.ts'
-import { SAVE_CAPS, newKept, savedFiles, type SavedCaps } from '../src/core/protocol.ts'
+import { SAVE_CAPS, newKept, reserveSave, savedFiles, type SavedCaps } from '../src/core/protocol.ts'
 import type { Downstream } from '../src/host/downstream.ts'
 import { runCode, type RunContext } from '../src/host/run.ts'
 
@@ -115,17 +115,21 @@ describe('state between programs', () => {
     assert.deepEqual(valueOf(second), [STATE, STATE])
   })
 
-  test('the default caps are 256 names and 268435456 characters, and the 257th name fails', async () => {
-    assert.deepEqual(SAVE_CAPS, { names: 256, chars: 268_435_456 })
-    const { run } = setup()
-    const text = await run(`let n = 0
-try { for (; n < 1000; n++) await saveFile("s" + n + ".txt", "x") } catch (e) { return { n, error: e.message } }
-await saveFile("s0.txt", "again")
-return { n }`)
-    assert.deepEqual(valueOf(text), {
-      n: 256,
-      error: 'saveFile: this session already has 256 file names, the most it keeps; write over a name that you saved',
-    })
+  test('the default caps are 4096 names and 268435456 characters, and the 4097th name fails', () => {
+    assert.deepEqual(SAVE_CAPS, { names: 4096, chars: 268_435_456 })
+    const saved = savedFiles()
+    const save = (name: string) => {
+      const done = reserveSave(saved, name, 1)
+      if (typeof done === 'string') return done
+      done(true)
+      return 'saved'
+    }
+    for (let n = 0; n < 4096; n++) assert.equal(save(`s${n}.txt`), 'saved', `name ${n + 1}`)
+    assert.equal(
+      save('one-more.txt'),
+      'saveFile: this session already has 4096 file names, the most it keeps; write over a name that you saved',
+    )
+    assert.equal(save('s0.txt'), 'saved', 'a write over a name still works')
   })
 
   test('past a cap the write fails and changes nothing, and a write over a name works', async () => {

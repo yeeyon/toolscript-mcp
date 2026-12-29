@@ -178,7 +178,7 @@ return state.done.length
 The result of a run that saved a file says so in one line. After untrusted content, that line gives a count and no name.
 The line leaves out a file over 4 MiB, because `readFile` cannot load it.
 
-- A session keeps at most 256 file names and 268,435,456 characters in these files. Attachment files do not count.
+- A session keeps at most 4,096 file names and 268,435,456 characters in these files. Attachment files do not count.
 - No file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
 - `readFile` loads at most 4 MiB, so keep a value that you read back below that size.
 - If two programs write one name, the last write wins. There is no merge. Each read gets one whole value.
