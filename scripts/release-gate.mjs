@@ -8,10 +8,13 @@
 // commit than HEAD, for a read-only look from a laptop; the workflow passes neither.
 //
 // snapshot = { repo, candidate, version, tags: [{ name, sha }], notes: [text], runs: [{ id, url, path, event, branch, sha, repo,
-//   headRepo, status, conclusion, createdAt, jobs: [{ name, conclusion, attempt, url, steps }], plan }] }
+//   headRepo, status, conclusion, createdAt, jobs: [{ name, conclusion, attempt, url, steps, startedAt, machine, stepCount }],
+//   plan }] }
 // decide() reads only these fields and checks each of them itself: it never trusts the query that built the snapshot. The jobs that a
 // profile needs are the ones that planOf makes for a schedule, so a change of the matrix needs no edit here. A full run of a profile
-// holds every expected job name. The newest full run decides, and each expected job, on every attempt of it, must have succeeded.
+// holds every expected job name. The newest full run decides. An attempt that GitHub gave no machine (cancelled, no runner,
+// no step) never ran and does not count. Every other attempt of each expected job must have succeeded, and there must be one.
+// A second attempt of a run lists a copy, with the same start time, of each job that did not run again.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -86,7 +89,17 @@ export const readSnapshot = raw => {
         need(step !== null && typeof step === 'object' && isText(step.name) && isResult(step.conclusion), 'step')
         return { name: step.name, conclusion: step.conclusion }
       })
-      return { name: job.name, conclusion: job.conclusion, attempt: job.attempt, url: job.url, steps }
+      // A field that is absent or of another type reads as "the job ran", which can only refuse.
+      return {
+        name: job.name,
+        conclusion: job.conclusion,
+        attempt: job.attempt,
+        url: job.url,
+        steps,
+        startedAt: isText(job.startedAt) ? job.startedAt : '',
+        machine: job.machine !== false,
+        stepCount: Number.isSafeInteger(job.stepCount) ? job.stepCount : null,
+      }
     })
     return {
       id: run.id,
@@ -117,9 +130,18 @@ const trusted = (run, repo) =>
 
 const refusal = (code, reason, extra = {}) => ({ ok: false, run: null, code, reason, ...extra })
 
+/** GitHub gave the job no machine: it was cancelled with no runner and no step. */
+const neverRan = job => job.conclusion === 'cancelled' && !job.machine && job.stepCount === 0 && job.steps.length === 0
+
+/** The copy that a later attempt lists of a job that did not run again. */
+const carried = (job, jobs) =>
+  job.startedAt !== '' &&
+  jobs.some(other => other.name === job.name && other.attempt < job.attempt && other.startedAt === job.startedAt)
+
 /** The first thing that keeps the jobs of a run from counting, over every attempt, or null. */
 const jobProblem = (run, names) => {
-  const jobs = run.jobs.filter(job => names.includes(job.name))
+  const all = run.jobs.filter(job => names.includes(job.name))
+  const jobs = all.filter(job => !neverRan(job))
   const label = job => safe(job.name) + ' on attempt ' + job.attempt + ': ' + safe(job.url)
   const failed = jobs.find(job => !['success', 'skipped', 'cancelled'].includes(job.conclusion ?? ''))
   if (failed) return { code: 'failed', reason: label(failed) + ' ended ' + safe(failed.conclusion ?? 'with no result') }
@@ -127,6 +149,16 @@ const jobProblem = (run, names) => {
   if (cancelled) return { code: 'cancelled', reason: label(cancelled) + ' was cancelled' }
   const skipped = jobs.find(job => job.conclusion === 'skipped')
   if (skipped) return { code: 'skipped', reason: label(skipped) + ' was skipped' }
+  const idle = all.find(job => !jobs.some(other => other.name === job.name))
+  if (idle)
+    return {
+      code: 'cancelled',
+      reason: label(idle) + ' got no machine and no attempt of it ran: re-run the failed jobs of that run',
+      fix: 'gh run rerun ' + run.id + ' --failed',
+    }
+  const newest = Math.max(...all.map(job => job.attempt))
+  const gone = names.find(name => !all.some(job => job.name === name && job.attempt === newest))
+  if (gone) return { code: 'partial', reason: safe(gone) + ' is missing from attempt ' + newest + ' of the run' }
   return null
 }
 
@@ -143,8 +175,10 @@ const baselineProblem = (run, names, ctx) => {
   if (plan.head !== ctx.candidate) return bad('plan.json names another head than the candidate')
   const sha = plan.baseline?.sha
   if (typeof sha !== 'string' || !SHA.test(sha)) return bad('plan.json holds no base commit')
-  const planned = Math.max(0, ...run.jobs.filter(job => job.name === 'plan').map(job => job.attempt))
-  if (run.jobs.some(job => names.includes(job.name) && job.attempt < planned))
+  const ran = run.jobs.filter(job => !neverRan(job))
+  const plans = ran.filter(job => job.name === 'plan' && !carried(job, run.jobs))
+  const planned = Math.max(0, ...plans.map(job => job.attempt))
+  if (ran.some(job => names.includes(job.name) && job.attempt < planned))
     return bad('a re-run of the plan replaced the plan.json that an earlier attempt of this run used')
   if (sha === ctx.candidate)
     return {
@@ -164,7 +198,7 @@ const baselineProblem = (run, names, ctx) => {
         short(ctx.base.sha),
       base: ctx.base.ref,
     }
-  const missing = run.jobs.find(
+  const missing = ran.find(
     job =>
       names.includes(job.name) && !job.steps.some(step => step.name === UPGRADE_STEP && step.conclusion === 'success'),
   )
@@ -214,7 +248,10 @@ const judgeProfile = (profile, names, s, ctx, warnings) => {
   }
   const [chosen, ...older] = full
   const link = { id: chosen.id, url: chosen.url }
-  const stop = problem => ({ ...refusal(problem.code, problem.reason, { fix: fixFor(profile, problem) }), run: link })
+  const stop = problem => ({
+    ...refusal(problem.code, problem.reason, { fix: problem.fix ?? fixFor(profile, problem) }),
+    run: link,
+  })
   const problem = jobProblem(chosen, names)
   if (problem) return stop(problem)
   if (profile === 'baseline') {
@@ -389,6 +426,9 @@ export const jobOf = job => ({
   steps: (Array.isArray(job?.steps) ? job.steps : [])
     .filter(step => step?.name === UPGRADE_STEP)
     .map(step => ({ name: step.name, conclusion: resultOf(step.conclusion) })),
+  startedAt: textOf(job?.started_at),
+  machine: !(job?.runner_id === 0 && job?.runner_name === ''),
+  stepCount: Array.isArray(job?.steps) ? job.steps.length : null,
 })
 
 export const runOf = (run, jobs = [], plan = null) => ({

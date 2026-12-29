@@ -248,6 +248,127 @@ describe('refusals: one change to the passing fixture, one reason code', () => {
   })
 })
 
+/**
+ * The run after "Re-run failed jobs", as the jobs API lists it with filter=all: attempt 2 holds every job again. The named
+ * jobs ran again, each other one is a copy with the same start time. `first` says how attempt 1 of the named jobs ended.
+ */
+const rerun = (run: any, names: string[], first: object) => {
+  run.jobs.forEach((job: any, i: number) =>
+    Object.assign(job, { startedAt: 'first ' + i, machine: true, stepCount: 14 }),
+  )
+  const second = run.jobs.map((job: any) => ({
+    ...structuredClone(job),
+    url: job.url + '2',
+    attempt: 2,
+    ...(names.includes(job.name) ? { startedAt: 'second ' + job.name } : {}),
+  }))
+  for (const name of names) Object.assign(named(run, name), first)
+  run.jobs.push(...second)
+}
+const NO_MACHINE = { conclusion: 'cancelled', machine: false, stepCount: 0, steps: [] }
+const FLAKE_JOB = 'flakes ubuntu-latest node 24'
+const BASE_JOB = 'baseline macos-latest node 24'
+const second = (run: any, name: string) => run.jobs.find((j: any) => j.name === name && j.attempt === 2)
+
+describe('a job that GitHub gave no machine', () => {
+  test('passes once the job ran again: a flakes job', () => {
+    const d = judge(s => rerun(byId(s, FLAKES), [FLAKE_JOB], NO_MACHINE))
+    assert.equal(d.ok, true, JSON.stringify(d.flakes))
+  })
+
+  test('passes once the job ran again: a baseline job, with the copy of the plan job in the second attempt', () => {
+    const d = judge(s => rerun(byId(s, BASELINE), [BASE_JOB], NO_MACHINE))
+    assert.equal(d.ok, true, JSON.stringify(d.baseline))
+  })
+
+  test('with no attempt that ran, the refusal is cancelled and the fix re-runs the failed jobs of that run', () => {
+    const d = judge(s => Object.assign(named(byId(s, FLAKES), FLAKE_JOB), NO_MACHINE))
+    assert.equal(d.flakes.code, 'cancelled')
+    assert.match(d.flakes.reason, /no machine.*re-run the failed jobs/)
+    assert.equal(d.flakes.fix, 'gh run rerun ' + FLAKES + ' --failed')
+  })
+
+  const refused: [string, string, 'flakes' | 'baseline', (s: any) => void][] = [
+    [
+      'a failed attempt before a green one',
+      'failed',
+      'flakes',
+      s => rerun(byId(s, FLAKES), [FLAKE_JOB], { conclusion: 'failure' }),
+    ],
+    [
+      'a job that got a runner and was then cancelled',
+      'cancelled',
+      'flakes',
+      s => rerun(byId(s, FLAKES), [FLAKE_JOB], { conclusion: 'cancelled', steps: [] }),
+    ],
+    [
+      'a cancelled job with no runner that has steps',
+      'cancelled',
+      'flakes',
+      s => rerun(byId(s, FLAKES), [FLAKE_JOB], { ...NO_MACHINE, stepCount: 2 }),
+    ],
+    [
+      'a cancelled job with no runner field in the snapshot',
+      'cancelled',
+      'flakes',
+      s => rerun(byId(s, FLAKES), [FLAKE_JOB], { ...NO_MACHINE, machine: undefined }),
+    ],
+    [
+      'a cancelled job with a runner field of another type',
+      'cancelled',
+      'flakes',
+      s => rerun(byId(s, FLAKES), [FLAKE_JOB], { ...NO_MACHINE, machine: 0 }),
+    ],
+    [
+      'a skipped attempt before a green one',
+      'skipped',
+      'flakes',
+      s => rerun(byId(s, FLAKES), [FLAKE_JOB], { conclusion: 'skipped' }),
+    ],
+    [
+      'a job that is missing from the newest attempt',
+      'partial',
+      'flakes',
+      s => {
+        const run = byId(s, FLAKES)
+        rerun(run, [], {})
+        run.jobs.splice(run.jobs.indexOf(second(run, FLAKE_JOB)), 1)
+      },
+    ],
+    [
+      'a plan that really ran again',
+      'no-base-proof',
+      'baseline',
+      s => rerun(byId(s, BASELINE), ['plan', BASE_JOB], NO_MACHINE),
+    ],
+    [
+      'a second plan job with no start time, so no proof that it is a copy',
+      'no-base-proof',
+      'baseline',
+      s => {
+        rerun(byId(s, BASELINE), [BASE_JOB], NO_MACHINE)
+        second(byId(s, BASELINE), 'plan').startedAt = undefined
+      },
+    ],
+    [
+      'a job that ran again with no upgrade result',
+      'no-upgrade-result',
+      'baseline',
+      s => {
+        rerun(byId(s, BASELINE), [BASE_JOB], NO_MACHINE)
+        second(byId(s, BASELINE), BASE_JOB).steps = []
+      },
+    ],
+  ]
+  for (const [row, code, profile, change] of refused) {
+    test('still refuses ' + row, () => {
+      const d = judge(change)
+      assert.equal(d.ok, false)
+      assert.equal(d[profile].code, code, d[profile].reason)
+    })
+  }
+})
+
 describe('untrusted text in a snapshot never reaches the output as a workflow command', () => {
   const evil = 'https://github.com/yeeyon/toolscript-mcp/actions/runs/1\n::warning::injected'
 
@@ -404,6 +525,23 @@ describe('collect', () => {
     assert.ok(byId(s, FLAKES).jobs.length > 0)
     assert.ok(byId(s, BASELINE).jobs.length > 0)
     assert.equal(decide(s).ok, true)
+  })
+
+  test('a job with no machine comes through from the API fields, and the run after its re-run passes', async () => {
+    const { get, download } = serve()
+    const second = (route: string) => async (jobs: any) => {
+      if (!route.includes('runs/' + FLAKES + '/jobs')) return jobs
+      const green = jobs.jobs.map((job: any, i: number) => ({ ...job, started_at: 'first ' + i }))
+      const idle = green.find((job: any) => job.name === 'flakes ubuntu-latest node 24')
+      const again = green.map((job: any) => ({ ...job, run_attempt: 2, html_url: job.html_url + '2' }))
+      again[green.indexOf(idle)].started_at = 'second'
+      Object.assign(idle, { conclusion: 'cancelled', runner_id: 0, runner_name: '', steps: [] })
+      return { total_count: green.length * 2, jobs: [...green, ...again] }
+    }
+    const s = await collect(async (route: string) => second(route)(await get(route)), download, input)
+    const idle = byId(s, FLAKES).jobs.find((job: any) => job.conclusion === 'cancelled')
+    assert.deepEqual([idle.machine, idle.stepCount], [false, 0])
+    assert.equal(decide(s).ok, true, JSON.stringify(decide(s).flakes))
   })
 
   test('an API error or a plan that cannot be downloaded throws: the gate fails closed', async () => {
