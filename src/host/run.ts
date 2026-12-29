@@ -463,7 +463,8 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
  * prompt comes before the run's timer starts.
  */
 const attempt = async (ctx: RunContext, code: string, round = 1): Promise<Attempt> => {
-  const withNote = (text: string) => (ctx.policyNote === '' ? text : `${text}\n\n${ctx.policyNote}`)
+  let note = ctx.policyNote
+  const withNote = (text: string) => (note === '' ? text : `${text}\n\n${note}`)
   if (code.trim() === '') return refused(withNote('Error: code is empty.'), new Set(), [])
   // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
   // code of each function that it uses (and those use) alike: a function grants nothing, and a call in it is checked as one of the program.
@@ -552,8 +553,13 @@ const attempt = async (ctx: RunContext, code: string, round = 1): Promise<Attemp
     const answer = ctx.canAsk() ? await ctx.ask(plan, code, lib) : 'unsupported'
     if (answer !== 'accept') return refuse(refusedReport(plan, answer, guards))
     const fresh = await ctx.reread?.()
+    // The reread speaks for the config as it stands now, also when the policy of the run is the same.
+    note = fresh?.note || note
     if (fresh !== undefined && !samePolicy(policy, fresh.policy)) {
-      if (round >= MAX_ROUNDS) return refuse(refusedReport(plan, 'decline', guards))
+      if (round >= MAX_ROUNDS)
+        return refuse(
+          'Error: the program did not run, because the policy changed after each approval. No call was made. Run it again when the config stays as it is.',
+        )
       const next = { ...ctx, config: { ...ctx.config, policy: fresh.policy }, policyNote: fresh.note }
       const ran = await attempt(next, code, round + 1)
       return { ...ran, policy: ran.policy ?? fresh.policy }
@@ -1606,8 +1612,8 @@ const execute = async (
     returned === undefined ? { files: [], unsearched: false } : returnedImages(returned),
   )
   const notes = [
-    approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards),
-    interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
+    approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards, ctx.onlyFunctions !== undefined),
+    interactiveNote([...needPerson], ctx.canAsk() ? { written, fixed: ctx.onlyFunctions !== undefined } : 'cannot-ask'),
     outcome?.t === 'error'
       ? functionFixNudge(
           failedLibNames(outcome.message, lib, ctx.checked ?? code, [...audits.values()]),

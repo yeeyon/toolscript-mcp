@@ -543,8 +543,9 @@ The key `tools` maps a tool name to a [saved function](#saved-functions):
 
 - `tools/list` of the view holds each one with the description of its function and `input` as its schema. With no `input`, the schema is an
   open object, and the description names the parameters as the code writes them.
-- A call runs `return await lib.<name>(<arguments>)` as `run_code` does: the same check, policy, guard, approval prompt, result and
-  run-log line. The function has the rights of the view and no more.
+- A call runs `return await lib.<name>(<arguments>)` as `run_code` does: the same policy, guard, approval prompt, result and
+  run-log line. The check before the run reads the code of the function only: the arguments are data. The function has the rights
+  of the view and no more.
 - `input` is a JSON schema of 2020-12 of an object. Its `type` is `object` or absent. `anyOf`, `oneOf` and `allOf` go below
   `properties`, and `$async` is refused. A name or a value with an invisible character is refused. A `description` or `title` is
   cleaned.

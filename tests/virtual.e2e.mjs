@@ -18,6 +18,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CLAUDE_CODE_CAPABILITIES, createClient, streamTransport, within } from './modern-client.mjs'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
+// The version of `--old` that a config with no view is compared with byte for byte.
+const PINNED = '1.1.6'
 const MAIN = process.env.TOOLSCRIPT_E2E_MAIN || path.join(ROOT, 'dist', 'host', 'main.js')
 const SERVER = path.join(ROOT, 'tests', 'virtual-server.mjs')
 const TASK_CHILD = path.join(ROOT, 'tests', 'task-child.mjs')
@@ -263,7 +265,7 @@ for (const era of ['legacy', 'auto']) {
     const viewed = await transcript(setup(), era)
     assert.equal(firstDiff(viewed, plain), '')
     assert.deepEqual(viewed, plain)
-    for (const dir of OLD.filter(d => versionOf(d) === '1.1.6')) {
+    for (const dir of OLD.filter(d => versionOf(d) === PINNED)) {
       const base = await transcript(setup({ virtual: false }), era, { main: path.join(dir, 'dist', 'host', 'main.js') })
       const known = plain.map(t => t.replace(RUN_FN_LINE, ''))
       assert.equal(firstDiff(known, base), '', 'this build and 1.1.6 differ without a view')
@@ -2314,6 +2316,9 @@ for (const era of ['legacy', 'auto'])
 
 test('auto: add_hint in a view refuses a full tool name that the view does not have', async () => {
   const s = setup({ extra: true })
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  config.mcpServers.tracker.env.BENCH_EXTRA = JSON.stringify([...EXTRA, 'list_things-raw'])
+  fs.writeFileSync(s.file, JSON.stringify(config))
   const host = spawnHost(s, { args: ['--virtual', 'narrow'], env: { TOOLSCRIPT_PROTOCOL: 'auto' } })
   const transport = streamTransport(host.child.stdout, host.child.stdin)
   const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
@@ -2327,6 +2332,8 @@ test('auto: add_hint in a view refuses a full tool name that the view does not h
       ['Use mcp__tracker__get_nonsense first.', [], 'mcp__tracker__get_nonsense'],
       ['Use mcp__grafana-sit__list_things first.', [], 'mcp__grafana-sit__list_things'],
       ['One call is enough.', ['mcp__tracker__secret_delete'], 'mcp__tracker__secret_delete'],
+      // The server lists this tool and the view hides it, though the view has `list_things`.
+      ['Use mcp__tracker__list_things-raw first.', [], 'mcp__tracker__list_things-raw'],
     ]) {
       const refused = await add(text, tools)
       assert.equal(refused.isError, true, JSON.stringify(refused))
@@ -2341,63 +2348,141 @@ test('auto: add_hint in a view refuses a full tool name that the view does not h
 })
 
 // The policy is read again after the person answers a prompt of a legacy connection.
-test('legacy: the policy that stands when the person answers counts for the run', async () => {
-  const code = 'return await call("mcp__tracker__get_thing_59", {})'
-  const attempt = async (change, answers) => {
-    const s = setup({ virtual: false })
-    const host = spawnHost(s, { env: { TOOLSCRIPT_PROTOCOL: 'legacy' } })
-    const transport = streamTransport(host.child.stdout, host.child.stdin)
-    const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
-    const prompts = []
-    const inner = transport.onMessage
-    transport.onMessage = message => {
-      if (message.method === 'elicitation/create') {
-        prompts.push(message.params.message)
-        if (prompts.length === 1) {
-          const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
-          config.policy = change(config.policy)
-          fs.writeFileSync(s.file, JSON.stringify(config))
-        }
-        const action = answers[prompts.length - 1] ?? 'decline'
-        transport.send({ jsonrpc: '2.0', id: message.id, result: { action, content: {} } })
-      }
-      inner(message)
-    }
-    await client.legacyRequest('initialize', {
-      protocolVersion: '2025-06-18',
-      capabilities: ASKING,
-      clientInfo: { name: 'raw-client', version: '0.0.1' },
-    })
-    client.notify('notifications/initialized')
-    try {
-      const reply = await client.legacyRequest('tools/call', { name: 'run_code', arguments: { code } })
-      return { reply, prompts, calls: calledTools(s, 'tracker') }
-    } finally {
-      client.close()
-      await within(host.exited, 30_000, 'the host exit')
-    }
-  }
+const TICKET_59 = 'return await call("mcp__tracker__get_thing_59", {})'
 
-  const denied = await attempt(p => [{ match: 'mcp__tracker__get_thing_59', action: 'deny' }, ...p], ['accept'])
+/**
+ * One `run_code` call of a legacy client. `edit(policy)` changes the config before the call (`before`) or while a prompt is
+ * open (`during(n, policy)`, n from 1). A function that gives a text writes it as the whole config. `answers` are the
+ * answers of the prompts in order.
+ */
+const legacyRun = async ({ before, during = () => undefined, answers }) => {
+  const s = setup({ virtual: false })
+  const host = spawnHost(s, { env: { TOOLSCRIPT_PROTOCOL: 'legacy' } })
+  const transport = streamTransport(host.child.stdout, host.child.stdin)
+  const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
+  const edit = change => {
+    if (change === undefined) return
+    if (typeof change === 'string') return fs.writeFileSync(s.file, change)
+    const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+    config.policy = change
+    fs.writeFileSync(s.file, JSON.stringify(config))
+  }
+  const policyNow = () => JSON.parse(fs.readFileSync(s.file, 'utf8')).policy
+  const prompts = []
+  const inner = transport.onMessage
+  transport.onMessage = message => {
+    if (message.method === 'elicitation/create') {
+      prompts.push(message.params.message)
+      edit(during(prompts.length, policyNow()))
+      const action = answers[prompts.length - 1] ?? 'decline'
+      transport.send({ jsonrpc: '2.0', id: message.id, result: { action, content: {} } })
+    }
+    inner(message)
+  }
+  await client.legacyRequest('initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: ASKING,
+    clientInfo: { name: 'raw-client', version: '0.0.1' },
+  })
+  client.notify('notifications/initialized')
+  try {
+    // The first request waits for the start of the server, so an edit before the call is a change after the start.
+    await client.legacyRequest('tools/list', {})
+    edit(before?.(policyNow()))
+    const reply = await client.legacyRequest('tools/call', { name: 'run_code', arguments: { code: TICKET_59 } })
+    return { reply, prompts, calls: calledTools(s, 'tracker') }
+  } finally {
+    client.close()
+    await within(host.exited, 30_000, 'the host exit')
+  }
+}
+const RAN = '{"tool":"get_thing_59"}\n'
+const loosened = policy => policy.filter(r => r.action !== 'ask')
+const denying = n => policy => [{ match: `mcp__tracker__get_thing_${n}`, action: 'deny' }, ...policy]
+
+test('legacy: the policy that stands when the person answers counts for the run', async () => {
+  const denied = await legacyRun({ during: (n, p) => (n === 1 ? denying(59)(p) : undefined), answers: ['accept'] })
   assert.equal(denied.reply.result.isError, true, said(denied.reply))
   assert.match(said(denied.reply), /is denied by/)
   assert.equal(denied.prompts.length, 1)
   assert.equal(denied.calls, '')
 
   // Stricter for another tool: the person is asked again under the new policy.
-  const again = await attempt(p => [{ match: 'mcp__tracker__get_thing_2', action: 'deny' }, ...p], ['accept', 'accept'])
+  const again = await legacyRun({
+    during: (n, p) => (n === 1 ? denying(2)(p) : undefined),
+    answers: ['accept', 'accept'],
+  })
   assert.ok(!again.reply.result.isError, said(again.reply))
   assert.equal(again.prompts.length, 2)
   assert.match(said(again.reply), /The policy changed/)
-  assert.equal(again.calls, '{"tool":"get_thing_59"}\n')
+  assert.equal(again.calls, RAN)
 
-  // Looser: the change asks for its own approval, and a decline keeps the policy in force.
-  const looser = await attempt(p => p.filter(r => r.action !== 'ask'), ['accept', 'decline'])
+  // Looser: the change asks for its own approval, and a decline keeps the policy in force. The result says so.
+  const looser = await legacyRun({
+    during: (n, p) => (n === 1 ? loosened(p) : undefined),
+    answers: ['accept', 'decline'],
+  })
   assert.ok(!looser.reply.result.isError, said(looser.reply))
   assert.equal(looser.prompts.length, 2)
   assert.match(looser.prompts[1], /Apply the new policy\?/)
-  assert.equal(looser.calls, '{"tool":"get_thing_59"}\n')
+  assert.match(said(looser.reply), /The person did not approve it/)
+  assert.equal(looser.calls, RAN)
 })
+
+test('legacy: a policy prompt with no answer is not asked a second time in the same run', async () => {
+  const run = await legacyRun({ before: loosened, answers: ['cancel', 'accept', 'accept'] })
+  assert.ok(!run.reply.result.isError, said(run.reply))
+  assert.equal(run.prompts.length, 2, run.prompts.join('\n----\n'))
+  assert.match(run.prompts[0], /Apply the new policy\?/)
+  assert.equal(said(run.reply).match(/The person did not approve it/g)?.length, 1, said(run.reply))
+  assert.equal(run.calls, RAN)
+
+  // A policy that changed since the prompt with no answer is asked.
+  const changed = await legacyRun({
+    before: loosened,
+    during: (n, p) => (n === 2 ? [{ match: 'mcp__*', action: 'allow' }] : undefined),
+    answers: ['cancel', 'accept', 'decline'],
+  })
+  assert.equal(changed.prompts.length, 3, changed.prompts.join('\n----\n'))
+  assert.match(changed.prompts[2], /Apply the new policy\?/)
+  assert.equal(changed.calls, RAN)
+})
+
+test('legacy: a config that does not read while the prompt is open: the result says that the last policy ran', async () => {
+  for (const broken of ['{"policy": [', undefined]) {
+    const run = await legacyRun({ during: () => broken ?? '', answers: ['accept'] })
+    assert.ok(!run.reply.result.isError, said(run.reply))
+    assert.match(said(run.reply), /## Policy not reloaded/)
+    assert.equal(run.calls, RAN)
+  }
+})
+
+test('legacy: a policy that changes after each approval ends the run with that reason', async () => {
+  const run = await legacyRun({ during: (n, p) => denying(n)(p), answers: ['accept', 'accept', 'accept', 'accept'] })
+  assert.equal(run.reply.result.isError, true, said(run.reply))
+  assert.match(said(run.reply), /the policy changed after each approval/)
+  assert.doesNotMatch(said(run.reply), /did not approve/)
+  assert.equal(run.prompts.length, 4)
+  assert.equal(run.calls, '')
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`${era}: a view tool that is refused a tool gives no advice to write the name in call()`, async () => {
+    const s = setupNative()
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      const args = { k: 'tracker', tool: 'get_thing_59' }
+      const refused = await host.call('any_things', args)
+      assert.match(said(refused), /No policy rule allows mcp__tracker__get_thing_59/)
+      assert.doesNotMatch(said(refused), /run again|call\("/)
+      // The caller of run_code wrote the program, so it keeps the advice.
+      const own = said(await host.call('run_code', { code: `return await lib.anyThings(${JSON.stringify(args)})` }))
+      assert.match(own, /run again/)
+    } finally {
+      await host.close()
+    }
+  })
 
 let failed = 0
 for (const [name, run] of cases) {
@@ -2415,5 +2500,10 @@ for (const [name, run] of cases) {
 locked.close()
 for (const dir of folders) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 if (OLD.length === 0) console.log('(e) and the byte compare with 1.1.6 need --old <folder>; not run')
+// CI packs the pinned version, so there a compare that did not run is a failure.
+else if (!OLD.some(d => versionOf(d) === PINNED)) {
+  console.log(`the byte compare with ${PINNED} did not run: --old is ${OLD.map(versionOf).join(', ')}`)
+  if (process.env.CI) failed++
+}
 console.log(`${cases.length - failed} of ${cases.length} passed`)
 process.exit(failed === 0 ? 0 : 1)
