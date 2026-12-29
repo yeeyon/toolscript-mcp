@@ -36,6 +36,7 @@ import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
+import { startFilesClean } from './filesclean.ts'
 import { loadViewTools } from './viewtools.ts'
 import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
@@ -284,7 +285,7 @@ const workspaceFollow =
   !process.env.TOOLSCRIPT_BACKGROUND_SERVER &&
   stepped?.ok === true &&
   config.workspace?.roots[stepped.index]?.tasks?.some(task => task.background === true) === true
-const { make, stopRuns } = createHost(
+const { make, stopRuns, filesDir } = createHost(
   downstream,
   seen,
   file,
@@ -349,11 +350,15 @@ if (config.protocol?.value === 'auto') {
   startServer = () => server.connect(new StdioServerTransport())
 }
 
+// The saveFile folders that no session used for 7 days go 20 minutes after the start; the own one stays new.
+const filesClean = startFilesClean({ home: os.homedir(), own: filesDir, env: process.env, log })
+
 // A run in flight gets its sandbox killed and its exchange dir removed before the exit.
 let closing: Promise<void> | undefined
 const shutdown = () => {
   // A shutdown before the client answered settles the roots, so the bind ends and its provider can close.
   roots?.close()
+  filesClean.stop()
   return (closing ??= Promise.allSettled([
     stopRuns(),
     closeServer(),

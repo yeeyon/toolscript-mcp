@@ -20,6 +20,7 @@ import { argsText, catalogOf, searchResult, toolName, type ServerState } from '.
 import { splitToolName } from '../src/core/protocol.ts'
 import { Client, InMemoryTransport } from './sdk.mjs'
 import { connectAll } from '../src/host/downstream.ts'
+import { CHECK_MS, FIRST_PASS_MS } from '../src/core/filesclean.ts'
 import { createServer } from '../src/host/server.ts'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -1804,6 +1805,32 @@ describe('the instructions of a session whose Workspace config could not bind (i
     )
     assert.doesNotMatch(down, /MCP servers:[^.]*workspace/)
     assert.match(await instructionsOf(false), /^toolscript connects to these MCP servers: workspace\. Find their tools/)
+  })
+})
+
+describe('the cleanup of the saveFile folders', () => {
+  test('createServer arms no timer of it: only the command does', async t => {
+    // createServer reads the home of the process: a temp folder, never the real one.
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-files-clean-'))
+    const names = ['HOME', 'USERPROFILE'] as const
+    const saved = names.map(name => [name, process.env[name]] as const)
+    for (const name of names) process.env[name] = home
+    t.after(() => {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      fs.rmSync(home, { recursive: true, force: true })
+    })
+    const intervals = t.mock.method(globalThis, 'setInterval')
+    const timeouts = t.mock.method(globalThis, 'setTimeout')
+    const config = ok({ mcpServers: {} })
+    const downstream = connectAll(config.servers, '0', () => {}, {})
+    const served = createServer(downstream, config, '/c.json', '0', () => {})
+    const delays = [...intervals.mock.calls, ...timeouts.mock.calls].map(c => c.arguments[1])
+    assert.ok(!delays.includes(CHECK_MS) && !delays.includes(FIRST_PASS_MS), String(delays))
+    await served.stopRuns()
+    await downstream.close()
   })
 })
 

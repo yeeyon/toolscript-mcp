@@ -40,7 +40,7 @@ import {
 } from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
 import { aliasKey, policyOf, type Config, type ServerKey } from '../core/config.ts'
-import { appPath } from '../core/paths.ts'
+import { filesFolder } from '../core/paths.ts'
 import {
   askText,
   declinedNote,
@@ -241,6 +241,8 @@ export type Host = {
    * timer or listener is made, and closing the instance stops no run and removes no file.
    */
   readonly make: (era: Era) => HostServer
+  /** The folder of `saveFile` of this process. */
+  readonly filesDir: string
   /** Kills the sandbox of each run in flight and waits until its exchange dir is gone. */
   readonly stopRuns: () => Promise<void>
 }
@@ -349,7 +351,7 @@ export const createHost = (
       readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log }),
       config.virtual,
     )
-  const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
+  const filesDir = path.resolve(filesFolder(home), randomUUID())
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
   // A client with Tasks can have a call moved to the background: by a command server, or by the Workspace.
@@ -791,6 +793,7 @@ export const createHost = (
 
   return {
     make,
+    filesDir,
     stopRuns: async () => {
       tasks?.stop()
       stopping.abort()
