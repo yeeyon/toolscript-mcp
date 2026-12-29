@@ -1707,14 +1707,78 @@ const encodings = (value: string): string[] => {
 }
 
 /**
+ * True for a long value that reads as a path, a host, a URL with no login or query, or plain words, and not as a
+ * secret: only common characters, two or more runs of letters and digits, each run a word or a short number, and no
+ * grouped code and no passphrase.
+ */
+const isPlain = (value: string): boolean => {
+  // Nothing longer than the longest environment variable of Windows is read, so the test stays quick.
+  if (value.length > 32_767 || !/^~?[A-Za-z0-9 /\\.\-_:,;=()+*]*$/.test(value)) return false
+  // The runs of letters and digits are at the even places, and the text between two of them at the odd places.
+  const parts = value.split(/([^A-Za-z0-9]+)/)
+  const runs = parts.filter((_, i) => i % 2 === 0)
+  const words = runs.filter(r => r !== '')
+  const word = /^(?:\d{1,11}|[A-Za-z]{1,24}|(?=.{1,7}$)[A-Za-z\d]+|(?=.{1,16}$)[A-Za-z]+\d{1,4})$/
+  if (words.length < 2 || !words.every(r => word.test(r))) return false
+  // Runs that one same separator joins, with nothing before or after: `ABCD-EFGH-IJKL` or `four words in a row`.
+  const joined = words.length === runs.length && parts.every((p, i) => i % 2 === 0 || p === parts[1])
+  const size = runs[0]?.length ?? 0
+  const code = runs.length >= 3 && size >= 4 && runs.every(r => r.length === size)
+  const phrase = runs.length >= 4 && /^[ _-]$/.test(parts[1] ?? '') && runs.every(r => /^[A-Za-z]+$/.test(r))
+  return !(joined && (code || phrase)) && hideArgSecrets([value]).secrets.length === 0
+}
+
+// Parameter names that hold a secret and that SECRET_NAME does not know.
+const PARAM_SECRET = /^code$|signature/i
+// The parameters of a sign-in link: long and random by design, and the person must get the link whole.
+const SIGN_IN_PARAM = /^(?:response_type|client_id|redirect_uri|scope|state|nonce|code_challenge(?:_method)?)$/i
+// `?name=value`, `&name=value`, `#name=value` or a bare `?part`, also with `&` and `=` as XML or JSON escape them. A
+// value ends at white space, a quote, `<` or a JSON escape other than `\/`.
+const PARAM = /(&amp;|\\u0026|[?&#])([^\s&#=?"'<>\\]+)(?:(=|\\u003[dD])((?:[^\s&#"'<>\\]|\\\/|'(?=[\w-]))*))?/g
+// The same in a percent-encoded URL.
+const ENCODED_PARAM = /(%3F|%26|%23)([\w.-]*)(%3D)((?:(?!%26|%23)[^\s&#"'<>\\])*)/gi
+
+/** `value` and the punctuation after it, which belongs to the sentence or the markup around a URL. */
+const splitEnd = (value: string): [string, string] => {
+  let end = value.length
+  while (end > 0 && ')]}>,.;:!'.includes(value.charAt(end - 1))) end--
+  return [value.slice(0, end), value.slice(end)]
+}
+
+const maskParam = (match: string, mark: string, name: string, equals?: string, value?: string): string => {
+  const [core, end] = splitEnd(value ?? name)
+  if (equals === undefined) return isSecretWord(core) ? `${mark}***${end}` : match
+  const plain = decoded(core.replaceAll('\\/', '/'))
+  // A URL as a value is not a secret word: its own parameters are read on their own.
+  const secret =
+    SECRET_NAME.test(name) ||
+    PARAM_SECRET.test(name) ||
+    (!SIGN_IN_PARAM.test(name) && !plain.includes('://') && isSecretWord(plain))
+  return core !== '' && secret ? `${mark}${name}${equals}***${end}` : match
+}
+
+/**
+ * `text` with the user and password of each URL hidden, and the value of each query or fragment part that has a secret
+ * name or reads as a secret word. The names and all other text stay, so a link and a JSON body stay whole.
+ */
+const hideTextUrls = (text: string): string =>
+  text
+    // `://` or `:\/\/`. A quote that ends a JSON string ends the search for `@`.
+    .replace(/(:(?:\\?\/){2})(?:[^\s/?#"]|"(?![,:}\]]))*@/g, '$1***@')
+    // A password can hold `?` or `#`. Digits before one of them are a port.
+    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])(?:[^\s/"]|"(?![,:}\]]))*@/g, '$1***@')
+    .replace(ENCODED_PARAM, maskParam)
+    .replace(PARAM, maskParam)
+
+/**
  * `text` with the secrets of the server replaced by `***`: a failed child's stderr can echo a token, and the reason
  * goes to the model. The secrets are the ones that hideArgSecrets finds in the args or the URL, the `env` and `headers`
- * values with a secret name or a secret word or of 12 characters or more, the OAuth client secret and its Basic
- * header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
+ * values with a secret name or a secret word, or of 12 characters or more unless isPlain, the OAuth client secret and
+ * its Basic header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
  * such value, each word of 8 or more in one ("Bearer <token>"), and the URL-decoded, URL-encoded and form-encoded
  * form of each, of 4 characters or more. A value in `more` and each of its forms count only with 8 or more. A number
  * shorter than 12 digits is never replaced, and a plain word only as a whole word, so `localhost:3000` stays readable.
- * Hide the user, password, query and fragment even on URLs absent from the config, such as a Git remote in a tool error.
+ * Last, hideTextUrls reads the URLs in the text, also those absent from the config, such as a Git remote in a tool error.
  */
 export const redact = (text: string, server: ServerConfig, more: readonly string[] = []): string => {
   const client = server.kind === 'http' ? server.oauth?.client : undefined
@@ -1724,7 +1788,7 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
       ...Object.entries(server.kind === 'stdio' ? server.env : server.headers),
       ...(server.kind === 'http' ? Object.entries(server.sigv4?.metadata ?? {}) : []),
     ].flatMap(([key, value]) => [
-      ...(SECRET_NAME.test(key) || isSecretWord(value) || value.length >= LONG ? [value] : []),
+      ...(SECRET_NAME.test(key) || isSecretWord(value) || (value.length >= LONG && !isPlain(value)) ? [value] : []),
       ...hideArgSecrets([value]).secrets,
     ]),
     ...(client?.secret === undefined ? [] : [client.secret, basicCredentials(client.id, client.secret) ?? '']),
@@ -1749,5 +1813,5 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
           : t.replaceAll(v, '***'),
       text,
     )
-  return hidden.replace(/:\/\/[^\s/?#]*@/g, '://***@').replace(/:\/\/\S+/g, url => url.replace(/([?#]).*/, '$1***'))
+  return hideTextUrls(hidden)
 }

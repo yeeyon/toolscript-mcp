@@ -402,14 +402,14 @@ describe('login', () => {
     assert.equal(fake.seen.authorizations.length, 0)
   })
 
-  test('a resource URL from the server keeps no query or fragment in the login error', async () => {
+  test('a resource URL from the server keeps no secret of its query or fragment in the login error', async () => {
     const fake = await startFake()
     fake.change.anonymous = 'list'
-    fake.change.resource = 'https://other.example.com/mcp?key=fake-query#fake-fragment'
+    fake.change.resource = 'https://other.example.com/mcp?key=fake-query#access_token=fake-fragment'
     const s = setup(fake)
     assert.equal(await s.login(cancel()), 1, s.lines.join('\n'))
     const reason = s.lines.join('\n')
-    assert.match(reason, /https:\/\/other\.example\.com\/mcp\?\*\*\*/)
+    assert.match(reason, /https:\/\/other\.example\.com\/mcp\?key=\*\*\*#access_token=\*\*\*/)
     assert.doesNotMatch(reason, /fake-query|fake-fragment/)
     assert.equal(fake.seen.authorizations.length, 0)
   })
