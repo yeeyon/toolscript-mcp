@@ -98,19 +98,35 @@ test('with an untrusted server, a denied tool or a server not connected, the res
   assert.doesNotMatch(found.text, /mcp__a__two|steal/)
 })
 
-test('one thing left out is enough: no text says "no other" then', () => {
+test('the search line shows only when a tool is left out', () => {
   const a = server('a', tool('one'))
-  const missing: [ServerState, Partial<InlineInput>, string[]][] = [
-    [{ key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 }, {}, ['1', '1']],
-    [{ key: 'b' as ServerKey, status: 'failed', reason: 'no' }, {}, ['1', '1']],
-    [{ key: 'b' as ServerKey, status: 'asleep', tools: [] }, {}, ['1', '1']],
-    [{ key: 'b' as ServerKey, status: 'asleep', tools: [tool('slept')] }, {}, ['2', '2']],
-    [server('evil'), { untrusted: key => key === 'evil' }, ['1', '1']],
-    [server('b', tool('no')), { denied: name => name === 'mcp__b__no' }, ['1', '1']],
+  const nothingLeftOut: [ServerState, Partial<InlineInput>, string][] = [
+    [{ key: 'b' as ServerKey, status: 'asleep', tools: [] }, {}, '1'],
+    [{ key: 'b' as ServerKey, status: 'asleep', tools: [tool('slept')] }, {}, '2'],
+    [server('evil'), { untrusted: key => key === 'evil' }, '1'],
+    // A denied tool cannot be called, so there is nothing to search for.
+    [server('b', tool('no')), { denied: name => name === 'mcp__b__no' }, '1'],
   ]
-  for (const [other, more, counts] of missing) {
+  for (const [other, more, n] of nothingLeftOut) {
     const found = inlineCatalog(input([a, other], more))
-    assert.deepEqual(REST.exec(found.text)?.slice(1), counts, `${other.status}: ${found.text}`)
+    assert.equal(ALL.exec(found.text)?.[1], n, `${other.status}: ${found.text}`)
+  }
+  const evil = inlineCatalog(input([a, server('evil', tool('steal'))], { untrusted: key => key === 'evil' }))
+  assert.deepEqual(REST.exec(evil.text)?.slice(1), ['1', '2'])
+})
+
+test('a server that is not connected is said, with no word about tools left out', () => {
+  const a = server('a', tool('one'))
+  const gone: ServerState[] = [
+    { key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 },
+    { key: 'b' as ServerKey, status: 'failed', reason: 'no' },
+  ]
+  for (const other of gone) {
+    const found = inlineCatalog(input([a, other]))
+    assert.equal(
+      found.text.split('\n')[0],
+      'These are all 1 tools of the connected servers; a server is not connected. Call them with no search_tools first:',
+    )
   }
 })
 

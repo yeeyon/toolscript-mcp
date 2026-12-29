@@ -1054,6 +1054,9 @@ export type Inline = { readonly text: string; readonly shown: number; readonly w
 
 const everyHead = (n: number): string =>
   `These are all ${n} tools at the start of this session. Call them with no search_tools first:`
+const connectedHead = (n: number): string =>
+  `These are all ${n} tools of the connected servers; a server is not connected. Call them with no search_tools first:`
+
 const someHead = (k: number, n: number): string =>
   `Find tools and their argument types with search_tools first, except for these ${k} of ${n}, which a program called before:`
 
@@ -1062,10 +1065,10 @@ const restHead = (k: number, n: number): string =>
 
 /**
  * The tools to show up front. A tool of an untrusted server or one that the policy denies never shows; an asleep server
- * shows from its stored list, as in `search_tools`. The others all show when their blocks fit, and only with nothing left
- * out does the text say "These are all". Else only the tools that a program called before show, the newest change of a result
- * shape first, while they fit. A
- * block is whole or absent. `n` of "k of n" is each known tool that the policy does not deny.
+ * shows from its stored list, as in `search_tools`. The others all show when their blocks fit, and then the text says
+ * "except for" only when one is left out; a server that is not connected is said by itself. Else only the tools that a
+ * program called before show, the newest change of a result shape first, while they fit. A block is whole or absent. `n`
+ * of "k of n" is each known tool that the policy does not deny, and a denied tool is not one that is left out.
  */
 export const inlineCatalog = (input: InlineInput): Inline => {
   const { states, shapes, canAsk, room = Infinity } = input
@@ -1112,8 +1115,13 @@ export const inlineCatalog = (input: InlineInput): Inline => {
     every.push(t)
     if ((over = body.length > budget)) break
   }
-  const whole = every.length === all.length && states.every(s => s.status === 'connected' && !input.untrusted(s.key))
-  const first = `${whole ? everyHead(every.length) : restHead(every.length, known.length)}\n${lines}`
+  // A failed or still connecting server has no list, so the count cannot hold its tools.
+  const connected = shownStates(states).every(s => s.status === 'connected')
+  const head =
+    every.length < known.length
+      ? restHead(every.length, known.length)
+      : (connected ? everyHead : connectedHead)(every.length)
+  const first = `${head}\n${lines}`
   if (!over && every.length > 0 && fits(first, body)) return withHints(first, body, every)
 
   const shown: CatalogEntry[] = []
