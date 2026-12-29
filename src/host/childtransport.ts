@@ -32,6 +32,8 @@ export const HURRY_WAIT_MS = process.platform === 'win32' ? 100 : 300
 /** Outside Windows, the wait between the SIGTERM to the group of a child and the end of its tree. */
 export const TERM_WAIT_MS = 200
 
+const TOO_LARGE = 'a reply of the server was too large: over 10 MiB. The connection closed. Ask for less data.'
+
 export type ChildParams = {
   readonly command: string
   readonly args: readonly string[]
@@ -61,6 +63,7 @@ export class ChildTransport implements Transport {
   /** Called with each line of stdout that is no MCP message and not empty. */
   onnoise?: (line: string) => void
   #noisy = false
+  #overflowed = false
   readonly #params: ChildParams
   // A banner or a log line on stdout is skipped, as the SDK transport and the broker do: it never ends the child.
   readonly #buffer = new FrameReader<JSONRPCMessage | undefined>(line => {
@@ -137,6 +140,11 @@ export class ChildTransport implements Transport {
       })
       proc.on('close', () => {
         this.#proc = undefined
+        // Which reply passed the cap is not known, so each open request gets the reason. It goes here and not at the
+        // overflow: a caller that hears it can call again at once, and the link must know by then that it is closed.
+        if (this.#overflowed)
+          for (const id of this.#open)
+            this.onmessage?.({ jsonrpc: '2.0', id, error: { code: -32000, message: TOO_LARGE } })
         this.#open.clear()
         // A wrapper that left on EOF must not leave a grandchild that ignores it.
         endTree(proc)
@@ -155,7 +163,12 @@ export class ChildTransport implements Transport {
       proc.stderr?.pipe(this.#stderr)
       proc.stdout?.on('data', async chunk => {
         try {
-          this.#buffer.append(chunk)
+          try {
+            this.#buffer.append(chunk)
+          } catch (error) {
+            this.#overflowed = true
+            throw error
+          }
           for (;;) {
             const message = this.#buffer.read()
             if (message === null) break

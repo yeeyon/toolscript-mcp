@@ -1,6 +1,7 @@
 // A raw stdio MCP server, with no SDK, that writes text on stdout that is no MCP message, as many real servers do.
 // argv[2]: `noise` answers every request with noise around it; `only` writes noise and never answers; `split` writes one
-// answer in two parts, the second on the next request; `flood` writes one line over the 10 MB cap; `deaf` reads nothing;
+// answer in two parts, the second on the next request; `flood` writes one line over the 10 MB cap; `long` answers a request with a
+// line over that cap; `deaf` reads nothing;
 // `dies` exits after it read 1 MB.
 import { createInterface } from 'node:readline'
 
@@ -19,6 +20,7 @@ else if (mode === 'dies') {
   createInterface({ input: process.stdin }).on('line', line => {
     const { id, method, params } = JSON.parse(line)
     if (mode === 'only' || id === undefined) return
+    if (mode === 'long') return out(`${answer(id, { text: 'x'.repeat(10 * 1024 * 1024) })}\n`)
     if (mode === 'split') {
       if (rest !== undefined) return out(rest)
       const second = `${answer(id + 1, {})}\n`
