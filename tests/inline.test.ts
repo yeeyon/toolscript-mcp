@@ -115,19 +115,24 @@ test('the search line shows only when a tool is left out', () => {
   assert.deepEqual(REST.exec(evil.text)?.slice(1), ['1', '2'])
 })
 
-test('a server that is not connected is said, with no word about tools left out', () => {
-  const a = server('a', tool('one'))
-  const gone: ServerState[] = [
-    { key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 },
-    { key: 'b' as ServerKey, status: 'failed', reason: 'no' },
+test('a server that was not connected is said, with where to find its tools', () => {
+  const down = (key: string): ServerState => ({ key: key as ServerKey, status: 'failed', reason: 'no' })
+  const slow: ServerState = { key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 }
+  const one = (n: number) =>
+    n === 1
+      ? 'Another server was not connected then: find its tools with search_tools.'
+      : 'Other servers were not connected then: find their tools with search_tools.'
+  const cases: [ServerState[], string][] = [
+    [
+      [server('a', tool('one'), tool('two')), slow],
+      `These are all 2 tools of the servers that were connected at the start of this session. ${one(1)} Call these with no search_tools first:`,
+    ],
+    [
+      [server('a', tool('one')), down('b'), down('c')],
+      `This is the only tool of the servers that were connected at the start of this session. ${one(2)} Call it with no search_tools first:`,
+    ],
   ]
-  for (const other of gone) {
-    const found = inlineCatalog(input([a, other]))
-    assert.equal(
-      found.text.split('\n')[0],
-      'These are all 1 tools of the connected servers; a server is not connected. Call them with no search_tools first:',
-    )
-  }
+  for (const [states, head] of cases) assert.equal(inlineCatalog(input(states)).text.split('\n')[0], head)
 })
 
 test('a rest that does not fit shows only the tools called before', () => {

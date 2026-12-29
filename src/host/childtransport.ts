@@ -32,7 +32,7 @@ export const HURRY_WAIT_MS = process.platform === 'win32' ? 100 : 300
 /** Outside Windows, the wait between the SIGTERM to the group of a child and the end of its tree. */
 export const TERM_WAIT_MS = 200
 
-const TOO_LARGE = 'a reply of the server was too large: over 10 MiB. The connection closed. Ask for less data.'
+const TOO_LARGE = 'a reply of the server was too large: over 10 MiB. The connection closed. Ask for less data'
 
 export type ChildParams = {
   readonly command: string
@@ -162,6 +162,8 @@ export class ChildTransport implements Transport {
       proc.stderr?.on('error', () => {})
       proc.stderr?.pipe(this.#stderr)
       proc.stdout?.on('data', async chunk => {
+        // What follows an overflow is the rest of a cut line: it is read so that the child is not blocked, and dropped.
+        if (this.#overflowed) return
         try {
           try {
             this.#buffer.append(chunk)

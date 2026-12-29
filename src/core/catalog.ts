@@ -1054,8 +1054,16 @@ export type Inline = { readonly text: string; readonly shown: number; readonly w
 
 const everyHead = (n: number): string =>
   `These are all ${n} tools at the start of this session. Call them with no search_tools first:`
-const connectedHead = (n: number): string =>
-  `These are all ${n} tools of the connected servers; a server is not connected. Call them with no search_tools first:`
+// The text stays for the life of the process, so it speaks of the start: a slow server can connect later. The sentence
+// about it comes first, so that the colon leads to the tools that do show.
+const connectedHead = (n: number, gone: number): string => {
+  const [these, them] = n === 1 ? ['This is the only tool', 'it'] : [`These are all ${n} tools`, 'these']
+  const other =
+    gone === 1
+      ? 'Another server was not connected then: find its tools'
+      : 'Other servers were not connected then: find their tools'
+  return `${these} of the servers that were connected at the start of this session. ${other} with search_tools. Call ${them} with no search_tools first:`
+}
 
 const someHead = (k: number, n: number): string =>
   `Find tools and their argument types with search_tools first, except for these ${k} of ${n}, which a program called before:`
@@ -1116,11 +1124,13 @@ export const inlineCatalog = (input: InlineInput): Inline => {
     if ((over = body.length > budget)) break
   }
   // A failed or still connecting server has no list, so the count cannot hold its tools.
-  const connected = shownStates(states).every(s => s.status === 'connected')
+  const gone = shownStates(states).filter(s => s.status !== 'connected').length
   const head =
     every.length < known.length
       ? restHead(every.length, known.length)
-      : (connected ? everyHead : connectedHead)(every.length)
+      : gone === 0
+        ? everyHead(every.length)
+        : connectedHead(every.length, gone)
   const first = `${head}\n${lines}`
   if (!over && every.length > 0 && fits(first, body)) return withHints(first, body, every)
 

@@ -154,7 +154,7 @@ const rest = (k, n) =>
   `Find tools and their argument types with search_tools first, except for these ${k} of ${n}:\n${NOTE}\n\n`
 
 const connected = n =>
-  `These are all ${n} tools of the connected servers; a server is not connected. Call them with no search_tools first:\n${NOTE}\n\n`
+  `These are all ${n} tools of the servers that were connected at the start of this session. Another server was not connected then: find its tools with search_tools. Call these with no search_tools first:\n${NOTE}\n\n`
 
 /** The `inline` lines of `doctor`. */
 const doctor = async (s, env) => {

@@ -19,7 +19,7 @@ The first line says if the list is complete:
 | First line | When |
 |---|---|
 | `These are all 5 tools at the start of this session.` | No tool is left out, and every server is connected. |
-| `These are all 5 tools of the connected servers; a server is not connected.` | No tool is left out, but a server is not connected. |
+| `These are all 5 tools of the servers that were connected at the start of this session. Another server was not connected then: find its tools with search_tools.` | No tool is left out, but a server was not connected. |
 | `Find tools and their argument types with search_tools first, except for these 5 of 12:` | A tool is left out. |
 | The same, ending with `which a program called before:` | The catalog is too big. |
 

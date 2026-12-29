@@ -20,7 +20,7 @@ else if (mode === 'dies') {
   createInterface({ input: process.stdin }).on('line', line => {
     const { id, method, params } = JSON.parse(line)
     if (mode === 'only' || id === undefined) return
-    if (mode === 'long') return out(`${answer(id, { text: 'x'.repeat(10 * 1024 * 1024) })}\n`)
+    if (mode === 'long') return out(`${answer(id, { text: 'x'.repeat(12 * 1024 * 1024) })}\n`)
     if (mode === 'split') {
       if (rest !== undefined) return out(rest)
       const second = `${answer(id + 1, {})}\n`
