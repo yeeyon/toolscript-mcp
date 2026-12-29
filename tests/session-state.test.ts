@@ -292,9 +292,19 @@ await sleep(60000)`
     assert.equal(writes.length, 2)
   })
 
-  test('writes that a run did not await land, and the last one of a name wins', async () => {
+  test('writes that a run did not await land, and the last one of a name wins', async t => {
     const { run } = setup()
+    // The writes end the wait of the run, not its clock (SETTLE_MS, 1 s): on a slow machine 20 writes took longer.
+    const realSetTimeout = globalThis.setTimeout
+    let settles = 0
+    const clock = t.mock.method(globalThis, 'setTimeout', ((fn: () => void, ms?: number, ...args: []) => {
+      if (ms !== 1000) return realSetTimeout(fn, ms, ...args)
+      settles++
+      return realSetTimeout(fn, 60_000)
+    }) as typeof setTimeout)
     await run('for (let i = 0; i < 20; i++) saveFile("last.txt", "v" + i)\nreturn 1')
+    clock.mock.restore()
+    assert.equal(settles, 1, 'the run waited for the writes with its settle clock')
     assert.equal(valueOf(await run('return await readFile("last.txt")')), 'v19')
   })
 

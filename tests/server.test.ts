@@ -1819,24 +1819,34 @@ describe('the catalog', () => {
       { type: 'string', $ref: '#/$defs/S', ...keys },
       { type: 'string', allOf: [{ minLength: 1 }], ...keys },
     ]
+    // The fastest of at most 5 tries counts: a pause of a busy machine hits one try, and slow code is slow in each.
+    const fast = <T>(op: () => T): T => {
+      const times: number[] = []
+      for (;;) {
+        const start = performance.now()
+        const value = op()
+        times.push(performance.now() - start)
+        if (Math.min(...times) < 1000) return value
+        assert.ok(times.length < 5, `${times.join(', ')} ms`)
+      }
+    }
     for (const E of large) {
       const inputSchema = { type: 'object', $defs: { E, S: { type: 'string' } }, properties: { a: refs } }
-      const start = performance.now()
-      const text = argsText(inputSchema)
-      const detail = searchResult(
-        [{ key: serverKey('x'), status: 'connected', tools: [{ name: 't', description: 'd', inputSchema }] }],
-        'mcp__x__t',
-        15,
-      )
-      assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`)
+      const { text, detail } = fast(() => ({
+        text: argsText(inputSchema),
+        detail: searchResult(
+          [{ key: serverKey('x'), status: 'connected', tools: [{ name: 't', description: 'd', inputSchema }] }],
+          'mcp__x__t',
+          15,
+        ),
+      }))
       assert.ok(text.length <= 500 && detail.length <= 5000, `${text.length} and ${detail.length} characters`)
     }
     // A type list that repeats array at each level shows each type once.
     let nested: unknown = { type: 'string' }
     for (let i = 0; i < 12; i++) nested = { type: Array(10).fill('array'), items: nested }
-    const start = performance.now()
-    assert.equal(argsText({ type: 'object', properties: { a: nested } }), `{ a?: string${'[]'.repeat(12)} }`)
-    assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`)
+    const text = fast(() => argsText({ type: 'object', properties: { a: nested } }))
+    assert.equal(text, `{ a?: string${'[]'.repeat(12)} }`)
   })
 
   test('argsText cuts only the values of a long union, and counts them', () => {

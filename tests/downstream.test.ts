@@ -339,7 +339,8 @@ test('a tool list cut at 100 pages says so in the log', async () => {
     env: {},
   }
   const lines: string[] = []
-  const downstream = connectAll(new Map([[KEY, server]]), '0', line => lines.push(line))
+  // `settled` waits for the 100 pages: its cap of 10 s ended first on a slow Mac.
+  const downstream = connectAll(new Map([[KEY, server]]), '0', line => lines.push(line), { firstWaitMs: 60_000 })
   opened.push(downstream)
   await downstream.settled
   assert.deepEqual(lines, [
