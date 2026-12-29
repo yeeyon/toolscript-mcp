@@ -200,7 +200,12 @@ Check the [reference server releases](https://github.com/modelcontextprotocol/se
 - Pin `mcp-server-git` to [2026.12.25 or later](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-wmqp-mjqx-wrvr).
   In a partial clone, a failed fetch can expose credentials from the remote URL in older versions.
   Remove credentials from remote URLs. Rotate any credentials that appeared in a tool error.
-  ToolScript masks URL queries and fragments in downstream errors. A child process can still write secrets to stderr.
+  In downstream errors, ToolScript hides the login of a URL. It also hides each query or fragment value, unless it is
+  a few words and short numbers under a name with no secret. The parameters of a sign-in link and an anchor stay.
+  The names stay too. A secret in the path of a URL can show. A child process can still write secrets to stderr.
+  An error can also repeat a value of `env` or `headers`. Put each secret, also a webhook URL, under a name with
+  `token` or `secret`. Under another name, a value under 12 characters, a path, a host or a short URL can show. A region
+  or a model name can show too. A number under 12 digits from `env` or `headers` is not hidden.
 - Give Git access only to repositories you trust. From 2026.12.11, Git can run programs from the repository configuration.
   Review permissions for `git_checkout` and `git_merge` before you allow them.
 

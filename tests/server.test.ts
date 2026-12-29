@@ -537,8 +537,179 @@ describe('the self-loop guard', () => {
 })
 
 describe('redact', () => {
+  const stdioEnv = (env: Record<string, string>): StdioServer => ({ kind: 'stdio', command: 'x', args: [], env })
+  const httpHeaders = (headers: Record<string, string>) => ({ kind: 'http', url: 'https://x', headers }) as const
+  const metadata = (values: Record<string, string>) =>
+    ({
+      kind: 'http',
+      url: 'https://x',
+      headers: {},
+      sigv4: { profile: 'p', region: 'us-east-1', service: 's', metadata: values },
+    }) as const
+  const echoed = (name: string, value: string) => [
+    redact(value, stdioEnv({ [name]: value })),
+    ...(/^[A-Za-z][A-Za-z-]*$/.test(name) ? [redact(value, httpHeaders({ [name]: value }))] : []),
+  ]
+
+  test('a path, a host, a region and plain words under a name with no secret word stay readable', () => {
+    const rows: [string, string][] = [
+      ['PROJECT_DIR', 'C:\\Users\\dev\\Projects\\shop-api'],
+      ['KUBECONFIG', 'C:\\Users\\dev\\.kube\\config'],
+      ['XDG_CONFIG_HOME', '/home/dev/.config'],
+      ['NODE_EXTRA_CA_CERTS', '/etc/ssl/certs/corp-root.pem'],
+      ['NVM_BIN', '/home/dev/.nvm/versions/node/v22.13.0/bin'],
+      ['PATH', '/usr/local/bin:/usr/bin:/bin'],
+      ['PATH', 'C:\\Program Files\\nodejs;C:\\Windows\\System32'],
+      ['AWS_REGION', 'ap-southeast-1'],
+      ['GOOGLE_CLOUD_REGION', 'asia-southeast1'],
+      ['AWS_PROFILE', 'sit-readonly-admin'],
+      ['OPENAI_MODEL', 'gpt-4o-2024-08-06'],
+      ['GRAFANA_URL', 'https://grafana.sit.example.com'],
+      ['API_BASE', 'https://api.example.com/v2/mcp'],
+      ['DB_HOST', 'db-primary.internal:5432'],
+      ['ATLASSIAN_SITE', 'mycompany.atlassian.net'],
+      ['Accept', 'application/json, text/event-stream'],
+      ['Content-Type', 'application/json'],
+      ['X-Region', 'ap-southeast-1'],
+      ['X-Tenant', 'acme-production'],
+      ['User-Agent', 'acme-agent/1.2 (Windows NT 10.0; Win64; x64)'],
+    ]
+    for (const [name, value] of rows) for (const out of echoed(name, value)) assert.equal(out, value, name)
+    for (const [name, value] of [rows[7]!, rows[17]!]) assert.equal(redact(value, metadata({ [name]: value })), value)
+    const accept = 'expected application/json, got text/html'
+    assert.equal(redact(accept, httpHeaders({ Accept: 'application/json, text/event-stream' })), accept)
+    const region = 'region ap-southeast-1 and ap-southeast-2'
+    assert.equal(redact(region, stdioEnv({ AWS_REGION: 'ap-southeast-1' })), region)
+  })
+
+  test('a value that can be a secret stays hidden', () => {
+    const rows: [string, string][] = [
+      ['GITHUB_TOKEN', 'fake-plain-words'],
+      ['X-Api-Key', '123abc'],
+      ['SSH_AUTH_SOCK', '/tmp/ssh-abc/agent.42'],
+      ['GOOGLE_APPLICATION_CREDENTIALS', '/home/dev/sa.json'],
+      ['AZURE_TENANT_ID', '72f988bf-86f1-41af-91ab-2d7cd011db47'],
+      ['X-Trace', '4bf92f3577b34da6a3ce929d0e0e4736'],
+      ['CUSTOM_ID', 'q7Rz2mPx9LwK4tB'],
+      ['X', 'x9fake0token'],
+      ['REGION', 'fakeTok3n0abc'],
+      ['AWS_ACCOUNT', '123456789012'],
+      ['DATABASE_URL', 'postgres://app:S3cret@db.internal:5432/shop'],
+      ['API_BASE', 'https://api.example.com/mcp?tenant=acme'],
+      ['JIRA_EMAIL', 'dev@example.com'],
+      ['CACHE', '/home/dev/.cache/9f8a7b6c5d4e3f2a'],
+      ['WEBHOOK', 'https://hooks.example.com/T01ABCDEF/a1B2c3D4e5F6g7H8i9J0k1L2'],
+      ['LICENSE', 'ABCD-EFGH-IJKL'],
+      ['APP_CODE', 'abcd efgh ijkl mnop'],
+      ['CONN', 'Server=db01;Database=app;Password=x1'],
+      ['NOTE', 'Tr0ub4dor&3 horse'],
+      ['HOME_DIR', 'C:\\Users\\José\\projects'],
+      ['APP_PHRASE', 'correct horse battery staple'],
+      ['APP_PHRASE', 'correct-horse-battery-staple'],
+      ['APP_PHRASE', 'correct_horse_battery_staple'],
+    ]
+    for (const [name, value] of rows)
+      for (const out of echoed(name, value)) assert.equal(out, '***', name + ' ' + value)
+    for (const [name, value] of [rows[4]!, rows[20]!]) assert.equal(redact(value, metadata({ [name]: value })), '***')
+    const bearer = httpHeaders({ Authorization: 'Bearer fake-token-456' })
+    assert.equal(redact('got fake-token-456', bearer), 'got ***')
+    const database = stdioEnv({ DATABASE_URL: 'postgres://app:S3cret@db.internal:5432/shop' })
+    assert.equal(redact('denied for app:S3cret', database), 'denied for ***')
+  })
+
+  test('a path, a URL and a host read by their form show under any name', () => {
+    for (const value of [
+      ...['C:\\tools\\node', '/opt/tools/bin', '~/tools/bin', './local/bin', '\\\\server\\share'],
+      ...['/usr/local/bin:/usr/bin', 'C:\\tools\\bin;D:\\tools\\bin', 'redis://cache:6379/0'],
+      ...['https://api.example.com/v2/mcp', 'db-primary.internal:5432', 'mycompany.atlassian.net'],
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, value)
+    for (const value of [
+      ...['ap-southeast-1', 'acme-production', 'gzip, deflate, br', 'Mycompany.Atlassian.net', 'node1a.example.com'],
+      ...['ABCD-EFGH-IJKL', 'correct-horse-battery', '/hooks/T01ABCD/x9y8z7w', '/opt/tools/bin:plain-words'],
+      'https://hooks.zapier.com/hooks/catch/1234567/bx9k2lp/',
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, '***', value)
+  })
+
+  test('each rule for a readable value hides the value that breaks it', () => {
+    const rows: [string, string, string][] = [
+      // A secret that the rules for args find.
+      ['APP_STAGE', 'stable canary', 'Bearer canary'],
+      // A character outside the set.
+      ['SSL_CERTS', '/etc/ssl/certs', '/etc/ssl/certs&x'],
+      // One bare word.
+      ['APP_ENV', 'production-cluster', 'productioncluster'],
+      // A run that is no word: 12 digits.
+      ['BUILD_VERSION', 'deploy-12345678901', 'deploy-123456789012'],
+      // Two runs with a digit before a letter.
+      ['BIN_DIR', '/opt/v1/x9y', '/opt/T01ABCD/x9y8z7w'],
+    ]
+    for (const [name, shown, hidden] of rows) {
+      assert.equal(redact(shown, stdioEnv({ [name]: shown })), shown)
+      assert.equal(redact('got ' + hidden, stdioEnv({ [name]: hidden })), 'got ***', hidden)
+    }
+    // The name alone decides for a value that no form names.
+    for (const name of ['AWS_REGION', 'awsRegion', 'X-Region', 'aws-region', 'X_ZONE', 'APP_LOCALE', 'TZ'])
+      assert.equal(redact('ap-southeast-1', stdioEnv({ [name]: 'ap-southeast-1' })), 'ap-southeast-1', name)
+    for (const name of [
+      ...['VALUE', 'CUSTOM', 'LICENSE', 'APP_CODE', 'APP_PHRASE', 'X-Custom', 'REGION_ID', 'DB_URL', 'DB_URI'],
+      ...['API_ENDPOINT', 'JAVA_OPTIONS', 'APP_CONFIG', 'KNOWLEDGE_BASE', 'X_HOME', 'MYSQL_ROOT', 'TLS_CERTS'],
+      ...['X_DEBUG', 'CUSTOM_HOST', 'SITE', 'APP_DIR', 'APP_PATH', 'APP_BIN'],
+    ])
+      assert.equal(redact('ap-southeast-1', stdioEnv({ [name]: 'ap-southeast-1' })), '***', name)
+  })
+
+  test('a name that says a value is harmless lets no login and no assignment through', () => {
+    for (const [name, value] of [
+      ['USER_PROFILE', 'admin:Summer2026'],
+      ['LOCALE', 'admin:Summer2026'],
+      ['X_ENV', 'PASS=Summer2026 A=1'],
+      ['X_ENV', 'PIN=482193 A=1x'],
+      ['X_ACCEPT', 'mode=abcdefgh'],
+    ] as const)
+      for (const out of echoed(name, value)) assert.equal(out, '***', name + ' ' + value)
+  })
+
+  test('a URL of a config value with a path that is more than short words is hidden', () => {
+    for (const value of [
+      'https://hooks.example.com/abcdefghijklmnopqrstuvwx',
+      'https://ntfy.example/kZqXyPlmnQrS',
+      'https://h.example/kZqXyPlmnQrS',
+      'https://h.example/abcdefghijklm',
+      'https://h.example/482193',
+      'https://h.example/abc123',
+      'https://h.example/12/abcdefgh',
+      'https://h.example/trigger/x/with/key/dAbCdEfGhIjK',
+      'https://chat.example/hooks/abcdefgh/ijklmnop',
+      'x://hunter-Zebra-7',
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, '***', value)
+    for (const value of ['https://api.example.com/v2/mcp', 'redis://cache:6379/12', 'https://kube.example.com/api/'])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, value)
+  })
+
+  test('a value that names a token, a secret, a hook or a password is hidden whatever its form', () => {
+    for (const value of [
+      ...['/run/secrets/abcdefgh', '/hooks/abcdefgh', 'C:\\Users\\dev\\Secrets\\file.txt', '/etc/my.passwd'],
+      ...['https://h.example/token/abc', 'my.secret.example.com', 'hooks.example.com', '/srv/credentials/aws'],
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, '***', value)
+    for (const out of echoed('X_REGION', 'the-secret-region')) assert.equal(out, '***')
+  })
+
+  test('the test of a long value takes no long time', () => {
+    // 100,000 characters, longer than any environment variable: hidden with no test of its runs.
+    const value = '/a'.repeat(50_000)
+    const from = performance.now()
+    assert.equal(redact('got ' + value, stdioEnv({ PATH: value })), 'got ***')
+    assert.ok(performance.now() - from < 1000)
+    const list = '/a'.repeat(16_000)
+    assert.equal(redact(list, stdioEnv({ PATH: list })), list)
+  })
+
   test('hides the env and header values of a server, and the long words in them', () => {
-    const stdio: StdioServer = { kind: 'stdio', command: 'x', args: [], env: { T: 'fake-token-123', N: '1' } }
+    const stdio: StdioServer = { kind: 'stdio', command: 'x', args: [], env: { TOKEN: 'fake-token-123', N: '1' } }
     assert.equal(redact('auth failed for fake-token-123 at 1', stdio), 'auth failed for *** at 1')
     const http = { kind: 'http', url: 'https://x', headers: { Authorization: 'Bearer fake-token-456' } } as const
     assert.equal(redact('bad token fake-token-456', http), 'bad token ***')
@@ -733,18 +904,294 @@ describe('the secrets of a server', () => {
     )
   })
 
-  test('a downstream error hides query strings and fragments of remote URLs absent from the config', () => {
+  const servers = () => [stdio([]), http('https://mcp.example')]
+
+  test('a downstream error hides the login and each secret part of a URL that is absent from the config', () => {
     const reason = [
-      'fetch failed for https://fake-user@h.example/repo.git?key=fake-secret&more=2#private',
-      'see ssh://h.example/path#fake-fragment or https://other.example/?fake-bare',
+      'fetch failed for https://fake-user@h.example/repo.git?key=fake-secret&more=2#token=fake-private',
+      'see ssh://h.example/path#access_token=fake-fragment or https://other.example/?fakeBare0Token0123456789',
       'keep https://h.example/repo.git and issue #12',
     ].join('\n')
     const expected = [
-      'fetch failed for https://***@h.example/repo.git?***',
-      'see ssh://h.example/path#*** or https://other.example/?***',
+      'fetch failed for https://***@h.example/repo.git?key=***&more=2#***',
+      'see ssh://h.example/path#access_token=*** or https://other.example/?***',
       'keep https://h.example/repo.git and issue #12',
     ].join('\n')
-    for (const server of [stdio([]), http('https://mcp.example')]) assert.equal(redact(reason, server), expected)
+    for (const server of servers()) assert.equal(redact(reason, server), expected)
+  })
+
+  test('a link to sign in comes back whole, also with long random OAuth request parameters', () => {
+    const link = [
+      'https://accounts.example.com/auth?response_type=code&client_id=72f988bf-86f1-41af-91ab-2d7cd011db47',
+      '&state=xQ7mP2vL9tR4kW8nB5cJ1fH6&nonce=4bf92f3577b34da6a3ce929d0e0e4736',
+      '&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256',
+      '&redirect_uri=http%3A%2F%2F127.0.0.1%3A51234%2FCallback&resource=https%3A%2F%2FMcp1.example.com%2Fmcp&scope=a',
+    ].join('')
+    const reason = 'open this link to sign in: ' + link + ' then retry'
+    for (const server of servers()) assert.equal(redact(reason, server), reason)
+  })
+
+  test('a harmless URL stays whole in JSON, in a JSON string, in XML and in markdown', () => {
+    const json = '{"url":"https://api.example.com/items?page=2","error":{"code":"RATE_LIMIT","retryAfter":30}}'
+    for (const reason of [
+      json,
+      JSON.stringify({ message: json }),
+      '<Error><Resource>https://s3.example/b?list-type=2</Resource><Code>AccessDenied</Code></Error>',
+      'See [docs](https://x.example/a#b), field "due" is required, or <https://x.example/a?b=1>',
+      '{"documentation_url":"https://github.com/o/r/issues#create-an-issue","status":"422"}',
+      '{"host":"http://h.example","owner":"dev@example.com"}',
+    ])
+      for (const server of servers()) assert.equal(redact(reason, server), reason)
+  })
+
+  test('the value of a secret part of a URL or a path is hidden, and its name stays', () => {
+    const names = [
+      ...['access_token', 'token', 'api_key', 'key', 'password', 'client_secret', 'sig', 'signature', 'code'],
+      ...['X-Amz-Signature', 'X-Amz-Credential', 'X-Amz-Security-Token', 'X-Goog-Signature'],
+    ]
+    const rows: [string, string][] = [
+      ...names.map((n): [string, string] => [
+        'GET https://h.example/a?x=1&' + n + '=fakeV4lue&y=2 failed',
+        'GET https://h.example/a?x=1&' + n + '=*** failed'.replace(' failed', '&y=2 failed'),
+      ]),
+      ['https://h.example/cb#access_token=fakeV4lue&state=s1', 'https://h.example/cb#access_token=***&state=s1'],
+      ['https://h.example/a?id=fake0value0123456789abc.', 'https://h.example/a?id=***.'],
+      ['https://h.example/a#fake0value0123456789abc', 'https://h.example/a#***'],
+      ['[x](https://h.example/a?token=fakeV4lue)', '[x](https://h.example/a?token=***)'],
+      [
+        "unable to access 'https://h.example/r.git?key=fake'quoted': 403",
+        "unable to access 'https://h.example/r.git?key=***': 403",
+      ],
+      [
+        '<u>https://h.example/a?sig=fakeV4lue&amp;token=fakeV4lue</u>',
+        '<u>https://h.example/a?sig=***&amp;token=***</u>',
+      ],
+      ['{"u":"https://h.example/a?a=1\\u0026token=fakeV4lue"}', '{"u":"https://h.example/a?a=1\\u0026token=***"}'],
+      ['{"u":"https://h.example/a?token\\u003dfakeV4lue"}', '{"u":"https://h.example/a?token\\u003d***"}'],
+      ['to https:\\/\\/api.example\\/v1?token=fake\\/V4lue failed', 'to https:\\/\\/api.example\\/v1?token=*** failed'],
+      ['to https:\\/\\/fake-user:fakeV4lue@api.example failed', 'to https:\\/\\/***@api.example failed'],
+      ["'https://fake-user:fake#V4lue@git.example/r.git'", "'https://***@git.example/r.git'"],
+      ["'https://fake-user:fake?V4lue@git.example/r.git'", "'https://***@git.example/r.git'"],
+      [
+        'GET /v1/items?api_key=fakeV4lue failed on host api.example.com',
+        'GET /v1/items?api_key=*** failed on host api.example.com',
+      ],
+      [
+        'redirect_uri=https%3A%2F%2Fa.example%2Fcb%3Ftoken%3DfakeV4lue%26a%3D1',
+        'redirect_uri=https%3A%2F%2Fa.example%2Fcb%3Ftoken%3D***%26a%3D1',
+      ],
+      ['to https://a.example/v1?a=1\n  &sig=fakeV4lue failed', 'to https://a.example/v1?a=1\n  &sig=*** failed'],
+    ]
+    for (const [reason, expected] of rows)
+      for (const server of servers()) assert.equal(redact(reason, server), expected, reason)
+  })
+
+  test('a JSON error with a hidden URL part still parses', () => {
+    const inner = '{"url":"https://u:fakeV4lue@h.example/a?token=fakeV4lue","next":"/b?page=2"}'
+    const out = redact(JSON.stringify({ message: inner }), stdio([]))
+    assert.doesNotMatch(out, /fakeV4lue/)
+    const body = JSON.parse((JSON.parse(out) as { message: string }).message) as unknown
+    assert.deepEqual(body, { url: 'https://***@h.example/a?token=***', next: '/b?page=2' })
+  })
+
+  /** Each row is a reason and what comes back of it. */
+  const masked = (rows: [string, string][], env: Record<string, string> = {}) => {
+    for (const [reason, expected] of rows) assert.equal(redact(reason, stdio([], env)), expected, reason)
+  }
+
+  test('a URL inside a value of a URL is hidden, and in a sign-in parameter it is read by the same rules', () => {
+    masked([
+      [
+        'https://s.example/a?resource=https%3A%2F%2Fbob%3AfakeV4lue%40g.example',
+        'https://s.example/a?resource=https%3A%2F%2F***%40g.example',
+      ],
+      ['https://p.example/fetch?url=https://maps.example/x?key=fakeV4lue', 'https://p.example/fetch?url=***?key=***'],
+      [
+        'https://s.example/a?client_id=a&redirect_uri=http://localhost:3000/cb?access_token=Ab1',
+        'https://s.example/a?client_id=a&redirect_uri=http://localhost:3000/cb?access_token=***',
+      ],
+      [
+        'https://g.example/import?url=https%3A%2F%2Foauth2%3AfakeV4lue%40g.example%2Fr.git',
+        'https://g.example/import?url=***',
+      ],
+      [
+        'https://a.example/h?target=https%3A%2F%2Fhooks.example%2FT01%2Fa1B2c3D4e5F6g7H8i9J0k1L2',
+        'https://a.example/h?target=***',
+      ],
+      ...['resource', 'redirect_uri'].flatMap((name): [string, string][] =>
+        [
+          'https%3A%2F%2Fg.example%2Fcb%3Ftoken%3DfakeV4lue',
+          'https%253A%252F%252Fg.example%252Fcb%253Ftoken%253DfakeV4lue',
+          'https%3A%2F%2Fg.example%2FT01%2Fa1B2c3D4e5F6g7H8i9J0k1L2',
+          'https://g.example/T01/a1B2c3D4e5F6g7H8i9J0k1L2',
+        ].map((v): [string, string] => [
+          'https://s.example/a?' + name + '=' + v,
+          'https://s.example/a?' + name + '=***',
+        ]),
+      ),
+    ])
+  })
+
+  test('a value of the config that stands in a name or a value of a URL shows no rest of the URL value', () => {
+    masked([['https://g.example/p?private_token=fakeV4lue', 'https://g.example/p?private_***=***']], {
+      GITLAB_AUTH_TYPE: 'token',
+    })
+    masked([['https://h.example/x?password=fakeword', 'https://h.example/x?***=***']], { AUTH_MODE: 'password' })
+    masked([['https://h.example/x?blob=Zz11Yy22fakeTenantId55', 'https://h.example/x?blob=***']], {
+      TENANT_KEY: 'fakeTenantId',
+    })
+  })
+
+  test('nothing of a value shows after a character that can end it', () => {
+    masked([
+      [
+        'jdbc:postgresql://db/shop?user=app&password=S3cr#et99zz',
+        'jdbc:postgresql://db/shop?user=app&password=***#***',
+      ],
+      ['jdbc:mysql://db/shop?password=S3cr"et99zz', 'jdbc:mysql://db/shop?password=***'],
+      ['jdbc:mysql://db/shop?password=S3cr<et99zz', 'jdbc:mysql://db/shop?password=***'],
+      ['https://a.example/v1?password=ab\\cd1234 failed', 'https://a.example/v1?password=*** failed'],
+      ['https://a.example/v1?password=ab&cd1234 failed', 'https://a.example/v1?password=***&*** failed'],
+      ['http://u:p?q w@proxy:3128', 'http://u:p?*** w@proxy:3128'],
+      ['{"u":"https://bob:S3","x":"y@z"}', '{"u":"https://bob:***","x":"y@z"}'],
+      [
+        '{"u":"https:\\/\\/a.example\\/v1?token=abc\\"def","n":1}',
+        '{"u":"https:\\/\\/a.example\\/v1?token=***","n":1}',
+      ],
+    ])
+  })
+
+  test('a short secret in a URL is hidden, and so is a value that is no word, number or date', () => {
+    const hidden = [
+      ...['p=S3cretPw', 'p=sesame', 'otp=123456', 'pin=4821', 'ticket=ST-1', 'hmac=3f2a', 'jwt=ab.cd.ef'],
+      ...['private_token=short', 'X-Amz-Security-Token=abc', 'apiKey=abc', 'accessToken=abc', '_authToken=abc'],
+      ...['t=Zx81kqPp', 'h=abcdefabcdefabcdefabcdefabcdefab', 'acct=1234567', 'data=ab+/cd+/efgh', 'to%6Ben=abc'],
+    ]
+    masked(hidden.map(part => ['https://a.example/x?' + part, 'https://a.example/x?' + part.split('=')[0] + '=***']))
+    masked(
+      [
+        'https://a.example/x?page=2&per_page=50&since=2026-12-29&v=v2&ver=1.2.3&sort=name,date&q=what+is%20new',
+        'https://a.example/x?author=octocat&keyword=redis&projectKey=AI&issueKey=AI-12',
+        'mongodb://db.example/x?authSource=admin&authMechanism=SCRAM-SHA-256',
+      ].map(url => [url, url]),
+    )
+  })
+
+  test('a time and the cache stamp of a dev server show in a URL', () => {
+    masked(
+      [
+        'https://a.example/x?since=2026-12-29T03:00:00Z&until=2026-12-29T23%3A59%3A59.000%2B08%3A00',
+        'at http://localhost:5173/src/App.tsx?t=1700000000000:10:5)',
+        'http://localhost:5173/node_modules/react.js?v=1700000000000',
+      ].map(url => [url, url]),
+    )
+    masked(
+      [
+        'since=2026-12-29Tsecret',
+        'token=2026-12-29T03:00:00Z',
+        't=170000000000',
+        'x=1700000000000',
+        'v=1700000000000abc',
+      ].map(part => ['https://a.example/x?' + part, 'https://a.example/x?' + part.split('=')[0] + '=***']),
+    )
+  })
+
+  test('a parameter name that says secret hides a plain word too', () => {
+    const names = [
+      ...['passphrase', 'Authorization', 'accesskey', 'secretkey', 'authkey', 'privatekey', 'passkey', 'dbpass'],
+      ...['userpwd', 'pswd', 'session_id', 'sid', 'creds', 'passcode', 'totp', 'mfa', 'authcode', 'auth_code'],
+      ...['verification_code', 'invite_code', 'one_time_code', 'basicauth'],
+    ]
+    masked(names.map(n => ['https://a.example/x?' + n + '=sesame', 'https://a.example/x?' + n + '=***']))
+    const url = 'https://a.example/x?error_code=E&author=octocat&projectKey=AI&authSource=admin&bypass_cache=no'
+    masked([[url, url.replace('bypass_cache=no', 'bypass_cache=***')]])
+  })
+
+  test('the sign-in links of AWS SSO, Slack, Microsoft, Google and a device come back whole', () => {
+    const google = [
+      'https://accounts.google.example/o/oauth2/v2/auth?response_type=code&client_id=1234-ab12.apps.example',
+      '&redirect_uri=http%3A%2F%2Flocalhost%3A8400%2Fcallback',
+      '&scope=openid%20https%3A%2F%2Fwww.googleapis.example%2Fauth%2Fdrive.readonly&state=af0ifjsldkjZ9x8c7v6b5',
+      '&access_type=offline&prompt=consent',
+    ].join('')
+    const links = [
+      'https://oidc.example.com/authorize?response_type=code&client_id=Ab12&scopes=sso%3Aaccount%3Aaccess',
+      'https://slack.example/oauth/v2/authorize?client_id=1.2&scope=chat:write&user_scope=search:read&state=q',
+      'https://login.example/authorize?client_id=x&login_hint=bob%40example.com&claims=%7B%22a%22%3A1%7D',
+      'https://auth.example/consent?consent_challenge=9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c',
+      google,
+      'https://sso.example/start?redirect_uri=' + encodeURIComponent(google),
+      'https://device.example/?user_code=ABCD-EFGH',
+    ]
+    masked(links.map(link => ['open ' + link + ' then retry', 'open ' + link + ' then retry']))
+  })
+
+  test('an anchor stays, and a bare part that can be a key is hidden', () => {
+    const anchors = [
+      ...['issuecomment-1234567890', 'discussion_r1234567890', 'section-3-2-how-to-configure-oauth2'],
+      ...['create-an-issue', 'L10-L20', 'installation'],
+    ]
+    masked(anchors.map(a => ['https://a.example/d#' + a, 'https://a.example/d#' + a]))
+    const keys = [
+      ...['kZq9XyPlmnQrStUvWxYzAbCdEfGhIjKlMnOpQrSt012', 'kZqXyPlmnQrStUvWxYzAbCdEfGh', 'Kq9z-Xy1', 'T0kEn9xQ'],
+      ...['5WZ8KyeZnC1y8PJmQAKYEtHxkUgGNNJxpZJB4d2vCFq9', '/reset', 'token:abc123xyz'],
+    ]
+    masked(keys.map(k => ['https://a.example/d#' + k, 'https://a.example/d#***']))
+  })
+
+  test('text that is no URL stays, and a URL that a line break splits still hides its value', () => {
+    masked(
+      [
+        'SyntaxError: a?b:c && x?y=1:z=2 ; if(a&&token=b) ; n&key==3',
+        'use ?key=value&author=name, or a ?password=hunter2 of your own',
+        "syntax error at or near '?' in SELECT * FROM t WHERE id=?token AND a&auth=1",
+        'void f(std::string&token=x); #define key=1; #pass=2',
+        'Invalid regex /(?<key>\\w+)(?=a)/ at C:\\src\\C#\\x?d=1',
+      ].map(text => [text, text]),
+    )
+    masked([
+      ['to https://a.example/v1?a=1\n&sig=fakeV4lue failed', 'to https://a.example/v1?a=1\n&sig=*** failed'],
+      ['{"m":"https://a.example/v1?a=1\\n  &sig=fakeV4lue"}', '{"m":"https://a.example/v1?a=1\\n  &sig=***"}'],
+      ['GET /v1/items?token=fakeV4lue failed', 'GET /v1/items?token=*** failed'],
+      ['打开https://a.example/x?page=2，然后重试', '打开https://a.example/x?page=2，然后重试'],
+    ])
+  })
+
+  test('a value of the config that reads as a login, a key or a hook is hidden', () => {
+    for (const value of [
+      ...['admin:Summer2026', 'PRO-8F3K-2L9M-Q4X7', 'ak-7f3b9-x2k4', 'acme_9f8a7b_2c3d4e', '9f:8a:7b:6c:5d'],
+      'https://hooks.zapier.com/hooks/catch/1234567/bx9k2lp/',
+    ])
+      masked([['got ' + value, 'got ***']], { VALUE: value })
+  })
+
+  test('a long text of URLs takes no long time and does not overflow', () => {
+    for (const text of [
+      'https://' + 'a'.repeat(16_000_000),
+      'https://a.example/x?page=2&token=abc#a '.repeat(25_000),
+      '%3A%2F%2F' + 'a%'.repeat(500_000),
+    ]) {
+      const from = performance.now()
+      redact(text, stdio([]))
+      assert.ok(performance.now() - from < 10_000, text.slice(0, 20))
+    }
+  })
+
+  test('the masking of a URL takes no long time on a long text', () => {
+    for (const text of [
+      '?'.repeat(100_000),
+      '?a='.repeat(33_000),
+      '?a=' + '.'.repeat(100_000) + 'x',
+      '://a:'.repeat(20_000),
+      '://'.repeat(33_000),
+      '%3F'.repeat(33_000),
+      '%26a%3D'.repeat(14_000),
+      '#' + 'a1'.repeat(50_000),
+    ]) {
+      const from = performance.now()
+      redact(text, stdio([]))
+      assert.ok(performance.now() - from < 1000, text.slice(0, 12))
+    }
   })
 
   test('a secret inside an argument of several words is hidden, and the other words stay', () => {
