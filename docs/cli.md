@@ -157,7 +157,7 @@ checks come in this order:
 3. `servers`: doctor connects to each server in parallel. Each line shows the tool count, the login command or the
    reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, which is the default, a connected line ends
    with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
-   For common `npx` and `uvx` commands, doctor also checks the configured reference server versions.
+   For common `npx` and `uvx` commands, also behind `cmd /c`, doctor also checks the configured reference server versions.
    It warns about old or unpinned [Filesystem, Fetch and Git versions](install.md#configure-downstream-servers).
    The Git trust warning also applies to the latest version.
    This check reads the command arguments. It does not verify installed versions or prevent startup.
