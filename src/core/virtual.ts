@@ -290,6 +290,13 @@ const hiddenIn = (view: Virtual, f: SavedFunction, keys: ReadonlySet<string>): s
  */
 export type Dropped = (name: string, key: string, holder: string, shownAs?: string) => void
 
+/** Why a view leaves a saved function out, after its name: who holds the key or tool, and what it is (`Dropped` gives both). */
+export const leftOutWhy = (name: string, key: string, holder: string, shownAs?: string): string => {
+  const who = holder === name ? 'it' : `lib.${holder}, which it takes,`
+  const what = key.startsWith('mcp__') ? 'tool' : 'server'
+  return `${who} names the ${what} ${key}, ${shownAs === undefined ? 'outside it' : `which the view calls ${shownAs}`}`
+}
+
 /**
  * The saved functions that a view has: those where neither the function nor one that it takes from `lib` holds the key of a hidden
  * server in its code, a tool of one in its description, or the full name of a hidden tool. `dropped` gets each other one: its

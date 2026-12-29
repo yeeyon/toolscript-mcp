@@ -4,7 +4,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { functionsInView, modelConfig, realKey, type Virtual } from '../core/virtual.ts'
+import { functionsInView, leftOutWhy, modelConfig, realKey, type Virtual } from '../core/virtual.ts'
 import { toolLines, type ServerState, type SettledState, type ToolHint } from '../core/catalog.ts'
 import { loginReason, protocolOf, type Config, type ServerEntry, type ServerKey } from '../core/config.ts'
 import { usedFunctions, type SavedFunction } from '../core/functions.ts'
@@ -123,10 +123,9 @@ export const missingServers = (
 export const leftOut = (fn: SavedFunction, view: Virtual | undefined, home: string): string | undefined => {
   let why: string | undefined
   const others = readFunctions(home, () => {}).filter(f => f.name !== fn.name)
-  functionsInView([fn, ...others], view, (name, key, holder) => {
+  functionsInView([fn, ...others], view, (name, key, holder, shownAs) => {
     if (name !== fn.name) return
-    const who = holder === name ? 'it' : `lib.${holder}, which it uses,`
-    why = `lib.${name} is left out of the virtual server ${view!.name}: ${who} names the server ${key}, which is outside it`
+    why = `lib.${name} is left out of the virtual server ${view!.name}: ${leftOutWhy(name, key, holder, shownAs)}`
   })
   return why
 }

@@ -1133,7 +1133,10 @@ test('functions try in a view refuses a draft that the view would leave out', as
   assert.match(tried.text, /lib\.draftNote is left out of the virtual server uat: it names the server grafana-sit/)
   assert.deepEqual(started(s), [], 'a server started')
   const wrapped = await cli(s, ['run', '--fn', 'wrapsIt', '--virtual', 'uat'])
-  assert.match(wrapped.text, /lib\.wrapsIt is left out .*: lib\.sitThings, which it uses, names the server grafana-sit/)
+  assert.match(
+    wrapped.text,
+    /lib\.wrapsIt is left out .*: lib\.sitThings, which it takes, names the server grafana-sit/,
+  )
 })
 
 test('a program in a view takes a hidden function as one that nobody saved, and a refused run keeps the view', async () => {
@@ -2238,6 +2241,26 @@ test('run --virtual marks a call that a rule of the view refused', async () => {
   const [refusedCall] = runLines(s).at(-1).calls
   assert.equal(refusedCall.decision, 'unapproved')
   assert.equal(refusedCall.view, true)
+})
+
+test('run --fn says whether a view hides a server or a tool, and the name that it gives a server', async () => {
+  const s = setup({ extra: true })
+  const why = async (name, view) => {
+    const { code, text } = await cli(s, ['run', '--fn', name, '--virtual', view])
+    assert.equal(code, 1, text)
+    return text
+  }
+  assert.match(
+    await why('sitThings', 'uat'),
+    /lib\.sitThings is left out .*: it names the server grafana-sit, outside it/,
+  )
+  assert.match(await why('exportsIt', 'narrow'), /it names the tool mcp__tracker__secret_export, outside it/)
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  // The name of the view is free: the server that the config calls so is gone.
+  delete config.mcpServers.tracker
+  config.virtual = { renamed: { servers: { tracker: { from: 'grafana-uat' } } } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  assert.match(await why('seenThings', 'renamed'), /it names the server grafana-uat, which the view calls tracker/)
 })
 
 let failed = 0

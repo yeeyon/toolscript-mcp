@@ -4,7 +4,7 @@
 import { signatureOf, usedFunctions, type SavedFunction } from './functions.ts'
 import { printableText } from './policy.ts'
 import { clean } from './skills.ts'
-import { functionsInView, namedOutside, type Virtual } from './virtual.ts'
+import { functionsInView, leftOutWhy, namedOutside, type Virtual } from './virtual.ts'
 
 export type ViewTool = { readonly function: string; readonly input?: Readonly<Record<string, unknown>> }
 
@@ -72,9 +72,8 @@ export const planViewTools = (
   | { readonly ok: true; readonly tools: readonly PlannedTool[]; readonly functions: readonly SavedFunction[] }
   | { readonly ok: false; readonly errors: readonly string[] } => {
   const left = new Map<string, string>()
-  const inside = functionsInView([...saved], view, (name, key, holder) => {
-    const who = holder === name ? 'it' : `lib.${holder}, which it uses,`
-    left.set(name, `lib.${name} is left out of this virtual server: ${who} names the ${outsideName(key)}, outside it`)
+  const inside = functionsInView([...saved], view, (name, key, holder, shownAs) => {
+    left.set(name, `lib.${name} is left out of this virtual server: ${leftOutWhy(name, key, holder, shownAs)}`)
   })
   const byName = new Map(inside.map(f => [f.name, f]))
   const errors: string[] = []
