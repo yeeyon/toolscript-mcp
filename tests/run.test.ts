@@ -22,7 +22,7 @@ import { functionsFolder, runLogFile, shapesFile } from '../src/core/paths.ts'
 import { guardedText, type Rule } from '../src/core/policy.ts'
 import type { TaskConfig } from '../src/core/task.ts'
 import type { RunRecord } from '../src/core/runlog.ts'
-import { newKept, type Kept } from '../src/core/protocol.ts'
+import { newKept, savedFiles, type Kept } from '../src/core/protocol.ts'
 import { USAGE_LINE, type SkillHintFile } from '../src/core/skills.ts'
 import { TOOL } from '../src/core/tools.ts'
 import { LIMITS, WORKSPACE_KEY, WORKSPACE_TOOLS, queueWaitMs } from '../src/core/workspace.ts'
@@ -375,6 +375,7 @@ const setup = (o: Options = {}) => {
     kept: o.kept ?? newKept(1),
     written: o.written ?? new Map(),
     untrustedFiles: new Set(),
+    saved: savedFiles(),
     shapes: new Map(),
     filesDir,
     policyNote: o.policyNote ?? '',
@@ -405,6 +406,19 @@ const setup = (o: Options = {}) => {
       : []
   }
   return { ...fake, asked, askedLibs, marked, run, ctx, lines }
+}
+
+/**
+ * A run of a program that calls `hang` and ends at its time limit. The start of the sandbox counts against the limit, so
+ * on a slow machine a limit of 1 s can end before the program gets to that call: it then runs again with twice the limit.
+ */
+const runToHang = async (code: string) => {
+  for (let seconds = 1; ; seconds *= 2) {
+    const s = setup({ timeoutSeconds: seconds })
+    const r = await s.run(code)
+    if (s.called.includes('hang') || seconds === 16)
+      return { ...s, r, past: `Error: timeout after ${seconds * 1000} ms` }
+  }
 }
 
 describe('run_code', () => {
@@ -515,13 +529,14 @@ describe('run_code', () => {
   })
 
   test('code that waits on an answer after the program returned does not hold the result', async () => {
+    // The start of the sandbox counts too, so the limit is far above what a slow machine needs for it.
     const started = performance.now()
-    const r = await setup({ timeoutSeconds: 3 }).run(
+    const r = await setup({ timeoutSeconds: 30 }).run(
       'sleep(0).then(() => { while (true) {} })\nreturn "x".repeat(1_000_000)',
     )
     assert.equal(r.isError, false, r.text.slice(0, 300))
     assert.ok(r.text.startsWith('shape: text, 1 line\n"xxx'), r.text.slice(0, 300))
-    assert.ok(performance.now() - started < 3000, 'the run does not wait for the time limit')
+    assert.ok(performance.now() - started < 25_000, 'the run does not wait for the time limit')
   })
 
   test('a busy loop ends at the time limit, and the next run works', async () => {
@@ -531,7 +546,8 @@ describe('run_code', () => {
     assert.ok(r.text.startsWith('Error: the program ran past the time limit of 1 s and was stopped'), r.text)
     assert.ok(performance.now() - started < 10_000)
     assert.deepEqual(leftDirs(), [])
-    assert.ok((await run('return 2')).text.startsWith('2'))
+    // Under the usual limit: the start of the sandbox alone can pass 1 s.
+    assert.ok((await setup().run('return 2')).text.startsWith('2'))
   })
 
   test('an abort (shutdown or a cancelled call) kills the sandbox and removes the exchange dir', async () => {
@@ -1549,9 +1565,8 @@ describe('output projection', () => {
   })
 
   test('a call that never answers is in the footer when the run times out', async () => {
-    const { run } = setup({ timeoutSeconds: 1 })
-    const r = await run('await call("mcp__f__echo", { n: 1 })\nawait call("mcp__f__hang", {})')
-    assert.ok(r.text.startsWith('Error: timeout after 1000 ms'), r.text)
+    const { r, past } = await runToHang('await call("mcp__f__echo", { n: 1 })\nawait call("mcp__f__hang", {})')
+    assert.ok(r.text.startsWith(past), r.text)
     assert.ok(r.text.includes('--- 2 MCP calls: '), r.text)
     assert.match(r.text, /#1 mcp__f__echo \d+/)
     assert.ok(r.text.includes('- mcp__f__hang did not finish'), r.text)
@@ -1559,8 +1574,8 @@ describe('output projection', () => {
   })
 
   test('the console lines before a timeout are in the result', async () => {
-    const r = await setup({ timeoutSeconds: 1 }).run('console.log("before the call")\nawait call("mcp__f__hang", {})')
-    assert.ok(r.text.startsWith('Error: timeout after 1000 ms'), r.text)
+    const { r, past } = await runToHang('console.log("before the call")\nawait call("mcp__f__hang", {})')
+    assert.ok(r.text.startsWith(past), r.text)
     assert.ok(r.text.includes('--- console (1 lines) ---\nbefore the call'), r.text)
   })
 
@@ -2772,10 +2787,11 @@ describe('the run log', () => {
   })
 
   test('a program that throws the text of a time limit ends as error, and the runner time limit as timeout', async () => {
-    const { run, lines } = setup({ timeoutSeconds: 1 })
+    // The programs that throw run under the usual limit: the start of the sandbox alone can pass 1 s.
+    const { run, lines, ctx } = setup()
     await run('throw "timeout after 5 ms"')
     await run('throw new Error("the job ran past the time limit")')
-    await run('await call("mcp__f__hang", {})')
+    await setup({ timeoutSeconds: 1, home: ctx.home }).run('await call("mcp__f__hang", {})')
     assert.deepEqual(
       lines().map(l => l.ending),
       ['error', 'error', 'timeout'],

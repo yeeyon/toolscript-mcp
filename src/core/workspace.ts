@@ -105,6 +105,7 @@ export type WorkspaceCode =
   | 'not-folder'
   | 'too-large'
   | 'binary'
+  | 'not-image'
   | 'encoding'
   | 'root-changed'
   | 'unavailable'
@@ -685,6 +686,18 @@ export const WORKSPACE_TOOLS = {
       required: ['path', 'content', 'hash', 'encoding', 'size'],
     },
   },
+  // No outputSchema: call() gives { value, attachments } for an image, so a schema of the value alone would mislead.
+  read_image: {
+    class: 'read',
+    description:
+      'Read one image file, such as a screenshot: PNG, JPEG, GIF or WebP, at most 4 MiB, typed by its first bytes. call() returns { value: { path, mimeType, bytes, hash }, attachments: [image] }. readFile(attachments[0].file, "base64") gives a tool its bytes. Return the image to see it.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: pathArg('The file, relative to the workspace root, with /.') },
+      required: ['path'],
+      additionalProperties: false,
+    },
+  },
   stat: {
     class: 'read',
     description: 'Tell what a path is: file, folder, other or missing, and the size of a file. A link is refused.',
@@ -849,7 +862,47 @@ export const WORKSPACE_TOOLS = {
 
 export type WorkspaceToolName = keyof typeof WORKSPACE_TOOLS
 
+// Each clause of a text of the Workspace that names another of its tools: the tool, the clause, and what the text says when
+// the process has no such tool (a virtual server, issue #203). The errors and the tool descriptions both pass here.
+export const NAMING: readonly (readonly [WorkspaceToolName, string, string])[] = [
+  ['list', ' Call list with no path to see the folders at the workspace root.', ''],
+  ['read', ' Read it again, then redo the change', ' Redo the change with its new hash'],
+  ['read', ' Read it again before any other change', ' Check it before any other change'],
+  ['read', ', read it and pass its hash as expectedHash', ', pass its hash as expectedHash'],
+  ['read', ', as read returns it', ''],
+  ['read', 'read the file and pass its hash', 'pass the hash of the file'],
+  ['read', 'The hash that read returned', 'The hash of the file'],
+  ['read', 'Needs the hash from read:', 'Needs the hash of the file:'],
+  ['read', 'the file as read and', 'the file and'],
+  ['edit', ', as edit takes them,', ''],
+  ['run_task', ': call run_task', ''],
+  ['start_task', ': call start_task', ''],
+  ['start_task', 'that start_task started', 'that runs in the background'],
+  ['start_task', 'that start_task returned', 'of a started task'],
+  ['read_task', 'Follow it with read_task, then call again', 'Call again'],
+  ['read_task', ', and read it with read_task in the next one', ''],
+]
+
+/** `text` with each clause that names a tool that `shows` leaves out replaced. No `shows` is the flat config: the same text. */
+export const viewText = (text: string, shows: ((tool: WorkspaceToolName) => boolean) | undefined): string =>
+  shows === undefined
+    ? text
+    : NAMING.reduce((out, [tool, named, bare]) => (shows(tool) ? out : out.replaceAll(named, bare)), text)
+
 export const WORKSPACE_TOOL_NAMES = Object.keys(WORKSPACE_TOOLS) as WorkspaceToolName[]
+
+/** The full names of the tools that the Workspace of this section can list: a change tool and a task tool need a grant. */
+export const workspaceNames = ({ roots }: WorkspaceConfig): string[] => {
+  const tasks = roots.flatMap(r => r.tasks ?? [])
+  const has: Partial<Record<WorkspaceToolName, boolean>> = {
+    edit: roots.some(r => r.write),
+    write: roots.some(r => r.write),
+    run_task: tasks.some(t => !t.background),
+    start_task: tasks.some(t => t.background),
+    read_task: tasks.some(t => t.background),
+  }
+  return WORKSPACE_TOOL_NAMES.filter(name => has[name] ?? true).map(name => `mcp__${WORKSPACE_KEY}__${name}`)
+}
 
 /** The full names of the tools of one class, as a program calls them. */
 export const toolsOfClass = (toolClass: ToolClass): string[] =>

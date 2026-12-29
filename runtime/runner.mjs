@@ -393,6 +393,14 @@ try {
 
   start(compileProgram(input.code))
 
+  const readAnswer = (id, answers) => {
+    try {
+      const text = fs.readFileSync(path.join(xdir, `r${id}.json`), 'utf8')
+      JSON.parse(text) // It fails while the host still writes.
+      answers.set(id, text)
+    } catch {}
+  }
+
   // Answer delivery: poll the exchange dir for the host's result files.
   // With a rejection unhandled and nothing pending, no code of the program runs
   // again: its handler cannot come. One full turn passes before the run ends.
@@ -401,21 +409,17 @@ try {
     const stuck = rejected.size > 0 && waiting.size === 0 && sleeping === 0
     if (stuck && wasStuck) finish({ t: 'done', value: 'null', logs: linesOf(String(logsOf())) })
     wasStuck = stuck
-    for (const id of waiting) {
-      const file = path.join(xdir, `r${id}.json`)
-      let text
-      try {
-        text = fs.readFileSync(file, 'utf8')
-      } catch {
-        continue
-      }
-      try {
-        JSON.parse(text)
-      } catch {
-        continue
-      } // still being written
+    // An answer can come after the look for it and before the look for a later one. The program can end on the later one,
+    // so it looks again until a pass finds nothing new: what failed before the last answer is in then.
+    const answers = new Map()
+    let found
+    do {
+      found = answers.size
+      for (const id of waiting) if (!answers.has(id)) readAnswer(id, answers)
+    } while (answers.size > found)
+    for (const id of [...answers.keys()].sort((a, b) => a - b)) {
       waiting.delete(id)
-      deliver(id, text)
+      deliver(id, answers.get(id))
     }
     if (finished) clearInterval(timer)
   }, POLL_MS)

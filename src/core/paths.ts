@@ -3,6 +3,9 @@
 // the loaders and the hint-file guard always name the same folders.
 // tests/code.check.mjs fails when another file in src/core types one out.
 
+/** The server key of toolscript-mcp in a client config. Here, a leaf, so `config.ts` needs no import of `tools.ts`. */
+export const SERVER_NAME = 'toolscript'
+
 const APP = '.toolscript-mcp'
 const HINTS = 'hints'
 const FUNCTIONS = 'functions'
@@ -43,6 +46,9 @@ export const pendingHintsFolder = (home: string): string => appPath(home, HINTS,
 
 /** The lock file of `toolscript-mcp hints approve|discard --apply`: one of them changes the hint folder at a time. */
 export const hintsLockFile = (home: string): string => appPath(home, 'hints.lock')
+
+/** The folder of the session folders of `saveFile` under HOME. */
+export const filesFolder = (home: string): string => appPath(home, 'files')
 
 /** The saved-function folder under HOME. */
 export const functionsFolder = (home: string): string => appPath(home, FUNCTIONS)

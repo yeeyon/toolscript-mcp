@@ -37,7 +37,8 @@ import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { CONNECT_TIMEOUT_MS, listAll, serverFetch } from './downstream.ts'
 import { isLoopbackHttp, oauthProvider, readStore, storeFile, type Stored } from './oauth.ts'
-import { loadConfig } from './start.ts'
+import { configOf, loadViewConfig } from './start.ts'
+import { inViewKey } from '../core/virtual.ts'
 
 export const LOGIN_USAGE = 'usage: toolscript-mcp login <server> [--config <path>] [--help]'
 
@@ -65,15 +66,15 @@ const STILL_ASKS = 'the server still asks for a login after the token exchange'
 /** A failed step of the login whose message is the whole reason: it did not end in time, or got broken metadata. */
 class Reason extends Error {}
 
-/** Why the login of a server that answered without a token did not start, as the end of a sentence. */
-const notStarted = (err: unknown, url: string): string => {
-  if (err instanceof Reason) return err.message
+/** Hide server text before adding our own help link, whose fragment must stay intact. */
+const notStarted = (err: unknown, url: string, hide: (text: string) => string): string => {
+  if (err instanceof Reason) return hide(err.message)
   const text = failure(err)
   if (text === NO_REGISTRATION)
     return 'its authorization server has no dynamic client registration. Calls that need a token need "clientId" in "oauth": see "OAuth login" at https://github.com/yeeyon/toolscript-mcp/blob/main/docs/auth.md#oauth-login'
   const other = OTHER_RESOURCE.exec(text)?.[1]
-  if (other !== undefined) return `its protected-resource metadata is for ${other}, not ${url}`
-  return `the login did not start: ${text.replace(/\.$/, '')}`
+  if (other !== undefined) return `its protected-resource metadata is for ${hide(other)}, not ${hide(url)}`
+  return `the login did not start: ${hide(text.replace(/\.$/, ''))}`
 }
 
 /**
@@ -247,15 +248,20 @@ const takesOAuth = async (url: string, fetchFn: FetchLike): Promise<boolean> => 
   }
 }
 
-type Found = { readonly key: ServerKey; readonly server: HttpServer; readonly oauth: OAuth }
+type Found = {
+  readonly key: ServerKey
+  readonly server: HttpServer
+  readonly oauth: OAuth
+  readonly shown: (tools: readonly { readonly name: string }[]) => readonly unknown[]
+}
 
 /** The HTTP server `name` of the config and its OAuth entry, or why it cannot log in. */
 const serverOf = (name: string, file: string, io: LoginIo): Found | string => {
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform)
   if (!loaded.ok) return loaded.lines.join('\n')
   const key = serverKey(name)
   const entry = key === undefined ? undefined : loaded.config.servers.get(key)
-  if (key === undefined || entry === undefined) return `the config ${file} has no server "${name}"`
+  if (key === undefined || entry === undefined) return `${configOf(loaded.config, file)} has no server "${name}"`
   if (entry.kind === 'invalid') return `${name}: ${invalidReason(entry.errors)}`
   if (entry.kind === 'stdio') return `${name} is a stdio server. Only an HTTP server logs in with OAuth.`
   if (entry.kind === 'workspace') return `${name} is the built-in Workspace. It needs no login.`
@@ -263,7 +269,10 @@ const serverOf = (name: string, file: string, io: LoginIo): Found | string => {
     return `${name} signs its requests with AWS credentials (SigV4), so it needs no login. For an SSO profile, run: aws sso login --profile ${entry.sigv4.profile}`
   if (entry.oauth === undefined)
     return `${name} does not log in with OAuth: it has headers, or "oauth": false. To log in, remove an Authorization header and set "oauth": true.`
-  return { key, server: entry, oauth: entry.oauth }
+  // The count that login prints is of the tools that the view has.
+  const view = loaded.config.virtual
+  const shown = (tools: readonly { readonly name: string }[]) => tools.filter(t => inViewKey(view, key, t.name))
+  return { key, server: entry, oauth: entry.oauth, shown }
 }
 
 /** Runs login with these arguments and returns the exit code. */
@@ -294,7 +303,7 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
     io.print(found)
     return 1
   }
-  const { key, server, oauth } = found
+  const { key, server, oauth, shown } = found
   const store = storeFile(io.home, key, server.url)
   const state = randomBytes(32).toString('base64url')
   const kept = portOf((await readStore(store).catch(() => ({}) as Stored)).client?.redirectUrl)
@@ -386,7 +395,7 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
     await client?.close()
     client = undefined
     if (listed !== undefined) {
-      const tools = plural(listed.length)
+      const tools = plural(shown(listed).length)
       // These steps run outside a connect, so they share one time limit: a stalled well-known URL ends the login.
       const fetchFn = within(plain, limitMs, 'the login did not start')
       try {
@@ -398,10 +407,9 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
         await auth(provider, { serverUrl: server.url, fetchFn })
       } catch (err) {
         // Exit 1: the server takes OAuth tokens and login stored none, so its calls that need one still fail.
+        const why = notStarted(err, server.url, hide)
         io.print(
-          hide(
-            `login to ${key} failed: it answered without a token and has ${tools}, but ${notStarted(err, server.url)}. No tokens were stored.`,
-          ),
+          `login to ${key} failed: it answered without a token and has ${tools}, but ${why}. No tokens were stored.`,
         )
         return 1
       }
@@ -442,7 +450,7 @@ export const runLogin = async (args: readonly string[], io: LoginIo): Promise<nu
     if (client === undefined) throw new Error(STILL_ASKS)
     const tools = await listAll(client)
     const mode = io.platform === 'win32' ? '' : ' (mode 0600)'
-    io.print(`Logged in to ${key}. It has ${plural(tools.length)}. The tokens are in ${store}${mode}.`)
+    io.print(`Logged in to ${key}. It has ${plural(shown(tools).length)}. The tokens are in ${store}${mode}.`)
     return 0
   } catch (err) {
     io.print(`login to ${key} failed: ${hide(failure(err))}`)

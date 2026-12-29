@@ -7,11 +7,11 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.6** — Run a saved program from a shell, a git hook or CI with no model: [`toolscript-mcp run`](docs/cli.md#run).
-It keeps the sandbox and the policy of a session.
+**New in 1.1.7** — Give each client entry only the servers and tools of one environment with a [virtual server](docs/virtual.md).
+Update each client entry that reads your config to 1.1.7 before you add the first one.
 
-Give a long build or test run its own [background task](docs/workspace.md#background-tasks). A client with a 60-second tool limit can wait for it.
-`toolscript-mcp onboard tasks` finds these commands in your project and sets up the ones that you choose.
+Claude Code and Codex now see [the tools that they need](docs/show-tools.md) before they search, so a task takes fewer model requests.
+A server removes `saveFile` folders that no session used for [7 days](docs/configuration.md#old-files-of-savefile). Copy a file that you want to keep.
 
 [MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
 Both features are experimental and off by default.
@@ -29,6 +29,7 @@ measurement is [issue 229](https://github.com/yeeyon/toolscript-mcp/issues/229).
 - **Two tools.** `search_tools` finds downstream tools and shows their argument types. `run_code` runs an async JavaScript program. A 2026-07-28 connection with Skills on lists a third, `add_hint`, that proposes a hint for you to [approve](docs/skills.md#hint-proposals).
 - **Servers.** Local stdio and remote HTTP servers, with OAuth login or AWS SigV4 signing.
 - **Policy.** Ordered `allow`, `deny` and `ask` rules check each nested call.
+- **Virtual servers.** One client entry sees only the servers and tools of one environment. See [Virtual servers](docs/virtual.md).
 - **Results.** Compact output, `await recall(n)` for kept results and `await saveFile(name, data)` for exports.
 - **Local development.** The built-in [Workspace](docs/workspace.md#workspace) lists, searches and reads the files of one folder. With a write grant, it edits them. It is off by default.
 - **Clients.** Claude Code, Claude Desktop, Cursor and Codex. See [Client setup](docs/install.md#client-setup). A manual smoke test passed in Codex CLI 0.171.0 with `codex exec`. See the [result](bench/CODEX.md#smoke-test-result).
@@ -161,10 +162,12 @@ Claude Desktop, Cursor and Codex need a different entry. Read [Client setup](doc
 | Page | Sections |
 | --- | --- |
 | [Install](docs/install.md) | [From npm](docs/install.md#from-npm), [Move an existing clone setup to npm](docs/install.md#move-an-existing-clone-setup-to-npm), [With the Claude Code plugin](docs/install.md#with-the-claude-code-plugin), [Set up with one prompt](docs/install.md#set-up-with-one-prompt), [Client setup](docs/install.md#client-setup), [Configure downstream servers](docs/install.md#configure-downstream-servers), [From source](docs/install.md#from-source), [Demo server](docs/install.md#demo-server) |
-| [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run), [onboard](docs/cli.md#onboard), [skills export](docs/cli.md#skills-export-and-skills-remove), [functions check and try](docs/cli.md#functions-check-and-functions-try) |
+| [Command line](docs/cli.md) | [init](docs/cli.md#init), [Doctor](docs/cli.md#doctor), [Check a server and a run](docs/cli.md#check-a-server-and-a-run), [onboard](docs/cli.md#onboard), [skills export](docs/cli.md#skills-export-and-skills-remove), [functions check and try](docs/cli.md#functions-check-and-functions-try), [virtual list and virtual check](docs/cli.md#virtual-list-and-virtual-check), [run](docs/cli.md#run) |
 | [Configuration](docs/configuration.md) | [The policy](docs/configuration.md#the-policy), [Tools that require a person](docs/configuration.md#tools-that-require-a-person), [With Claude Code auto mode](docs/configuration.md#with-claude-code-auto-mode), [Files of a program](docs/configuration.md#files-of-a-program), [Non-text results](docs/configuration.md#non-text-results), [Untrusted text](docs/configuration.md#untrusted-text), [The config file](docs/configuration.md#the-config-file), [Run log](docs/configuration.md#run-log), [Learned result shapes](docs/configuration.md#learned-result-shapes), [Guarded folders](docs/configuration.md#guarded-folders) |
+| [Virtual servers](docs/virtual.md) | [Set one up](docs/virtual.md#set-one-up), [Rules](docs/virtual.md#rules), [One name for twins](docs/virtual.md#one-name-for-twins), [Saved functions as tools](docs/virtual.md#saved-functions-as-tools) |
 | [Protocol](docs/protocol.md) | [Go back to 1.0.5](docs/protocol.md#go-back-to-105), [The default and the two variables](docs/protocol.md#the-default-and-the-two-variables), [What a link ends on](docs/protocol.md#what-a-link-ends-on), [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection), [Roots and the Workspace on a 2026-07-28 connection](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection), [MCP Tasks](docs/protocol.md#mcp-tasks), [What auto does not do yet](docs/protocol.md#what-auto-does-not-do-yet) |
 | [Skills](docs/skills.md) | [What toolscript-mcp serves](docs/skills.md#what-toolscript-mcp-serves), [Which skills a session gets](docs/skills.md#which-skills-a-session-gets), [See them](docs/skills.md#see-them), [Turn Skills off](docs/skills.md#turn-skills-off), [Turn a local skill into a function](docs/skills.md#turn-a-local-skill-into-a-function), [Claude Code](docs/skills.md#claude-code), [Permission](docs/skills.md#permission) |
+| [Tools up front](docs/show-tools.md) | [What shows](docs/show-tools.md#what-shows), [Where it shows](docs/show-tools.md#where-it-shows), [When it is computed](docs/show-tools.md#when-it-is-computed), [Turn it off](docs/show-tools.md#turn-it-off) |
 | [Sharing](docs/sharing.md) | [Shared servers](docs/sharing.md#shared-servers), [Lazy start](docs/sharing.md#lazy-start), [Idle shutdown](docs/sharing.md#idle-shutdown-for-stateless-servers), [Child guard](docs/sharing.md#child-guard) |
 | [Authentication](docs/auth.md) | [OAuth login](docs/auth.md#oauth-login), [AWS SigV4](docs/auth.md#aws-sigv4) |
 | [Sandbox and limits](docs/sandbox.md) | [Sandbox](docs/sandbox.md#sandbox), [Limits](docs/sandbox.md#limits) |

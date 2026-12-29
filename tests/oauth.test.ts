@@ -11,7 +11,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { parseConfig, type Config, type ServerConfig, type ServerKey } from '../src/core/config.ts'
-import { newKept } from '../src/core/protocol.ts'
+import { newKept, savedFiles } from '../src/core/protocol.ts'
 import { connectAll, type ConnectOptions, type Downstream } from '../src/host/downstream.ts'
 import { runLogin } from '../src/host/login.ts'
 import { storeFile } from '../src/host/oauth.ts'
@@ -112,6 +112,7 @@ const setup = (fake: Fake, entry: Record<string, unknown> = {}, env: Record<stri
       kept: newKept(1),
       written: new Map(),
       untrustedFiles: new Set(),
+      saved: savedFiles(),
       shapes: new Map(),
       filesDir: path.join(home, 'files'),
       policyNote: '',
@@ -398,6 +399,18 @@ describe('login', () => {
       s.lines.join('\n'),
       `login to fake failed: it answered without a token and has 1 tool, but its protected-resource metadata is for https://other.example.com/mcp, not ${fake.url}. No tokens were stored.`,
     )
+    assert.equal(fake.seen.authorizations.length, 0)
+  })
+
+  test('a resource URL from the server keeps no secret of its query or fragment in the login error', async () => {
+    const fake = await startFake()
+    fake.change.anonymous = 'list'
+    fake.change.resource = 'https://other.example.com/mcp?key=fake-query#access_token=fake-fragment'
+    const s = setup(fake)
+    assert.equal(await s.login(cancel()), 1, s.lines.join('\n'))
+    const reason = s.lines.join('\n')
+    assert.match(reason, /https:\/\/other\.example\.com\/mcp\?key=\*\*\*#\*\*\*/)
+    assert.doesNotMatch(reason, /fake-query|fake-fragment/)
     assert.equal(fake.seen.authorizations.length, 0)
   })
 

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { after, test } from 'node:test'
 import { COMMAND_PAIR } from '../src/core/background.ts'
 import type { Config, ServerKey } from '../src/core/config.ts'
-import { newKept } from '../src/core/protocol.ts'
+import { newKept, savedFiles } from '../src/core/protocol.ts'
 import { runLogFile } from '../src/core/paths.ts'
 import type { RunRecord } from '../src/core/runlog.ts'
 import type { ServerState } from '../src/core/catalog.ts'
@@ -95,6 +95,7 @@ const rig = (o: Rig = {}) => {
     kept: newKept(1),
     written: new Map(),
     untrustedFiles: new Set(),
+    saved: savedFiles(),
     shapes: new Map(),
     filesDir: path.join(ROOT, 'files'),
     policyNote: '',

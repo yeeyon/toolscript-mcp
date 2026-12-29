@@ -24,6 +24,14 @@ Neither variable is a config key. Version 1.0.5 refuses a config with an unknown
 
 With `auto`, the default, a client that sends `server/discover` first gets a session of the 2026-07-28 protocol. Claude Code does this. The session has the same two tools, the same instructions and the same results. A client that sends `initialize` first gets the session of 1.0.5.
 
+### Kotlin SDK 0.17.0
+
+The [Kotlin SDK 0.17.0](https://github.com/modelcontextprotocol/kotlin-sdk/releases/tag/0.17.0) client uses the legacy handshake by default.
+Keep this default if you need roots or approval prompts.
+With `VersionNegotiationMode.Auto`, check `Client.protocolVersion` after you connect.
+On 2026-07-28, this SDK version lacks roots, elicitation and Tasks.
+You can still search and run allowed tools. The Workspace stays unavailable and `ask` calls fail.
+
 ### Claude Code and MCP_PROTOCOL_NEGOTIATION
 
 Claude Code has its own variable for the question about the newer protocol. The page https://code.claude.com/docs/en/mcp, read on 2026-11-29, says:
@@ -56,7 +64,9 @@ A client that did not declare elicitation in the request gets the refusal for a 
 
 A 2026-07-28 connection has no `roots/list`. The first call of the Workspace is answered with a request for the roots. A client that declared `roots` answers it at once, and the roots can only make the root smaller. See [The root of a session](workspace.md#the-root-of-a-session).
 
-A client that declared no roots has no Workspace on that connection. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
+A client that declared no roots gets the bound root, as on the old protocol: the start folder when it is inside a configured root. No setting is needed. toolscript-mcp writes this line to stderr: `Workspace: the client declared no roots, so nothing narrows the configured root`.
+
+A client that declared `roots` and did not answer with them has no Workspace on that connection, because the client can want a smaller folder. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
 
 ## Progress during a run
 
@@ -124,9 +134,8 @@ A program that read untrusted content gets the receipt only. For Workspace, its 
 each one is untrusted text, and the report puts the output of the task in the wrapper. Content of any other server, a
 kept result and a saved file still count.
 
-For Workspace, `run_code` asks the client to end its turn only in one case. The client declares Tasks and roots,
-and the session root has a background task. A client without roots has no Workspace on a 2026-07-28 connection. A task whose command
-cannot run does not remove that line.
+For Workspace, `run_code` asks the client to end its turn only in one case. The client declares Tasks,
+and the session root has a background task. A task whose command cannot run does not remove that line.
 
 The host follows up to eight commands at once. The wait ends after nine minutes from the receipt.
 To shorten the wait, set `TOOLSCRIPT_BACKGROUND_WAIT_MS` to 1,000 through 540,000 milliseconds.

@@ -13,7 +13,7 @@ import path from 'node:path'
 import type { Config, ServerConfig, ServerKey } from '../src/core/config.ts'
 import { runLogFile } from '../src/core/paths.ts'
 import type { Rule } from '../src/core/policy.ts'
-import { newKept } from '../src/core/protocol.ts'
+import { newKept, savedFiles } from '../src/core/protocol.ts'
 import type { RunRecord } from '../src/core/runlog.ts'
 import { connectAll, type Downstream } from '../src/host/downstream.ts'
 import { runCode, type RunContext } from '../src/host/run.ts'
@@ -79,6 +79,7 @@ const rig = (options: { callSeconds?: number; signal?: AbortSignal } = {}) => {
     kept: newKept(1),
     written: new Map(),
     untrustedFiles: new Set(),
+    saved: savedFiles(),
     shapes: new Map(),
     filesDir: path.join(ROOT, 'files', 'session'),
     policyNote: '',

@@ -375,11 +375,14 @@ export const codeDiff = (before: string, after: string): string => {
 export const failedFunctions = (message: string, names: readonly string[]): string[] =>
   names.filter(n => message.includes(`lib/${n}.js:`) || message.includes(`lib.${n} does not compile`))
 
-/** The note after a run that failed in a saved function. */
-export const functionFixNudge = (names: readonly string[]): string =>
+/**
+ * The note after a run that failed in a saved function. `startCode`: the run is of a tool of a virtual server, which keeps
+ * the code of the function that it read at the start.
+ */
+export const functionFixNudge = (names: readonly string[], startCode = false): string =>
   names.length === 0
     ? ''
-    : `## A saved function failed\n\nThe error comes from ${names.map(n => `lib.${n}`).join(', ')}. return lib.${names[0]}.toString() shows its code. If it is wrong now (a tool or its result changed), tell the person: only they can change the function file.`
+    : `## A saved function failed\n\nThe error comes from ${names.map(n => `lib.${n}`).join(', ')}. return lib.${names[0]}.toString() shows its code. If it is wrong now (a tool or its result changed), tell the person: only they can change the function file.${startCode ? ' This tool keeps the code that was read at the start, so after the change the person restarts the client.' : ''}`
 
 /** The most functions that a search_tools result lists. */
 export const SHOWN_FUNCTIONS = 10
@@ -391,14 +394,22 @@ export const MAX_LIB_CHARS = 32_000
 export const libTooLong = (names: readonly string[], chars: number): string =>
   `Error: the program did not run, because the saved functions that it uses (${names.map(n => `lib.${n}`).join(', ')}) hold ${chars} characters of code, more than the limit of ${MAX_LIB_CHARS}. Call fewer functions in one program. No call was made.`
 
+/**
+ * The line that tells the model when to recommend `toolscript-mcp run`: `what` is "it" or "one", and `name` the function. A function
+ * of a view uses the names of the view, so the command names the view too.
+ */
+export const repeatLine = (what: string, name: string, view?: string): string =>
+  `If the person wants to repeat ${what} outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn ${name}${view === undefined ? '' : ` --virtual ${view}`} [--args <json file>]. Add --config <path> if the config is not at the default path.`
+
 /** The functions section of a search_tools result: at most SHOWN_FUNCTIONS lines, then one line with the count of the rest. */
-export const formatFunctions = (functions: readonly SavedFunction[], max = SHOWN_FUNCTIONS): string =>
+export const formatFunctions = (functions: readonly SavedFunction[], view?: string, max = SHOWN_FUNCTIONS): string =>
   functions.length === 0
     ? ''
     : [
         '## Saved functions',
         '',
         'Call them in run_code as await lib.<name>(args). The person approved each one.',
+        repeatLine('one', '<name>', view),
         ...functions.slice(0, max).map(f => `- lib.${f.name}${signatureOf(f.code)}: ${f.description}`),
         ...(functions.length > max
           ? [`… and ${functions.length - max} more: add a word of their name to the query.`]

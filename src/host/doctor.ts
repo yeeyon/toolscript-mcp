@@ -9,9 +9,10 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
-import type { SettledState } from '../core/catalog.ts'
+import type { ServerState, SettledState } from '../core/catalog.ts'
 import { configPath, launchText, pathWord, type ServerKey } from '../core/config.ts'
 import { WORKSPACE_KEY } from '../core/workspace.ts'
+import { modelConfig, narrowStates, viewHints, viewKey, viewShapes } from '../core/virtual.ts'
 import {
   aclFinding,
   brokerFail,
@@ -40,12 +41,13 @@ import {
 } from '../core/doctor.ts'
 import { appPath, brokerFolder, oauthFolder, runLogFile } from '../core/paths.ts'
 import { shownName } from '../core/policy.ts'
-import { errorText, takeMessages, type RunnerDone, type RunnerError } from '../core/protocol.ts'
+import { errorText, serverInstructions, takeMessages, type RunnerDone, type RunnerError } from '../core/protocol.ts'
 import { futureLine, isFuture } from '../core/runlog.ts'
 import { classify } from '../core/share.ts'
 import { isLazy, lazyIdleMs } from '../core/lazy.ts'
 import { brokerFileBeside, idOf, openLink } from './brokerlink.ts'
 import { connectStates, readRunLog, type CheckIo } from './diagnose.ts'
+import { seenStates } from './downstream.ts'
 import { LAYERS, RUNNER, launch, makeExchangeDir, removeExchangeDir } from './launch.ts'
 import { storeFile } from './oauth.ts'
 import { createGuard } from './childguard.ts'
@@ -53,15 +55,26 @@ import { GUARD_ENV, offLine, windowsFailure } from '../core/childguard.ts'
 import { probeHelper } from './taskjob.ts'
 import { describeSkills } from '../core/skills.ts'
 import { functionsOf } from '../core/functions.ts'
+import { functionsInView } from '../core/virtual.ts'
+import { viewToolFaults } from './viewtools.ts'
 import { launchWords, skillsCommand } from '../core/commands.ts'
 import { asideLines, driftOf, driftText, exportSet } from '../core/skillsexport.ts'
 import { asidesIn, readDisk, readManifest } from './skillsexport.ts'
 import { listMarkdown } from './hintpending.ts'
 import { pendingHintsFolder } from '../core/paths.ts'
 import { pendingLine } from '../core/proposal.ts'
-import { readFunctionFiles, readFunctionFolder, readSkillFiles, someSkillApplies } from './skills.ts'
+import {
+  readFunctionFiles,
+  readFunctionFolder,
+  readFunctions,
+  readHintFiles,
+  readSkillFiles,
+  someSkillApplies,
+} from './skills.ts'
+import { inlineFor } from './inline.ts'
+import { loadShapes } from './shapes.ts'
 import { loadToolsCache, toolsKey } from './toolscache.ts'
-import { loadConfig, loginFor, otherConfig, type Loaded } from './start.ts'
+import { loadViewConfig, loginFor, otherConfig, type Loaded } from './start.ts'
 import { bindFromConfig, linkOf, type Binding } from './workspace/bind.ts'
 
 export const DOCTOR_USAGE = 'usage: toolscript-mcp doctor [--config <path>] [--help]'
@@ -225,8 +238,9 @@ const staleStores = async (home: string, loaded: Loaded): Promise<Finding[]> => 
     if (code === 'ENOENT' || code === 'ENOTDIR') return []
     return [warn(`cannot read ${folder}: ${errorText(err)}`)]
   }
+  // The whole config: the store of a server outside a view is in use too.
   const used = new Set(
-    [...loaded.config.servers].flatMap(([key, s]) =>
+    [...(loaded.flat ?? loaded.config).servers].flatMap(([key, s]) =>
       s.kind === 'http' && s.oauth !== undefined ? [path.basename(storeFile(home, key, s.url))] : [],
     ),
   )
@@ -250,7 +264,24 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
 
   config: async c => {
     const { loaded, file } = c
-    if (loaded.ok) return [ok(file)]
+    if (loaded.ok) {
+      const view = loaded.config.virtual
+      // A tool of a view that cannot be served stops the start of its view.
+      const names = view !== undefined ? [view.name] : [...(loaded.config.virtuals?.keys() ?? [])]
+      const faults = viewToolFaults(loaded.flat ?? loaded.config, c.io.home, names).map(f => fail(f))
+      if (view !== undefined)
+        return [ok(file), info(`virtual server ${view.name}: the checks cover its servers only`), ...faults]
+      const views = loaded.config.virtuals?.size ?? 0
+      return views === 0
+        ? [ok(file)]
+        : [
+            ok(file),
+            ...faults,
+            info(
+              `${views} virtual server${views === 1 ? '' : 's'}: run \`${command(c, 'virtual check')}\` to check them`,
+            ),
+          ]
+    }
     if (loaded.missing)
       return [
         fail(
@@ -263,7 +294,7 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
   servers: async c => {
     const { io, file, loaded, states } = c
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
-    const settled = await states
+    const settled = narrowStates(await states, loaded.config.virtual)
     if (settled.length === 0)
       return [
         warn(
@@ -287,7 +318,11 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
     const entry = loaded.config.servers.get(WORKSPACE_KEY as ServerKey)
     if (entry?.kind === 'invalid') return []
     const bound = await workspace
-    if (bound === undefined) return [info('off: the config has no "workspace" section')]
+    const { virtual } = loaded.config
+    if (bound === undefined)
+      return virtual?.hidden.has(WORKSPACE_KEY as ServerKey)
+        ? [info(`off: the virtual server ${virtual.name} leaves it out`)]
+        : [info('off: the config has no "workspace" section')]
     if (!bound.ok) return [fail(`unavailable: ${bound.reason}`)]
     const { root, write, method, tasks } = bound.bound
     return [
@@ -303,31 +338,88 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
 
   protocol: async ({ loaded }) => (loaded.ok ? protocolFindings(loaded.config) : []),
 
+  // What Claude Code and Codex read before their first search (1.1.7). A running server computes it at its start.
+  inline: async ({ io, loaded, states }) => {
+    if (!loaded.ok || states === undefined) return []
+    if (io.env.TOOLSCRIPT_INLINE === '0') return [info('off by TOOLSCRIPT_INLINE=0')]
+    const { config } = loaded
+    // What a session has at a cold start: a lazy server with a stored list is asleep and shows that list.
+    const cache = await loadToolsCache(io.home, () => {})
+    const cold = (await states).map((s): ServerState => {
+      const server = config.servers.get(s.key)
+      const lazy = config.lazy && server !== undefined && isLazy(s.key, server, config.bridges, true)
+      const hit = lazy ? cache.get(toolsKey(server)) : undefined
+      return hit === undefined ? s : { key: s.key, status: 'asleep', tools: hit.tools }
+    })
+    // As the session has it: the tools and the shapes under the names of the view.
+    const seen = modelConfig(config)
+    const from = {
+      config: seen,
+      states: seenStates(cold, config.virtual),
+      policy: seen.policy,
+      learned: new Map<string, string>(),
+      stored: viewShapes(await loadShapes(io.home, () => {}), config.virtual),
+      canAsk: true,
+      functions: () =>
+        functionsInView(
+          readFunctions(io.home, () => {}),
+          config.virtual,
+          () => {},
+        ),
+      hints: () =>
+        viewHints(
+          readHintFiles({
+            home: io.home,
+            bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)),
+            log: () => {},
+          }),
+          config.virtual,
+        ),
+    }
+    const base = serverInstructions([...seen.servers.keys()], seen.bridges)
+    const parts = (
+      [
+        ['claude-code', 'instructions', 'in the server instructions'],
+        ['codex-mcp-client', 'description', 'in the run_code description'],
+      ] as const
+    ).map(([name, client, where]) => {
+      const { text, shown, why } = inlineFor(from, client, base)
+      return why === undefined
+        ? `${name}: ${shown} ${shown === 1 ? 'tool' : 'tools'}, ${text.length} characters ${where}`
+        : `${name}: nothing, ${why}`
+    })
+    return [info(parts.join('; '))]
+  },
+
   // The names come from the reader of S1 for the keys of the config and the tools of the servers that connected: the same list
   // that a request of a modern connection gives. Nothing is read when Skills are off, and no line of the reader is printed.
   skills: async ({ io, loaded, states }) => {
     if (!loaded.ok) return []
     const { config } = loaded
     if (!skillsMayServe(config)) return skillsFindings(config, [])
+    // A session matches the hint files by the names of its view.
+    const seen = modelConfig(config)
     const sources = { home: io.home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log: () => {} }
     // On or off is decided as the server decides at its start: by the keys of the config alone, with the same function. A hint that
     // matches only by `identify` cannot turn Skills on, so it does not here either.
     const start = await someSkillApplies(
       sources,
-      [...config.servers.keys()].map(serverKey => ({ serverKey })),
+      [...seen.servers.keys()].map(serverKey => ({ serverKey })),
       config.skillCaps,
+      config.virtual,
     )
     if (start === false) return skillsFindings(config, [])
     // The names are those of a request: with the tools of the servers that connected, so an `identify` hint joins the list.
-    const settled = states === undefined ? [] : await states
-    const targets = [...config.servers.keys()].map(serverKey => {
-      const state = settled.find(s => s.key === serverKey)
+    const settled = states === undefined ? [] : narrowStates(await states, config.virtual)
+    const targets = [...seen.servers.keys()].map(serverKey => {
+      const state = settled.find(s => viewKey(config.virtual, s.key) === serverKey)
       return state?.status === 'connected' ? { serverKey, serverTools: state.tools.map(t => t.name) } : { serverKey }
     })
     const { names, functions, mergedHints } = describeSkills({
       ...readSkillFiles(sources, start.bundled),
       targets,
       caps: config.skillCaps,
+      view: config.virtual,
     })
     return skillsFindings(config, names, functions, mergedHints)
   },
@@ -446,7 +538,8 @@ const CHECKS: Record<CheckName, (c: Context) => Promise<readonly Finding[]>> = {
 
   policy: async ({ loaded, states }) => {
     if (!loaded.ok || states === undefined) return [info('skipped, because the config did not load')]
-    return policyFindings(loaded.config.policy, loaded.config.guards, await states)
+    const { policy, guards, virtual } = loaded.config
+    return policyFindings(policy, guards, await states, virtual)
   },
 
   sandbox: async ({ loaded }) => [
@@ -498,7 +591,7 @@ export const runDoctor = async (args: readonly string[], io: CheckIo): Promise<n
     return 0
   }
   const file = configPath(values.config, io.env, io.platform, io.home)
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform)
   const workspace = (loaded.ok ? bindFromConfig(loaded.config, file, io) : undefined) ?? Promise.resolve(undefined)
   const states = loaded.ok
     ? workspace.then(binding =>

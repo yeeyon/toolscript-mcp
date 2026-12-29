@@ -16,6 +16,7 @@ import {
   stdoutText,
   timeoutFrom,
 } from '../src/core/runcommand.ts'
+import { CHECK_MS } from '../src/core/filesclean.ts'
 import { literalCalls } from '../src/core/protocol.ts'
 import { runRun } from '../src/host/runcommand.ts'
 
@@ -88,7 +89,10 @@ test('the report holds the console lines as printable text and the calls of each
   assert.deepEqual(reportLines([], []), ['calls: none'])
 })
 
-test('a stopped run exits with the code of the signal, keeps the saved files and leaves no child', async () => {
+test('a stopped run exits with the code of the signal, keeps the saved files and leaves no child', async t => {
+  // The sign of life of its saveFile folder: a timer that keeps no process alive and ends with the run.
+  const armed = t.mock.method(globalThis, 'setInterval')
+  const cleared = t.mock.method(globalThis, 'clearInterval')
   const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-run-stop-')))
   try {
     const log = path.join(home, 'calls.jsonl')
@@ -122,6 +126,10 @@ test('a stopped run exits with the code of the signal, keeps the saved files and
     const folder = printed.find(l => l.startsWith('files: '))!.slice(7)
     assert.equal(fs.readFileSync(path.join(folder, 'kept.txt'), 'utf8'), 'x')
     assert.ok(printed.includes('stopped by SIGINT'), printed.join('\n'))
+    const beat = armed.mock.calls.find(c => c.arguments[1] === CHECK_MS)?.result as NodeJS.Timeout
+    assert.ok(beat, 'run arms the sign of life')
+    assert.equal(beat.hasRef(), false)
+    assert.ok(cleared.mock.calls.some(c => c.arguments[0] === beat))
   } finally {
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }

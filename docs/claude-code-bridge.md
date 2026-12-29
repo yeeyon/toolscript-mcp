@@ -100,6 +100,17 @@ on what a program does.
 If a hook or a permission rule guards a tool of Claude Code, use the native tool for that work, not a program. A
 program that calls Bash skips each `PreToolUse` hook on Bash, for example a guard on `git push`.
 
+### Hooks on the client
+
+If a Claude Code `mcp_tool` hook guards `run_code`, use [Claude Code 2.1.354](https://github.com/anthropics/claude-code/releases/tag/v2.1.354) or later.
+This release fixes missed hooks after a session expires or an HTTPS connection fails.
+Set [`"onFailure": "block"`](https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails) on the hook.
+Use a check that can run twice. Claude Code can retry it.
+
+In a test session, disconnect the hook server and request a harmless call.
+Confirm that Claude Code blocks it. After you reconnect, confirm that the hook runs again.
+Keep the toolscript-mcp rules for each nested tool. The outer hook cannot approve individual shell commands inside a program.
+
 ## In a program
 
 Call `search_tools` with the server key `claude-code` before you write a program.
@@ -131,6 +142,13 @@ try {
 }
 return { path, line, lines: file.file.numLines, test: test.split('\n').filter(l => /^# (pass|fail)/.test(l)) }
 ```
+
+## Tested with Claude Code 2.1.354
+
+On Linux with Node 24, `claude mcp serve` listed 22 tools on 2026-12-28. The list included Bash and omitted Grep and Glob.
+The bridge test used Read, Edit and Bash to correct a test project and run its tests.
+With only a broad allow rule and no elicitation, toolscript-mcp refused the shell call.
+This test covers the bridge. It does not run client hooks.
 
 ## Tested with Claude Code 2.1.346
 

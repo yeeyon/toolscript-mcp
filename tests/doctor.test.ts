@@ -54,26 +54,88 @@ describe('reference server checks', () => {
 
   test('checks only the npx package and warns about calendar versions, old pins and floating tags', () => {
     const pkg = '@modelcontextprotocol/server-filesystem'
-    for (const suffix of ['', '@2.4.2', '@2.3.10', '@2026.8.31', '@latest', '@' + SECRET]) {
+    for (const suffix of [
+      '',
+      '@2.3.10',
+      '@2.4.2',
+      '@2.4.3',
+      '@2.4.10',
+      '@2.5.0',
+      '@2.6.0-rc.1',
+      '@2026.8.31',
+      '@latest',
+      '@' + SECRET,
+    ]) {
       const line = check('C:\\tools\\npx.cmd', '-y', pkg + suffix, SECRET)
-      assert.match(line, /^warn example: pin Filesystem to 2\.4\.3/)
+      assert.match(line, /^warn example: pin Filesystem to 2\.6\.0/)
+      assert.match(line, /4 MiB/)
       assert.ok(!line.includes(SECRET))
     }
-    for (const suffix of ['@2.4.3', '@2.4.10', '@2.10.0', '@3.0.0', '-other'])
+    for (const suffix of ['@2.6.0', '@2.10.0', '@3.0.0', '-other'])
       assert.equal(check('/bin/npx', '--yes', pkg + suffix), '')
     assert.equal(check('npx', 'another-package', pkg), '')
     assert.equal(check('node', pkg), '')
   })
 
-  test('checks uvx Fetch pins and warns about Git repository trust without printing any arguments', () => {
+  test('reads a launch through cmd /c, and uvx with --python or --from', () => {
+    const pkg = '@modelcontextprotocol/server-filesystem@2.4.3'
+    for (const args of [
+      ['/c', 'npx', '-y', pkg],
+      ['/d', '/s', '/C', 'npx.cmd', '-y', pkg],
+      ['/c', `npx -y ${pkg}`],
+    ])
+      assert.match(check('cmd', ...args, SECRET), /^warn example: pin Filesystem to 2\.6\.0/)
+    const git = 'mcp-server-git==2026.7.10'
+    for (const args of [
+      ['--python', '3.12', git],
+      ['-p', '3.12', git],
+      ['--python=3.12', git],
+      ['--from', git, 'mcp-server-git'],
+      [`--from=${git}`, 'mcp-server-git'],
+      ['--python', '3.12', '--from', git, 'mcp-server-git'],
+    ]) {
+      const line = check('uvx', ...args, '--repository', SECRET)
+      assert.match(line, /^warn example: use Git only with trusted repositories/, args.join(' '))
+      assert.match(line, /pin Git to 2026\.12\.25/)
+      assert.ok(!line.includes(SECRET))
+    }
+    assert.match(check('cmd.exe', '/c', 'uvx', 'mcp-server-fetch'), /^warn example: pin Fetch/)
+    assert.equal(check('cmd', '/c', 'node', 'server.js'), '')
+    assert.equal(check('cmd', 'npx', '-y', pkg), '')
+    // An option that this check does not know can take the next word, so the launch is left alone.
+    assert.equal(check('uvx', '--with', 'mcp-server-git', 'other'), '')
+    assert.equal(check('uvx', '--from', 'other', 'mcp-server-git'), '')
+  })
+
+  test('checks uvx Fetch pins against the Fetch release date', () => {
     for (const suffix of ['', '@2026.12.5', '==2026.12.10', '@latest'])
       assert.match(check('uvx.exe', 'mcp-server-fetch' + suffix), /^warn example: pin Fetch to 2026\.12\.11/)
     for (const suffix of ['@2026.12.11', '==2027.1.2', '-other'])
       assert.equal(check('uvx', 'mcp-server-fetch' + suffix), '')
-    const line = check('/bin/uvx', 'mcp-server-git@2026.12.11', '--repository', SECRET)
-    assert.match(line, /^warn example: use Git only with trusted repositories/)
-    assert.ok(!line.includes(SECRET))
+  })
+
+  test('Git needs a trusted repository even with the fix for credentials in remote URLs', () => {
+    const trust = check('/bin/uvx', 'mcp-server-git@2026.12.25', '--repository', SECRET)
+    assert.match(trust, /^warn example: use Git only with trusted repositories[^\n]*$/)
+    assert.ok(!trust.includes(SECRET))
+    for (const suffix of ['==2026.12.25', '@2027.1.2']) assert.equal(check('uvx', 'mcp-server-git' + suffix), trust)
+    for (const suffix of [
+      '',
+      '@2026.12.11',
+      '==2026.12.18',
+      '@2026.12.24',
+      '>=2026.12.25',
+      '@2026.13.1',
+      '@latest',
+      '@' + SECRET,
+    ]) {
+      const line = check('uvx.exe', 'mcp-server-git' + suffix, '--repository', SECRET)
+      assert.ok(line.startsWith(trust + '\n'))
+      assert.match(line, /warn example: pin Git to 2026\.12\.25 .*credentials/)
+      assert.ok(!line.includes(SECRET))
+    }
     assert.equal(check('uvx', 'mcp-server-github'), '')
+    assert.equal(check('uvx', 'other', 'mcp-server-git'), '')
   })
 })
 
@@ -303,6 +365,7 @@ describe('doctor', () => {
       'servers',
       'workspace',
       'protocol',
+      'inline',
       'skills',
       'share',
       'lazy',

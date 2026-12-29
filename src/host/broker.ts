@@ -93,15 +93,32 @@ export const PROBE_VERSION = '2025-11-25'
 /** The lines of broker.log: lifecycle only, never an argument, a variable, a path or a key. It never throws. */
 export const makeLog = (file: string): ((line: string) => void) => {
   const { O_WRONLY, O_APPEND, O_CREAT, O_NONBLOCK, O_NOFOLLOW } = fs.constants
-  // Windows append-only handles do not grant the write access needed for truncation.
   const windows = process.platform === 'win32'
-  const flags = O_WRONLY | (windows ? 0 : O_APPEND | O_CREAT) | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0)
+  const flags = O_WRONLY | O_APPEND | (windows ? 0 : O_CREAT) | (O_NONBLOCK ?? 0) | (O_NOFOLLOW ?? 0)
+  // An append-only handle of Windows cannot truncate, so a second handle to the same file does.
+  const truncate = (fd: number, opened: fs.BigIntStats): boolean => {
+    if (!windows) return (fs.ftruncateSync(fd), true)
+    const other = fs.openSync(file, O_WRONLY)
+    try {
+      if (!sameId(opened, fs.fstatSync(other, { bigint: true }))) return false
+      fs.ftruncateSync(other)
+      return true
+    } finally {
+      fs.closeSync(other)
+    }
+  }
   const open = () => {
     try {
       return fs.openSync(file, flags, 0o600)
     } catch (err) {
       if (!windows || (err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-      return fs.openSync(file, 'wx', 0o600)
+    }
+    try {
+      return fs.openSync(file, 'ax', 0o600)
+    } catch (err) {
+      // Another broker made the file a moment ago.
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+      return fs.openSync(file, flags)
     }
   }
   return line => {
@@ -116,9 +133,9 @@ export const makeLog = (file: string): ((line: string) => void) => {
           const entry = fs.lstatSync(file, { bigint: true })
           if (!entry.isFile() || stat.ino === 0n || !sameId(stat, entry)) return
         }
-        const rotate = stat.size + BigInt(Buffer.byteLength(text)) > LOG_MAX
-        if (rotate) fs.ftruncateSync(fd)
-        fs.writeSync(fd, text, windows ? (rotate ? 0 : Number(stat.size)) : null)
+        if (stat.size + BigInt(Buffer.byteLength(text)) > LOG_MAX && !truncate(fd, stat)) return
+        // Appended by the system, so two brokers that write at the same moment keep both lines.
+        fs.writeSync(fd, text)
       } finally {
         fs.closeSync(fd)
       }

@@ -6,6 +6,7 @@
 // data. The host writes the file; this file shapes a line, decides when the
 // file rotates, and reads the lines back for `toolscript-mcp runs`.
 
+import { isVirtualName } from './virtual.ts'
 import { serverKey, type ServerKey } from './config.ts'
 import { decide, printableText, shownName, type Guards, type Policy } from './policy.ts'
 import { isCallable, splitToolName } from './protocol.ts'
@@ -127,7 +128,16 @@ export type CallLog = {
   readonly error?: CallError
   /** Set only for a `tool-error` or a `failed` call that reached its server. */
   readonly class?: CallClass
+  /** Set on a `denied` or `unapproved` call that a rule of the virtual server decided (issue #203). */
+  readonly view?: true
 }
+
+/** The call, marked when a rule of the virtual server is why it did not run: no allow rule lifts that rule. */
+export const markView = (call: CallLog, policy: Policy, guards: Guards): CallLog =>
+  (call.decision === 'denied' || call.decision === 'unapproved') &&
+  decide(policy, guards, call.tool).rule?.from !== undefined
+    ? { ...call, view: true }
+    : call
 
 /** How the wait for a background command ended (issue #91): `exit`, `limit`, `cancelled`, `expired` or `stopped`, the wait in ms and the number of reads. */
 export type BackgroundRecord = {
@@ -156,6 +166,8 @@ export type RunRecord = {
   readonly changes?: readonly AppliedChange[]
   /** The id of the onboarding attempt (`toolscript-mcp onboard`) that this run proves: its program held the marker line. */
   readonly attempt?: string
+  /** The view that the process served (issue #203). Absent for the flat config. */
+  readonly virtual?: string
   /** The saved functions (lib.<name>) that this run gave to the sandbox: the ones its program uses and the ones those use. */
   readonly functions?: readonly string[]
   /** Present for a run whose background command the host followed: one line for the whole wait. */
@@ -205,6 +217,8 @@ export type RunInput = {
   readonly changes?: readonly AppliedChange[]
   /** Set by the caller only for a program that held the marker line of the pending attempt: the id of that attempt. */
   readonly attempt?: string
+  /** The view that the process serves, if any. */
+  readonly virtual?: string
   /** The names of the saved functions that the run gave to the sandbox, from the person's function files. */
   readonly functions?: readonly string[]
   readonly background?: BackgroundRecord
@@ -238,6 +252,7 @@ export const runRecord = (input: RunInput): RunRecord => {
       ok: c.ok,
       ...(c.error === undefined ? {} : { error: c.error }),
       ...(classAllowed(c.error) && oneOf(CALL_CLASSES, c.class) ? { class: c.class } : {}),
+      ...(c.view === true ? { view: true as const } : {}),
     }),
   )
   const omitted = input.calls.length - calls.length
@@ -255,6 +270,7 @@ export const runRecord = (input: RunInput): RunRecord => {
     ...(omitted > 0 ? { omitted } : {}),
     ...(changes.length > 0 ? { changes } : {}),
     ...(isAttemptId(input.attempt) ? { attempt: input.attempt } : {}),
+    ...(isVirtualName(input.virtual) ? { virtual: input.virtual } : {}),
     ...(functions.length > 0 ? { functions } : {}),
     ...(input.background === undefined
       ? {}
@@ -311,6 +327,7 @@ const readCall = (v: unknown): ReadCall => {
     ok,
     ...(error === undefined ? {} : { error }),
     ...(oneOf(CALL_CLASSES, cls) ? { class: cls } : {}),
+    ...(v.view === true ? { view: true as const } : {}),
   }
 }
 
@@ -322,7 +339,7 @@ export const parseRunLine = (line: string): LogEntry => {
     return 'unreadable'
   }
   if (!isObject(v)) return 'unreadable'
-  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions, background } = v
+  const { time, id, ms, ending, chars, calls, omitted, changes, attempt, functions, background, virtual } = v
   if (typeof time !== 'string' || typeof id !== 'string' || !isCount(ms) || !oneOf(RUN_ENDINGS, ending))
     return 'unreadable'
   if (!isCount(chars) || !Array.isArray(calls) || (omitted !== undefined && !isCount(omitted))) return 'unreadable'
@@ -342,6 +359,7 @@ export const parseRunLine = (line: string): LogEntry => {
     ...(read.length > 0 ? { changes: read } : {}),
     // An id that is not in the form of an attempt reads as no stamp.
     ...(isAttemptId(attempt) ? { attempt } : {}),
+    ...(isVirtualName(virtual) ? { virtual } : {}),
     ...(Array.isArray(functions) && functions.every(isFunctionName) && functions.length > 0
       ? { functions: functions.slice(0, MAX_FUNCTIONS) as string[] }
       : {}),
@@ -417,6 +435,13 @@ const CALL_FIXES: Record<CallError, ((tools: string | undefined) => string) | un
   cancelled: () => 'cancelled: the run stopped before the call ended.',
   failed: () => 'failed: toolscript-mcp could not complete the call.',
   unfinished: () => 'unfinished: the program ended before the call answered. Await each call.',
+}
+
+/** The next step for a call that a rule of the virtual server stopped: the advice of the config would not lift it. */
+const VIEW_FIXES: Partial<Record<CallError, string>> = {
+  denied: 'denied: a deny rule of the virtual server matches the tool. An allow rule does not lift it.',
+  unapproved:
+    'unapproved: an ask rule of the virtual server asks for the tool, so only the prompt before a run approves it. An allow rule does not lift it.',
 }
 
 /** The next step for each ending of a run that did not work. */
@@ -681,7 +706,8 @@ const reportRuns = (
     if (!counts(c) || c.ok) return undefined
     if ('unreadable' in c) return UNREADABLE_CALL
     const key = serverKey(serverOf(c) ?? '')
-    return c.error === undefined ? undefined : CALL_FIXES[c.error]?.(key === undefined ? undefined : tools(key))
+    if (c.error === undefined) return undefined
+    return (c.view && VIEW_FIXES[c.error]) || CALL_FIXES[c.error]?.(key === undefined ? undefined : tools(key))
   }
   const lines = shown.flatMap(({ run }) => [
     `${shownName(run.time)} ${run.ending} ${run.ms} ms`,

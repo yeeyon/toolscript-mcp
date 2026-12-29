@@ -17,8 +17,8 @@ export type Roots = {
   /** The `uri` of at most `LIMITS.roots` client roots, as the client sent them. Empty for no capability, an error or a timeout. */
   readonly read: () => Promise<readonly string[] | 'modern'>
   /**
-   * Settles the list as `'modern'`: the connection is of the 2026-07-28 era, which has no `roots/list`, so the bind gives no
-   * Workspace and never the bound root that no client root narrowed. Does nothing after the list settled.
+   * Settles the list as `'modern'`: a client of the 2026-07-28 era, which has no `roots/list`, declared roots and gave none, so
+   * the bind gives no Workspace and never the bound root that no root of it narrowed. Does nothing after the list settled.
    */
   readonly modern: () => void
   /**

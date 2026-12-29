@@ -71,6 +71,9 @@ export const saveToolsEntry = (
 
 let writes: Promise<void> = Promise.resolve()
 
+/** At shutdown, give all queued lists one shared deadline. A reply to the client never waits for a disk write. */
+export const flushToolsCache = (): Promise<void> => within(writes, SHAPES_WAIT_MS, undefined)
+
 const write = async (
   home: string,
   id: string,

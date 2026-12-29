@@ -12,6 +12,7 @@ import {
   LIMITS,
   WORKSPACE_TOOLS,
   WORKSPACE_TOOL_NAMES,
+  WORKSPACE_KEY,
   WORKSPACE_VERSION,
   WorkspaceError,
   applyRanges,
@@ -45,7 +46,9 @@ import {
   type SearchInput,
   type WorkspaceToolName,
   type WriteInput,
+  viewText,
 } from '../../core/workspace.ts'
+import { imageTypeOf } from '../../core/protocol.ts'
 import { decide, parseIgnore, type IgnoreRules } from '../../core/ignore.ts'
 import { createRegexScanner, type RegexResult } from '../regexscan.ts'
 import { readCapped, type Confined, type Dir, type Kind, type Opened } from './confined.ts'
@@ -72,6 +75,8 @@ export type ProviderOptions = {
   /** Tests only: `false` makes `search` take no kind from the listing, so it looks at each entry with `lstat`. */
   readonly listedKinds?: boolean
   readonly windows: boolean
+  /** The tools that the virtual server of the process has (issue #203): no text names another. Absent: all of them. */
+  readonly shows?: (tool: WorkspaceToolName) => boolean
   /** The stderr log. Never holds a path, a name or file content. */
   readonly log: (line: string) => void
   /** Tests only: smaller limits, so a test needs fewer files. */
@@ -134,6 +139,18 @@ const walkStartError = (err: unknown, start: readonly string[], requested: strin
 
 /** A file whose bytes were read: the bytes, their text without the byte order mark, and the hash of the bytes. */
 type Loaded = { readonly bytes: Buffer; readonly text: string; readonly bom: boolean; readonly hash: string }
+
+/** A result of a tool that holds an image: the value in a text block, then the image block. */
+class WithImage {
+  readonly value: unknown
+  readonly mimeType: string
+  readonly data: string
+  constructor(value: unknown, mimeType: string, data: string) {
+    this.value = value
+    this.mimeType = mimeType
+    this.data = data
+  }
+}
 
 /** The text of a file, or why it is no text. A byte order mark is dropped from the text. */
 const decoded = (bytes: Uint8Array): { text: string; bom: boolean } | 'binary' | 'encoding' => {
@@ -778,26 +795,47 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /**
-   * The bytes of a file through `read`, as text: the limits and the refusals of `read`. The size can be old, so `read`
-   * returns at most `max + 1` bytes of the file, or undefined when the file holds more than `max`.
+   * The bytes of a file through `read`, up to `LIMITS.readBytes`. The size can be old, so `read` returns at most
+   * `max + 1` bytes of the file, or undefined when the file holds more than `max`.
    */
-  const loadText = async (size: number, read: (max: number) => Promise<Buffer | undefined>): Promise<Loaded> => {
+  const loadBytes = async (size: number, read: (max: number) => Promise<Buffer | undefined>): Promise<Buffer> => {
     const tooLarge = () => new WorkspaceError('too-large', `the file is larger than ${LIMITS.readBytes} bytes`)
     if (size > LIMITS.readBytes) throw tooLarge()
     const bytes = await read(LIMITS.readBytes)
     if (bytes === undefined) throw tooLarge()
+    return bytes
+  }
+
+  /** The bytes of a file as text: the limits and the refusals of `read`. */
+  const loadText = async (size: number, read: (max: number) => Promise<Buffer | undefined>): Promise<Loaded> => {
+    const bytes = await loadBytes(size, read)
     const text = decoded(bytes)
-    if (text === 'binary') throw new WorkspaceError('binary', 'the file has a NUL byte, so it is not text')
+    if (text === 'binary') {
+      const hint =
+        options.shows?.('read_image') === false || imageTypeOf(bytes) === undefined
+          ? ''
+          : `. For an image, call mcp__${WORKSPACE_KEY}__read_image`
+      throw new WorkspaceError('binary', `the file has a NUL byte, so it is not text${hint}`)
+    }
     if (text === 'encoding') throw new WorkspaceError('encoding', 'the file is not valid UTF-8')
     return { bytes, text: text.text, bom: text.bom, hash: sha(bytes) }
   }
 
-  const read = async (input: PathInput) => {
-    const parts = target(input.path)
+  /** Runs `use` with the file that `path` names, opened and proven. */
+  const proven = async <T>(path: string, use: (opened: Opened) => Promise<T>): Promise<T> => {
+    const parts = target(path)
     if (parts.length === 0) throw new WorkspaceError('not-file', 'the path is the root, which is a folder')
     const opened = await confined.file(parts)
     try {
       if (excluded(opened.parts)) throw excludedError()
+      return await use(opened)
+    } finally {
+      await opened.handle.close().catch(() => {})
+    }
+  }
+
+  const read = (input: PathInput) =>
+    proven(input.path, async opened => {
       const loaded = await loadText(opened.size, max => readCapped(opened.handle, max))
       return {
         path: showPath(opened.parts),
@@ -806,10 +844,17 @@ export const createProvider = (options: ProviderOptions): Provider => {
         encoding: loaded.bom ? ('utf-8-bom' as const) : ('utf-8' as const),
         size: loaded.bytes.length,
       }
-    } finally {
-      await opened.handle.close().catch(() => {})
-    }
-  }
+    })
+
+  const readImage = (input: PathInput) =>
+    proven(input.path, async opened => {
+      const bytes = await loadBytes(opened.size, max => readCapped(opened.handle, max))
+      const mimeType = imageTypeOf(bytes)
+      if (mimeType === undefined)
+        throw new WorkspaceError('not-image', 'the first bytes are not those of a PNG, JPEG, GIF or WebP image')
+      const value = { path: showPath(opened.parts), mimeType, bytes: bytes.length, hash: sha(bytes) }
+      return new WithImage(value, mimeType, bytes.toString('base64'))
+    })
 
   // -------------------------------------------------------------------------------------------------------------
   // Pull request B: diff, edit and write
@@ -1053,6 +1098,7 @@ export const createProvider = (options: ProviderOptions): Provider => {
       )
     },
     read: args => read(parsePathInput(args)),
+    read_image: args => readImage(parsePathInput(args)),
     stat: args => stat(parsePathInput(args)),
     diff: args => diff(parseDiffInput(args)),
     edit: (args, signal) => edit(parseEditInput(args), signal),
@@ -1068,8 +1114,12 @@ export const createProvider = (options: ProviderOptions): Provider => {
   }
 
   /** The tool as `tools/list` shows it. `run_task` and `start_task` name their tasks, and say what a task is. */
-  const described = (name: WorkspaceToolName) => {
-    const { description, inputSchema, outputSchema, class: toolClass } = WORKSPACE_TOOLS[name]
+  const described = (name: WorkspaceToolName) => JSON.parse(viewText(JSON.stringify(table(name)), options.shows))
+  const table = (name: WorkspaceToolName) => {
+    const tool = WORKSPACE_TOOLS[name]
+    const { description, inputSchema, class: toolClass } = tool
+    // read_image has no output schema (see workspace.ts).
+    const output = 'outputSchema' in tool ? { outputSchema: tool.outputSchema } : {}
     const tasks = (name === 'start_task' ? runner?.background : runner?.foreground) ?? []
     if (toolClass === 'exec')
       return {
@@ -1079,14 +1129,14 @@ export const createProvider = (options: ProviderOptions): Provider => {
           ...inputSchema,
           properties: { task: { type: 'string', enum: tasks, description: 'The name of the task.' } },
         },
-        outputSchema,
+        ...output,
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       }
     return {
       name,
       description,
       inputSchema,
-      outputSchema,
+      ...output,
       annotations:
         toolClass === 'read'
           ? { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }
@@ -1112,12 +1162,19 @@ export const createProvider = (options: ProviderOptions): Provider => {
       running++
       try {
         const result = await handler(params.arguments ?? {}, extra.signal)
+        if (result instanceof WithImage)
+          return {
+            content: [
+              { type: 'text' as const, text: JSON.stringify(result.value) },
+              { type: 'image' as const, data: result.data, mimeType: result.mimeType },
+            ],
+          }
         return {
           content: [{ type: 'text' as const, text: JSON.stringify(result) }],
           structuredContent: result as Record<string, unknown>,
         }
       } catch (err) {
-        if (err instanceof WorkspaceError) return fail(err.message)
+        if (err instanceof WorkspaceError) return fail(viewText(err.message, options.shows))
         // The text of an unexpected error can hold a path, so it never reaches the model or the log.
         log(
           `workspace: ${params.name} failed with an unexpected error (${(err as NodeJS.ErrnoException)?.code ?? 'no code'})`,

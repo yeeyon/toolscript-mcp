@@ -294,6 +294,43 @@ const cases = {
     assert.equal(value(own), 'ignored on purpose')
   },
 
+  'a call that failed before the last answer is reported, also when its file came after the look for it': async () => {
+    // Every file is there, and each look finds what `hidden` leaves: the answers come in one by one, the failure of call 1 last.
+    const late = hidden => `const readFile = fs.readFileSync
+const hidden = ${JSON.stringify(hidden)}
+const count = Math.max(2, ...hidden.flat())
+let look = -1
+fs.readFileSync = (file, ...rest) => {
+  const id = /r(\\d+)\\.json$/.exec(String(file))?.[1]
+  if (id === undefined) return readFile(file, ...rest)
+  // Start the schedule only at the first id of a pass, with every reply complete. A file can appear mid-pass.
+  if (id === '1') {
+    if (look < 0) {
+      for (let i = 1; i <= count; i++) {
+        const reply = String(file).replace(/r\\d+\\.json$/, 'r' + i + '.json')
+        JSON.parse(readFile(reply, 'utf8'))
+      }
+    }
+    look++
+  }
+  return look < 0 || hidden[look]?.includes(Number(id)) ? readFile('') : readFile(file, ...rest)
+}
+`
+    const source = fs.readFileSync(RUNNER, 'utf8')
+    const end = source.lastIndexOf('\nimport ')
+    const at = source.indexOf('\n', end + 1) + 1
+    const cases = [
+      [[[1]], 'await call("mcp__s__t")'],
+      [[[1, 3], [1]], 'await Promise.all([call("mcp__s__t"), call("mcp__s__t")])'],
+    ]
+    for (const [hidden, rest] of cases) {
+      const r = await withScript(source.slice(0, at) + late(hidden) + source.slice(at), runner =>
+        run(`call("mcp__s__fail")\n${rest}\nreturn "moved"`, { runner }),
+      )
+      assert.match(String(r.outcome.message), /^Error: boom\nThe program did not wait /, JSON.stringify(hidden))
+    }
+  },
+
   'a missing bracket names the end of the code, not a line that the program does not have': async () => {
     const r = await run('const a = [1].map(v => {\n  return v')
     assert.match(r.outcome.message, /^SyntaxError: .* \(at the end of the code\)$/)

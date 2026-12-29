@@ -2248,6 +2248,12 @@ describe('Codex', () => {
       /  In an editor, add this entry to \/h\/\.codex\/config\.toml:\n    \[mcp_servers\.toolscript\]\n    command = "npx"\n    args = \["-y", "toolscript-mcp", "--config", "\/c\/config\.json"\]\n    default_tools_approval_mode = "approve"\n/,
     )
     assert.match(report, /Then start a new Codex session\./)
+    // The setting is a tip with its docs section, never a line of the entry.
+    assert.match(
+      report,
+      /^  Optional: to load the toolscript tools with no tool search, see https:\/\/github\.com\/yeeyon\/toolscript-mcp\/blob\/main\/docs\/install\.md#load-the-tools-directly-in-codex$/m,
+    )
+    assert.ok(!report.includes('omit_tools_from'))
     // The masked config for the screen keeps the names and hides the values.
     const imp = importServers([fromCli()], 'linux')
     const shown = configText(imp.servers, true, imp.policy)

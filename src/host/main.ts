@@ -19,7 +19,8 @@ import { serveBoth } from './serve.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import { parseArgs } from 'node:util'
-import { configPath, nestedStart, protocolOf, unknownLegacyLine } from '../core/config.ts'
+import { configPath, nestedStart, protocolOf, unknownLegacyLine, type ServerKey } from '../core/config.ts'
+import { modelConfig, viewKey } from '../core/virtual.ts'
 import { errorText } from '../core/protocol.ts'
 import { ALLOW_USAGE, runAllow } from './allow.ts'
 import { gainDays } from '../core/gain.ts'
@@ -28,24 +29,29 @@ import { RUNS_USAGE, runRuns, runTools, TOOLS_USAGE } from './diagnose.ts'
 import { DOCTOR_USAGE, runDoctor } from './doctor.ts'
 import { brokerFileBeside } from './brokerlink.ts'
 import { createGuard } from './childguard.ts'
-import { connectAll } from './downstream.ts'
+import { connectAll, narrowDownstream } from './downstream.ts'
 import { lazyIdleMs } from '../core/lazy.ts'
-import { toolsStore } from './toolscache.ts'
+import { flushToolsCache, toolsStore } from './toolscache.ts'
 import { INIT_USAGE, runInit } from './init.ts'
 import { LOGIN_USAGE, runLogin } from './login.ts'
 import { ONBOARD_USAGE, pendingAttempt, runOnboard } from './onboard.ts'
 import { createHost } from './server.ts'
+import { startFilesClean } from './filesclean.ts'
+import { loadViewTools } from './viewtools.ts'
 import { HINTS_USAGE, runHints } from './hints.ts'
 import { FUNCTIONS_USAGE, runFunctions } from './functionstry.ts'
 import { runSkills, SKILLS_USAGE } from './skillsexport.ts'
 import { RUN_USAGE, runRun } from './runcommand.ts'
+import { VIRTUAL_USAGE } from '../core/virtualcommand.ts'
+import { runVirtual } from './virtualcommand.ts'
 import type { SkillsServing } from './sdk/skills.ts'
 import { skillsServing } from './skills.ts'
 import { fileURLToPath } from 'node:url'
 import { promoteAfter, waitCap } from '../core/background.ts'
-import { detectLaunch, loadConfig, loginFor } from './start.ts'
+import { detectLaunch, loadViewConfig, loginFor } from './start.ts'
 import type { WorkspaceConfig } from '../core/workspace.ts'
 import { within } from './shapes.ts'
+import { workspaceShows } from '../core/virtual.ts'
 import { bindStep, bindWorkspace, linkOf, type Binding, type Step } from './workspace/bind.ts'
 import { createRoots, type Roots } from './workspace/roots.ts'
 
@@ -62,7 +68,7 @@ const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', imp
 
 const launch = detectLaunch(process.argv[1] ?? '')
 const USAGE = [
-  'usage: toolscript-mcp [--config <path>] [--help] [--version]',
+  'usage: toolscript-mcp [--config <path>] [--virtual <name>] [--help] [--version]',
   INIT_USAGE,
   LOGIN_USAGE,
   TOOLS_USAGE,
@@ -75,6 +81,7 @@ const USAGE = [
   HINTS_USAGE,
   FUNCTIONS_USAGE,
   RUN_USAGE,
+  VIRTUAL_USAGE,
 ]
 
 // The package proof for the plugin skills: one line, no config read, no server started. It answers on stdout (owner
@@ -115,6 +122,7 @@ const COMMANDS = {
   hints: runHints,
   functions: runFunctions,
   run,
+  virtual: runVirtual,
 }
 const command = process.argv[2]
 if (command !== undefined && Object.hasOwn(COMMANDS, command))
@@ -127,21 +135,33 @@ if (refusal !== undefined) {
 }
 
 let flag: string | undefined
+let virtualFlag: string[] | undefined
 try {
-  const { values } = parseArgs({ options: { config: { type: 'string' }, help: { type: 'boolean', short: 'h' } } })
+  const { values } = parseArgs({
+    options: {
+      config: { type: 'string' },
+      virtual: { type: 'string', multiple: true },
+      help: { type: 'boolean', short: 'h' },
+    },
+  })
   if (values.help) {
     for (const line of USAGE) console.error(line)
     process.exit(0)
   }
   flag = values.config
+  virtualFlag = values.virtual
 } catch (err) {
   fail([errorText(err), ...USAGE])
 }
 
 const file = configPath(flag, process.env, process.platform, os.homedir())
-const loaded = loadConfig(file, process.env, process.platform)
+// The view is picked here and never again (issue #203).
+const loaded = loadViewConfig(file, process.env, process.platform, virtualFlag)
 if (!loaded.ok) fail(loaded.lines)
 const { config } = loaded
+// The saved functions that the view offers as tools are read here, one time (issue #203).
+const offered = loadViewTools(config, os.homedir(), log)
+if (!offered.ok) fail([`the config ${file} has errors:`, ...offered.errors.map(e => `  ${e}`)])
 // An invalid TOOLSCRIPT_GAIN_DAYS is said once at the start, not at the first rotation of the run log.
 const gainNote = gainDays(process.env.TOOLSCRIPT_GAIN_DAYS).note
 if (gainNote !== undefined) log(gainNote)
@@ -176,6 +196,7 @@ const bindOf = async (section: WorkspaceConfig, clientRoots: Roots, stepped: Pro
     clientRoots: clientRoots.read,
     callSeconds: config.sandbox.callTimeoutSeconds,
     step: await stepped,
+    ...(config.virtual && { shows: workspaceShows(config.virtual) }),
   })
   log(
     workspace.ok
@@ -193,7 +214,7 @@ const workspace =
 
 // The guard of the stdio children (decision: a killed host leaves none). It starts at the first child.
 const guard = createGuard({ home: os.homedir(), log })
-const downstream = connectAll(config.servers, version, log, {
+const linked = connectAll(config.servers, version, log, {
   guard,
   // `auto` makes a direct or lazy stdio link and an HTTP link probe with server/discover (#154, PR 10).
   protocol: key => protocolOf(config.protocol, key),
@@ -218,11 +239,15 @@ const downstream = connectAll(config.servers, version, log, {
     },
   }),
 })
+// A view hides tools and renames servers at one place: every reader takes the lists from here (issue #203). The links
+// above have the config as written, with the server keys. From here on the host reads `seen`, the config by the view names.
+const downstream = narrowDownstream(linked, config.virtual)
+const seen = modelConfig(config)
 // Skills (S2): the scan for an applying skill starts here, beside the connects, on the thread pool (nothing starts on `legacy` or
 // with TOOLSCRIPT_SKILLS=0). Only a modern instance waits for it (`modernReady`); it never rejects.
 let skills: SkillsServing | undefined
 const skillsScan = skillsServing({
-  config,
+  config: seen,
   sources: {
     home: os.homedir(),
     bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)),
@@ -241,10 +266,13 @@ const workspaceDown = stepped?.ok === false
 // The state of the process is made one time here. With `auto`, `serveStdio` calls the factory for a probe and again for the
 // connection, so the factory only makes an instance (src/host/server.ts). With `legacy` the server is wired
 // as PR 7 left it: one instance of the legacy era on a stdio transport.
-const trustedTaskServer = (name: string | undefined) =>
-  [...config.servers].find(
+// The variable names the server key, as each setting of the person does. The host compares the view name.
+const trustedTaskServer = (name: string | undefined) => {
+  const found = [...config.servers].find(
     ([key, entry]) => key === name && entry.kind === 'stdio' && entry.untrusted !== true && !config.bridges.has(key),
   )?.[0]
+  return found && (viewKey(config.virtual, found) as ServerKey)
+}
 const inputServer = trustedTaskServer(process.env.TOOLSCRIPT_TASK_ELICIT_SERVER)
 const backgroundServer = trustedTaskServer(process.env.TOOLSCRIPT_BACKGROUND_SERVER)
 // Keep automatic command tracking opt-in until the pinned Claude Code comparison passes.
@@ -257,9 +285,9 @@ const workspaceFollow =
   !process.env.TOOLSCRIPT_BACKGROUND_SERVER &&
   stepped?.ok === true &&
   config.workspace?.roots[stepped.index]?.tasks?.some(task => task.background === true) === true
-const { make, stopRuns } = createHost(
+const { make, stopRuns, filesDir } = createHost(
   downstream,
-  config,
+  seen,
   file,
   version,
   log,
@@ -274,14 +302,17 @@ const { make, stopRuns } = createHost(
       : undefined,
   ),
   workspaceDown,
-  // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
-  // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
+  // A modern connection has no roots/list: its first call asks the client for the roots (P3-2). A client that declares none
+  // gets the bound root; one that declares them and gives none gets no Workspace. Skills (S2) attach to each modern instance
+  // once the start scan has settled; nothing is read on `legacy`.
   // The attempt of a pending onboarding is read one time here: only a server that started after it can stamp a run.
   {
     ...(roots !== undefined && { roots }),
     skills: () => skills,
+    ...(offered.viewTools !== undefined && { viewTools: offered.viewTools }),
     // add_hint is listed on a modern connection of a process with Skills on, also when no skill applies yet.
     proposals: config.protocol?.value === 'auto' && config.skills !== false,
+    inline: process.env.TOOLSCRIPT_INLINE !== '0',
     attempt: pendingAttempt(os.homedir(), file, loaded.text),
     ...((taskMode === '1' || taskMode === 'auto') &&
       backgroundServer !== undefined && {
@@ -320,11 +351,15 @@ if (config.protocol?.value === 'auto') {
   startServer = () => server.connect(new StdioServerTransport())
 }
 
+// The saveFile folders that no session used for 7 days go 20 minutes after the start; the own one stays new.
+const filesClean = startFilesClean({ home: os.homedir(), own: filesDir, env: process.env, log })
+
 // A run in flight gets its sandbox killed and its exchange dir removed before the exit.
 let closing: Promise<void> | undefined
 const shutdown = () => {
   // A shutdown before the client answered settles the roots, so the bind ends and its provider can close.
   roots?.close()
+  filesClean.stop()
   return (closing ??= Promise.allSettled([
     stopRuns(),
     closeServer(),
@@ -336,6 +371,7 @@ const shutdown = () => {
     .then(w => (w?.ok ? w.bound.provider.close() : undefined))
     // Every child is stopped: the guard ends with nothing left in its list.
     .then(() => guard.close())
+    .then(flushToolsCache)
     .then(() => process.exit(0)))
 }
 

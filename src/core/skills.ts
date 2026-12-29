@@ -11,11 +11,13 @@ import {
   groupAt,
   parametersOf,
   piecesOf,
+  repeatLine,
   SKILL_OFF,
   signatureOf,
   type Group,
   type SavedFunction,
 } from './functions.ts'
+import { functionsInView, type Dropped, type Virtual, viewHints } from './virtual.ts'
 import { hintApplies, parseHint, type Hint, type HintTarget } from './hints.ts'
 import { splitToolName } from './protocol.ts'
 import { SKILLS_LIST_CHARS, SKILLS_MAX, type SkillCaps } from './skilloptions.ts'
@@ -41,6 +43,10 @@ export type SkillInput = {
   readonly functions: readonly SkillFunctionFile[]
   readonly targets: readonly SkillTarget[]
   readonly caps?: SkillCaps | undefined
+  /** The view of this process (issue #203): a function that writes a tool outside it has no skill. */
+  readonly view?: Virtual | undefined
+  /** The name of each function that the view leaves out. */
+  readonly dropped?: Dropped | undefined
 }
 
 /** The reader limits of the host: files in a folder (in name order), and bytes in a file. */
@@ -90,8 +96,9 @@ const nameOf = (stem: string, n: number): string => {
 }
 
 // Control and format characters (bidi marks, zero-width characters) and the line and paragraph separators are removed,
-// except a line feed and a tab, so a body holds no escape sequence, carriage return or hidden text direction.
-const clean = (text: string): string =>
+// except a line feed and a tab, so a body holds no escape sequence, carriage return or hidden text direction. The tools
+// shown before a search use it too.
+export const clean = (text: string): string =>
   text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, c => (c === '\n' || c === '\t' ? c : ''))
 
 // At most `max` characters, never half a surrogate pair, then the cut line.
@@ -429,10 +436,15 @@ export const exportFunctions = (files: readonly SkillFunctionFile[], maxName: nu
 type FunctionPart = Part & { readonly function: SavedFunction; readonly own: boolean; readonly reason?: string }
 
 /** One part for each saved function that parses, in name order. `taken` holds the names of the hint skills and the reserved name. */
-const functionParts = (files: readonly SkillFunctionFile[], taken: ReadonlySet<string>): FunctionPart[] => {
+const functionParts = (
+  files: readonly SkillFunctionFile[],
+  taken: ReadonlySet<string>,
+  view?: Virtual,
+  dropped?: Dropped,
+): FunctionPart[] => {
   const used = new Set(taken)
   // A function with `skill: off` has no skill, no entry of `more-hints` and no share of a cap; it is in no part.
-  return functionsOf(files)
+  return functionsInView(functionsOf(files), view, dropped)
     .filter(f => f.skill !== 'off')
     .sort((a, b) => compare(a.name, b.name))
     .map((f): FunctionPart => {
@@ -444,9 +456,15 @@ const functionParts = (files: readonly SkillFunctionFile[], taken: ReadonlySet<s
       const described = ownDescription(f.description)
       const call = callBlock(f)
       const head = [signatureLine(f), '', `${FENCE}js`, call, FENCE].join('\n')
-      const reading = [`Use it when: ${described.ok ? described.text : ''}`.trimEnd(), '', head, '', POLICY_LINE].join(
-        '\n',
-      )
+      const reading = [
+        `Use it when: ${described.ok ? described.text : ''}`.trimEnd(),
+        '',
+        head,
+        '',
+        POLICY_LINE,
+        // No quoting of a `$` works in sh, PowerShell and cmd.exe alike, so such a name gets no command.
+        ...(f.name.includes('$') ? [] : ['', repeatLine('it', f.name, view?.name)]),
+      ].join('\n')
       const withCode = `${reading}\n\nThe code, for reading:\n\n${FENCE}js\n${clean(f.code)}\n${FENCE}`
       const body =
         withCode.length <= SKILL_BODY_CHARS
@@ -512,8 +530,13 @@ type Plan = { readonly list: readonly Part[]; readonly functions: readonly Funct
 // become one `more-hints`. A function with no description of its own is always in it.
 const planOf = (input: SkillInput): Plan => {
   const { max, chars } = input.caps ?? { max: SKILLS_MAX, chars: SKILLS_LIST_CHARS }
-  const hints = hintSkills(input.hints, input.targets)
-  const functions = functionParts(input.functions, new Set([MORE_HINTS, ...hints.map(h => h.name)]))
+  const hints = hintSkills(viewHints(input.hints, input.view), input.targets)
+  const functions = functionParts(
+    input.functions,
+    new Set([MORE_HINTS, ...hints.map(h => h.name)]),
+    input.view,
+    input.dropped,
+  )
   const own = functions.filter(p => p.own).sort((a, b) => compare(a.name, b.name))
   const plain = functions.filter(p => !p.own)
   const all = [...own, ...hints]

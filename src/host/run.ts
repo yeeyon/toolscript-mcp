@@ -51,6 +51,7 @@ import {
   type SavedFunction,
 } from '../core/functions.ts'
 import { guardFind, guardedList, resolveGuarded, type GuardForm } from '../core/guard.ts'
+import { MAX_ROUNDS } from '../core/state.ts'
 import {
   approvalNote,
   checkCall,
@@ -59,6 +60,7 @@ import {
   interactiveNote,
   planRun,
   refusedReport,
+  samePolicy,
   type Asks,
   type UsedLib,
   type Guards,
@@ -96,8 +98,11 @@ import {
   recordWritten,
   returnedImages,
   runFiles,
+  reserveSave,
+  savedLine,
   shapeOf,
   shownText,
+  renameTool,
   splitToolName,
   takeMessages,
   type CallRecord,
@@ -105,6 +110,7 @@ import {
   type Kept,
   type PendingFile,
   type Reply,
+  type SavedFiles,
   type StoredShape,
   type RunnerDone,
   type RunnerError,
@@ -118,6 +124,7 @@ import {
   changesText,
   classifyCallError,
   runLine,
+  markView,
   runRecord,
   type CallClass,
   type CallDecision,
@@ -142,7 +149,8 @@ import { RUNNER, launch, makeExchangeDir, removeExchangeDir, type Ending } from 
 import { appendRunLog } from './runlog.ts'
 import { hasMarker } from '../core/onboard.ts'
 import { saveShapes, schemaHash } from './shapes.ts'
-import { readFunctions } from './skills.ts'
+import { noteDropped, readFunctions } from './skills.ts'
+import { functionsInView, inViewTool, realShapes } from '../core/virtual.ts'
 
 // A random 9-digit start: above old one-based handles, and after a restart a stale
 // handle rarely names a kept result. Each footer line prints it, so keep it short.
@@ -194,6 +202,8 @@ export type RunContext = {
    * that saveFile wrote after its run read untrusted content.
    */
   readonly untrustedFiles: Set<string>
+  /** The names and sizes of the files that saveFile wrote in the session, with its caps. */
+  readonly saved: SavedFiles
   /** The shape of each tool's result, by tool name, for search_tools. */
   readonly shapes: Map<string, string>
   /** The folder of saveFile in this session, as an absolute path. */
@@ -211,6 +221,11 @@ export type RunContext = {
   readonly hintFiles?: () => readonly SkillHintFile[]
   /** Asks the person to approve the tools for one run. `libs`: the saved functions that the program uses, with their code. */
   readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
+  /**
+   * The policy that stands now, read after the person accepted a prompt: a run whose policy is another one is checked again
+   * under it. Set where the prompt is answered within the call, on a legacy connection.
+   */
+  readonly reread?: () => Promise<{ readonly policy: Policy; readonly note: string }>
   /** True when the client can show an approval prompt. */
   readonly canAsk: () => boolean
   /** The opt-in follow of a background command (issue #91): only on a run that a modern client with Tasks made. */
@@ -260,6 +275,13 @@ export type RunContext = {
    * `toolscript-mcp functions try` runs from a file. They are checked and run as any saved function and grant nothing.
    */
   readonly functions?: readonly SavedFunction[]
+  /** The only saved functions of this run, when set: the ones that a tool of a view listed. No folder is read. */
+  readonly onlyFunctions?: readonly SavedFunction[]
+  /**
+   * The program with no data in it, for a tool of a view: every check that reads code reads this text, and the sandbox runs
+   * the whole program. Absent: the checks read the program.
+   */
+  readonly checked?: string
   /**
    * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
    * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
@@ -322,7 +344,11 @@ type Ran = {
 }
 
 /** `known`: the tool names of the catalog before the run. A server that closes during the run has none at its end. */
-type Attempt = Ran & { readonly known: ReadonlySet<string> }
+type Attempt = Ran & {
+  readonly known: ReadonlySet<string>
+  /** The policy of the run, when it is not the one that the run started with. */
+  readonly policy?: Policy
+}
 
 const refused = (text: string, known: ReadonlySet<string>, calls: readonly CallLog[]): Attempt => ({
   result: { text, isError: true, images: [] },
@@ -332,8 +358,12 @@ const refused = (text: string, known: ReadonlySet<string>, calls: readonly CallL
 })
 
 /** A call that a refused program names. It never started; `error` says why the policy or its server stops it. */
-const notMade = (policy: Policy, guards: Guards, states: readonly ServerState[], tool: string): CallLog => {
-  const server = splitToolName(tool)?.server
+const notMade = ({ policy, guards, virtual }: Config, states: readonly ServerState[], tool: string): CallLog => {
+  const target = splitToolName(tool)
+  // A name outside the view is "no tool" to the model (issue #203): no rule speaks of it, in the log as in the answer.
+  if (target !== undefined && !inViewTool(virtual, target.server, target.name))
+    return { tool, decision: 'invalid', ms: 0, ok: false, error: 'invalid' }
+  const server = target?.server
   const names = server === undefined ? undefined : listedNames(states, server)
   const checked = callDecision(policy, guards, new Set(), tool, interactiveTools(states))
   const decision = checked !== 'denied' && names !== undefined && !names.includes(tool) ? 'invalid' : checked
@@ -357,6 +387,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     outcome,
     known: before,
     follow,
+    policy: ranPolicy = ctx.config.policy,
   } = await attempt(ctx, code)
   let result = ordinary
   let calls = ran
@@ -409,12 +440,17 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
         result.images.length === 0 && {
           gain: { downstreamBytes, returnedBytes: Buffer.byteLength(result.text) },
         }),
-      calls,
-      known,
+      // The log is the person's: it names each tool by the key of its server. A name that no server lists stays unwritten.
+      calls: calls.map(c => ({
+        ...markView(c, ranPolicy, ctx.config.guards),
+        tool: known.has(c.tool) ? renameTool(ctx.config.guards.renamed, c.tool) : 'unknown',
+      })),
+      known: new Set([...known].map(t => renameTool(ctx.config.guards.renamed, t))),
       ...(changes !== undefined && { changes }),
       ...(functions !== undefined && { functions }),
       ...(background !== undefined && { background }),
       ...(ctx.attempt !== undefined && hasMarker(code, ctx.attempt) && { attempt: ctx.attempt }),
+      ...(ctx.config.virtual !== undefined && { virtual: ctx.config.virtual.name }),
     })
     await appendRunLog(ctx.home, runLine(record), ctx.log)
   }
@@ -426,12 +462,14 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
  * with a wrong name or a denied tool never starts a sandbox, and the approval
  * prompt comes before the run's timer starts.
  */
-const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
-  const withNote = (text: string) => (ctx.policyNote === '' ? text : `${text}\n\n${ctx.policyNote}`)
+const attempt = async (ctx: RunContext, code: string, round = 1): Promise<Attempt> => {
+  let note = ctx.policyNote
+  const withNote = (text: string) => (note === '' ? text : `${text}\n\n${note}`)
   if (code.trim() === '') return refused(withNote('Error: code is empty.'), new Set(), [])
   // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
   // code of each function that it uses (and those use) alike: a function grants nothing, and a call in it is checked as one of the program.
-  const lib = mentionsLib(code) ? libOf(ctx, code) : []
+  const checked = ctx.checked ?? code
+  const lib = mentionsLib(checked) ? libOf(ctx, checked) : []
   // The prompt shows all the code that runs, so too much of it is refused before anything is asked.
   const libChars = lib.reduce((n, f) => n + f.code.length, 0)
   if (libChars > MAX_LIB_CHARS)
@@ -445,7 +483,7 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
       new Set(),
       [],
     )
-  const sources: Source[] = [{ text: code }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
+  const sources: Source[] = [{ text: checked }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
   const named = sources.flatMap(s => literalCalls(s.text).map(c => (s.lib === undefined ? c : { ...c, lib: s.lib })))
   const literal = named.filter(c => isCallable(c.tool, SERVER_NAME))
   // A program whose every `call` token is a call with a literal name of a server waits for those servers only. A
@@ -466,16 +504,21 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
     return refused(
       withNote(text),
       known,
-      named.map(c => notMade(policy, guards, states, c.tool)),
+      named.map(c => notMade(ctx.config, states, c.tool)),
     )
   }
+  // A name outside the view is not denied or asked: the check of names below calls it a name that no server lists.
+  const seen = literal.filter(c => {
+    const target = splitToolName(c.tool)
+    return target === undefined || inViewTool(ctx.config.virtual, target.server, target.name)
+  })
   // A denied name refuses the program before any traffic to its server.
-  const denied = planRun(policy, guards, literal, new Set())
+  const denied = planRun(policy, guards, seen, new Set())
   if (denied.kind === 'refused') return refuse(deniedReport(denied.denied))
   // A failed server that the program names connects again before the check.
   await ctx.downstream.retry(serversOf(literal), ctx.signal)
   // A connected server can add a tool with no notification: a name that its list lacks lists it again.
-  const missed = literal.filter(c => {
+  const missed = seen.filter(c => {
     const names = listedNames(ctx.downstream.states(), splitToolName(c.tool)?.server ?? '')
     return names !== undefined && !names.includes(c.tool)
   })
@@ -504,11 +547,23 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   const mentions = ctx.canAsk()
     ? [...new Set(sources.flatMap(s => mentionedTools(s.text, known)))].filter(t => isCallable(t, SERVER_NAME))
     : []
-  const plan = planRun(policy, guards, literal, interactiveTools(states), mentions)
+  const plan = planRun(policy, guards, seen, interactiveTools(states), mentions)
   if (plan.kind === 'refused') return refuse(deniedReport(plan.denied))
   if (plan.ask.length + plan.interactive.length > 0) {
     const answer = ctx.canAsk() ? await ctx.ask(plan, code, lib) : 'unsupported'
-    if (answer !== 'accept') return refuse(refusedReport(plan, answer))
+    if (answer !== 'accept') return refuse(refusedReport(plan, answer, guards))
+    const fresh = await ctx.reread?.()
+    // The reread speaks for the config as it stands now, also when the policy of the run is the same.
+    note = fresh?.note || note
+    if (fresh !== undefined && !samePolicy(policy, fresh.policy)) {
+      if (round >= MAX_ROUNDS)
+        return refuse(
+          'Error: the program did not run, because the policy changed after each approval. No call was made. Run it again when the config stays as it is.',
+        )
+      const next = { ...ctx, config: { ...ctx.config, policy: fresh.policy }, policyNote: fresh.note }
+      const ran = await attempt(next, code, round + 1)
+      return { ...ran, policy: ran.policy ?? fresh.policy }
+    }
   }
   if (ctx.signal.aborted) return refuse('Error: the server is shutting down. The program did not run.')
   const approved = new Set([...plan.ask, ...plan.interactive])
@@ -547,7 +602,8 @@ const failedLibNames = (
 type Source = { readonly text: string; readonly lib?: string }
 
 const savedFunctions = (ctx: RunContext): Map<string, SavedFunction> => {
-  const all = new Map(readFunctions(ctx.home, ctx.log).map(f => [f.name, f]))
+  const saved = ctx.onlyFunctions ?? functionsInView(readFunctions(ctx.home, ctx.log), ctx.config.virtual, noteDropped)
+  const all = new Map(saved.map(f => [f.name, f]))
   for (const f of ctx.functions ?? []) all.set(f.name, f)
   return all
 }
@@ -566,21 +622,56 @@ const isInside = (file: string, dir: string): boolean => {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
 
-// saveFile writes only a plain file name in the session's folder.
-const saveFile = async (dir: string, name: string, data: unknown): Promise<Reply> => {
+// saveFile writes only a plain file name in the session's folder. A write waits for the earlier writes of its name, in
+// any case of letters. `abandoned`: the run no longer takes writes, so one that has not started is dropped. `readable`
+// gets the name of each write that readFile can load.
+const saveFile = async (
+  dir: string,
+  saved: SavedFiles,
+  abandoned: () => boolean,
+  readable: Set<string>,
+  name: string,
+  data: unknown,
+): Promise<Reply> => {
   const problem = fileNameError(name)
   if (problem !== undefined) return { ok: false, error: problem }
   const text = fileText(name, data)
   if (text.length > MAX_FILE_SIZE)
     return { ok: false, error: `saveFile: ${text.length} characters is more than ${MAX_FILE_SIZE}; save less data` }
-  // Only the person can read the saved data: a program can save what its calls returned.
-  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
-  const file = path.join(dir, name)
-  const old = await fs.promises.lstat(file).catch(() => undefined)
-  if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
-  // As for config files, publish a new private file by rename. Never open the old name for writing.
-  await writeConfig(file, text, true)
-  return { ok: true, value: file }
+  const end = reserveSave(saved, name, text.length)
+  if (typeof end === 'string') return { ok: false, error: end }
+  return inTurn(saved, name.toLowerCase(), async (): Promise<Reply> => {
+    let landed = false
+    try {
+      if (abandoned()) return { ok: false, error: `saveFile: the run ended before ${name} was written` }
+      // Only the person can read the saved data: a program can save what its calls returned.
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 })
+      const file = path.join(dir, name)
+      const old = await fs.promises.lstat(file).catch(() => undefined)
+      if (old !== undefined && !old.isFile()) return { ok: false, error: `saveFile: ${name} exists and is not a file` }
+      // As for config files, publish a new private file by rename. Never open the old name for writing. On Windows a
+      // program that holds the name open, also a readFile of this session, can block the rename for a moment.
+      await writeConfig(file, text, true, true)
+      landed = true
+      if (Buffer.byteLength(text) > MAX_READ_BYTES) readable.delete(name)
+      else readable.add(name)
+      return { ok: true, value: file }
+    } finally {
+      end(landed)
+    }
+  })
+}
+
+/** Runs `op` after the writes of the name `key` that started before it. The entry goes when its chain is empty. */
+const inTurn = <T>({ turns }: SavedFiles, key: string, op: () => Promise<T>): Promise<T> => {
+  const done = (turns.get(key) ?? Promise.resolve()).then(op)
+  const tail: Promise<void> = done
+    .catch(() => {})
+    .then(() => {
+      if (turns.get(key) === tail) turns.delete(key)
+    })
+  turns.set(key, tail)
+  return done
 }
 
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex')
@@ -693,12 +784,12 @@ const readFile = async (
   encoding: unknown,
   written: Written,
   untrustedFiles: ReadonlySet<string>,
-  workspaceOn: boolean,
+  canRead: boolean,
 ): Promise<{ reply: Reply; untrusted: boolean }> => {
   const fail = (error: string) => ({ reply: { ok: false, error } as const, untrusted: false })
   if (encoding !== undefined && encoding !== 'base64') return fail('readFile: the encoding must be "base64" or absent')
   // One text for every refused path, so it tells a program nothing about the path. It names the next step.
-  const next = workspaceOn
+  const next = canRead
     ? `, or read a file inside the Workspace root with mcp__${WORKSPACE_KEY}__${'read' satisfies keyof typeof WORKSPACE_TOOLS}`
     : ''
   const shown = asked.length > ASKED_MAX ? `${asked.slice(0, ASKED_MAX)}... (${asked.length} characters)` : asked
@@ -784,12 +875,14 @@ const execute = async (
   slot: Slot,
 ): Promise<Ran> => {
   const { config, downstream, kept } = ctx
-  // The Workspace is listed for this run: readFile may name its read tool.
-  const workspaceOn =
-    config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' && ctx.workspaceRoot !== undefined
+  // The Workspace is listed for this run, and its view has the read tool: readFile may name it.
+  const canRead =
+    config.servers.get(WORKSPACE_KEY as ServerKey)?.kind === 'workspace' &&
+    ctx.workspaceRoot !== undefined &&
+    inViewTool(config.virtual, WORKSPACE_KEY, 'read' satisfies keyof typeof WORKSPACE_TOOLS)
   const limitSeconds = config.sandbox.timeoutSeconds
   // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
-  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+  const unloaded = [ctx.checked ?? code, ...lib.map(f => f.code)].some(reachesLib)
     ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
     : []
   const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
@@ -820,6 +913,8 @@ const execute = async (
   let alone: number | undefined
   const recalled: { ref: number; ageMs: number }[] = []
   let recalls = 0
+  // The names that saveFile wrote in this run and that readFile can load, for the footer.
+  const savedNames = new Set<string>()
   // Set before the program gets untrusted content, so a saveFile after it marks its file.
   let untrusted = false
   // Untrusted content of any source but a call of the built-in Workspace.
@@ -863,7 +958,8 @@ const execute = async (
   }
 
   const reply = async (id: number, r: Reply | string): Promise<void> => {
-    if (closed) return
+    // A sandbox that ended or was cancelled reads no reply. Thousands of them would keep the file threads from the next run.
+    if (ended || ctx.signal.aborted) return
     await fs.promises.writeFile(path.join(xdir, `r${id}.json`), typeof r === 'string' ? r : JSON.stringify(r))
   }
 
@@ -905,55 +1001,66 @@ const execute = async (
       if (result.needs === 'person') needPerson.add(tool)
       return { ok: false, error: result.error, code: decision }
     }
+    // First the view (issue #203): a name outside it is a name that no server lists, so no rule and no guard speaks of it.
+    const hidden = !inViewTool(config.virtual, target.server, target.name)
     // A denied name sends nothing to its server, not even a list for a miss.
     const denied =
-      callDecision(config.policy, config.guards, approved, tool, new Set()) === 'denied' ? check(new Set()) : undefined
+      !hidden && callDecision(config.policy, config.guards, approved, tool, new Set()) === 'denied'
+        ? check(new Set())
+        : undefined
     if (denied !== undefined) return denied
     const server = target.server as ServerKey
     const sig = after ?? cancel.signal
+    // The schema of the tool, if its server listed it: it decides which keys of the key path a refusal shows.
+    const known = downstream.states().find(s => s.key === server)
+    const listed = (tools: readonly DownstreamTool[]) =>
+      listedNames([{ key: server, status: 'connected', tools }], server)!
+    // A connected server has nothing to add to a name that the view excludes, so it gets no request for it.
+    if (hidden && known?.status === 'connected') {
+      decided.set(id, 'invalid')
+      return { ok: false, error: notListedText(tool, server, listed(known.tools)), code: 'invalid' }
+    }
     // A guarded folder in the arguments is refused under any rule or approval. The guard waits on the file system, so
     // it runs before the link and the policy check: no wait sits between that check and the call, and a mark that a
     // server adds during the wait is in the list that the check reads. The log keeps what the policy says of the tool.
     const entry = config.servers.get(server)
-    // The schema of the tool, if its server listed it: it decides which keys of the key path a refusal shows.
-    const known = downstream.states().find(s => s.key === server)
     const schema =
       known !== undefined && 'tools' in known ? known.tools.find(t => t.name === target.name)?.inputSchema : undefined
-    const folder = await guardFind(args, {
-      home: ctx.home,
-      schema,
-      cwd:
-        entry?.kind === 'stdio' && entry.cwd !== undefined
-          ? entry.cwd
-          : entry?.kind === 'workspace' && ctx.workspaceRoot !== undefined
-            ? ctx.workspaceRoot
-            : project,
-      list: guarded,
-      forms: guardForms,
-      realpath: fs.promises.realpath,
-      windows: process.platform === 'win32',
-    })
+    const folder = hidden
+      ? undefined
+      : await guardFind(args, {
+          home: ctx.home,
+          schema,
+          cwd:
+            entry?.kind === 'stdio' && entry.cwd !== undefined
+              ? entry.cwd
+              : entry?.kind === 'workspace' && ctx.workspaceRoot !== undefined
+                ? ctx.workspaceRoot
+                : project,
+          list: guarded,
+          forms: guardForms,
+          realpath: fs.promises.realpath,
+          windows: process.platform === 'win32',
+        })
     if (folder !== undefined) {
       decided.set(id, callDecision(config.policy, config.guards, approved, tool, interactiveNow()))
       return { ok: false, error: guardedText(tool, folder.label, folder.at, folder.lines), code: 'guarded' }
     }
     const fromUntrusted = (): { untrusted?: true } => (downstream.untrusted(server) ? { untrusted: true } : {})
     // The link comes with the list after the last change of the server, so the check sees each new mark.
-    const listed = (tools: readonly DownstreamTool[]) =>
-      listedNames([{ key: server, status: 'connected', tools }], server)!
     let link = await downstream.client(server, sig)
     // The server can have added the name with no notification, so a miss lists its tools again.
-    if (link.ok && !listed(link.tools).includes(tool)) {
+    if (link.ok && !hidden && !listed(link.tools).includes(tool)) {
       await downstream.relist(server, sig)
       link = await downstream.client(server, sig)
     }
     if (!link.ok) {
-      decided.set(id, callDecision(config.policy, config.guards, approved, tool, interactiveNow()))
+      decided.set(id, hidden ? 'invalid' : callDecision(config.policy, config.guards, approved, tool, interactiveNow()))
       return { ok: false, error: link.reason, code: 'no-server', ...fromUntrusted() }
     }
     // A name that the server does not list can never run: say so before the policy offers a rule for it.
     const names = listed(link.tools)
-    if (!names.includes(tool)) {
+    if (hidden || !names.includes(tool)) {
       decided.set(id, 'invalid')
       return { ok: false, error: notListedText(tool, server, names), code: 'invalid' }
     }
@@ -1003,7 +1110,8 @@ const execute = async (
       for (let round = 0; isInputRequired(r); round++) {
         const inputs = Object.entries(r.inputRequests ?? {})
         const entry = inputs[0]
-        const form = entry === undefined ? undefined : formOf(entry[1], server)
+        // The person reads the server key, as in the approval prompt: with twins, the view name does not say which one.
+        const form = entry === undefined ? undefined : formOf(entry[1], config.guards.renamed?.get(server) ?? server)
         if (
           relay === undefined ||
           round >= 4 ||
@@ -1156,6 +1264,8 @@ const execute = async (
   const noteReceipt = (tool: string, r: Reply): void => {
     const adapter = ctx.background
     if (adapter === undefined || tool !== `mcp__${adapter.server}__${adapter.pair.start}` || !r.ok) return
+    // A view with no reader (issue #203): no follow, and no line that names the reader.
+    if (!inViewTool(config.virtual, adapter.server, adapter.pair.read)) return
     if (adapter.auto) {
       // Never select a server by tool name or use the display-only list of a sleeping server.
       // Each actual read still goes through callTool with fresh permissions and path checks.
@@ -1338,6 +1448,11 @@ const execute = async (
   const answerLocal = async (id: number, op: () => Promise<Reply>): Promise<void> =>
     reply(id, await op().catch((err): Reply => ({ ok: false, error: errorText(err) })))
 
+  // A write of saveFile that has not started is dropped once the run was cancelled, timed out or ended. After a normal
+  // end of the program, the writes that it did not await still land within the settle time.
+  const abandoned = (): boolean =>
+    closed || ctx.signal.aborted || ending?.kind === 'timeout' || (outcome?.t === 'error' && outcome.timedOut === true)
+
   const dispatch = (m: RunnerMessage): void => {
     switch (m.t) {
       case 'call': {
@@ -1380,7 +1495,7 @@ const execute = async (
           answerLocal(m.id, async () => {
             // Marked before the write: the program can read the file as soon as it is there.
             if (untrusted) ctx.untrustedFiles.add(m.name.toLowerCase())
-            return saveFile(ctx.filesDir, m.name, m.data)
+            return saveFile(ctx.filesDir, ctx.saved, abandoned, savedNames, m.name, m.data)
           }),
           m.id,
         )
@@ -1388,7 +1503,7 @@ const execute = async (
       case 'read':
         answer(
           answerLocal(m.id, async () => {
-            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, workspaceOn)
+            const read = await readFile(ctx.filesDir, m.path, m.encoding, ctx.written, ctx.untrustedFiles, canRead)
             if (read.untrusted) untrusted = foreign = true
             return read.reply
           }),
@@ -1497,9 +1612,14 @@ const execute = async (
     returned === undefined ? { files: [], unsearched: false } : returnedImages(returned),
   )
   const notes = [
-    approvalNote([...unapproved], ctx.canAsk()),
-    interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
-    outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
+    approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards, ctx.onlyFunctions !== undefined),
+    interactiveNote([...needPerson], ctx.canAsk() ? { written, fixed: ctx.onlyFunctions !== undefined } : 'cannot-ask'),
+    outcome?.t === 'error'
+      ? functionFixNudge(
+          failedLibNames(outcome.message, lib, ctx.checked ?? code, [...audits.values()]),
+          ctx.onlyFunctions !== undefined,
+        )
+      : '',
     outcome?.t === 'error' ? missingGlobalNote(outcome.message) : '',
     notFollowed === undefined ? '' : notFollowedLine(notFollowed),
   ]
@@ -1527,6 +1647,7 @@ const execute = async (
       recalled,
       wholeRef,
       serial,
+      saved: savedLine([...savedNames], untrusted),
       ...(Object.values(cutCounts).some(c => c.cut + c.notStarted + c.unreachable > 0) && {
         cut: { list: cutCounts.list, search: cutCounts.search },
       }),
@@ -1540,7 +1661,8 @@ const execute = async (
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1)
   ctx.log(`run_code: ${calls.length} calls, ${seconds} s, ${outcome?.t ?? (ending?.kind || 'no ending')}`)
   // A run that read untrusted content at any point saves no shape, also from its calls before that content.
-  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false) await saveShapes(ctx.home, learned, ctx.log)
+  if (!untrusted && learned.size > 0 && ctx.keepShapes !== false)
+    await saveShapes(ctx.home, realShapes(learned, ctx.config.virtual), ctx.log)
   const result = { text, isError: outcome?.t !== 'done', images: shown.images }
   const follow = makeFollow()
   return {

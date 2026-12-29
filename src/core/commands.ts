@@ -176,6 +176,13 @@ export const planAllow = (
         why:
           rule === undefined ? 'the built-in Workspace allows it with no rule' : `allowed already by ${ruleText(rule)}`,
       }
+    if (rule?.from !== undefined)
+      return {
+        tool,
+        kind: 'refuse',
+        why: `the rule ${ruleText(rule)} of the virtual server matches it, and no allow rule lifts it`,
+        edit: 'change that rule of the virtual server',
+      }
     // A deny or ask rule always counts, so `decide` gives a rule when one matches. An allow rule for the exact name
     // counts for a bridge tool too, so it decides the tool when it goes before that rule. The edit names each rule
     // with its text, because the printed --apply command of a mixed run moves every index.

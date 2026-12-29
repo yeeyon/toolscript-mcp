@@ -3,11 +3,16 @@
 // Parsed here, at the boundary, so the host trusts a Config. Also where the
 // file is and the self-loop guard.
 
-import { ACTIONS, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { ACTIONS, onlyByName, type Action, type Bridges, type Guards, type Policy, type Rule } from './policy.ts'
+import { normalize } from './hints.ts'
+import { SERVER_NAME } from './paths.ts'
 import { splitToolName } from './protocol.ts'
 import { classify, idleStateWord } from './share.ts'
 import { SKILL_LIMITS, type SkillCaps } from './skilloptions.ts'
 import { TASK_LIMITS, TASK_NAME, commandProblem, cwdParts, type TaskConfig } from './task.ts'
+import { TOOL_NAMES } from './tools.ts'
+import type { ViewTool } from './viewtools.ts'
+import { isVirtualName, type ViewKey, type ViewServer, type Virtual } from './virtual.ts'
 import { DEFAULT_SKIP, globProblem, LIMITS, WORKSPACE_KEY, type WorkspaceConfig } from './workspace.ts'
 
 // The WHATWG URL and btoa of every JavaScript runtime. The core loads no DOM or Node types, so it declares what it uses.
@@ -191,6 +196,10 @@ export type Config = {
   readonly guards: Guards
   /** The valid `workspace` section. The server reads it one time, at the start: no policy reload reads it. */
   readonly workspace?: WorkspaceConfig
+  /** The views of the `virtual` section, by name. A process serves one of them or the whole config (issue #203). */
+  readonly virtuals?: ReadonlyMap<string, Virtual>
+  /** The view that this process serves, set by `narrowConfig` alone: the servers above are then only those of the view. */
+  readonly virtual?: Virtual
   readonly sandbox: Sandbox
   readonly policy: Policy
   /** False when the config says `"log": false`: no run log. */
@@ -936,18 +945,198 @@ const parseSandbox = (raw: unknown, execPath: string, platform: string, errors: 
   return sandbox
 }
 
+const MAX_VIEW_TOOLS = 8
+const VIEW_TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/
+const FUNCTION_NAME = /^[A-Za-z_$][\w$]{0,39}$/
+
+// What an input cannot be, as the text of the config alone says it. The host checks the rest against the meta-schema.
+const inputError = (input: unknown): string | undefined => {
+  if (!isObject(input) || (input.type !== undefined && input.type !== 'object'))
+    return 'must be a JSON schema of an object'
+  // The check of such a schema answers later, and a refusal then ends the process.
+  // At any depth, as a key: the validator reads it where a `$ref` leads.
+  if (JSON.stringify(input).includes('"$async":'))
+    return 'remove "$async": the arguments are checked before the function runs'
+  // The API of the model refuses a whole request whose tool list holds one of these at the top.
+  const combined = ['anyOf', 'oneOf', 'allOf'].find(key => input[key] !== undefined)
+  return combined && `"${combined}" at the top of a tool schema is refused by the model API: put it below "properties"`
+}
+
+// `tools` of one view: tool name to a saved function, or to `{ function, input }`. The function files are read at the start of
+// the view, so only there a missing one is found.
+const parseNativeTools = (raw: unknown, path: string, errors: string[]): Map<string, ViewTool> | undefined => {
+  if (raw === undefined) return undefined
+  if (!isObject(raw)) {
+    errors.push(`${path}: must be an object: tool name to saved function`)
+    return undefined
+  }
+  const entries = Object.entries(raw)
+  if (entries.length > MAX_VIEW_TOOLS) errors.push(`${path}: at most ${MAX_VIEW_TOOLS} tools in one virtual server`)
+  const tools = new Map<string, ViewTool>()
+  const named = (v: unknown): v is string => typeof v === 'string' && FUNCTION_NAME.test(v)
+  for (const [name, value] of entries) {
+    const place = at(path, name)
+    if (!VIEW_TOOL_NAME.test(name))
+      errors.push(`${place}: a tool name is 1 to 64 letters, digits, underscores and hyphens`)
+    else if ((TOOL_NAMES as readonly string[]).includes(name))
+      errors.push(`${place}: toolscript-mcp has a tool of this name: use another`)
+    const entry = typeof value === 'string' ? { function: value } : value
+    if (!isObject(entry)) {
+      errors.push(`${place}: must be the name of a saved function, or { "function": ..., "input": ... }`)
+      continue
+    }
+    unknownKeys(entry, ['function', 'input'], place, errors)
+    const { function: fn, input } = entry
+    if (!named(fn))
+      errors.push(`${typeof value === 'string' ? place : `${place}.function`}: must be the name of a saved function`)
+    const wrong = input === undefined ? undefined : inputError(input)
+    if (wrong !== undefined) errors.push(`${place}.input: ${wrong}`)
+    else if (named(fn)) tools.set(name, { function: fn, ...(isObject(input) && { input }) })
+  }
+  return tools
+}
+
+// The globs of one server of a view. A full name would match no tool, so it is an error and not a hidden server.
+const parseViewTools = (raw: unknown, path: string, errors: string[]): readonly string[] | undefined => {
+  if (raw === undefined) return undefined
+  const ok = (t: unknown): t is string => typeof t === 'string' && t !== '' && !t.startsWith('mcp__')
+  if (Array.isArray(raw) && raw.length > 0 && raw.every(ok)) return raw
+  errors.push(
+    `${path}: must be a list of one or more globs over the tool name alone, without mcp__<server>__, such as ["get_*"]`,
+  )
+  return []
+}
+
+/**
+ * A view can set a description, server entries, stricter rules and saved functions as tools. Each server entry can
+ * set a source key and tool globs. Check every view, even an unselected one, so no view is wider than its text.
+ */
+const parseVirtual = (
+  raw: unknown,
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  errors: string[],
+): Map<string, Virtual> => {
+  const views = new Map<string, Virtual>()
+  if (raw === undefined) return views
+  if (!isObject(raw)) {
+    errors.push('virtual: must be an object')
+    return views
+  }
+  for (const [name, view] of Object.entries(raw)) {
+    const path = at('virtual', name)
+    if (!isVirtualName(name))
+      errors.push(`${path}: a name is 1 to 32 characters of lower-case letters, digits and hyphens`)
+    if (!isObject(view)) {
+      errors.push(`${path}: must be an object`)
+      continue
+    }
+    unknownKeys(view, ['description', 'servers', 'policy', 'tools'], path, errors)
+    if (view.description !== undefined && typeof view.description !== 'string')
+      errors.push(`${path}.description: must be a string`)
+    const listed = isObject(view.servers) ? Object.entries(view.servers) : []
+    if (listed.length === 0) errors.push(`${path}.servers: must be an object with one server or more`)
+    const inside = parseViewServers(listed, `${path}.servers`, servers, errors)
+    const policy = parsePolicy(view.policy, errors, `${path}.policy`)
+    // A rule names the server key: one with a name of the view would match nothing, so a deny would not hold.
+    for (const rule of policy) {
+      const renamed = [...inside].find(([as, s]) => as !== (s.from as string) && onlyByName(rule.match, as, s.from))
+      if (renamed)
+        errors.push(
+          `${path}.policy[${rule.index}].match: a rule names the server's key in mcpServers, not its name in the view: write mcp__${renamed[1].from}__, or for a word of a tool name start with mcp__*__`,
+        )
+    }
+    const tools = parseNativeTools(view.tools, `${path}.tools`, errors)
+    const froms = new Set([...inside.values()].map(s => s.from))
+    views.set(name, {
+      name,
+      ...(tools !== undefined && { tools }),
+      ...(typeof view.description === 'string' && { description: view.description }),
+      servers: inside,
+      hidden: new Set([...servers.keys()].filter(key => !froms.has(key))),
+      policy,
+    })
+  }
+  return views
+}
+
+/**
+ * The servers of one view, by the names that the model writes. `from` is the key in `mcpServers`, the name itself without it.
+ * A server has one name in a view, and a name of the view is never the key of another server, so each of the two names
+ * gives the other. The built-in Workspace keeps its name, which its rules and the host know.
+ */
+const parseViewServers = (
+  listed: readonly [string, unknown][],
+  path: string,
+  servers: ReadonlyMap<ServerKey, ServerEntry>,
+  errors: string[],
+): Map<ViewKey, ViewServer> => {
+  const inside = new Map<ViewKey, ViewServer>()
+  const named = new Map<ServerKey, string>()
+  for (const [name, entry] of listed) {
+    const place = at(path, name)
+    if (!isObject(entry)) {
+      errors.push(`${place}: must be an object`)
+      continue
+    }
+    unknownKeys(entry, ['from', 'tools'], place, errors)
+    const tools = parseViewTools(entry.tools, `${place}.tools`, errors)
+    const { from = name } = entry
+    const fromPlace = entry.from === undefined ? place : `${place}.from`
+    if (typeof from !== 'string') {
+      errors.push(`${fromPlace}: must be a server key`)
+      continue
+    }
+    const key = serverKey(from)
+    if (key === undefined || !servers.has(key)) {
+      errors.push(
+        from === WORKSPACE_KEY
+          ? `${fromPlace}: the config has no "workspace" section`
+          : `${fromPlace}: mcpServers has no server of this key`,
+      )
+      continue
+    }
+    const other = named.get(key)
+    // Names are compared as a hint file compares them with its `servers` line. Two keys of the config that read alike stay.
+    const alike = [...inside].find(
+      ([as, s]) => normalize(as) === normalize(name) && (name !== from || as !== (s.from as string)),
+    )
+    if (name !== from && (normalize(name) === WORKSPACE_KEY || from === WORKSPACE_KEY))
+      errors.push(`${place}: the built-in Workspace keeps its name`)
+    // No run makes a call of a server with our own name, so such a view name would never work.
+    else if (name !== from && normalize(name) === SERVER_NAME)
+      errors.push(`${place}: toolscript-mcp keeps this name for itself: use another name`)
+    else if (serverKey(name) === undefined)
+      errors.push(`${place}: a name is letters, digits, hyphens and single underscores`)
+    else if (name !== from && [...servers.keys()].some(k => k !== key && normalize(k) === normalize(name)))
+      errors.push(`${place}: another server of mcpServers has this name: use a name that no server has`)
+    else if (other !== undefined)
+      errors.push(`${place}: ${JSON.stringify(other)} names this server already: a server has one name in a view`)
+    else if (alike !== undefined)
+      errors.push(`${place}: ${JSON.stringify(alike[0])} reads as the same name: use names that differ`)
+    else {
+      named.set(key, name)
+      inside.set(name as ViewKey, { from: key, tools })
+    }
+  }
+  return inside
+}
+
 const MATCH = 'a glob over mcp__<server>__<tool>, such as "mcp__github__*"'
 
 // The errors name places and hold no text of the file: a program can write the config through a tool, and the note
 // of the next run shows them to the model.
-const parsePolicy = (raw: unknown, errors: string[]): Rule[] => {
+// The rules of the config, or of one virtual server with `view`, its place: a view has `deny` and `ask` only.
+const parsePolicy = (raw: unknown, errors: string[], view?: string): Rule[] => {
   if (raw === undefined) return []
+  const place = view ?? 'policy'
+  const actions: readonly string[] = view === undefined ? ACTIONS : ACTIONS.filter(a => a !== 'allow')
   if (!Array.isArray(raw)) {
-    errors.push(`policy: must be an array of rules, such as [{ "match": "mcp__github__*", "action": "allow" }]`)
+    const action = view === undefined ? 'allow' : 'ask'
+    errors.push(`${place}: must be an array of rules, such as [{ "match": "mcp__github__*", "action": "${action}" }]`)
     return []
   }
   return raw.flatMap((entry, index): Rule[] => {
-    const path = `policy[${index}]`
+    const path = `${place}[${index}]`
     if (!isObject(entry)) {
       errors.push(`${path}: must be an object with "match" and "action"`)
       return []
@@ -957,9 +1146,15 @@ const parsePolicy = (raw: unknown, errors: string[]): Rule[] => {
     const { match, action } = entry
     const okMatch = typeof match === 'string' && /^(mcp__|\*)/.test(match)
     if (!okMatch) errors.push(`${path}.match: must be ${MATCH}`)
-    const okAction = typeof action === 'string' && (ACTIONS as readonly string[]).includes(action)
-    if (!okAction) errors.push(`${path}.action: must be "allow", "deny" or "ask"`)
-    return okMatch && okAction ? [{ match: match as string, action: action as Action, index }] : []
+    const okAction = typeof action === 'string' && actions.includes(action)
+    if (!okAction)
+      errors.push(
+        view === undefined
+          ? `${path}.action: must be "allow", "deny" or "ask"`
+          : `${path}.action: must be "deny" or "ask": a virtual server only narrows`,
+      )
+    if (!okMatch || !okAction) return []
+    return [{ match: match as string, action: action as Action, index, ...(view !== undefined && { from: view }) }]
   })
 }
 
@@ -1060,7 +1255,12 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
   const raw = json.value
   if (!isObject(raw)) return { ok: false, errors: ['the config must be a JSON object with an mcpServers object'] }
   const errors: string[] = []
-  unknownKeys(raw, ['$schema', 'mcpServers', 'sandbox', 'policy', 'log', 'share', WORKSPACE_KEY], 'config', errors)
+  unknownKeys(
+    raw,
+    ['$schema', 'mcpServers', 'sandbox', 'policy', 'log', 'share', 'virtual', WORKSPACE_KEY],
+    'config',
+    errors,
+  )
 
   const servers = new Map<ServerKey, ServerEntry>()
   if (!isObject(raw.mcpServers)) errors.push('mcpServers: must be an object')
@@ -1101,6 +1301,8 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
       workspace = parsed
     }
   }
+
+  const virtuals = parseVirtual(raw.virtual, servers, errors)
 
   const policy = parsePolicy(raw.policy, errors)
   if (raw.log !== undefined && typeof raw.log !== 'boolean')
@@ -1149,6 +1351,7 @@ export const parseConfig = (text: string, env: Env, execPath: string, platform: 
           bridges,
           guards: { bridges, workspace: workspace !== undefined },
           ...(workspace !== undefined && { workspace }),
+          virtuals,
           sandbox,
           policy,
           log,
@@ -1504,14 +1707,202 @@ const encodings = (value: string): string[] => {
 }
 
 /**
+ * True for a value of common characters with two or more runs of letters and digits, each run a word or a short
+ * number, and with no secret that the rules for args find.
+ */
+const isPlain = (value: string): boolean => {
+  // Nothing longer than the longest environment variable of Windows is read, so the test stays quick.
+  if (value.length > 32_767 || !/^~?[A-Za-z0-9 /\\.\-_:,;=()+*]*$/.test(value)) return false
+  const words = value.split(/[^A-Za-z0-9]+/).filter(r => r !== '')
+  const word = /^(?:\d{1,11}|[A-Za-z]{1,24}|(?=.{1,7}$)[A-Za-z\d]+|(?=.{1,16}$)[A-Za-z]+\d{1,4})$/
+  if (words.length < 2 || !words.every(r => word.test(r))) return false
+  // Two runs with a digit before a letter are a key, and one is enough in a URL: `/hooks/T01ABCD/x9y8z7w`.
+  if (words.filter(r => /\d[A-Za-z]/.test(r)).length >= (value.includes('://') ? 1 : 2)) return false
+  return hideArgSecrets([value]).secrets.length === 0
+}
+
+// The start of a path: a drive, `/`, `~/`, `./` or `\\`. A list of paths splits at `;` and at a `:` that names no drive.
+const PATH_FORM = /^(?:[A-Za-z]:[\\/]|~?\/|\.\/|\\\\)/
+const PATH_LIST = /;|(?<!(?:^|;)[A-Za-z]):/
+// A host name in lower case, with a dot and an optional port.
+const HOST_FORM = /^(?:[a-z0-9-]+\.)+[a-z]{2,24}(?::\d{1,5})?$/
+// A URL with a host in lower case and a path of short lower-case words and versions, or a short number at its end.
+const URL_FORM = /^[A-Za-z][\w+.-]*:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/(?:[a-z]{1,12}|v\d{1,3}))*(?:\/\d{1,2})?\/?$/
+// The last part of a name of an env variable or a header that says that its value is no secret.
+const PLAIN_NAME_PART =
+  /^(?:region|zone|location|profile|model|tenant|env|environment|stage|lang|locale|tz|timezone|level|version|accept)$/
+
+/** True when a value reads as paths or as a host. */
+const isPathOrHost = (value: string): boolean =>
+  value
+    .split(PATH_LIST)
+    .filter(p => p !== '')
+    .every(p => PATH_FORM.test(p)) ||
+  (HOST_FORM.test(value) && !/\d[a-z]/.test(value))
+
+/** True when the name of an env variable or a header says that its value is no secret. */
+const isPlainName = (name: string): boolean => {
+  const parts = name.split(/[_-]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map(p => p.toLowerCase())
+  return PLAIN_NAME_PART.test(parts.at(-1) ?? '') || /^(?:content-type|user-agent)$/.test(parts.slice(-2).join('-'))
+}
+
+/** True for a long value that shows in a reason: it reads as no secret, and its form or its name says what it is. */
+const isReadable = (name: string, value: string): boolean => {
+  if (/token|secret|hook|passw|credential/i.test(value) || !isPlain(value)) return false
+  // A URL shows by its own form only.
+  if (value.includes('://')) return URL_FORM.test(value)
+  if (isPathOrHost(value)) return true
+  // Under such a name, `name:password` and an assignment stay hidden.
+  return isPlainName(name) && !value.includes('=') && !/^[^\s:/\\]+:(?=\S*\d)(?=\S*[A-Za-z])[^\s:/\\]+$/.test(value)
+}
+
+// The parameters of a sign-in link: long and random by design, and the person must get the link whole.
+const SIGN_IN_PARAM =
+  /^(?:response_type|client_id|redirect_uri|request_uri|(?:user_)?scopes?|state|nonce|code_challenge(?:_method)?|(?:login|consent)_challenge|login_hint|claims|resource|audience|prompt|user_code)$/i
+// A part of a parameter name that holds a secret, also at the end of a longer part such as `accesstoken`.
+const SECRET_PART =
+  /(?:token|secret|pass(?:word|wd|phrase|code|key)?|pwd|pswd|sessid|sessionid|authorization|authcode|(?:api|app|access|secret|auth|private|license|encryption)key)$|^(?:pw|pat|sig|sas|signature|bearer|credentials?|creds|cookie|dsn|otp|pin|ticket|hmac|verifier|jwt|assertion|sid|mfa|totp)$/
+// The part before `key` that makes it a secret, so `apiKey` is one and `projectKey` is not.
+const KEY_KIND = /^(?:api|access|secret|private|shared|auth|client|master|account|subscription|app|signing|license)$/
+
+/** True when the name of a URL parameter says that it holds a secret. It reads the parts of the name, not substrings. */
+const isSecretParam = (name: string): boolean => {
+  // `***` stands where a value of the config was, so the name can no longer be read.
+  if (name.length > 100 || name.includes('***')) return true
+  const parts = (name.includes('%') ? decoded(name) : name)
+    .split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)
+    .filter(p => p !== '')
+    .map(p => p.toLowerCase())
+  return (
+    ['code', 'key', 'p'].includes(parts.join(' ')) ||
+    /(?:auth|session)$/.test(parts.at(-1) ?? '') ||
+    /(?:session id|(?:auth|verification|invite|time|access|sms|security|recovery) code)$/.test(parts.join(' ')) ||
+    parts.some((p, i) => SECRET_PART.test(p) || (p === 'key' && KEY_KIND.test(parts[i - 1] ?? '')))
+  )
+}
+
+// A word of letters, a number of at most 6 digits, or a version such as `v2`.
+const PLAIN_PART = /^(?:[A-Za-z]{1,24}|\d{1,6}|v\d{1,3})$/
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d(?::|%3A)\d\d(?::|%3A)\d\d(?:\.\d{1,9})?(?:Z|(?:[+-]|%2B)\d\d(?::|%3A)\d\d)?$/i
+// The cache stamp of a dev server, with the line and column that a stack trace puts after it.
+const BUILD_TIME = /^\d{13}(?::\d{1,6}){0,2}$/
+// A bare part that reads as an anchor, such as `issuecomment-1234567890`.
+const ANCHOR = /^[A-Za-z]{1,24}\d{0,12}(?:[-_.](?:[A-Za-z]{1,24}\d{0,12}|\d{1,12}))+$/
+
+/**
+ * True when a value of a URL, or with no `name` a bare part, can show. All else is hidden: a value shows only as a
+ * sign-in parameter, or as a few words and short numbers under a name with no secret.
+ */
+const showsInUrl = (name: string | undefined, value: string, depth: number): boolean => {
+  if (value === '') return true
+  if (name !== undefined && SIGN_IN_PARAM.test(name)) {
+    let plain = value.replaceAll('\\/', '/')
+    for (let i = 0; i < 3; i++) plain = decoded(plain)
+    // A URL in the value is read by the same rules: its login, its parameters and the words of its path.
+    const at = plain.indexOf('://')
+    if (at < 0 && !plain.startsWith('/')) return true
+    const path = plain
+      .slice(at < 0 ? 0 : at + 3)
+      .replace(/[?#].*/s, '')
+      .split('/')
+      .slice(1)
+    return depth < 2 && !path.some(isSecretWord) && hideTextUrls(plain, depth + 1) === plain
+  }
+  if (value.length > 200 || (name !== undefined && isSecretParam(name))) return false
+  if (ISO_TIME.test(value) || (/^[tv]$/.test(name ?? '') && BUILD_TIME.test(value))) return true
+  if (name === undefined) return ANCHOR.test(value) || /^[A-Za-z]{1,24}$/.test(value)
+  const parts = value.split(/[-_.,+]|%20/)
+  return parts.length <= 8 && parts.every(p => PLAIN_PART.test(p))
+}
+
+// Where a URL begins: `://`, also as `:\/\/` or percent-encoded, or a path that starts with `/` and has `?name=`.
+const URL_START = /:(?:\\?\/){2}|%(?:25)*3A(?:%(?:25)*2F){2}|(?<![^\s"'`(<>])\/[^\s"'`(<>?#]*(?=\?[\w.%[\]-]+=)/gi
+// Where it can end: white space, CJK punctuation, a closing quote, a closing XML tag or a JSON escape of one of these.
+const URL_END = /[\s\u3000-\u303f\uff00-\uff65]|(?:\\"|["'])(?=[\s,:}\]).;>\\]|$)|<(?=[/!])|\\(?=[nrt])/g
+// A line break before `&name=` splits a URL and does not end it.
+const URL_GOES_ON = /(?:\s|\\[nrt])+(?=&[\w.%-]+=)/y
+// The first `?` or `#` of a URL, what separates its parts, and `=`. The second of each is for a percent-encoded URL.
+const FIRST_MARK = [/[?#]/, /[?#]|%(?:25)*(?:3F|23)/i] as const
+const MARKS = [
+  /((?:\s|\\[nrt])*(?:&amp;|&#38;|\\u0026|[?&#;]))/,
+  /((?:\s|\\[nrt])*(?:&amp;|&#38;|\\u0026|[?&#;]|%(?:25)*(?:3F|26|23)))/i,
+] as const
+const EQUALS = [/=|\\u003d/i, /=|\\u003d|%(?:25)*3D/i] as const
+
+/** One URL with each value and bare part of its query and fragment hidden unless it can show. The names stay. */
+const maskUrlParts = (url: string, encoded: 0 | 1, depth: number): string => {
+  const from = url.search(FIRST_MARK[encoded])
+  if (from < 0) return url
+  const parts = url.slice(from).split(MARKS[encoded])
+  let out = url.slice(0, from) + (parts[0] ?? '')
+  // `://name:word` before the first mark is no host and port: a password that the mark cuts.
+  let hidden = encoded === 0 && /^:(?:\\?\/){2}[^/:@[]*:(?!\d{1,5}(?!\w))/.test(url.slice(0, from))
+  for (let i = 1; i < parts.length; i += 2) {
+    const mark = parts[i] ?? ''
+    const part = parts[i + 1] ?? ''
+    // A `#` after a hidden value can be a character of that value, so nothing after it shows.
+    if (hidden && (mark.endsWith('#') || mark.endsWith('23'))) return `${out}${mark}***`
+    let end = part.length
+    while (end > 0 && ')]}>,.;:!"\''.includes(part.charAt(end - 1))) end--
+    const equals = EQUALS[encoded].exec(part.slice(0, end))
+    const name = equals === null ? undefined : part.slice(0, equals.index)
+    const start = equals === null ? 0 : equals.index + equals[0].length
+    // After a hidden value, a bare part can be the rest of it.
+    const shows = !(hidden && name === undefined) && showsInUrl(name, part.slice(start, end), depth)
+    hidden ||= !shows
+    out += mark + (shows ? part : `${part.slice(0, start)}***${part.slice(end)}`)
+  }
+  return out
+}
+
+/**
+ * `text` with the user and password of each URL hidden, and each value of its query and fragment that is not clearly
+ * harmless. Text outside a URL stays, and so do the names, so a link and a JSON body stay whole.
+ */
+const hideTextUrls = (input: string, depth = 0): string => {
+  const text = input
+    // `://` or `:\/\/`. A quote that ends a JSON string ends the search for `@`. The count of quotes has a limit, so
+    // a long run of them cannot overflow the stack.
+    .replace(/(:(?:\\?\/){2})[^\s/?#"]*(?:"(?![,:}\]])[^\s/?#"]*){0,99}@/g, '$1***@')
+    // A password can hold `?` or `#`. Digits before one of them are a port.
+    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])[^\s/"]*(?:"(?![,:}\]])[^\s/"]*){0,99}@/g, '$1***@')
+    // `user:password` that a quote cuts off before its `@`: what follows the colon is no port.
+    .replace(/(:(?:\\?\/){2}[^\s/?#:@"'<>[\\]+:)(?!\d{1,5}(?!\w))[^\s/?#:@"'<>\\]+(?=")/g, '$1***')
+    // The login in a percent-encoded URL.
+    .replace(/(%3A%2F%2F)[^\s&"'%]*(?:%(?!2F|3F|23|40)[^\s&"'%]*)*%40/gi, '$1***%40')
+  let out = ''
+  let done = 0
+  let from = 0
+  for (;;) {
+    // The regexes are shared, and a sign-in value calls this function again, so each search sets its own place.
+    URL_START.lastIndex = from
+    const start = URL_START.exec(text)
+    if (start === null) return out + text.slice(done)
+    URL_END.lastIndex = start.index
+    let end = URL_END.exec(text)
+    while (end !== null) {
+      URL_GOES_ON.lastIndex = end.index
+      if (!URL_GOES_ON.test(text)) break
+      URL_END.lastIndex = URL_GOES_ON.lastIndex
+      end = URL_END.exec(text)
+    }
+    const stop = end?.index ?? text.length
+    from = Math.max(stop, start.index + 1)
+    const url = maskUrlParts(text.slice(start.index, stop), start[0].startsWith('%') ? 1 : 0, depth)
+    out += text.slice(done, start.index) + url
+    done = stop
+  }
+}
+
+/**
  * `text` with the secrets of the server replaced by `***`: a failed child's stderr can echo a token, and the reason
  * goes to the model. The secrets are the ones that hideArgSecrets finds in the args or the URL, the `env` and `headers`
- * values with a secret name or a secret word or of 12 characters or more, the OAuth client secret and its Basic
- * header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
+ * values with a secret name or a secret word, or of 12 characters or more unless isReadable, the OAuth client secret and
+ * its Basic header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
  * such value, each word of 8 or more in one ("Bearer <token>"), and the URL-decoded, URL-encoded and form-encoded
  * form of each, of 4 characters or more. A value in `more` and each of its forms count only with 8 or more. A number
  * shorter than 12 digits is never replaced, and a plain word only as a whole word, so `localhost:3000` stays readable.
- * The user and password of any URL in `text` are hidden too.
+ * Last, hideTextUrls reads the URLs in the text, also those absent from the config, such as a Git remote in a tool error.
  */
 export const redact = (text: string, server: ServerConfig, more: readonly string[] = []): string => {
   const client = server.kind === 'http' ? server.oauth?.client : undefined
@@ -1521,7 +1912,9 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
       ...Object.entries(server.kind === 'stdio' ? server.env : server.headers),
       ...(server.kind === 'http' ? Object.entries(server.sigv4?.metadata ?? {}) : []),
     ].flatMap(([key, value]) => [
-      ...(SECRET_NAME.test(key) || isSecretWord(value) || value.length >= LONG ? [value] : []),
+      ...(SECRET_NAME.test(key) || isSecretWord(value) || (value.length >= LONG && !isReadable(key, value))
+        ? [value]
+        : []),
       ...hideArgSecrets([value]).secrets,
     ]),
     ...(client?.secret === undefined ? [] : [client.secret, basicCredentials(client.id, client.secret) ?? '']),
@@ -1546,5 +1939,5 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
           : t.replaceAll(v, '***'),
       text,
     )
-  return hidden.replace(/:\/\/[^\s/?#]*@/g, '://***@')
+  return hideTextUrls(hidden)
 }

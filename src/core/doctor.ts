@@ -7,7 +7,10 @@ import { loginReason, type Config, type ServerKey, type StdioServer } from './co
 import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
+import { wordsOf } from './virtualcommand.ts'
+import { splitToolName } from './protocol.ts'
 import { ownDescription } from './skills.ts'
+import { narrowStates, type Virtual } from './virtual.ts'
 import {
   decide,
   matches,
@@ -30,6 +33,7 @@ export const CHECK_NAMES = [
   'servers',
   'workspace',
   'protocol',
+  'inline',
   'skills',
   'skills-export',
   'functions',
@@ -81,17 +85,41 @@ export const nodeFinding = (what: string, version: string): Finding => {
   return recent ? ok(`${what} ${shown}`) : fail(`${what} ${shown} is older than 22.13, which the sandbox needs`)
 }
 
-/**
- * Check the configured package only. Never echo a specifier: it can contain credentials.
- * Recognize direct npx and uvx launches and leave wrappers and options with ambiguous operands alone.
- */
-export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[] => {
-  const command = server.command
+const baseName = (command: string): string =>
+  command
     .split(/[\\/]/)
     .at(-1)!
     .toLowerCase()
     .replace(/\.(cmd|exe)$/, '')
-  const args = server.args
+
+/** The command and its arguments with a `cmd /c` wrapper taken off. */
+const unwrapped = (server: StdioServer): readonly string[] => {
+  const plain = [server.command, ...server.args]
+  if (baseName(server.command) !== 'cmd') return plain
+  const words = wordsOf(server.command, server.args)
+  const flag = words.findIndex(w => w.toLowerCase() === '/c')
+  return flag < 0 ? plain : words.slice(flag + 1)
+}
+
+/** The package word of `uvx`: the value of `--from`, else the first word after `--python`. Empty after another option. */
+const uvxSpec = (args: readonly string[]): string => {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--from') return args[i + 1] ?? ''
+    if (arg.startsWith('--from=')) return arg.slice('--from='.length)
+    if (arg === '--python' || arg === '-p') i++
+    else if (!arg.startsWith('--python=')) return arg.startsWith('-') ? '' : arg
+  }
+  return ''
+}
+
+/**
+ * Check the configured package only. Never echo a specifier: it can contain credentials.
+ * Recognize npx and uvx launches, also through `cmd /c`, and leave other wrappers and options with ambiguous operands alone.
+ */
+export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[] => {
+  const [first = '', ...args] = unwrapped(server)
+  const command = baseName(first)
   if (command === 'npx') {
     const spec = args.find(arg => !['-y', '--yes', '--'].includes(arg))
     const files = /^@modelcontextprotocol\/server-filesystem(?:@(.+))?$/.exec(spec ?? '')
@@ -99,26 +127,28 @@ export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[
     // The old calendar versions sort above the fixed semantic version.
     const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(files[1] ?? '')
     if (version) {
-      const major = Number(version[1]),
-        minor = Number(version[2]),
-        patch = Number(version[3])
-      if (major < 2025 && (major > 2 || (major === 2 && (minor > 4 || (minor === 4 && patch >= 3))))) return []
+      const major = Number(version[1])
+      if (major < 2025 && (major > 2 || (major === 2 && Number(version[2]) >= 6))) return []
     }
     return [
-      warn(
-        `${key}: pin Filesystem to 2.4.3 or later for the read-only directory fix. Replace date versions explicitly`,
-      ),
+      warn(`${key}: pin Filesystem to 2.6.0 or later for the 4 MiB text read limit. Replace date versions explicitly`),
     ]
   }
   if (command !== 'uvx') return []
-  const spec = args[0] ?? ''
-  if (/^mcp-server-git(?:@|[=~<>!]|$)/.test(spec))
-    return [
+  const spec = uvxSpec(args)
+  const pkg = /^mcp-server-(git|fetch)(?=@|[=~<>!]|$)/.exec(spec)
+  if (!pkg) return []
+  const pin = /^(?:@|==)(\d{4})\.(0?[1-9]|1[0-2])\.(0?[1-9]|[12]\d|3[01])$/.exec(spec.slice(pkg[0].length))
+  const date = pin ? Number(pin[1]) * 10000 + Number(pin[2]) * 100 + Number(pin[3]) : 0
+  if (pkg[1] === 'git') {
+    const findings = [
       warn(`${key}: use Git only with trusted repositories. From 2026.12.11, repository settings can run programs`),
     ]
-  if (!/^mcp-server-fetch(?:@|[=~<>!]|$)/.test(spec)) return []
-  const version = /^mcp-server-fetch(?:@|==)(\d{4})\.(\d{1,2})\.(\d{1,2})$/.exec(spec)
-  if (version && Number(version[1]) * 10000 + Number(version[2]) * 100 + Number(version[3]) >= 20261211) return []
+    if (date < 20261225)
+      findings.push(warn(`${key}: pin Git to 2026.12.25 or later to keep remote URL credentials out of tool errors`))
+    return findings
+  }
+  if (date >= 20261211) return []
   return [warn(`${key}: pin Fetch to 2026.12.11 or later for the response size and memory limits`)]
 }
 
@@ -171,15 +201,61 @@ const skippedBridges = (rule: Rule, bridges: Bridges): string[] => {
   return [...bridges].filter(b => !rule.match.startsWith(`mcp__${b}__`) && `mcp__${b}__`.startsWith(prefix))
 }
 
+// Whether a glob can match a name that starts with `prefix`: its text before the first `*` agrees with it.
+const canStart = (glob: string, prefix: string): boolean => {
+  const [first = '', ...rest] = glob.split('*')
+  return first.startsWith(prefix) || (rest.length > 0 && prefix.startsWith(first))
+}
+
+/** The rules and the globs of a virtual server that match no tool of the servers that connected. */
+const viewFindings = (states: readonly ServerState[], view: Virtual | undefined): Finding[] => {
+  if (view === undefined) return []
+  const names = catalogOf(states).map(t => t.name)
+  const connected = (key: string): boolean => states.some(s => s.key === key && s.status === 'connected')
+  // A rule can speak of a server that did not connect: then nothing says that it matches nothing.
+  const rules = states.every(s => s.status === 'connected')
+    ? view.policy
+        .filter(rule => !names.some(name => matches(rule.match, name)))
+        .map(rule => warn(`${ruleText(rule)} matches no tool of the servers: check the name, or remove the rule`))
+    : []
+  // A server is named as the config of the view writes it, and its tools are asked by its key.
+  const globs = [...view.servers].flatMap(([name, { from, tools }]) => {
+    if (tools === undefined || !connected(from)) return []
+    const own = catalogOf(states.filter(s => s.key === from)).map(t => splitToolName(t.name)?.name ?? '')
+    return tools
+      .filter(glob => !own.some(tool => matches(glob, tool)))
+      .map(glob =>
+        warn(
+          `virtual.${view.name}.servers.${shownName(name)}.tools: ${printable(JSON.stringify(glob))} matches no tool of the server: check the name (the case counts)`,
+        ),
+      )
+  })
+  return [...rules, ...globs]
+}
+
 /**
  * The findings of the policy: each rule that an earlier rule hides, each allow rule that matches no listed tool (only
  * when every server connected), each allow rule that skips a bridge, and each tool that needs a person at each run.
  */
-export const policyFindings = (policy: Policy, guards: Guards, states: readonly ServerState[]): Finding[] => {
+export const policyFindings = (
+  policy: Policy,
+  guards: Guards,
+  states: readonly ServerState[],
+  /** The virtual server of the process: its own rules and globs are checked too, and no line names a tool outside it. */
+  view?: Virtual,
+): Finding[] => {
   const { bridges } = guards
+  // The names that the servers list, and those of them that the view has. With no view the two are the same.
+  const names = catalogOf(states).map(t => t.name)
+  const shown = catalogOf(narrowStates(states, view)).map(t => t.name)
+  const seen = new Set(shown)
+  const out = names.filter(name => !seen.has(name))
+  // A rule that matches only tools outside the view names one of them, maybe: it has no line here.
+  const outOnly = (rule: Rule): boolean =>
+    view !== undefined && out.some(name => matches(rule.match, name)) && !shown.some(name => matches(rule.match, name))
   const hidden = policy.flatMap((later, j) => {
     const earlier = policy.slice(0, j).find(rule => hides(rule, later, bridges))
-    return earlier === undefined
+    return earlier === undefined || outOnly(later) || outOnly(earlier)
       ? []
       : [
           warn(
@@ -188,10 +264,10 @@ export const policyFindings = (policy: Policy, guards: Guards, states: readonly 
         ]
   })
   const allConnected = states.every(s => s.status === 'connected')
-  const names = catalogOf(states).map(t => t.name)
   const unused = allConnected
     ? policy
         .filter(rule => rule.action === 'allow' && !names.some(name => matches(rule.match, name)))
+        .filter(rule => ![...(view?.hidden ?? [])].some(key => canStart(rule.match, `mcp__${key}__`)))
         .map(rule =>
           warn(
             `${ruleText(rule)} matches no tool of the servers: check the name, or remove the rule if the tool is gone`,
@@ -208,14 +284,14 @@ export const policyFindings = (policy: Policy, guards: Guards, states: readonly 
     ),
   )
   // A deny rule wins over the mark, as in the tools command.
-  const person = [...interactiveTools(states)]
+  const person = [...interactiveTools(narrowStates(states, view))]
     .filter(name => decide(policy, guards, name).action !== 'deny')
     .map(name =>
       info(
         `${shownName(name)} needs a person at each run: its server marks it, and an allow rule does not replace that`,
       ),
     )
-  const found = [...hidden, ...unused, ...bridged, ...person]
+  const found = [...hidden, ...unused, ...viewFindings(states, view), ...bridged, ...person]
   if (found.some(f => f.status === 'warn')) return found
   const summary =
     policy.length === 0

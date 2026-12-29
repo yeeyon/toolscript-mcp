@@ -23,7 +23,7 @@ import {
   type CachedList,
 } from '../src/core/lazy.ts'
 import { connectAll, type ConnectOptions, type Downstream, type ToolsStore } from '../src/host/downstream.ts'
-import { loadToolsCache, saveToolsEntry, toolsKey } from '../src/host/toolscache.ts'
+import { flushToolsCache, loadToolsCache, saveToolsEntry, toolsKey } from '../src/host/toolscache.ts'
 
 const PROBE = path.join(import.meta.dirname, 'probe-server.mjs')
 const PID_SERVER = path.join(import.meta.dirname, 'pid-server.mjs')
@@ -1031,6 +1031,16 @@ describe('the doctor line', () => {
 })
 
 describe('the cache file on disk', () => {
+  test('shutdown waits for the last queued list even when the client closes before the first save', async () => {
+    const home = fs.mkdtempSync(path.join(DIR, 'home-'))
+    const order: string[] = []
+    const save = (key: string) =>
+      saveToolsEntry(home, key.repeat(64), [{ name: key }], () => {}).then(() => order.push(key))
+    await Promise.all([save('a'), save('b'), flushToolsCache().then(() => order.push('exit'))])
+    assert.deepEqual(order, ['a', 'b', 'exit'])
+    assert.equal((await loadToolsCache(home, () => {})).size, 2)
+  })
+
   test('two saves at once keep both entries, and the file is 0600-written under the learned folder', async () => {
     const home = fs.mkdtempSync(path.join(DIR, 'home-'))
     const a = 'a'.repeat(64)

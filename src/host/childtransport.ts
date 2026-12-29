@@ -32,6 +32,38 @@ export const HURRY_WAIT_MS = process.platform === 'win32' ? 100 : 300
 /** Outside Windows, the wait between the SIGTERM to the group of a child and the end of its tree. */
 export const TERM_WAIT_MS = 200
 
+const TOO_LARGE = 'a reply of the server was too large: over 10 MiB. The connection closed. Ask for less data'
+
+/**
+ * Adds a chunk to `reader`, which has read each complete line that it held. A line that passes the cap of the reader is
+ * dropped to its end, also over later chunks, and what follows it is kept: another call can have its answer there.
+ * `cut` is what the last call gave: true while the end of a dropped line has not come.
+ */
+export const appendPastCut = (
+  reader: { append(chunk: Uint8Array): void },
+  chunk: Uint8Array,
+  cut: boolean,
+  overflow: (error: unknown) => void,
+): boolean => {
+  let rest = chunk
+  // An overflow goes round once more with the same bytes, less the end of the cut line.
+  for (;;) {
+    if (cut) {
+      const end = rest.indexOf(10)
+      if (end === -1) return true
+      rest = rest.subarray(end + 1)
+      cut = false
+    }
+    try {
+      reader.append(rest)
+      return false
+    } catch (error) {
+      cut = true
+      overflow(error)
+    }
+  }
+}
+
 export type ChildParams = {
   readonly command: string
   readonly args: readonly string[]
@@ -61,6 +93,9 @@ export class ChildTransport implements Transport {
   /** Called with each line of stdout that is no MCP message and not empty. */
   onnoise?: (line: string) => void
   #noisy = false
+  #overflowed = false
+  /** True while the end of a line over the cap has not come. */
+  #cut = false
   readonly #params: ChildParams
   // A banner or a log line on stdout is skipped, as the SDK transport and the broker do: it never ends the child.
   readonly #buffer = new FrameReader<JSONRPCMessage | undefined>(line => {
@@ -137,6 +172,11 @@ export class ChildTransport implements Transport {
       })
       proc.on('close', () => {
         this.#proc = undefined
+        // Which reply passed the cap is not known, so each open request gets the reason. It goes here and not at the
+        // overflow: a caller that hears it can call again at once, and the link must know by then that it is closed.
+        if (this.#overflowed)
+          for (const id of this.#open)
+            this.onmessage?.({ jsonrpc: '2.0', id, error: { code: -32000, message: TOO_LARGE } })
         this.#open.clear()
         // A wrapper that left on EOF must not leave a grandchild that ignores it.
         endTree(proc)
@@ -153,15 +193,22 @@ export class ChildTransport implements Transport {
       proc.stdout?.on('error', error => this.onerror?.(error))
       proc.stderr?.on('error', () => {})
       proc.stderr?.pipe(this.#stderr)
-      proc.stdout?.on('data', chunk => {
+      proc.stdout?.on('data', async chunk => {
         try {
-          this.#buffer.append(chunk)
+          this.#cut = appendPastCut(this.#buffer, chunk, this.#cut, error => {
+            this.#overflowed = true
+            this.onerror?.(error as Error)
+            void this.close()
+          })
           for (;;) {
             const message = this.#buffer.read()
             if (message === null) break
             if (message === undefined) continue
             this.#seen(message)
             this.onmessage?.(message)
+            // SDK 2.5 dispatches progress in a microtask, but a reply removes its handler synchronously.
+            // Let the update run before reading a reply from the same chunk.
+            if ('method' in message && message.method === 'notifications/progress') await Promise.resolve()
           }
         } catch (error) {
           this.onerror?.(error as Error)

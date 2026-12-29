@@ -26,11 +26,12 @@ import { printableText } from '../core/policy.ts'
 import { errorText } from '../core/protocol.ts'
 import { parseRunLine, parseSince, runsReport, runsSummary, type LogEntry } from '../core/runlog.ts'
 import { connectAll } from './downstream.ts'
+import { narrowStates } from '../core/virtual.ts'
 import { readLog } from './runlog.ts'
-import { loadConfig, loginFor, otherConfig } from './start.ts'
+import { configOf, loadConfig, loadViewConfig, loginFor, otherConfig } from './start.ts'
 import { bindFromConfig, linkOf, type WorkspaceLink } from './workspace/bind.ts'
 
-export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--config <path>] [--help]'
+export const TOOLS_USAGE = 'usage: toolscript-mcp tools <server> [--virtual <name>] [--config <path>] [--help]'
 export const RUNS_USAGE =
   'usage: toolscript-mcp runs [--by server|tool|day] [--json] [--server <key>] [--last <n>] [--since <time>] [--config <path>] [--help]'
 const RUNS_ARGS =
@@ -90,7 +91,11 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   try {
     parsed = parseArgs({
       args: [...args],
-      options: { config: { type: 'string' }, help: { type: 'boolean', short: 'h' } },
+      options: {
+        config: { type: 'string' },
+        virtual: { type: 'string', multiple: true },
+        help: { type: 'boolean', short: 'h' },
+      },
       allowPositionals: true,
     })
   } catch (err) {
@@ -107,7 +112,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
     return 2
   }
   const file = configPath(parsed.values.config, io.env, io.platform, io.home)
-  const loaded = loadConfig(file, io.env, io.platform)
+  const loaded = loadViewConfig(file, io.env, io.platform, parsed.values.virtual)
   if (!loaded.ok) {
     io.print(loaded.lines.join('\n'))
     return 1
@@ -117,7 +122,7 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
   const entry = key === undefined ? undefined : config.servers.get(key)
   if (key === undefined || entry === undefined) {
     io.print(
-      `the config ${file} has no server "${name}". Its servers: ${[...config.servers.keys()].join(', ') || 'none'}`,
+      `${configOf(config, file)} has no server "${name}". Its servers: ${[...config.servers.keys()].join(', ') || 'none'}`,
     )
     return 1
   }
@@ -142,7 +147,8 @@ export const runTools = async (args: readonly string[], io: CheckIo): Promise<nu
     )
     return 1
   }
-  const lines = toolLines(state, config.policy, config.guards)
+  const [shown = state] = narrowStates([state], config.virtual)
+  const lines = toolLines(shown, config.policy, config.guards)
   const start = commandStart(path.resolve(file), io.platform, io.launch, 'tools')
   io.print(
     [

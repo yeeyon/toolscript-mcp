@@ -130,8 +130,8 @@ default_tools_approval_mode = "approve"
 
 Keep `default_tools_approval_mode = "approve"` in the Codex entry. Without it, `codex exec` refuses every MCP call.
 
-Codex CLI 0.180.0 opens a 2026-07-28 connection and gives no roots, so the built-in Workspace is not connected. To use it, add
-`env = { TOOLSCRIPT_PROTOCOL = "legacy" }` to the entry. Workspace then takes the configured root that holds the start folder.
+Codex CLI 0.180.0 opens a 2026-07-28 connection and gives no roots. The built-in Workspace then takes the bound root, which
+is the start folder when it is inside a configured root, with no setting.
 
 toolscript-mcp still checks its own policy on each call of a program.
 In a test on Windows, Codex started toolscript-mcp in the folder where `codex exec` ran. A downstream server with
@@ -142,6 +142,25 @@ Use a config path such as `C:/tools/toolscript-config.json`.
 If you put the config file in the default place, you can omit `--config` and its path.
 See [The config file](configuration.md#the-config-file).
 
+### Load the tools directly in Codex
+
+This setting is optional. By default, Codex finds the toolscript tools with a tool search before it uses them.
+
+```toml
+[mcp_servers.toolscript]
+command = "npx"
+args = ["-y", "toolscript-mcp", "--config", "/absolute/path/to/config.json"]
+default_tools_approval_mode = "approve"
+omit_tools_from = ["code_mode", "deferred"]
+```
+
+With the last line, Codex loads the toolscript tools directly, with no tool search. This saves about one model request in a job.
+
+In return, the descriptions of these tools are in every request of every Codex session.
+
+`omit_tools_from` is a setting of Codex, not of toolscript-mcp, and it can change. It was checked with Codex CLI 0.180.0.
+`toolscript-mcp init` does not write this line.
+
 ## Configure downstream servers
 
 Use the config from init, or write one by hand. The config uses the `mcpServers` shape and adds a `policy`:
@@ -149,7 +168,7 @@ Use the config from init, or write one by hand. The config uses the `mcpServers`
 ```json
 {
   "mcpServers": {
-    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.3", "${NOTES_DIR}"] },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "--read-only", "${NOTES_DIR}"] },
     "tracker": {
       "type": "http",
       "url": "https://mcp.example.com/mcp",
@@ -171,10 +190,22 @@ Use the config from init, or write one by hand. The config uses the `mcpServers`
 5. Remove the imported servers from your client config. This prevents duplicate direct connections.
 6. Ask the model for a task that needs your tools. It finds them with `search_tools` and uses `run_code`.
 
-Check the [reference server releases](https://github.com/modelcontextprotocol/servers/releases/tag/v2.8.0) before you start a downstream server.
+Check the [reference server releases](https://github.com/modelcontextprotocol/servers/releases/tag/v2.10.0) before you start a downstream server.
 
-- Use Filesystem 2.4.3 or later for the read-only directory fix. Replace a date version explicitly.
+- Use Filesystem 2.6.0 or later. Replace a date version explicitly.
+  A whole text file can contain up to 4 MiB. For larger files, use `read_text_file` with `head` or `tail`.
+  In `read_multiple_files`, all files share the 4 MiB limit. Check each path for an error even when the call succeeds.
+  If a file fits only by itself, read it in a separate call.
 - Use Fetch 2026.12.11 or later for the response size and memory limits.
+- Pin `mcp-server-git` to [2026.12.25 or later](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-wmqp-mjqx-wrvr).
+  In a partial clone, a failed fetch can expose credentials from the remote URL in older versions.
+  Remove credentials from remote URLs. Rotate any credentials that appeared in a tool error.
+  In downstream errors, ToolScript hides the login of a URL. It also hides each query or fragment value, unless it is
+  a few words and short numbers under a name with no secret. The parameters of a sign-in link and an anchor stay.
+  The names stay too. A secret in the path of a URL can show. A child process can still write secrets to stderr.
+  An error can also repeat a value of `env` or `headers`. Put each secret, also a webhook URL, under a name with
+  `token` or `secret`. Under another name, a value under 12 characters, a path, a host or a short URL can show. A region
+  or a model name can show too. A number under 12 digits from `env` or `headers` is not hidden.
 - Give Git access only to repositories you trust. From 2026.12.11, Git can run programs from the repository configuration.
   Review permissions for `git_checkout` and `git_merge` before you allow them.
 

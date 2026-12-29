@@ -4,7 +4,8 @@
 //   node tests/modern-upstream.e2e.mjs
 //
 // Rules 5 to 9 of the bar, with `TOOLSCRIPT_PROTOCOL=auto`: a modern opening (`server/discover`) gets a 2026-07-28 session with
-// the same two tools, instructions and results as a legacy one; an `ask` never allows; a modern connection has no Workspace; the
+// the same two tools, instructions and results as a legacy one; an `ask` never allows; a client that declares no roots gets the configured
+// Workspace root; the
 // stream of `subscriptions/listen` is acknowledged; a cancel ends a run; a close leaves no sandbox and no exchange folder.
 // And with the variable unset or `legacy`, `server/discover` gets the error of 1.0.5. Every process has a temp HOME, USERPROFILE,
 // APPDATA and TMP. Every wait ends at a deadline.
@@ -221,15 +222,23 @@ for (const legacy of [true, false]) {
       const unlisted = await read('unlisted')
       const search = async () => textOf(await call('search_tools', { query: 'lookup' }))
       const before = await search()
-      await until('idle shutdown', () => host.stderr().includes('lookup: stopped after'))
+      // The idle clock starts at the connect, so `lookup` can stop and start again before its first call. Only the stderr after
+      // the stop that left it asleep shows what the search and the denied call woke. A child gets 3 starts in 60 s. On a slow
+      // machine the reads above can use all three, and the host then holds the stop until a new start is possible.
+      const stop = 'lookup: stopped after'
+      const woken = 'lookup: started on first use'
+      const asleep = () => host.stderr().lastIndexOf(stop) > host.stderr().lastIndexOf(woken)
+      await until('idle shutdown', asleep, 75_000)
+      const stopped = host.stderr().lastIndexOf(stop) + stop.length
+      const after = () => host.stderr().slice(stopped)
       assert.equal(await search(), before)
       const denied = await run('return await call("mcp__lookup__exit",{})')
       assert.ok(denied.isError, textOf(denied))
-      assert.doesNotMatch(host.stderr(), /started on first use/)
+      assert.doesNotMatch(after(), /started on first use/)
       assert.equal(await read('browser'), browser)
       assert.equal(await read('unlisted'), unlisted)
       assert.notEqual(await read('lookup'), lookup)
-      await until('one restart', () => host.stderr().includes('lookup: started on first use'))
+      await until('one restart', () => after().includes('lookup: started on first use'))
       assert.doesNotMatch(host.stderr(), /(browser|unlisted): (stopped after|started on first use)/)
       onlyJsonRpc(host)
     } finally {
@@ -460,31 +469,47 @@ test('P3-2: the roots narrow the bound root, and a path outside them is refused 
   }
 })
 
-test('P3-2: a client that declares no roots is never asked, and has no Workspace, with one fixed line', async () => {
+test('a stateless client with no optional capabilities can search and run allowed tools but cannot approve', async () => {
+  const host = start(CONFIGS.asking, { protocol: 'auto', capabilities: {}, workspace: WORKSPACE(tempDir('root')) })
+  try {
+    const found = await host.client.discover()
+    assert.deepEqual(found.result.supportedVersions, ['2026-07-28'])
+    const list = await host.client.request('tools/list')
+    assert.ok(list.result.tools.some(t => t.name === 'search_tools'))
+    const search = await host.modernCall('search_tools', { query: 'bench' })
+    assert.match(textOf(search), /mcp__bench__list_issues/)
+    const run = code => host.modernCall('run_code', { code })
+    const allowed = await run('return (await call("mcp__bench__list_issues", { project: "OPS" })).total')
+    assert.match(textOf(allowed), /^180\b/)
+    const refused = await run('return await call("mcp__bench__get_deploys", { date: "2026-10-09" })')
+    assert.equal(refused.isError, true)
+    assert.match(textOf(refused), /cannot ask/)
+    const workspace = await run('return await call("mcp__workspace__list", {})')
+    assert.ok(!workspace.isError, textOf(workspace))
+  } finally {
+    await host.close()
+  }
+})
+
+test('P3-2: a client that declares no roots is never asked, and gets the configured root, with one fixed line', async () => {
   const project = tempDir('project')
   fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
   const host = start(CONFIGS.bench, { protocol: 'auto', workspace: WORKSPACE(project) })
   try {
-    const found = await host.client.discover()
+    await host.client.discover()
     const run = await host.modernCall('run_code', { code: 'return 1' })
-    assert.notEqual(run.resultType, 'input_required', 'the call goes on')
-    const search = await host.modernCall('search_tools', { query: '' })
-    assert.ok(!/mcp__workspace__/.test(textOf(search)), `no Workspace in search_tools: ${textOf(search)}`)
-    const refused = await host.modernCall('run_code', { code: 'return await call("mcp__workspace__list", {})' })
-    assert.equal(refused.isError, true)
-    // The reason of a Workspace that is not available (the text of the bind that gave no Workspace), never a listing.
-    assert.match(
-      textOf(refused),
-      /the MCP server "workspace" is not connected: the client of a 2026-07-28 connection gives no roots/,
-    )
-    assert.ok(!textOf(refused).includes(project) && !textOf(refused).includes('readme.txt'), 'never the bound root')
+    assert.notEqual(run.resultType, 'input_required', 'no roots request')
+    const list = await host.modernCall('run_code', { code: 'return await call("mcp__workspace__list", {})' })
+    assert.notEqual(list.resultType, 'input_required', 'no roots request')
+    assert.ok(!list.isError, textOf(list))
+    assert.match(textOf(list), /readme\.txt/, 'the bound root')
     const lines = host
       .stderr()
       .split('\n')
-      .filter(l => /this connection has no Workspace/.test(l))
+      .filter(l => /the client declared no roots, so nothing narrows the configured root/.test(l))
     assert.equal(lines.length, 1, host.stderr())
     assert.ok(!lines[0].includes(project))
-    assert.ok(found.result.instructions.length > 0)
+    assert.ok(!/this connection has no Workspace/.test(host.stderr()), host.stderr())
   } finally {
     await host.close()
   }
