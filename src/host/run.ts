@@ -1590,7 +1590,10 @@ const execute = async (
     approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards),
     interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
     outcome?.t === 'error'
-      ? functionFixNudge(failedLibNames(outcome.message, lib, ctx.checked ?? code, [...audits.values()]))
+      ? functionFixNudge(
+          failedLibNames(outcome.message, lib, ctx.checked ?? code, [...audits.values()]),
+          ctx.onlyFunctions !== undefined,
+        )
       : '',
     outcome?.t === 'error' ? missingGlobalNote(outcome.message) : '',
     notFollowed === undefined ? '' : notFollowedLine(notFollowed),

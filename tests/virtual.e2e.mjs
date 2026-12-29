@@ -2293,6 +2293,25 @@ for (const era of ['legacy', 'auto'])
     }
   })
 
+for (const era of ['legacy', 'auto'])
+  test(`${era}: a view tool that fails says that a change of its file needs a restart of the client`, async () => {
+    const s = setupNative({ breaks: 'breaksNow' })
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'functions', 'breaks.md'),
+      fn('breaksNow', 'Throws.', 'async () => { throw new Error("old code") }'),
+    )
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      assert.match(said(await host.call('breaks', {})), /A saved function failed[\s\S]*restarts the client/)
+      const direct = said(await host.call('run_code', { code: 'return await lib.breaksNow()' }))
+      assert.match(direct, /A saved function failed/)
+      assert.doesNotMatch(direct, /restart/)
+    } finally {
+      await host.close()
+    }
+  })
+
 let failed = 0
 for (const [name, run] of cases) {
   try {
