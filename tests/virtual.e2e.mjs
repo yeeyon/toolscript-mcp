@@ -238,7 +238,18 @@ const transcript = async (s, era, options) => {
       JSON.stringify(host.opening).replace(/"version":"[^"]*"/, '"version":"<v>"'),
       JSON.stringify((await host.ask('tools/list')).tools),
     ]
-    for (const query of ['', 'grafana-sit', 'list things', 'nosuchword']) out.push(await host.search(query))
+    // A server that a search still waits for is in the answer of one host and not of the other, so the answer that
+    // counts is the first with no such server. The searches start the connects again, 3 times at most.
+    const search = async query => {
+      const end = Date.now() + 60_000
+      let text = await host.search(query)
+      while (text.includes('still connecting') && Date.now() < end) {
+        await new Promise(r => setTimeout(r, 200))
+        text = await host.search(query)
+      }
+      return text
+    }
+    for (const query of ['', 'grafana-sit', 'list things', 'nosuchword']) out.push(await search(query))
     for (const code of PROGRAMS) out.push(await host.run(code))
     return out.map(t => masked(s, t))
   } finally {
@@ -251,7 +262,8 @@ const firstDiff = (a, b) => {
   if (i < 0) return ''
   let j = 0
   while (a[i][j] === b[i]?.[j]) j++
-  return `item ${i} at ${j}: ${a[i].slice(j - 120, j + 160)} <=> ${b[i]?.slice(j - 120, j + 160)}`
+  const from = Math.max(0, j - 120)
+  return `item ${i} at ${j}: ${a[i].slice(from, j + 160)} <=> ${b[i]?.slice(from, j + 160)}`
 }
 
 const cases = []
