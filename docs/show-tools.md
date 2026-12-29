@@ -18,11 +18,12 @@ The first line says if the list is complete:
 
 | First line | When |
 |---|---|
-| `These are all 5 tools at the start of this session.` | Nothing is left out. |
-| `Find tools and their argument types with search_tools first, except for these 5 of 12:` | Something is left out. |
+| `These are all 5 tools at the start of this session.` | No tool is left out, and every server is connected. |
+| `These are all 5 tools of the servers that were connected at the start of this session. Another server was not connected then: find its tools with search_tools.` | No tool is left out, but a server was not connected. |
+| `Find tools and their argument types with search_tools first, except for these 5 of 12:` | A tool is left out. |
 | The same, ending with `which a program called before:` | The catalog is too big. |
 
-In "5 of 12", 12 counts each tool that toolscript-mcp knows and that the policy does not deny. It includes the tools of the built-in Workspace and of untrusted servers.
+In "5 of 12", 12 counts each tool that toolscript-mcp knows and that the policy does not deny. A denied tool does not count as left out. It includes the tools of the built-in Workspace and of untrusted servers.
 
 For a big catalog, only the tools that a program called before show, while they fit in 3,000 characters. The tool whose result shape changed most recently comes first. This is not always the tool of the latest call. A tool that does not fit is passed over. Before the first run, none show.
 

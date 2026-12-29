@@ -77,6 +77,36 @@ describe('reference server checks', () => {
     assert.equal(check('node', pkg), '')
   })
 
+  test('reads a launch through cmd /c, and uvx with --python or --from', () => {
+    const pkg = '@modelcontextprotocol/server-filesystem@2.4.3'
+    for (const args of [
+      ['/c', 'npx', '-y', pkg],
+      ['/d', '/s', '/C', 'npx.cmd', '-y', pkg],
+      ['/c', `npx -y ${pkg}`],
+    ])
+      assert.match(check('cmd', ...args, SECRET), /^warn example: pin Filesystem to 2\.6\.0/)
+    const git = 'mcp-server-git==2026.7.10'
+    for (const args of [
+      ['--python', '3.12', git],
+      ['-p', '3.12', git],
+      ['--python=3.12', git],
+      ['--from', git, 'mcp-server-git'],
+      [`--from=${git}`, 'mcp-server-git'],
+      ['--python', '3.12', '--from', git, 'mcp-server-git'],
+    ]) {
+      const line = check('uvx', ...args, '--repository', SECRET)
+      assert.match(line, /^warn example: use Git only with trusted repositories/, args.join(' '))
+      assert.match(line, /pin Git to 2026\.12\.25/)
+      assert.ok(!line.includes(SECRET))
+    }
+    assert.match(check('cmd.exe', '/c', 'uvx', 'mcp-server-fetch'), /^warn example: pin Fetch/)
+    assert.equal(check('cmd', '/c', 'node', 'server.js'), '')
+    assert.equal(check('cmd', 'npx', '-y', pkg), '')
+    // An option that this check does not know can take the next word, so the launch is left alone.
+    assert.equal(check('uvx', '--with', 'mcp-server-git', 'other'), '')
+    assert.equal(check('uvx', '--from', 'other', 'mcp-server-git'), '')
+  })
+
   test('checks uvx Fetch pins against the Fetch release date', () => {
     for (const suffix of ['', '@2026.12.5', '==2026.12.10', '@latest'])
       assert.match(check('uvx.exe', 'mcp-server-fetch' + suffix), /^warn example: pin Fetch to 2026\.12\.11/)

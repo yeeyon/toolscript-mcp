@@ -109,6 +109,25 @@ describe('a line on stdout that is no MCP message', () => {
   })
 })
 
+describe('a reply over the cap', () => {
+  test('answers each open request with the reason, closes, and hands no part of the reply on', async () => {
+    const { transport, ping, gone, closed, noise } = await noisy('long')
+    const got: unknown[] = []
+    transport.onmessage = message => void got.push({ message, closed: closed() })
+    await ping(1)
+    await gone
+    const error = {
+      code: -32000,
+      message: 'a reply of the server was too large: over 10 MiB. The connection closed. Ask for less data',
+    }
+    assert.deepEqual(got, [{ message: { jsonrpc: '2.0', id: 1, error }, closed: false }])
+    assert.deepEqual(
+      noise.map(line => line.length),
+      [],
+    )
+  })
+})
+
 describe('a send that cannot be written', () => {
   const big = (size: number) => ({ jsonrpc: '2.0' as const, method: 'x', params: { p: 'a'.repeat(size) } })
 

@@ -175,7 +175,7 @@ file that you want to keep to another folder.
 - A server of version 1.1.6 or earlier does not do that. If such a session runs and wrote no file for 7 days, its files
   go. `readFile` then fails as for a missing file, and the next `saveFile` makes the folder again.
 - Only regular files directly in a folder that toolscript-mcp made are removed, and then the folder. A folder that
-  holds a folder or a link, or more than 2,000 files, stays. So does a link or a file with another name in `files/`.
+  holds a folder or a link, or more than 5,000 files, stays. So does a link or a file with another name in `files/`.
 - A file that another program holds open, as Excel does on Windows, stays, with the files after it in that folder. A
   later start tries again. If some files of the folder were already removed, the folder counts as new, so that try
   comes after 7 more days.
@@ -196,7 +196,7 @@ return state.done.length
 The result of a run that saved a file says so in one line. After untrusted content, that line gives a count and no name.
 The line leaves out a file over 4 MiB, because `readFile` cannot load it.
 
-- A session keeps at most 256 file names and 268,435,456 characters in these files. Attachment files do not count.
+- A session keeps at most 4,096 file names and 268,435,456 characters in these files. Attachment files do not count.
 - While the session runs, no file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
 - `readFile` loads at most 4 MiB, so keep a value that you read back below that size.
 - If two programs write one name, the last write wins. There is no merge. Each read gets one whole value.

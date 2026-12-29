@@ -7,6 +7,7 @@ import { loginReason, type Config, type ServerKey, type StdioServer } from './co
 import { SKILL_OFF } from './functions.ts'
 import { LAZY_IDLE_MS, isLazy } from './lazy.ts'
 import { classify, type Class } from './share.ts'
+import { wordsOf } from './virtualcommand.ts'
 import { splitToolName } from './protocol.ts'
 import { ownDescription } from './skills.ts'
 import { narrowStates, type Virtual } from './virtual.ts'
@@ -84,17 +85,41 @@ export const nodeFinding = (what: string, version: string): Finding => {
   return recent ? ok(`${what} ${shown}`) : fail(`${what} ${shown} is older than 22.13, which the sandbox needs`)
 }
 
-/**
- * Check the configured package only. Never echo a specifier: it can contain credentials.
- * Recognize direct npx and uvx launches and leave wrappers and options with ambiguous operands alone.
- */
-export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[] => {
-  const command = server.command
+const baseName = (command: string): string =>
+  command
     .split(/[\\/]/)
     .at(-1)!
     .toLowerCase()
     .replace(/\.(cmd|exe)$/, '')
-  const args = server.args
+
+/** The command and its arguments with a `cmd /c` wrapper taken off. */
+const unwrapped = (server: StdioServer): readonly string[] => {
+  const plain = [server.command, ...server.args]
+  if (baseName(server.command) !== 'cmd') return plain
+  const words = wordsOf(server.command, server.args)
+  const flag = words.findIndex(w => w.toLowerCase() === '/c')
+  return flag < 0 ? plain : words.slice(flag + 1)
+}
+
+/** The package word of `uvx`: the value of `--from`, else the first word after `--python`. Empty after another option. */
+const uvxSpec = (args: readonly string[]): string => {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === '--from') return args[i + 1] ?? ''
+    if (arg.startsWith('--from=')) return arg.slice('--from='.length)
+    if (arg === '--python' || arg === '-p') i++
+    else if (!arg.startsWith('--python=')) return arg.startsWith('-') ? '' : arg
+  }
+  return ''
+}
+
+/**
+ * Check the configured package only. Never echo a specifier: it can contain credentials.
+ * Recognize npx and uvx launches, also through `cmd /c`, and leave other wrappers and options with ambiguous operands alone.
+ */
+export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[] => {
+  const [first = '', ...args] = unwrapped(server)
+  const command = baseName(first)
   if (command === 'npx') {
     const spec = args.find(arg => !['-y', '--yes', '--'].includes(arg))
     const files = /^@modelcontextprotocol\/server-filesystem(?:@(.+))?$/.exec(spec ?? '')
@@ -110,7 +135,7 @@ export const referenceFindings = (key: ServerKey, server: StdioServer): Finding[
     ]
   }
   if (command !== 'uvx') return []
-  const spec = args[0] ?? ''
+  const spec = uvxSpec(args)
   const pkg = /^mcp-server-(git|fetch)(?=@|[=~<>!]|$)/.exec(spec)
   if (!pkg) return []
   const pin = /^(?:@|==)(\d{4})\.(0?[1-9]|1[0-2])\.(0?[1-9]|[12]\d|3[01])$/.exec(spec.slice(pkg[0].length))

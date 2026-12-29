@@ -98,20 +98,41 @@ test('with an untrusted server, a denied tool or a server not connected, the res
   assert.doesNotMatch(found.text, /mcp__a__two|steal/)
 })
 
-test('one thing left out is enough: no text says "no other" then', () => {
+test('the search line shows only when a tool is left out', () => {
   const a = server('a', tool('one'))
-  const missing: [ServerState, Partial<InlineInput>, string[]][] = [
-    [{ key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 }, {}, ['1', '1']],
-    [{ key: 'b' as ServerKey, status: 'failed', reason: 'no' }, {}, ['1', '1']],
-    [{ key: 'b' as ServerKey, status: 'asleep', tools: [] }, {}, ['1', '1']],
-    [{ key: 'b' as ServerKey, status: 'asleep', tools: [tool('slept')] }, {}, ['2', '2']],
-    [server('evil'), { untrusted: key => key === 'evil' }, ['1', '1']],
-    [server('b', tool('no')), { denied: name => name === 'mcp__b__no' }, ['1', '1']],
+  const nothingLeftOut: [ServerState, Partial<InlineInput>, string][] = [
+    [{ key: 'b' as ServerKey, status: 'asleep', tools: [] }, {}, '1'],
+    [{ key: 'b' as ServerKey, status: 'asleep', tools: [tool('slept')] }, {}, '2'],
+    [server('evil'), { untrusted: key => key === 'evil' }, '1'],
+    // A denied tool cannot be called, so there is nothing to search for.
+    [server('b', tool('no')), { denied: name => name === 'mcp__b__no' }, '1'],
   ]
-  for (const [other, more, counts] of missing) {
+  for (const [other, more, n] of nothingLeftOut) {
     const found = inlineCatalog(input([a, other], more))
-    assert.deepEqual(REST.exec(found.text)?.slice(1), counts, `${other.status}: ${found.text}`)
+    assert.equal(ALL.exec(found.text)?.[1], n, `${other.status}: ${found.text}`)
   }
+  const evil = inlineCatalog(input([a, server('evil', tool('steal'))], { untrusted: key => key === 'evil' }))
+  assert.deepEqual(REST.exec(evil.text)?.slice(1), ['1', '2'])
+})
+
+test('a server that was not connected is said, with where to find its tools', () => {
+  const down = (key: string): ServerState => ({ key: key as ServerKey, status: 'failed', reason: 'no' })
+  const slow: ServerState = { key: 'b' as ServerKey, status: 'connecting', elapsedMs: 1 }
+  const one = (n: number) =>
+    n === 1
+      ? 'Another server was not connected then: find its tools with search_tools.'
+      : 'Other servers were not connected then: find their tools with search_tools.'
+  const cases: [ServerState[], string][] = [
+    [
+      [server('a', tool('one'), tool('two')), slow],
+      `These are all 2 tools of the servers that were connected at the start of this session. ${one(1)} Call these with no search_tools first:`,
+    ],
+    [
+      [server('a', tool('one')), down('b'), down('c')],
+      `This is the only tool of the servers that were connected at the start of this session. ${one(2)} Call it with no search_tools first:`,
+    ],
+  ]
+  for (const [states, head] of cases) assert.equal(inlineCatalog(input(states)).text.split('\n')[0], head)
 })
 
 test('a rest that does not fit shows only the tools called before', () => {
