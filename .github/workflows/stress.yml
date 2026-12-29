@@ -107,7 +107,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.stress) }}
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    # `macos-latest` is the name of the check. The machine is an Intel Mac, for the reason in test.yml.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26-intel' || matrix.os }}
     timeout-minutes: 70
     env:
       STRESS_LABEL: ${{ matrix.profile }} ${{ matrix.os }} node ${{ matrix.node }}
@@ -169,7 +170,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.baseline) }}
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-26-intel' || matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

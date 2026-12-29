@@ -190,6 +190,8 @@ quotes and the `^` of cmd dropped, hold the
   vfat image and set `TOOLSCRIPT_TEST_ALIAS_DIR`, so the alias test of `tests/workspace-fs.test.ts` runs there.
 - A pull request whose base is not `main` runs no macOS job. The pull request into `main` runs them all, and the ruleset of `main`
   requires them. For a change that macOS decides, start `test.yml` by hand on the branch before that.
+- The jobs named `macos-latest` in `test.yml` and `stress.yml` run on an Intel Mac (`macos-26-intel`), as GitHub has too few
+  Apple silicon machines (`actions/runner-images#15291`). A green one says nothing about Apple silicon.
 - Never put real MCP data, company names, ticket keys, user ids or tokens in tests, hints or docs: this repo is
   public. Use `fake`, `example.atlassian.net` and similar.
 
