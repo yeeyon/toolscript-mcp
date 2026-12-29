@@ -620,6 +620,8 @@ export const createHost = (
             },
           ),
         canAsk: () => canAsk(extra),
+        // A retry of a 2026-07-28 call reads the policy at its start; a legacy prompt is answered within the call.
+        ...(era === 'legacy' && { reread: () => freshPolicy(extra, prompt) }),
         ...(extra.progress !== undefined && { progress: extra.progress }),
         signal: AbortSignal.any([
           extra.signal,

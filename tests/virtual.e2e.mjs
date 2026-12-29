@@ -2340,6 +2340,65 @@ test('auto: add_hint in a view refuses a full tool name that the view does not h
   }
 })
 
+// The policy is read again after the person answers a prompt of a legacy connection.
+test('legacy: the policy that stands when the person answers counts for the run', async () => {
+  const code = 'return await call("mcp__tracker__get_thing_59", {})'
+  const attempt = async (change, answers) => {
+    const s = setup({ virtual: false })
+    const host = spawnHost(s, { env: { TOOLSCRIPT_PROTOCOL: 'legacy' } })
+    const transport = streamTransport(host.child.stdout, host.child.stdin)
+    const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
+    const prompts = []
+    const inner = transport.onMessage
+    transport.onMessage = message => {
+      if (message.method === 'elicitation/create') {
+        prompts.push(message.params.message)
+        if (prompts.length === 1) {
+          const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+          config.policy = change(config.policy)
+          fs.writeFileSync(s.file, JSON.stringify(config))
+        }
+        const action = answers[prompts.length - 1] ?? 'decline'
+        transport.send({ jsonrpc: '2.0', id: message.id, result: { action, content: {} } })
+      }
+      inner(message)
+    }
+    await client.legacyRequest('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: ASKING,
+      clientInfo: { name: 'raw-client', version: '0.0.1' },
+    })
+    client.notify('notifications/initialized')
+    try {
+      const reply = await client.legacyRequest('tools/call', { name: 'run_code', arguments: { code } })
+      return { reply, prompts, calls: calledTools(s, 'tracker') }
+    } finally {
+      client.close()
+      await within(host.exited, 30_000, 'the host exit')
+    }
+  }
+
+  const denied = await attempt(p => [{ match: 'mcp__tracker__get_thing_59', action: 'deny' }, ...p], ['accept'])
+  assert.equal(denied.reply.result.isError, true, said(denied.reply))
+  assert.match(said(denied.reply), /is denied by/)
+  assert.equal(denied.prompts.length, 1)
+  assert.equal(denied.calls, '')
+
+  // Stricter for another tool: the person is asked again under the new policy.
+  const again = await attempt(p => [{ match: 'mcp__tracker__get_thing_2', action: 'deny' }, ...p], ['accept', 'accept'])
+  assert.ok(!again.reply.result.isError, said(again.reply))
+  assert.equal(again.prompts.length, 2)
+  assert.match(said(again.reply), /The policy changed/)
+  assert.equal(again.calls, '{"tool":"get_thing_59"}\n')
+
+  // Looser: the change asks for its own approval, and a decline keeps the policy in force.
+  const looser = await attempt(p => p.filter(r => r.action !== 'ask'), ['accept', 'decline'])
+  assert.ok(!looser.reply.result.isError, said(looser.reply))
+  assert.equal(looser.prompts.length, 2)
+  assert.match(looser.prompts[1], /Apply the new policy\?/)
+  assert.equal(looser.calls, '{"tool":"get_thing_59"}\n')
+})
+
 let failed = 0
 for (const [name, run] of cases) {
   try {

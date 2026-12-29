@@ -51,6 +51,7 @@ import {
   type SavedFunction,
 } from '../core/functions.ts'
 import { guardFind, guardedList, resolveGuarded, type GuardForm } from '../core/guard.ts'
+import { MAX_ROUNDS } from '../core/state.ts'
 import {
   approvalNote,
   checkCall,
@@ -59,6 +60,7 @@ import {
   interactiveNote,
   planRun,
   refusedReport,
+  samePolicy,
   type Asks,
   type UsedLib,
   type Guards,
@@ -219,6 +221,11 @@ export type RunContext = {
   readonly hintFiles?: () => readonly SkillHintFile[]
   /** Asks the person to approve the tools for one run. `libs`: the saved functions that the program uses, with their code. */
   readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
+  /**
+   * The policy that stands now, read after the person accepted a prompt: a run whose policy is another one is checked again
+   * under it. Set where the prompt is answered within the call, on a legacy connection.
+   */
+  readonly reread?: () => Promise<{ readonly policy: Policy; readonly note: string }>
   /** True when the client can show an approval prompt. */
   readonly canAsk: () => boolean
   /** The opt-in follow of a background command (issue #91): only on a run that a modern client with Tasks made. */
@@ -337,7 +344,11 @@ type Ran = {
 }
 
 /** `known`: the tool names of the catalog before the run. A server that closes during the run has none at its end. */
-type Attempt = Ran & { readonly known: ReadonlySet<string> }
+type Attempt = Ran & {
+  readonly known: ReadonlySet<string>
+  /** The policy of the run, when it is not the one that the run started with. */
+  readonly policy?: Policy
+}
 
 const refused = (text: string, known: ReadonlySet<string>, calls: readonly CallLog[]): Attempt => ({
   result: { text, isError: true, images: [] },
@@ -376,6 +387,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     outcome,
     known: before,
     follow,
+    policy: ranPolicy = ctx.config.policy,
   } = await attempt(ctx, code)
   let result = ordinary
   let calls = ran
@@ -430,7 +442,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
         }),
       // The log is the person's: it names each tool by the key of its server. A name that no server lists stays unwritten.
       calls: calls.map(c => ({
-        ...markView(c, ctx.config.policy, ctx.config.guards),
+        ...markView(c, ranPolicy, ctx.config.guards),
         tool: known.has(c.tool) ? renameTool(ctx.config.guards.renamed, c.tool) : 'unknown',
       })),
       known: new Set([...known].map(t => renameTool(ctx.config.guards.renamed, t))),
@@ -450,7 +462,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
  * with a wrong name or a denied tool never starts a sandbox, and the approval
  * prompt comes before the run's timer starts.
  */
-const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
+const attempt = async (ctx: RunContext, code: string, round = 1): Promise<Attempt> => {
   const withNote = (text: string) => (ctx.policyNote === '' ? text : `${text}\n\n${ctx.policyNote}`)
   if (code.trim() === '') return refused(withNote('Error: code is empty.'), new Set(), [])
   // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
@@ -539,6 +551,13 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   if (plan.ask.length + plan.interactive.length > 0) {
     const answer = ctx.canAsk() ? await ctx.ask(plan, code, lib) : 'unsupported'
     if (answer !== 'accept') return refuse(refusedReport(plan, answer, guards))
+    const fresh = await ctx.reread?.()
+    if (fresh !== undefined && !samePolicy(policy, fresh.policy)) {
+      if (round >= MAX_ROUNDS) return refuse(refusedReport(plan, 'decline', guards))
+      const next = { ...ctx, config: { ...ctx.config, policy: fresh.policy }, policyNote: fresh.note }
+      const ran = await attempt(next, code, round + 1)
+      return { ...ran, policy: ran.policy ?? fresh.policy }
+    }
   }
   if (ctx.signal.aborted) return refuse('Error: the server is shutting down. The program did not run.')
   const approved = new Set([...plan.ask, ...plan.interactive])
