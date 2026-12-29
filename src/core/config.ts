@@ -1726,17 +1726,18 @@ const PATH_FORM = /^(?:[A-Za-z]:[\\/]|~?\/|\.\/|\\\\)/
 const PATH_LIST = /;|(?<!(?:^|;)[A-Za-z]):/
 // A host name in lower case, with a dot and an optional port.
 const HOST_FORM = /^(?:[a-z0-9-]+\.)+[a-z]{2,24}(?::\d{1,5})?$/
+// A URL with a host in lower case and a path of short lower-case words and versions, or a short number at its end.
+const URL_FORM = /^[A-Za-z][\w+.-]*:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/(?:[a-z]{1,12}|v\d{1,3}))*(?:\/\d{1,2})?\/?$/
 // The last part of a name of an env variable or a header that says that its value is no secret.
 const PLAIN_NAME_PART =
-  /^(?:region|zone|location|profile|model|tenant|env|environment|stage|host|hostname|url|uri|base|endpoint|site|dir|path|home|root|bin|config|certs|lang|locale|tz|timezone|level|version|options|debug|accept)$/
+  /^(?:region|zone|location|profile|model|tenant|env|environment|stage|lang|locale|tz|timezone|level|version|accept)$/
 
-/** True when the form of a value says what it is: paths, a URL or a host. */
-const hasPlainForm = (value: string): boolean =>
+/** True when a value reads as paths or as a host. */
+const isPathOrHost = (value: string): boolean =>
   value
     .split(PATH_LIST)
     .filter(p => p !== '')
     .every(p => PATH_FORM.test(p)) ||
-  /^[A-Za-z][\w+.-]*:\/\//.test(value) ||
   (HOST_FORM.test(value) && !/\d[a-z]/.test(value))
 
 /** True when the name of an env variable or a header says that its value is no secret. */
@@ -1746,15 +1747,21 @@ const isPlainName = (name: string): boolean => {
 }
 
 /** True for a long value that shows in a reason: it reads as no secret, and its form or its name says what it is. */
-const isReadable = (name: string, value: string): boolean =>
-  isPlain(value) && (hasPlainForm(value) || isPlainName(name))
+const isReadable = (name: string, value: string): boolean => {
+  if (/token|secret|hook|passw|credential/i.test(value) || !isPlain(value)) return false
+  // A URL shows by its own form only.
+  if (value.includes('://')) return URL_FORM.test(value)
+  if (isPathOrHost(value)) return true
+  // Under such a name, `name:password` and an assignment stay hidden.
+  return isPlainName(name) && !value.includes('=') && !/^[^\s:/\\]+:(?=\S*\d)(?=\S*[A-Za-z])[^\s:/\\]+$/.test(value)
+}
 
 // The parameters of a sign-in link: long and random by design, and the person must get the link whole.
 const SIGN_IN_PARAM =
-  /^(?:response_type|client_id|redirect_uri|request_uri|scope|state|nonce|code_challenge(?:_method)?|login_challenge|resource|audience|prompt|user_code)$/i
+  /^(?:response_type|client_id|redirect_uri|request_uri|(?:user_)?scopes?|state|nonce|code_challenge(?:_method)?|(?:login|consent)_challenge|login_hint|claims|resource|audience|prompt|user_code)$/i
 // A part of a parameter name that holds a secret, also at the end of a longer part such as `accesstoken`.
 const SECRET_PART =
-  /(?:token|secret|password|passwd|sessid|sessionid|apikey)$|^(?:pass|pwd|pw|pat|sig|sas|signature|bearer|credentials?|cookie|dsn|otp|pin|ticket|hmac|verifier|jwt|assertion)$/
+  /(?:token|secret|pass(?:word|wd|phrase|code|key)?|pwd|pswd|sessid|sessionid|authorization|authcode|(?:api|app|access|secret|auth|private|license|encryption)key)$|^(?:pw|pat|sig|sas|signature|bearer|credentials?|creds|cookie|dsn|otp|pin|ticket|hmac|verifier|jwt|assertion|sid|mfa|totp)$/
 // The part before `key` that makes it a secret, so `apiKey` is one and `projectKey` is not.
 const KEY_KIND = /^(?:api|access|secret|private|shared|auth|client|master|account|subscription|app|signing|license)$/
 
@@ -1768,7 +1775,8 @@ const isSecretParam = (name: string): boolean => {
     .map(p => p.toLowerCase())
   return (
     ['code', 'key', 'p'].includes(parts.join(' ')) ||
-    ['auth', 'oauth', 'session'].includes(parts.at(-1) ?? '') ||
+    /(?:auth|session)$/.test(parts.at(-1) ?? '') ||
+    /(?:session id|(?:auth|verification|invite|time|access|sms|security|recovery) code)$/.test(parts.join(' ')) ||
     parts.some((p, i) => SECRET_PART.test(p) || (p === 'key' && KEY_KIND.test(parts[i - 1] ?? '')))
   )
 }
@@ -1795,7 +1803,8 @@ const showsInUrl = (name: string | undefined, value: string, depth: number): boo
     if (at < 0 && !plain.startsWith('/')) return true
     const path = plain
       .slice(at < 0 ? 0 : at + 3)
-      .split(/[/?#&=]/)
+      .replace(/[?#].*/s, '')
+      .split('/')
       .slice(1)
     return depth < 2 && !path.some(isSecretWord) && hideTextUrls(plain, depth + 1) === plain
   }
@@ -1852,10 +1861,11 @@ const maskUrlParts = (url: string, encoded: 0 | 1, depth: number): string => {
  */
 const hideTextUrls = (input: string, depth = 0): string => {
   const text = input
-    // `://` or `:\/\/`. A quote that ends a JSON string ends the search for `@`.
-    .replace(/(:(?:\\?\/){2})[^\s/?#"]*(?:"(?![,:}\]])[^\s/?#"]*)*@/g, '$1***@')
+    // `://` or `:\/\/`. A quote that ends a JSON string ends the search for `@`. The count of quotes has a limit, so
+    // a long run of them cannot overflow the stack.
+    .replace(/(:(?:\\?\/){2})[^\s/?#"]*(?:"(?![,:}\]])[^\s/?#"]*){0,99}@/g, '$1***@')
     // A password can hold `?` or `#`. Digits before one of them are a port.
-    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])[^\s/"]*(?:"(?![,:}\]])[^\s/"]*)*@/g, '$1***@')
+    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])[^\s/"]*(?:"(?![,:}\]])[^\s/"]*){0,99}@/g, '$1***@')
     // `user:password` that a quote cuts off before its `@`: what follows the colon is no port.
     .replace(/(:(?:\\?\/){2}[^\s/?#:@"'<>[\\]+:)(?!\d{1,5}(?!\w))[^\s/?#:@"'<>\\]+(?=")/g, '$1***')
     // The login in a percent-encoded URL.

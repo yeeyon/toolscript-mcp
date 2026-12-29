@@ -563,8 +563,6 @@ describe('redact', () => {
       ['GOOGLE_CLOUD_REGION', 'asia-southeast1'],
       ['AWS_PROFILE', 'sit-readonly-admin'],
       ['OPENAI_MODEL', 'gpt-4o-2024-08-06'],
-      ['DEBUG', 'mcp:*,express:router'],
-      ['NODE_OPTIONS', '--max-old-space-size=4096'],
       ['GRAFANA_URL', 'https://grafana.sit.example.com'],
       ['API_BASE', 'https://api.example.com/v2/mcp'],
       ['DB_HOST', 'db-primary.internal:5432'],
@@ -576,7 +574,7 @@ describe('redact', () => {
       ['User-Agent', 'acme-agent/1.2 (Windows NT 10.0; Win64; x64)'],
     ]
     for (const [name, value] of rows) for (const out of echoed(name, value)) assert.equal(out, value, name)
-    for (const [name, value] of [rows[7]!, rows[19]!]) assert.equal(redact(value, metadata({ [name]: value })), value)
+    for (const [name, value] of [rows[7]!, rows[17]!]) assert.equal(redact(value, metadata({ [name]: value })), value)
     const accept = 'expected application/json, got text/html'
     assert.equal(redact(accept, httpHeaders({ Accept: 'application/json, text/event-stream' })), accept)
     const region = 'region ap-southeast-1 and ap-southeast-2'
@@ -636,7 +634,7 @@ describe('redact', () => {
   test('each rule for a readable value hides the value that breaks it', () => {
     const rows: [string, string, string][] = [
       // A secret that the rules for args find.
-      ['DB_OPTIONS', 'Server=db01;Database=x1', 'Server=db01;Password=x1'],
+      ['APP_STAGE', 'stable canary', 'Bearer canary'],
       // A character outside the set.
       ['SSL_CERTS', '/etc/ssl/certs', '/etc/ssl/certs&x'],
       // One bare word.
@@ -644,17 +642,59 @@ describe('redact', () => {
       // A run that is no word: 12 digits.
       ['BUILD_VERSION', 'deploy-12345678901', 'deploy-123456789012'],
       // Two runs with a digit before a letter.
-      ['HOOK_PATH', '/hooks/v1/x9y', '/hooks/T01ABCD/x9y8z7w'],
+      ['BIN_DIR', '/opt/v1/x9y', '/opt/T01ABCD/x9y8z7w'],
     ]
     for (const [name, shown, hidden] of rows) {
       assert.equal(redact(shown, stdioEnv({ [name]: shown })), shown)
       assert.equal(redact('got ' + hidden, stdioEnv({ [name]: hidden })), 'got ***', hidden)
     }
     // The name alone decides for a value that no form names.
-    for (const name of ['AWS_REGION', 'awsRegion', 'X-Region', 'aws-region'])
+    for (const name of ['AWS_REGION', 'awsRegion', 'X-Region', 'aws-region', 'X_ZONE', 'APP_LOCALE', 'TZ'])
       assert.equal(redact('ap-southeast-1', stdioEnv({ [name]: 'ap-southeast-1' })), 'ap-southeast-1', name)
-    for (const name of ['VALUE', 'CUSTOM', 'LICENSE', 'APP_CODE', 'APP_PHRASE', 'X-Custom', 'REGION_ID'])
+    for (const name of [
+      ...['VALUE', 'CUSTOM', 'LICENSE', 'APP_CODE', 'APP_PHRASE', 'X-Custom', 'REGION_ID', 'DB_URL', 'DB_URI'],
+      ...['API_ENDPOINT', 'JAVA_OPTIONS', 'APP_CONFIG', 'KNOWLEDGE_BASE', 'X_HOME', 'MYSQL_ROOT', 'TLS_CERTS'],
+      ...['X_DEBUG', 'CUSTOM_HOST', 'SITE', 'APP_DIR', 'APP_PATH', 'APP_BIN'],
+    ])
       assert.equal(redact('ap-southeast-1', stdioEnv({ [name]: 'ap-southeast-1' })), '***', name)
+  })
+
+  test('a name that says a value is harmless lets no login and no assignment through', () => {
+    for (const [name, value] of [
+      ['USER_PROFILE', 'admin:Summer2026'],
+      ['LOCALE', 'admin:Summer2026'],
+      ['X_ENV', 'PASS=Summer2026 A=1'],
+      ['X_ENV', 'PIN=482193 A=1x'],
+      ['X_ACCEPT', 'mode=abcdefgh'],
+    ] as const)
+      for (const out of echoed(name, value)) assert.equal(out, '***', name + ' ' + value)
+  })
+
+  test('a URL of a config value with a path that is more than short words is hidden', () => {
+    for (const value of [
+      'https://hooks.example.com/abcdefghijklmnopqrstuvwx',
+      'https://ntfy.example/kZqXyPlmnQrS',
+      'https://h.example/kZqXyPlmnQrS',
+      'https://h.example/abcdefghijklm',
+      'https://h.example/482193',
+      'https://h.example/abc123',
+      'https://h.example/12/abcdefgh',
+      'https://h.example/trigger/x/with/key/dAbCdEfGhIjK',
+      'https://chat.example/hooks/abcdefgh/ijklmnop',
+      'x://hunter-Zebra-7',
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, '***', value)
+    for (const value of ['https://api.example.com/v2/mcp', 'redis://cache:6379/12', 'https://kube.example.com/api/'])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, value)
+  })
+
+  test('a value that names a token, a secret, a hook or a password is hidden whatever its form', () => {
+    for (const value of [
+      ...['/run/secrets/abcdefgh', '/hooks/abcdefgh', 'C:\\Users\\dev\\Secrets\\file.txt', '/etc/my.passwd'],
+      ...['https://h.example/token/abc', 'my.secret.example.com', 'hooks.example.com', '/srv/credentials/aws'],
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, '***', value)
+    for (const out of echoed('X_REGION', 'the-secret-region')) assert.equal(out, '***')
   })
 
   test('the test of a long value takes no long time', () => {
@@ -1053,6 +1093,36 @@ describe('the secrets of a server', () => {
         'v=1700000000000abc',
       ].map(part => ['https://a.example/x?' + part, 'https://a.example/x?' + part.split('=')[0] + '=***']),
     )
+  })
+
+  test('a parameter name that says secret hides a plain word too', () => {
+    const names = [
+      ...['passphrase', 'Authorization', 'accesskey', 'secretkey', 'authkey', 'privatekey', 'passkey', 'dbpass'],
+      ...['userpwd', 'pswd', 'session_id', 'sid', 'creds', 'passcode', 'totp', 'mfa', 'authcode', 'auth_code'],
+      ...['verification_code', 'invite_code', 'one_time_code', 'basicauth'],
+    ]
+    masked(names.map(n => ['https://a.example/x?' + n + '=sesame', 'https://a.example/x?' + n + '=***']))
+    const url = 'https://a.example/x?error_code=E&author=octocat&projectKey=AI&authSource=admin&bypass_cache=no'
+    masked([[url, url.replace('bypass_cache=no', 'bypass_cache=***')]])
+  })
+
+  test('the sign-in links of AWS SSO, Slack, Microsoft, Google and a device come back whole', () => {
+    const google = [
+      'https://accounts.google.example/o/oauth2/v2/auth?response_type=code&client_id=1234-ab12.apps.example',
+      '&redirect_uri=http%3A%2F%2Flocalhost%3A8400%2Fcallback',
+      '&scope=openid%20https%3A%2F%2Fwww.googleapis.example%2Fauth%2Fdrive.readonly&state=af0ifjsldkjZ9x8c7v6b5',
+      '&access_type=offline&prompt=consent',
+    ].join('')
+    const links = [
+      'https://oidc.example.com/authorize?response_type=code&client_id=Ab12&scopes=sso%3Aaccount%3Aaccess',
+      'https://slack.example/oauth/v2/authorize?client_id=1.2&scope=chat:write&user_scope=search:read&state=q',
+      'https://login.example/authorize?client_id=x&login_hint=bob%40example.com&claims=%7B%22a%22%3A1%7D',
+      'https://auth.example/consent?consent_challenge=9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c',
+      google,
+      'https://sso.example/start?redirect_uri=' + encodeURIComponent(google),
+      'https://device.example/?user_code=ABCD-EFGH',
+    ]
+    masked(links.map(link => ['open ' + link + ' then retry', 'open ' + link + ' then retry']))
   })
 
   test('an anchor stays, and a bare part that can be a key is hidden', () => {
