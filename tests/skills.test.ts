@@ -603,14 +603,10 @@ describe('saved functions', () => {
     assert.ok(make([], [], [fn('f', 'async ({ a = f(1) }) => 1')])[0]!.text.includes('Signature: lib.f({ a = f(1) })'))
   })
 
-  test('the run command quotes a name that a shell would expand, and names the view', () => {
+  test('a name that a shell would expand gets no run command, and the command names the view', () => {
     const text = (name: string, view?: Virtual) =>
       skillsOf({ hints: [], functions: [fn(name)], targets: [], view })[0]!.text
-    assert.ok(
-      text('$find').includes(
-        "run --fn '$find' [--args <json file>]. Add --config <path> if the config is not at the default path.\n",
-      ),
-    )
+    assert.ok(!text('$find').includes('run --fn'))
     const view: Virtual = { name: 'uat', servers: new Map(), hidden: new Set(), policy: [] }
     assert.ok(
       text('find', view).includes(

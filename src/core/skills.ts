@@ -462,8 +462,8 @@ const functionParts = (
         head,
         '',
         POLICY_LINE,
-        '',
-        repeatLine('it', f.name, view?.name),
+        // No quoting of a `$` works in sh, PowerShell and cmd.exe alike, so such a name gets no command.
+        ...(f.name.includes('$') ? [] : ['', repeatLine('it', f.name, view?.name)]),
       ].join('\n')
       const withCode = `${reading}\n\nThe code, for reading:\n\n${FENCE}js\n${clean(f.code)}\n${FENCE}`
       const body =

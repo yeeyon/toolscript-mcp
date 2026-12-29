@@ -393,10 +393,10 @@ export const libTooLong = (names: readonly string[], chars: number): string =>
 
 /**
  * The line that tells the model when to recommend `toolscript-mcp run`: `what` is "it" or "one", and `name` the function. A function
- * of a view uses the names of the view, so the command names the view too. A `$` in a name is quoted: a shell would expand it.
+ * of a view uses the names of the view, so the command names the view too.
  */
 export const repeatLine = (what: string, name: string, view?: string): string =>
-  `If the person wants to repeat ${what} outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn ${name.includes('$') ? `'${name}'` : name}${view === undefined ? '' : ` --virtual ${view}`} [--args <json file>]. Add --config <path> if the config is not at the default path.`
+  `If the person wants to repeat ${what} outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn ${name}${view === undefined ? '' : ` --virtual ${view}`} [--args <json file>]. Add --config <path> if the config is not at the default path.`
 
 /** The functions section of a search_tools result: at most SHOWN_FUNCTIONS lines, then one line with the count of the rest. */
 export const formatFunctions = (functions: readonly SavedFunction[], view?: string, max = SHOWN_FUNCTIONS): string =>
