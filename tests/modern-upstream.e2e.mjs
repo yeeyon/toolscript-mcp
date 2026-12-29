@@ -498,7 +498,7 @@ test('P3-2: a client that declares no roots is never asked, and gets the configu
     const lines = host
       .stderr()
       .split('\n')
-      .filter(l => /the client declared no roots, so the configured root is used/.test(l))
+      .filter(l => /the client declared no roots, so nothing narrows the configured root/.test(l))
     assert.equal(lines.length, 1, host.stderr())
     assert.ok(!lines[0].includes(project))
     assert.ok(!/this connection has no Workspace/.test(host.stderr()), host.stderr())

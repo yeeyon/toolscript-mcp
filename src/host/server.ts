@@ -77,7 +77,7 @@ import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from '.
 import { noteDropped, readFunctions, readHintFiles } from './skills.ts'
 import type { SkillHintFile } from '../core/skills.ts'
 import type { Roots } from './workspace/roots.ts'
-import { createRootsRound, declaresRoots } from './workspace/rootsround.ts'
+import { createRootsRound } from './workspace/rootsround.ts'
 import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], isError })
@@ -683,12 +683,12 @@ export const createHost = (
     // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
     const proposing = era === 'modern' && hooks.proposals === true
     // Only a client that takes tasks can have a call moved to the background. Another gets the receipt and must not wait for a result.
-    // The Workspace of a modern connection binds at the first call, after its roots: the list goes by the config, and by
-    // the roots that the client declares. A client with no roots has the Workspace, and its slow command stays a plain call.
+    // The Workspace of a modern connection binds at the first call, after its roots, so the list goes by the config. The roots
+    // of the client do not count: with none, the Workspace takes the bound root.
     const follows = (capabilities: unknown): boolean =>
       modernTasks !== undefined &&
       supportsTasks(capabilities) &&
-      (hooks.backgroundServer !== undefined || (hooks.workspaceFollow === true && declaresRoots(capabilities)))
+      (hooks.backgroundServer !== undefined || hooks.workspaceFollow === true)
     onListTools(mcp, (capabilities, client) => {
       const tools = [
         ...listedFor(proposing).map(name => registration(name, follows(capabilities))),

@@ -130,8 +130,8 @@ default_tools_approval_mode = "approve"
 
 Keep `default_tools_approval_mode = "approve"` in the Codex entry. Without it, `codex exec` refuses every MCP call.
 
-Codex CLI 0.180.0 opens a 2026-07-28 connection and gives no roots. The built-in Workspace then takes the configured root that
-holds the start folder, with no setting.
+Codex CLI 0.180.0 opens a 2026-07-28 connection and gives no roots. The built-in Workspace then takes the bound root, which
+is the start folder when it is inside a configured root, with no setting.
 
 toolscript-mcp still checks its own policy on each call of a program.
 In a test on Windows, Codex started toolscript-mcp in the folder where `codex exec` ran. A downstream server with

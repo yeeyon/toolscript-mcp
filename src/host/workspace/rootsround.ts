@@ -19,7 +19,7 @@ export const ROOTS_ASKS_MAX = 2
 
 export const NO_WORKSPACE_LINE = 'Workspace: this connection has no Workspace, because the client gave no roots'
 
-export const NO_ROOTS_DECLARED_LINE = 'Workspace: the client declared no roots, so the configured root is used'
+export const NO_ROOTS_DECLARED_LINE = 'Workspace: the client declared no roots, so nothing narrows the configured root'
 
 export type Step =
   | { readonly kind: 'go' }
