@@ -6,7 +6,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
-import { CHECK_MS, FIRST_PASS_MS, PASS_REMOVE_MAX, removedLine } from '../src/core/filesclean.ts'
+import { CHECK_MS, FIRST_PASS_MS, FOLDER_ENTRIES_MAX, PASS_REMOVE_MAX, removedLine } from '../src/core/filesclean.ts'
+import { SAVE_CAPS } from '../src/core/protocol.ts'
 import {
   cleanPass,
   startFilesClean,
@@ -178,11 +179,12 @@ describe('files clean, the pass', () => {
     assert.deepEqual(tree(), before)
   })
 
-  test('a folder with more than 2,000 entries stays whole', async () => {
+  test('a folder with more entries than the limit stays whole, and a full session folder is below it', async () => {
+    assert.ok(FOLDER_ENTRIES_MAX > SAVE_CAPS.names)
     const dir = folder(path.join(files, id(1)), 8 * DAY)
     const before = tree()
-    // The entries are a fake listing: 2,001 real files take most of a minute to write on Windows.
-    let left = 2001
+    // The entries are a fake listing: so many real files take minutes to write on Windows.
+    let left = FOLDER_ENTRIES_MAX + 1
     const opendir = (async (target: string) =>
       target === dir
         ? { read: async () => (left-- > 0 ? { name: 'a', isSymbolicLink: () => false } : null), close: async () => {} }

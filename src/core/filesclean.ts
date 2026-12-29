@@ -17,8 +17,8 @@ export const FIRST_PASS_MS = 20 * MINUTE_MS
 export const PASS_NAMES_MAX = 10_000
 export const PASS_REMOVE_MAX = 100
 export const PASS_MS = 5_000
-/** A folder with more entries than this is left as it is. */
-export const FOLDER_ENTRIES_MAX = 2_000
+/** A folder with more entries than this is left as it is. Above the names that one session can save (`SAVE_CAPS`). */
+export const FOLDER_ENTRIES_MAX = 5_000
 
 // The text that randomUUID writes. Upper case, a suffix or any other name is not ours.
 const SESSION_FOLDER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
