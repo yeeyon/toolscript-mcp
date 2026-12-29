@@ -13,4 +13,5 @@
   cannot lift that rule.
 - When a view leaves a saved function out, `run --fn` and the start error say whether it names a server or a tool, and
   the name that the view gives a renamed server.
+- In a view, `add_hint` refuses a hint that writes a full `mcp__<server>__<tool>` name that the view does not have.
 - On Windows, a `.mcp.json` or `.claude` settings file of a project that leads to another computer is not opened.

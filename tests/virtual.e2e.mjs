@@ -2312,6 +2312,34 @@ for (const era of ['legacy', 'auto'])
     }
   })
 
+test('auto: add_hint in a view refuses a full tool name that the view does not have', async () => {
+  const s = setup({ extra: true })
+  const host = spawnHost(s, { args: ['--virtual', 'narrow'], env: { TOOLSCRIPT_PROTOCOL: 'auto' } })
+  const transport = streamTransport(host.child.stdout, host.child.stdin)
+  const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
+  await client.discover()
+  const call = async (name, args) => (await client.request('tools/call', { name, arguments: args })).result
+  const add = (text, tools = []) => call('add_hint', { server: 'tracker', text, why: 'seen in a run', tools })
+  try {
+    await call('search_tools', { query: 'tracker' })
+    for (const [text, tools, name] of [
+      ['Use mcp__tracker__secret_export for a report.', [], 'mcp__tracker__secret_export'],
+      ['Use mcp__tracker__get_nonsense first.', [], 'mcp__tracker__get_nonsense'],
+      ['Use mcp__grafana-sit__list_things first.', [], 'mcp__grafana-sit__list_things'],
+      ['One call is enough.', ['mcp__tracker__secret_delete'], 'mcp__tracker__secret_delete'],
+    ]) {
+      const refused = await add(text, tools)
+      assert.equal(refused.isError, true, JSON.stringify(refused))
+      assert.ok(refused.content[0].text.includes(name), refused.content[0].text)
+    }
+    const taken = await add('Call mcp__tracker__get_thing_1.items or mcp__tracker__get_* first.', ['get_thing_1'])
+    assert.ok(!taken.isError, JSON.stringify(taken))
+  } finally {
+    client.close()
+    await within(host.exited, 30_000, 'the host exit')
+  }
+})
+
 let failed = 0
 for (const [name, run] of cases) {
   try {

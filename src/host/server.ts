@@ -775,7 +775,12 @@ export const createHost = (
         // A proposal writes one file under hints/pending/ and nothing else: no approval round, no roots round, no policy check,
         // and no server is started, woken or waited for.
         if (proposing && name === PROPOSING) {
-          const r = await proposeHint(args, { home, keys: new Set(config.servers.keys()), states: view.states() })
+          const r = await proposeHint(args, {
+            home,
+            keys: new Set(config.servers.keys()),
+            states: view.states(),
+            ...(config.virtual !== undefined && { view: config.virtual }),
+          })
           return text(r.text, r.isError)
         }
         return text(`Unknown tool: ${name}`, true)

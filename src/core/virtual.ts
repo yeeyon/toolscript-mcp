@@ -280,6 +280,27 @@ export const namedOutside = (view: Virtual, text: string, code = ''): string | u
   toolsNames(text).find(([server]) => !inView(view, server))?.[0] ??
   hiddenTool(view, text, code)
 
+/**
+ * The first full tool name `mcp__<server>__<tool>` that `text` writes and that the view does not have: its server or its
+ * globs leave it out, or its server lists no such tool. `listed` gives the tool names of a server, or undefined when they
+ * are not known now. A pattern names no tool, and `.items`, `-based` or `/other` after a tool is of the sentence.
+ */
+export const missingName = (
+  view: Virtual,
+  text: string,
+  listed: (server: string) => readonly string[] | undefined,
+): string | undefined => {
+  const has = (server: string, tool: string) =>
+    inViewTool(view, server, tool) && listed(server)?.includes(tool) !== false
+  for (const [, server, written] of text.matchAll(FULL_NAME)) {
+    const tool = written!.replace(/[./:?-]+$/, '')
+    if (tool === '' || /[*$]/.test(tool)) continue
+    const head = /^([A-Za-z0-9]+(?:_[A-Za-z0-9]+)+)[./-]/.exec(tool)?.[1]
+    if (!has(server!, tool) && !(head !== undefined && has(server!, head))) return `mcp__${server}__${tool}`
+  }
+  return undefined
+}
+
 // Code can also mention a hidden key on its own, including the original key of a renamed server.
 const hiddenIn = (view: Virtual, f: SavedFunction, keys: ReadonlySet<string>): string | undefined =>
   keyIn(f.code, keys) ?? namedOutside(view, f.description, f.code)

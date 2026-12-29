@@ -29,6 +29,7 @@ import {
 } from '../core/proposal.ts'
 import type { SkillHintFile } from '../core/skills.ts'
 import { parseInput } from '../core/tools.ts'
+import { missingName, type Virtual } from '../core/virtual.ts'
 import { writeConfig } from './configfile.ts'
 import { readRegular, type Read } from './regularfile.ts'
 
@@ -66,6 +67,8 @@ export type ProposeContext = {
   readonly keys: ReadonlySet<string>
   /** The states of the servers now: read as they are, no server is started, woken or waited for. */
   readonly states: readonly ServerState[]
+  /** The view of the process: a hint in it names only tools that it has. */
+  readonly view?: Virtual
 }
 
 type Answer = { readonly text: string; readonly isError: boolean }
@@ -88,7 +91,16 @@ const proposeNow = async (
 ): Promise<{ readonly text: string; readonly isError: boolean }> => {
   const unknown = Object.keys(args).some(k => !PROPOSE_ARGUMENTS.includes(k))
   if (unknown) return { text: UNKNOWN_ARGUMENT, isError: true }
-  const checked = checkProposal(parseInput('add_hint', args), ctx.keys)
+  const { view } = ctx
+  const toolsOf = (key: string) => {
+    const s = ctx.states.find(x => x.key === key)
+    return s?.status === 'connected' || s?.status === 'asleep' ? s.tools.map(t => t.name) : undefined
+  }
+  const checked = checkProposal(
+    parseInput('add_hint', args),
+    ctx.keys,
+    view && (text => missingName(view, text, toolsOf)),
+  )
   if (!checked.ok) return { text: checked.reason, isError: true }
   const { fields, fileName } = checked
   const pending = pendingHintsFolder(ctx.home)
