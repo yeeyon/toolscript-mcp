@@ -1,2 +1,2 @@
-- A stdio server whose reply is over 10 MiB still loses its connection, and the call now says that the reply was too
-  large, not only `Connection closed`. The next call connects again. A shared server does not give this text yet.
+- When a reply of a stdio server is over 10 MiB, the call now says that the reply was too large. The next call
+  connects again. A shared server still says only `Connection closed`.
