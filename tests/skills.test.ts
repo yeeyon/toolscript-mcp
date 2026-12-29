@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatFunction } from '../src/core/functions.ts'
+import type { Virtual } from '../src/core/virtual.ts'
 import { skillsOf as skillsOf110 } from './fixtures/skills-1.1.0.ts'
 import {
   SKILLS_LIST_CHARS,
@@ -76,12 +77,15 @@ describe('configurable skill caps', () => {
   const functions = [fn('check', undefined, 'Checks the result that the person approved.')]
   const input = { hints, functions, targets: FAKE }
 
-  test('the default list and skill text match the 1.1.2 bytes with and without a function', () => {
+  test('the default list and skill text match the 1.1.2 bytes with and without a function, but for the run command', () => {
     for (const [files, digest] of [
       [[], '249624c95a84736274c142d45b239f19dda55ab5cae83321722870aaa225369e'],
       [functions, '95acc829f37dfa6befb43654fdc5d9b229a028c979a69935cea073bca657651b'],
     ] as const) {
-      const list = skillsOf({ ...input, functions: files })
+      const list = skillsOf({ ...input, functions: files }).map(s => ({
+        ...s,
+        text: s.text.replace(/\n\nIf the person wants to repeat it .*/, ''),
+      }))
       assert.equal(createHash('sha256').update(JSON.stringify(list)).digest('hex'), digest)
     }
   })
@@ -444,6 +448,8 @@ describe('saved functions', () => {
         '',
         'Its calls are checked by the policy as any other call.',
         '',
+        'If the person wants to repeat it outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn findIssue [--args <json file>]. Add --config <path> if the config is not at the default path.',
+        '',
         'The code, for reading:',
         '',
         '```js',
@@ -595,6 +601,18 @@ describe('saved functions', () => {
     for (const [code, want] of rows) assert.equal(call(code), want, code)
     // The signature line shows the whole list, with a default that holds a bracket.
     assert.ok(make([], [], [fn('f', 'async ({ a = f(1) }) => 1')])[0]!.text.includes('Signature: lib.f({ a = f(1) })'))
+  })
+
+  test('a name that a shell would expand gets no run command, and the command names the view', () => {
+    const text = (name: string, view?: Virtual) =>
+      skillsOf({ hints: [], functions: [fn(name)], targets: [], view })[0]!.text
+    assert.ok(!text('$find').includes('run --fn'))
+    const view: Virtual = { name: 'uat', servers: new Map(), hidden: new Set(), policy: [] }
+    assert.ok(
+      text('find', view).includes(
+        'run --fn find --virtual uat [--args <json file>]. Add --config <path> if the config is not at the default path.\n',
+      ),
+    )
   })
 
   test('code that fits is shown for reading, and code that does not is left out whole with the line that shows it', () => {

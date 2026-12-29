@@ -391,14 +391,22 @@ export const MAX_LIB_CHARS = 32_000
 export const libTooLong = (names: readonly string[], chars: number): string =>
   `Error: the program did not run, because the saved functions that it uses (${names.map(n => `lib.${n}`).join(', ')}) hold ${chars} characters of code, more than the limit of ${MAX_LIB_CHARS}. Call fewer functions in one program. No call was made.`
 
+/**
+ * The line that tells the model when to recommend `toolscript-mcp run`: `what` is "it" or "one", and `name` the function. A function
+ * of a view uses the names of the view, so the command names the view too.
+ */
+export const repeatLine = (what: string, name: string, view?: string): string =>
+  `If the person wants to repeat ${what} outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn ${name}${view === undefined ? '' : ` --virtual ${view}`} [--args <json file>]. Add --config <path> if the config is not at the default path.`
+
 /** The functions section of a search_tools result: at most SHOWN_FUNCTIONS lines, then one line with the count of the rest. */
-export const formatFunctions = (functions: readonly SavedFunction[], max = SHOWN_FUNCTIONS): string =>
+export const formatFunctions = (functions: readonly SavedFunction[], view?: string, max = SHOWN_FUNCTIONS): string =>
   functions.length === 0
     ? ''
     : [
         '## Saved functions',
         '',
         'Call them in run_code as await lib.<name>(args). The person approved each one.',
+        repeatLine('one', '<name>', view),
         ...functions.slice(0, max).map(f => `- lib.${f.name}${signatureOf(f.code)}: ${f.description}`),
         ...(functions.length > max
           ? [`… and ${functions.length - max} more: add a word of their name to the query.`]

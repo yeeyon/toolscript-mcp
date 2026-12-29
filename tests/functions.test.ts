@@ -153,9 +153,16 @@ describe('function files', () => {
     )
     assert.equal(
       formatFunctions(all.slice(0, 1)),
-      '## Saved functions\n\nCall them in run_code as await lib.<name>(args). The person approved each one.\n- lib.searchAll({ cloudId, jql }): Every issue for a query.',
+      '## Saved functions\n\nCall them in run_code as await lib.<name>(args). The person approved each one.\nIf the person wants to repeat one outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn <name> [--args <json file>]. Add --config <path> if the config is not at the default path.\n- lib.searchAll({ cloudId, jql }): Every issue for a query.',
     )
     assert.equal(formatFunctions([]), '')
+    // A function of a view uses the names of the view, so the command names the view.
+    assert.ok(
+      formatFunctions(all, 'uat').includes(
+        'run --fn <name> --virtual uat [--args <json file>]. Add --config <path> if the config is not at the default path.\n',
+      ),
+    )
+    assert.equal(formatFunctions([], 'uat'), '')
   })
 
   test('codeDiff shows every line, with the removed lines before the added ones', () => {
