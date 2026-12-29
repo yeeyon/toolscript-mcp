@@ -229,12 +229,13 @@ const judgeProfile = (profile, names, s, ctx, warnings) => {
     if (trusted(run, s.repo) && run.status !== 'completed')
       warnings.add('run ' + safe(run.url) + ' of this commit is still ' + safe(run.status) + ' and does not count yet')
   const holdsAll = run => names.every(name => run.jobs.some(job => job.name === name))
-  // An older green run never decides while a newer full run is being repaired or is already red.
+  // An older green run never decides while a newer full run is being repaired or is already red. A run that is still going
+  // with no red job decides nothing, so the search goes on behind it.
   const latest = atCandidate
-    .filter(run => trusted(run, s.repo))
+    .filter(run => trusted(run, s.repo) && holdsAll(run))
     .sort(newestFirst)
-    .find(holdsAll)
-  if (latest && latest.status !== 'completed' && goingRed(latest, names))
+    .find(run => run.status === 'completed' || goingRed(run, names))
+  if (latest && latest.status !== 'completed')
     return {
       ...refusal(
         'running',

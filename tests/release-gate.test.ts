@@ -395,6 +395,16 @@ describe('a newer full run that has not ended', () => {
       'has a job that got no machine on attempt 1',
       s => Object.assign(named({ jobs: firstAttemptOnly(goingRun(s, [], {})) }, FLAKE_JOB), NO_MACHINE),
     ],
+    [
+      'is running its failed jobs again behind a newer run with no red job',
+      s => {
+        goingRun(s, [FLAKE_JOB], { conclusion: 'failure' })
+        const newest = later(byId(s, FLAKES), 2000, '2026-12-14T17:00:00Z')
+        Object.assign(newest, { status: 'in_progress', conclusion: null })
+        named(newest, FLAKE_JOB).conclusion = null
+        s.runs.push(newest)
+      },
+    ],
   ]
   for (const [row, change] of refused) {
     test('refuses while it ' + row, () => {
