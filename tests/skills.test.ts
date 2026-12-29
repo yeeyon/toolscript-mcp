@@ -448,7 +448,7 @@ describe('saved functions', () => {
         '',
         'Its calls are checked by the policy as any other call.',
         '',
-        'If the person wants to repeat it outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn findIssue [--args <json file>]',
+        'If the person wants to repeat it outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn findIssue [--args <json file>]. Add --config <path> if the config is not at the default path.',
         '',
         'The code, for reading:',
         '',
@@ -606,9 +606,17 @@ describe('saved functions', () => {
   test('the run command quotes a name that a shell would expand, and names the view', () => {
     const text = (name: string, view?: Virtual) =>
       skillsOf({ hints: [], functions: [fn(name)], targets: [], view })[0]!.text
-    assert.ok(text('$find').includes("run --fn '$find' [--args <json file>]\n"))
+    assert.ok(
+      text('$find').includes(
+        "run --fn '$find' [--args <json file>]. Add --config <path> if the config is not at the default path.\n",
+      ),
+    )
     const view: Virtual = { name: 'uat', servers: new Map(), hidden: new Set(), policy: [] }
-    assert.ok(text('find', view).includes('run --fn find --virtual uat [--args <json file>]\n'))
+    assert.ok(
+      text('find', view).includes(
+        'run --fn find --virtual uat [--args <json file>]. Add --config <path> if the config is not at the default path.\n',
+      ),
+    )
   })
 
   test('code that fits is shown for reading, and code that does not is left out whole with the line that shows it', () => {

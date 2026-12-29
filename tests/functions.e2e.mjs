@@ -219,7 +219,9 @@ test('search_tools lists the function of its query, and is unchanged with no fun
     const listed = textOf(await withFn.search('add numbers'))
     assert.ok(
       listed.includes('## Saved functions') &&
-        listed.includes('npx -y toolscript-mcp run --fn <name> [--args <json file>]\n') &&
+        listed.includes(
+          'npx -y toolscript-mcp run --fn <name> [--args <json file>]. Add --config <path> if the config is not at the default path.\n',
+        ) &&
         listed.includes('- lib.add({ a, b }): Adds two numbers.'),
       listed,
     )
