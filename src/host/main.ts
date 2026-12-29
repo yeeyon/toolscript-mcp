@@ -301,8 +301,9 @@ const { make, stopRuns } = createHost(
       : undefined,
   ),
   workspaceDown,
-  // A modern connection has no roots/list: its first call asks the client for the roots (P3-2), and with none the bind gives no
-  // Workspace. Skills (S2) attach to each modern instance once the start scan has settled; nothing is read on `legacy`.
+  // A modern connection has no roots/list: its first call asks the client for the roots (P3-2). A client that declares none
+  // gets the bound root; one that declares them and gives none gets no Workspace. Skills (S2) attach to each modern instance
+  // once the start scan has settled; nothing is read on `legacy`.
   // The attempt of a pending onboarding is read one time here: only a server that started after it can stamp a run.
   {
     ...(roots !== undefined && { roots }),

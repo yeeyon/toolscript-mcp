@@ -480,10 +480,10 @@ export const createHost = (
   }
 
   const make = (era: Era): HostServer => {
-    // A modern connection has the Workspace once its client gave the roots (the roots round of its first call). With no way to ask
-    // (no roots in the hooks) it has none: the roots/list request does not exist in that era, and the bound root without them is
-    // wider than a client roots give. Its instructions say what they say for a Workspace that is not available, and its tools are
-    // not listed or callable.
+    // A modern connection has the Workspace once the roots round of its first call settled: with the roots of its client, or with
+    // none for a client that declares none. With no way to ask (no roots in the hooks) it has none: the roots/list request does
+    // not exist in that era, and the bound root without them is wider than a client roots give. Its instructions say what they
+    // say for a Workspace that is not available, and its tools are not listed or callable.
     const noWorkspace = era === 'modern' && config.workspace !== undefined && rootsRound === undefined
     const instructions = serverInstructions([...config.servers.keys()], config.bridges, workspaceDown || noWorkspace)
     const mcp = new HostServer(
@@ -684,7 +684,7 @@ export const createHost = (
     const proposing = era === 'modern' && hooks.proposals === true
     // Only a client that takes tasks can have a call moved to the background. Another gets the receipt and must not wait for a result.
     // The Workspace of a modern connection binds at the first call, after its roots: the list goes by the config, and by
-    // the roots that the client declares, as a client with no roots has no Workspace.
+    // the roots that the client declares. A client with no roots has the Workspace, and its slow command stays a plain call.
     const follows = (capabilities: unknown): boolean =>
       modernTasks !== undefined &&
       supportsTasks(capabilities) &&

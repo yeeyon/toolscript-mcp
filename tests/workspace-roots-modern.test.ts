@@ -8,9 +8,11 @@ import { createHmac, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { LIMITS } from '../src/core/workspace.ts'
+import { DEFAULT_SKIP, LIMITS } from '../src/core/workspace.ts'
+import { bindWorkspace } from '../src/host/workspace/bind.ts'
 import { createRoots } from '../src/host/workspace/roots.ts'
 import {
+  NO_ROOTS_DECLARED_LINE,
   NO_WORKSPACE_LINE,
   ROOTS_ASKS_MAX,
   createRootsRound,
@@ -269,16 +271,31 @@ describe('what a call does', () => {
     assert.deepEqual(round.round('search_tools', {}, {}), { kind: 'go' })
   })
 
-  test('a first call that declares no roots is not asked: no Workspace, the fixed line once, no client text', () => {
+  test('a first call that declares no roots is not asked: the list settles empty, the fixed line once, no client text', () => {
     for (const capabilities of [undefined, {}, { roots: null }, { roots: 'x' }, { elicitation: {} }, [], 'roots']) {
       const { roots, round, lines } = rig()
       assert.deepEqual(round.round('run_code', ARGS, { capabilities }), { kind: 'go' })
       assert.deepEqual(round.round('run_code', ARGS, { capabilities }), { kind: 'go' })
-      assert.deepEqual(roots.calls, ['modern'])
-      assert.deepEqual(lines, [NO_WORKSPACE_LINE])
+      assert.deepEqual(roots.calls, ['answer 0'])
+      assert.deepEqual(lines, [NO_ROOTS_DECLARED_LINE])
     }
     assert.equal(declaresRoots({ roots: {} }), true)
     assert.equal(declaresRoots({ roots: { listChanged: true } }), true)
+  })
+
+  test('after a roots request was sent, a call that declares no roots ends with no Workspace', () => {
+    const { roots, round, lines } = rig()
+    assert.equal(round.round('run_code', ARGS, { capabilities: CAPS }).kind, 'ask')
+    assert.deepEqual(round.round('run_code', ARGS, { capabilities: {} }), { kind: 'go' })
+    assert.deepEqual(roots.calls, ['modern'])
+    assert.deepEqual(lines, [NO_WORKSPACE_LINE])
+  })
+
+  test('the first settle stays: after a call with no roots, a call that declares them is not asked', () => {
+    const { roots, round } = rig()
+    round.round('run_code', ARGS, { capabilities: {} })
+    assert.deepEqual(round.round('run_code', ARGS, { capabilities: CAPS }), { kind: 'go' })
+    assert.deepEqual(roots.calls, ['answer 0'])
   })
 
   test('a retry with no roots entry, an error, or a wrong shape: no Workspace for the process', () => {
@@ -450,14 +467,70 @@ describe('gate G6: the same roots on a legacy opening and on a modern one', () =
     }
   })
 
-  test('no roots: the bind refuses and the confined file system is never asked, by either way to no Workspace', async t => {
+  // The root of a modern client that declares no roots, against the legacy client with no `roots` capability (`settle([])`).
+  const noRoots = () => {
+    const roots = createRoots({ log: () => {} })
+    createRootsRound({ roots, log: () => {} }).round('run_code', {}, { capabilities: {} })
+    return roots.read
+  }
+
+  test('no roots declared: the root is the one of bindStep, as for a legacy client, and never wider', async t => {
+    const base = fs.realpathSync.native(tempDir())
+    t.after(() => rm(base))
+    const home = path.join(base, 'home')
+    const one = path.join(home, 'one')
+    const two = path.join(home, 'two')
+    write(home, { 'one/app/a.txt': 'x', 'two/b.txt': 'x', 'elsewhere/e.txt': 'x' })
+    const elsewhere = path.join(home, 'elsewhere')
+    const config = path.join(base, 'toolscript.json')
+    fs.writeFileSync(config, '{}')
+    const bind = async (folders: string[], start: string, clientRoots: () => Promise<readonly string[] | 'modern'>) => {
+      const binding = await bindWorkspace({
+        workspace: {
+          roots: folders.map(p => ({ path: p, write: false })),
+          exclude: [],
+          skip: DEFAULT_SKIP,
+        },
+        start,
+        home,
+        configFile: config,
+        log: () => {},
+        clientRoots,
+      })
+      if (!binding.ok) return binding.reason
+      await binding.bound.provider.close()
+      return binding.bound.root
+    }
+    const app = path.join(one, 'app')
+    const deep = path.join(app, 'a-deeper')
+    fs.mkdirSync(deep)
+    const rows: [string, string[], string, string | RegExp][] = [
+      ['a start folder inside an entry', [one], app, app],
+      ['the deepest entry holds the start folder', [one, app], deep, deep],
+      ['one entry, started elsewhere', [one], elsewhere, one],
+      ['two entries, started elsewhere', [one, two], elsewhere, /in none of the 2 entries of workspace\.roots/],
+      ['one entry, started in the home folder', [one], home, one],
+      ['two entries, started in the home folder', [one, two], home, /in none of the 2 entries of workspace\.roots/],
+    ]
+    for (const [name, folders, start, expect] of rows) {
+      const modern = await bind(folders, start, noRoots())
+      if (process.platform === 'darwin' && /unavailable/.test(modern)) return void t.skip(modern)
+      assert.equal(await bind(folders, start, async () => []), modern, `${name}: modern equals legacy`)
+      if (typeof expect === 'string') assert.equal(modern, expect, name)
+      else {
+        assert.match(modern, expect, name)
+        assert.doesNotMatch(modern, /legacy|TOOLSCRIPT_PROTOCOL/, name)
+      }
+    }
+  })
+
+  test('roots that were declared and not given: the bind refuses and the confined file system is never asked, by either way to no Workspace', async t => {
     const base = fs.realpathSync.native(tempDir())
     t.after(() => rm(base))
     const projects = path.join(base, 'Projects')
     write(projects, { 'top.txt': 'x' })
     const CAPS_ROOTS = { roots: { listChanged: true } }
     const ways: [string, (round: ReturnType<typeof createRootsRound>) => void][] = [
-      ['no roots declared', round => void round.round('run_code', {}, { capabilities: {} })],
       [
         'two asks and no retry',
         round => {

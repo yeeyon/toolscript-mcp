@@ -64,7 +64,9 @@ A client that did not declare elicitation in the request gets the refusal for a 
 
 A 2026-07-28 connection has no `roots/list`. The first call of the Workspace is answered with a request for the roots. A client that declared `roots` answers it at once, and the roots can only make the root smaller. See [The root of a session](workspace.md#the-root-of-a-session).
 
-A client that declared no roots has no Workspace on that connection. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
+A client that declared no roots gets the configured root that holds the start folder, as on the old protocol. No setting is needed. toolscript-mcp writes this line to stderr: `Workspace: the client declared no roots, so the configured root is used`.
+
+A client that declared `roots` and did not answer with them has no Workspace on that connection, because the client can want a smaller folder. toolscript-mcp writes this line to stderr: `Workspace: this connection has no Workspace, because the client gave no roots`. To get the bound root, set `TOOLSCRIPT_PROTOCOL=legacy`.
 
 ## Progress during a run
 
@@ -133,7 +135,7 @@ each one is untrusted text, and the report puts the output of the task in the wr
 kept result and a saved file still count.
 
 For Workspace, `run_code` asks the client to end its turn only in one case. The client declares Tasks and roots,
-and the session root has a background task. A client without roots has no Workspace on a 2026-07-28 connection. A task whose command
+and the session root has a background task. A client without roots has the Workspace on a 2026-07-28 connection, but `run_code` does not ask it to end its turn. A task whose command
 cannot run does not remove that line.
 
 The host follows up to eight commands at once. The wait ends after nine minutes from the receipt.

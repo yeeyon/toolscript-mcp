@@ -4,7 +4,8 @@
 //   node tests/modern-upstream.e2e.mjs
 //
 // Rules 5 to 9 of the bar, with `TOOLSCRIPT_PROTOCOL=auto`: a modern opening (`server/discover`) gets a 2026-07-28 session with
-// the same two tools, instructions and results as a legacy one; an `ask` never allows; a modern connection has no Workspace; the
+// the same two tools, instructions and results as a legacy one; an `ask` never allows; a client that declares no roots gets the configured
+// Workspace root; the
 // stream of `subscriptions/listen` is acknowledged; a cancel ends a run; a close leaves no sandbox and no exchange folder.
 // And with the variable unset or `legacy`, `server/discover` gets the error of 1.0.5. Every process has a temp HOME, USERPROFILE,
 // APPDATA and TMP. Every wait ends at a deadline.
@@ -476,38 +477,31 @@ test('a stateless client with no optional capabilities can search and run allowe
     assert.equal(refused.isError, true)
     assert.match(textOf(refused), /cannot ask/)
     const workspace = await run('return await call("mcp__workspace__list", {})')
-    assert.equal(workspace.isError, true)
-    assert.match(textOf(workspace), /gives no roots/)
+    assert.ok(!workspace.isError, textOf(workspace))
   } finally {
     await host.close()
   }
 })
 
-test('P3-2: a client that declares no roots is never asked, and has no Workspace, with one fixed line', async () => {
+test('P3-2: a client that declares no roots is never asked, and gets the configured root, with one fixed line', async () => {
   const project = tempDir('project')
   fs.writeFileSync(path.join(project, 'readme.txt'), 'hello')
   const host = start(CONFIGS.bench, { protocol: 'auto', workspace: WORKSPACE(project) })
   try {
-    const found = await host.client.discover()
+    await host.client.discover()
     const run = await host.modernCall('run_code', { code: 'return 1' })
-    assert.notEqual(run.resultType, 'input_required', 'the call goes on')
-    const search = await host.modernCall('search_tools', { query: '' })
-    assert.ok(!/mcp__workspace__/.test(textOf(search)), `no Workspace in search_tools: ${textOf(search)}`)
-    const refused = await host.modernCall('run_code', { code: 'return await call("mcp__workspace__list", {})' })
-    assert.equal(refused.isError, true)
-    // The reason of a Workspace that is not available (the text of the bind that gave no Workspace), never a listing.
-    assert.match(
-      textOf(refused),
-      /the MCP server "workspace" is not connected: the client of a 2026-07-28 connection gives no roots/,
-    )
-    assert.ok(!textOf(refused).includes(project) && !textOf(refused).includes('readme.txt'), 'never the bound root')
+    assert.notEqual(run.resultType, 'input_required', 'no roots request')
+    const list = await host.modernCall('run_code', { code: 'return await call("mcp__workspace__list", {})' })
+    assert.notEqual(list.resultType, 'input_required', 'no roots request')
+    assert.ok(!list.isError, textOf(list))
+    assert.match(textOf(list), /readme\.txt/, 'the bound root')
     const lines = host
       .stderr()
       .split('\n')
-      .filter(l => /this connection has no Workspace/.test(l))
+      .filter(l => /the client declared no roots, so the configured root is used/.test(l))
     assert.equal(lines.length, 1, host.stderr())
     assert.ok(!lines[0].includes(project))
-    assert.ok(found.result.instructions.length > 0)
+    assert.ok(!/this connection has no Workspace/.test(host.stderr()), host.stderr())
   } finally {
     await host.close()
   }

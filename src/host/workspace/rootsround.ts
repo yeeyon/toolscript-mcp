@@ -2,11 +2,13 @@
 // Workspace answers `input_required` with a roots request, and the retry carries the roots. `round` decides what a call does:
 // go on, be asked (a state is minted for it), or be refused (its state is not a good one). It reads no file and calls no client.
 //
-//  - Asked only when the request's own envelope declares `roots`. A client that declares none has no Workspace on the connection.
+//  - Asked only when the request's own envelope declares `roots`. A client that declares none, when no roots request was sent, settles
+//    the list as empty: the bind takes the configured root, as for a legacy client with no `roots` capability.
 //  - A retry settles the list of the process, one time: the first answer stays. A retry with no usable `roots` entry (none, an error,
 //    another shape) takes the Workspace off for the process, and so does a third call after two roots requests with no retry that
-//    held a good state. Off means: the bind of the Workspace refuses (never the bound root), and the call goes on without it.
-//  - One fixed line on stderr says it, once, and carries no text of the client.
+//    held a good state, or a call that declares no roots after a roots request was sent. Off means: the bind of the Workspace
+//    refuses (never the bound root), and the call goes on without it.
+//  - One fixed line on stderr says each of the two outcomes, once, and carries no text of the client.
 
 import { LIMITS } from '../../core/workspace.ts'
 import type { Roots } from './roots.ts'
@@ -16,6 +18,8 @@ import { createRootsState, type RootsState } from './rootsstate.ts'
 export const ROOTS_ASKS_MAX = 2
 
 export const NO_WORKSPACE_LINE = 'Workspace: this connection has no Workspace, because the client gave no roots'
+
+export const NO_ROOTS_DECLARED_LINE = 'Workspace: the client declared no roots, so the configured root is used'
 
 export type Step =
   | { readonly kind: 'go' }
@@ -98,6 +102,12 @@ export const createRootsRound = ({
         return { kind: 'go' }
       }
       if (roots.isSettled()) return { kind: 'go' }
+      // A client that says it has no roots narrows nothing. One that was already asked said it has them: that case is `off`.
+      if (asked === 0 && !declaresRoots(presented.capabilities)) {
+        log(NO_ROOTS_DECLARED_LINE)
+        roots.answer([])
+        return { kind: 'go' }
+      }
       if (asked >= ROOTS_ASKS_MAX || !declaresRoots(presented.capabilities)) return off()
       asked++
       return { kind: 'ask', state: state.mint(tool, args) }
