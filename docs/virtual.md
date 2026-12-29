@@ -7,7 +7,7 @@ Use one for each environment or account, so that one agent works in one environm
 
 - A view cannot call a server outside it. A shell tool or a bridge inside a view can still reach other systems.
 - A view starts only its own servers. In a test on Windows, a view of 3 of 14 small servers used 137 MB instead of 384 MB.
-  It used 8 processes instead of 30.
+  It used 8 processes instead of 30. See the [results](../bench/RESULTS-virtual.md).
 
 ## Set one up
 
@@ -140,7 +140,7 @@ environments. A hint file with `identify` matches by the tool names, as before.
 
 A view can offer a saved function as a tool of its own. A job that comes back is then one call with a schema: no search and no program.
 In a test, a repeated job as a tool of its own cost 23% less than the same job with the whole config.
-The test had three jobs on one small model.
+The test had three jobs on one small model. See the [results](../bench/RESULTS-virtual.md).
 
 The key `tools` maps a tool name to a [saved function](configuration.md#saved-functions):
 
