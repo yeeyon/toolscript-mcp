@@ -21,6 +21,9 @@ import {
   maskVersion,
   measuresMemory,
   median,
+  eachHostMb,
+  memoryEnv,
+  probeLines,
   memoryOf,
   memoryPlan,
   defaultBase,
@@ -327,15 +330,20 @@ describe('the profiles', () => {
 
   test('the boxes of each profile fit the deadline of the workflow with 5 minutes to spare', () => {
     const yml = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'stress.yml'), 'utf8')
-    const deadlines = [...yml.matchAll(/--deadline (\d+)/g)].map(m => Number(m[1]))
-    assert.ok(deadlines.length >= 5)
-    const profileDeadline = Math.min(...deadlines.filter(d => d >= 45))
+    const baseline = Number(/stress\.mjs baseline .*--deadline (\d+)/.exec(yml)?.[1])
+    const job = Number(/timeout-minutes: (\d+)/.exec(yml.slice(yml.indexOf('has_baseline == ')))?.[1])
+    // The upgrade test after it has a limit of 5 minutes.
+    assert.ok(baseline + 5 <= job - 5, 'the baseline step and the upgrade test fit the job')
+    const deadlines = [...yml.replace(/.*stress\.mjs baseline .*/g, '').matchAll(/--deadline (\d+)/g)].map(m =>
+      Number(m[1]),
+    )
+    assert.ok(deadlines.length >= 4)
+    const profileDeadline = Math.min(...deadlines)
     assert.equal(profileDeadline, 55, 'the profile steps use --deadline 55')
     for (const name of PROFILES) {
       const minutes = profileOf(config, name).reduce((n, e) => n + (e.box ?? (e.timeout ?? 600) / 60), 0)
       assert.ok(minutes <= profileDeadline - 5, name + ' needs ' + minutes + ' min')
     }
-    assert.ok(deadlines.includes(40), 'the baseline has its own deadline')
   })
 
   test('a profile that is missing or has a bad entry is refused', () => {
@@ -632,102 +640,115 @@ describe('the baseline budgets', () => {
     assert.equal(hostBytes(data({ privateBytes: 600, unmeasured: 0 })), 600)
   })
 
-  // Run 47019171814 on Windows, MB a host, in the order of its turns: mem.mb with sharing off, serversMb its 18 server copies
-  // (from per-role lines rounded to 0.1 MB a role), shared.mb with sharing on.
-  const turn = (mb: number, serversMb: number, shared: number, servers = 18) => ({
-    mem: { mb, serversMb, servers },
-    shared: { mb: shared },
-  })
-  const probe = {
-    base: [
-      turn(135.66, 65.3, 84.378),
-      turn(135.626, 65.233, 84.607),
-      turn(136.462, 66.217, 84.317),
-      turn(135.448, 65.267, 84.59),
-    ],
-    head: [
-      turn(136.646, 65.967, 84.164),
-      turn(136.301, 65.483, 84.181),
-      turn(136.757, 66.1, 84.41),
-      turn(136.429, 65.983, 84.264),
-    ],
+  // MB from the Ubuntu baselines of #398 with sharing on: a host 35, three shared server copies of 9.9 and the broker with
+  // the rest 2.05 a host. With sharing off each of the 6 hosts has its own 3 server processes, about 29.7 a host.
+  // `heavy` is what each host with sharing on holds more, by start position.
+  const turn = ({ host = 35, heavy = [] as number[], broker = 2.05, copies = 3, copyMb = 9.9, off = 29.7 } = {}) => {
+    const sample = (each: number[], serversMb: number, servers: number, rest: number) => {
+      const hostsMb = each.reduce((a, b) => a + b, 0) / 6
+      return { mb: hostsMb + serversMb + rest, serversMb, servers, hostsMb, hostsEach: each }
+    }
+    const each = (more: number[]) => Array.from({ length: 6 }, (_, i) => host + (more[i] ?? 0))
+    return { mem: sample(each([]), off, 18, 0), shared: sample(each(heavy), (copies * copyMb) / 6, copies, broker) }
   }
+  const eight = (t = turn()) => Array.from({ length: 8 }, () => t)
+  const of = (t: object, minimum = 6) => memoryOf(Array.from({ length: 8 }, () => t) as never, minimum)
   const sharing = (base: object, head: object) =>
     judge({ ...same, ...base }, { ...same, ...head }).find(r => r.metric.startsWith('sharing'))!
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, a + ' is not ' + b)
 
-  test('the sharing row judges what sharing costs a host, so the servers of the unshared hosts do not move it', () => {
-    const [base, head] = [memoryOf(probe.base), memoryOf(probe.head)]
-    // The 0.52 between the builds is a real gap of this run, not noise: head's hosts with sharing off were 0.35 MB heavier in
-    // all 4 rounds. With the builds swapped the same numbers fail (14.14 > 13.62 + 0.5). The 0.17% false fails of memoryOf
-    // hold within one build pair in one run, from these 8 turns only.
-    assert.ok(Math.abs(base.shareCostMb! - 14.14) < 0.01 && Math.abs(head.shareCostMb! - 13.62) < 0.01)
-    assert.equal(sharing(base, head).ok, true)
-    assert.equal(sharing(head, base).ok, false)
-    assert.match(String(sharing(base, head).note), /saves 51\.\d and 52\.\d MB a host/)
-    // The step of run 47019171814: the 6 copies of bench3 hold 3.7 MB more. It moves the saving, not the cost.
-    const heavy = memoryOf(probe.head.map(t => turn(t.mem.mb + 3.7 / 6, t.mem.serversMb + 3.7 / 6, t.shared.mb)))
-    assert.ok(heavy.sharedSavingMb! > head.sharedSavingMb! + 0.6)
-    assert.ok(Math.abs(heavy.shareCostMb! - head.shareCostMb!) < 1e-9)
+  test('each real loss of sharing fails the row, with a budget of 0.5 MB a host', () => {
+    const base = of(turn())
+    close(base.shareCostMb!, 7)
+    assert.equal(sharing(base, base).ok, true)
+    assert.equal(sharing(base, of(turn({ broker: 2.54 }))).ok, true)
+    assert.equal(sharing(base, of(turn({ broker: 2.56 }))).ok, false)
+    // A host that is heavier in both modes is the host memory row, not this one.
+    assert.equal(sharing(base, of(turn({ host: 43 }))).ok, true)
+    const all = (mb: number) => Array.from({ length: 6 }, () => mb)
+    const losses = {
+      'a second copy of a shared server': turn({ copies: 4 }),
+      'a broker 0.7 MB a host heavier': turn({ broker: 2.75 }),
+      'a broker link 0.8 MB heavier in each host': turn({ heavy: all(0.8) }),
+      'the first host, which starts the broker, 6 MB heavier': turn({ heavy: [6] }),
+      'hosts 1 and 2 3.6 MB heavier': turn({ heavy: [3.6, 3.6] }),
+      'the last host 6 MB heavier': turn({ heavy: [0, 0, 0, 0, 0, 6] }),
+      'a class that falls back to a direct server in each host': turn({ copies: 8 }),
+      'sharing silently off': turn({ copies: 18 }),
+    }
+    for (const [name, lost] of Object.entries(losses)) assert.equal(sharing(base, of(lost)).ok, false, name)
   })
 
-  test('Linux samples each build first and second equally and requires six healthy turns per build', () => {
-    const { order, minimum } = memoryPlan('linux')
-    assert.equal(order.length, 16)
-    for (let i = 0; i < order.length; i += 4) assert.deepEqual(order.slice(i, i + 4), ['base', 'head', 'head', 'base'])
-    assert.equal(minimum, 6)
-    assert.deepEqual(memoryPlan('win32').order, ['base', 'head', 'head', 'base', 'base', 'head'])
-    const turns = [...probe.base, ...probe.base]
-    const base = memoryOf(turns, minimum)
-    assert.equal(sharing(base, base).ok, true)
+  test('the samples in which a fixture server or one host holds more do not move the cost', () => {
+    close(of(turn({ off: 33.4 })).shareCostMb!, 7)
+    // One of the 3 shared copies holds 3.7 MB more in 7 of 8 turns: the smallest copy counts.
+    const fat = turn({ copyMb: 9.9 + 3.7 / 3 })
+    close(memoryOf([turn(), ...eight(fat).slice(1)]).shareCostMb!, 7)
+    // One host of 48 with a second size moves the mean of its turn by 1.4 MB, and no median of a position.
+    close(memoryOf([turn({ heavy: [8.5] }), ...eight().slice(1)]).shareCostMb!, 7)
+  })
+
+  test('Linux and Windows sample each build first and second equally, and macOS takes no turn', () => {
+    for (const platform of ['linux', 'win32'] as const) {
+      const { order, minimum } = memoryPlan(platform)
+      assert.equal(order.length, 16)
+      for (let i = 0; i < 16; i += 4) assert.deepEqual(order.slice(i, i + 4), ['base', 'head', 'head', 'base'])
+      assert.equal(minimum, 6)
+    }
+    assert.deepEqual(memoryPlan('darwin').order, [])
+  })
+
+  test('the row judges 6 whole turns of 8, and with fewer it fails and says how many were whole', () => {
+    const { minimum } = memoryPlan('win32')
     const missing = { mem: null, shared: null }
-    assert.equal(sharing(base, memoryOf([...turns.slice(0, 5), missing, missing, missing], minimum)).na, true)
-    const extra = (mb: number) =>
+    const whole = (n: number) =>
       memoryOf(
-        turns.map(t => ({ ...t, shared: { mb: t.shared.mb + mb } })),
+        Array.from({ length: 8 }, (_, i) => (i < n ? turn() : missing)),
         minimum,
       )
-    assert.equal(sharing(base, extra(0.49)).ok, true)
-    assert.equal(sharing(base, extra(0.51)).ok, false)
+    assert.equal(sharing(whole(8), whole(6)).ok, true)
+    const rows = judge({ ...same, ...whole(8) }, { ...same, ...whole(5) })
+    const row = rows.find(r => r.metric.startsWith('sharing'))!
+    assert.equal(row.ok, false)
+    assert.match(renderBaseline(rows), /FAIL \(not measured: whole turns: base 8 of 8, head 5 of 8\)/)
   })
 
-  test('each way to lose the saving raises the cost over the budget', () => {
-    const base = memoryOf(probe.base)
-    const worse = (mb: number) => memoryOf(probe.base.map(t => ({ ...t, shared: { mb: t.shared.mb + mb } })))
-    // A second copy of one shared server (21.7 MB), or a broker or links 4 MB heavier, over 6 hosts.
-    assert.equal(sharing(base, worse(21.7 / 6)).ok, false)
-    assert.equal(sharing(base, worse(4 / 6)).ok, false)
-    assert.equal(sharing(base, worse(0.49)).ok, true, 'the budget is 0.5 MB a host')
-    // A host that is heavier in both modes is the host memory row, not this one.
-    const hosts = memoryOf(probe.base.map(t => turn(t.mem.mb + 2, t.mem.serversMb, t.shared.mb + 2)))
-    assert.equal(sharing(base, hosts).ok, true)
-  })
-
-  test('a turn where one unshared server was not classified as a server drops out, so it cannot lower the cost', () => {
-    // 18 copies with sharing off, one of them labelled other (an unreadable command line): its bytes stay with the hosts.
-    const MB = 1048576
-    const procs = Array.from({ length: 6 }, (_, h) => [
-      { pid: 100 + h, ppid: 0, role: 'host', pb: 69 * MB },
-      ...[1, 2, 3].map(k => ({ pid: 10 * h + k, ppid: 100 + h, role: 'server bench' + k, pb: 21.8 * MB })),
-    ]).flat()
-    procs[1] = { ...procs[1], role: 'other' }
-    const sample = data({ privateBytes: procs.reduce((s, p) => s + p.pb, 0), procs })
-    const servers = roleBytes(sample, isServer)!
-    assert.equal(servers.copies, 17)
-    const [a, b, c] = probe.base
-    const missed = turn(a.mem.mb, servers.bytes / 6 / MB, a.shared.mb, servers.copies)
-    assert.ok(a.shared.mb - (missed.mem.mb - missed.mem.serversMb) < a.shared.mb - (a.mem.mb - a.mem.serversMb) - 3)
-    assert.equal(memoryOf([missed, b, c]).shareCostMb, memoryOf([b, c]).shareCostMb)
-    assert.equal(memoryOf([missed]).shareCostMb, null)
-  })
-
-  test('a turn without both samples and the server bytes gives no cost, and no turn fails the row', () => {
-    const [a, b] = probe.base
-    assert.equal(memoryOf([a, { mem: null, shared: b.shared }]).shareCostMb, a.shared.mb - (a.mem.mb - a.mem.serversMb))
-    assert.equal(memoryOf([{ mem: { mb: 135, serversMb: null, servers: 0 }, shared: { mb: 84 } }]).shareCostMb, null)
+  test('a turn without the 6 hosts of both samples gives no cost, and no turn fails the row', () => {
+    const five = turn()
+    five.shared.hostsEach.pop()
+    assert.equal(memoryOf([five]).shareCostMb, null)
+    assert.equal(memoryOf([{ mem: null, shared: turn().shared }]).shareCostMb, null)
+    close(memoryOf([five, turn()]).shareCostMb!, 7)
     const none = memoryOf([])
-    assert.deepEqual(none, { hostMb: null, sharedSavingMb: null, shareCostMb: null })
-    assert.equal(sharing(memoryOf(probe.base), none).ok, false)
-    assert.equal(sharing(memoryOf(probe.base), none).na, true)
+    assert.deepEqual(none, { hostMb: null, sharedSavingMb: null, shareCostMb: null, wholeTurns: 0, turns: 0 })
+    assert.equal(sharing(of(turn()), none).na, true)
+    assert.equal(sharing(of(turn()), none).ok, false)
+  })
+
+  test('each node process of a memory turn writes its probe line, and Linux runs with the fixed malloc settings', () => {
+    const log = path.join(dir, 'probe.jsonl')
+    const env = { ...process.env, ...memoryEnv(log), MEMORY_PROBE_MS: '1' }
+    const r = spawnSync(process.execPath, ['-e', 'setTimeout(() => console.log(process.pid), 500)'], {
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    assert.equal(r.status, 0, r.stderr)
+    const pid = Number(r.stdout)
+    const sample = data({ procs: [{ pid, role: 'host', pb: 34.3 * 1048576 }] })
+    // A process that is not in the sample, and a line that a process left torn when it was ended.
+    const [line, ...others] = probeLines(
+      sample,
+      fs.readFileSync(log, 'utf8') + '{"pid":0}\nnull\n{"pid":' + pid + ',"usa',
+    )
+    assert.deepEqual(others, [])
+    assert.equal(line.role, 'host')
+    assert.ok(line.usage.rss > 0)
+    if (process.platform === 'linux') assert.ok(line.heapKb > 0 && line.anonKb.length === 5)
+    assert.deepEqual(eachHostMb(sample), [34.3])
+    assert.equal(memoryEnv(log, 'linux').MALLOC_MMAP_THRESHOLD_, '8192')
+    assert.equal('MALLOC_MMAP_THRESHOLD_' in memoryEnv(log, 'win32'), false)
+    assert.match(memoryEnv(log, 'win32', { NODE_OPTIONS: '--no-warnings' }).NODE_OPTIONS, /^--no-warnings --require /)
   })
 
   test('a search or list reply that is an error, an isError result or empty gives no bytes, so its row fails', () => {
