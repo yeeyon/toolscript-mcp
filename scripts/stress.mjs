@@ -1061,15 +1061,13 @@ const packBytes = dir => {
 
 // On Linux, three turns per build for the same runtime differed by 0.68 MB a host (run 48954373842).
 // Give each build four turns first and four second. Fix the sample count before measuring and require six whole
-// turns for the median. Windows has five turns and needs four: with three, resampling failed an unchanged build in up to
-// 19% of runs. macOS has no private memory number, so it takes no memory turn. The 30 s idle time and the 0.5 MB sharing
-// budget stay the same.
-export const memoryPlan = platform => {
-  if (!measuresMemory(platform)) return { order: [], minimum: 1 }
-  return platform === 'linux'
+// turns for the median. With fewer turns on Windows, resampling failed an unchanged build more than two times as often.
+// macOS has no private memory number, so it takes no memory turn. The 30 s idle time and the 0.5 MB sharing budget stay
+// the same.
+export const memoryPlan = platform =>
+  measuresMemory(platform)
     ? { order: Array.from({ length: 4 }, () => ['base', 'head', 'head', 'base']).flat(), minimum: 6 }
-    : { order: Array.from({ length: 5 }, (_, i) => (i % 2 ? ['head', 'base'] : ['base', 'head'])).flat(), minimum: 4 }
-}
+    : { order: [], minimum: 1 }
 
 /** The metrics of one build, with its memory turns already taken. */
 const gather = (turns, dir, tmp, minimum) => ({

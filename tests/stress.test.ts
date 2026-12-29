@@ -683,35 +683,29 @@ describe('the baseline budgets', () => {
     close(memoryOf([turn({ heavy: [8.5] }), ...eight().slice(1)]).shareCostMb!, 7)
   })
 
-  test('Linux samples each build first and second equally and requires six healthy turns per build', () => {
-    const { order, minimum } = memoryPlan('linux')
-    assert.equal(order.length, 16)
-    for (let i = 0; i < order.length; i += 4) assert.deepEqual(order.slice(i, i + 4), ['base', 'head', 'head', 'base'])
-    assert.equal(minimum, 6)
-    const win = memoryPlan('win32')
-    assert.equal(win.order.length, 10)
-    assert.equal(win.minimum, 4)
-    for (const build of ['base', 'head']) assert.equal(win.order.filter(k => k === build).length, 5, build)
+  test('Linux and Windows sample each build first and second equally, and macOS takes no turn', () => {
+    for (const platform of ['linux', 'win32'] as const) {
+      const { order, minimum } = memoryPlan(platform)
+      assert.equal(order.length, 16)
+      for (let i = 0; i < 16; i += 4) assert.deepEqual(order.slice(i, i + 4), ['base', 'head', 'head', 'base'])
+      assert.equal(minimum, 6)
+    }
     assert.deepEqual(memoryPlan('darwin').order, [])
-    const missing = { mem: null, shared: null }
-    const five = Array.from({ length: 5 }, () => turn())
-    const lost = memoryOf([...five, missing, missing, missing], minimum)
-    assert.equal(sharing(of(turn()), lost).na, true)
   })
 
-  test('Windows judges 4 whole turns of 5, and with fewer the row fails and says how many were whole', () => {
+  test('the row judges 6 whole turns of 8, and with fewer it fails and says how many were whole', () => {
     const { minimum } = memoryPlan('win32')
     const missing = { mem: null, shared: null }
     const whole = (n: number) =>
       memoryOf(
-        Array.from({ length: 5 }, (_, i) => (i < n ? turn() : missing)),
+        Array.from({ length: 8 }, (_, i) => (i < n ? turn() : missing)),
         minimum,
       )
-    assert.equal(sharing(whole(5), whole(4)).ok, true)
-    const rows = judge({ ...same, ...whole(5) }, { ...same, ...whole(3) })
+    assert.equal(sharing(whole(8), whole(6)).ok, true)
+    const rows = judge({ ...same, ...whole(8) }, { ...same, ...whole(5) })
     const row = rows.find(r => r.metric.startsWith('sharing'))!
     assert.equal(row.ok, false)
-    assert.match(renderBaseline(rows), /FAIL \(not measured: whole turns: base 5 of 5, head 3 of 5\)/)
+    assert.match(renderBaseline(rows), /FAIL \(not measured: whole turns: base 8 of 8, head 5 of 8\)/)
   })
 
   test('a turn without the 6 hosts of both samples gives no cost, and no turn fails the row', () => {

@@ -204,7 +204,7 @@ jobs:
       - run: npm ci && npm run build
         working-directory: base
       # head and base are measured in turns on this runner, so the noise of the runner hits both.
-      - run: node head/scripts/stress.mjs baseline --base base --head head --deadline 40 --out stress-out
+      - run: node head/scripts/stress.mjs baseline --base base --head head --deadline 50 --out stress-out
       # The upgrade test (R1): both builds on one HOME. It runs also when a measurement failed, and its failure fails the job.
       - name: Upgrade test, base and head on one HOME
         if: ${{ !cancelled() && steps.proof.outcome == 'success' }}
