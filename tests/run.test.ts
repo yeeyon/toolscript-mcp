@@ -529,13 +529,14 @@ describe('run_code', () => {
   })
 
   test('code that waits on an answer after the program returned does not hold the result', async () => {
+    // The start of the sandbox counts too, so the limit is far above what a slow machine needs for it.
     const started = performance.now()
-    const r = await setup({ timeoutSeconds: 3 }).run(
+    const r = await setup({ timeoutSeconds: 30 }).run(
       'sleep(0).then(() => { while (true) {} })\nreturn "x".repeat(1_000_000)',
     )
     assert.equal(r.isError, false, r.text.slice(0, 300))
     assert.ok(r.text.startsWith('shape: text, 1 line\n"xxx'), r.text.slice(0, 300))
-    assert.ok(performance.now() - started < 3000, 'the run does not wait for the time limit')
+    assert.ok(performance.now() - started < 25_000, 'the run does not wait for the time limit')
   })
 
   test('a busy loop ends at the time limit, and the next run works', async () => {
