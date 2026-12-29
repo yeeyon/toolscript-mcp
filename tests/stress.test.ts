@@ -330,15 +330,20 @@ describe('the profiles', () => {
 
   test('the boxes of each profile fit the deadline of the workflow with 5 minutes to spare', () => {
     const yml = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'stress.yml'), 'utf8')
-    const deadlines = [...yml.matchAll(/--deadline (\d+)/g)].map(m => Number(m[1]))
-    assert.ok(deadlines.length >= 5)
-    const profileDeadline = Math.min(...deadlines.filter(d => d >= 45))
+    const baseline = Number(/stress\.mjs baseline .*--deadline (\d+)/.exec(yml)?.[1])
+    const job = Number(/timeout-minutes: (\d+)/.exec(yml.slice(yml.indexOf('has_baseline == ')))?.[1])
+    // The upgrade test after it has a limit of 5 minutes.
+    assert.ok(baseline + 5 <= job - 5, 'the baseline step and the upgrade test fit the job')
+    const deadlines = [...yml.replace(/.*stress\.mjs baseline .*/g, '').matchAll(/--deadline (\d+)/g)].map(m =>
+      Number(m[1]),
+    )
+    assert.ok(deadlines.length >= 4)
+    const profileDeadline = Math.min(...deadlines)
     assert.equal(profileDeadline, 55, 'the profile steps use --deadline 55')
     for (const name of PROFILES) {
       const minutes = profileOf(config, name).reduce((n, e) => n + (e.box ?? (e.timeout ?? 600) / 60), 0)
       assert.ok(minutes <= profileDeadline - 5, name + ' needs ' + minutes + ' min')
     }
-    assert.ok(deadlines.includes(40), 'the baseline has its own deadline')
   })
 
   test('a profile that is missing or has a bad entry is refused', () => {
