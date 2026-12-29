@@ -34,7 +34,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # A pull request whose base is not main runs no macOS job, here, in the gate and in sandbox. The plan runs 5 macOS jobs
+        # at once and one pull request needs 6: with 8 pull requests of one release, GitHub cancelled the jobs that got no
+        # machine, and that turned every gate red (2026-12-29). The pull request into main runs them all, and the ruleset
+        # of main requires the macOS checks by name, so a pull request that moves to main later waits for them.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: ['22.13', '24']
         shard: [unit, e2e-a, e2e-b]
         exclude:
@@ -130,7 +134,7 @@ jobs:
       # Each gate runs and says why it is red, rather than a cancel of the others when the first one fails.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: ['22.13', '24']
     name: ${{ matrix.os }} node ${{ matrix.node }}
     runs-on: ubuntu-latest
@@ -151,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.base_ref != 'main' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
         node: ['22.13', '24']
     name: sandbox ${{ matrix.os }} node ${{ matrix.node }}
     runs-on: ${{ matrix.os }}
