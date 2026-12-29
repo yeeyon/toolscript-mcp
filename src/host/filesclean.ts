@@ -38,40 +38,48 @@ const NODE_TIMERS: Timers = {
 
 const isGone = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === 'ENOENT'
 
-/** The names in `dir`, at most `max` of them, one read at a time. */
-const namesIn = async (io: CleanFs, dir: string, max: number): Promise<string[]> => {
+/**
+ * The entries of `dir`, at most `max` of them, one read at a time. `link` is what the listing says: on Windows lstat
+ * calls a junction to a volume path (`\\?\Volume{...}`) a folder, and only the entry shows it is a link.
+ */
+const entriesIn = async (io: CleanFs, dir: string, max: number): Promise<{ name: string; link: boolean }[]> => {
   const handle = await io.opendir(dir)
-  const names: string[] = []
+  const entries: { name: string; link: boolean }[] = []
   try {
-    while (names.length < max) {
+    while (entries.length < max) {
       const entry = await handle.read()
       if (entry === null) break
-      names.push(entry.name)
+      entries.push({ name: entry.name, link: entry.isSymbolicLink() })
     }
   } finally {
     await handle.close()
   }
-  return names
+  return entries
 }
 
-/** The files of a session folder that a pass may remove, or undefined for a folder that stays. */
+/**
+ * The files of a session folder that a pass may remove, or undefined for a folder that stays. The time is read before
+ * the first look: a sleep inside the look then makes no folder old.
+ */
 const oldFiles = async (io: CleanFs, dir: string, now: () => number): Promise<string[] | undefined> => {
-  if (!(await io.lstat(dir)).isDirectory()) return undefined
-  const names = await namesIn(io, dir, FOLDER_ENTRIES_MAX + 1)
-  if (names.length > FOLDER_ENTRIES_MAX) return undefined
+  const at = now()
+  const first = await io.lstat(dir)
+  if (!first.isDirectory() || !isOld(first.mtimeMs, at)) return undefined
+  const entries = await entriesIn(io, dir, FOLDER_ENTRIES_MAX + 1)
+  if (entries.length > FOLDER_ENTRIES_MAX) return undefined
   const files: string[] = []
   let newest = 0
-  for (const name of names) {
+  for (const { name, link } of entries) {
     const file = path.join(dir, name)
     const info = await io.lstat(file)
-    if (!info.isFile()) return undefined
+    if (link || !info.isFile()) return undefined
     newest = Math.max(newest, info.mtimeMs)
     files.push(file)
   }
-  // The folder last: its time is the freshest one that the pass can have.
+  // The folder again, and last: its time is the freshest one that the pass can have.
   const info = await io.lstat(dir)
   if (!info.isDirectory()) return undefined
-  return isOld(Math.max(newest, info.mtimeMs), now()) ? files : undefined
+  return isOld(Math.max(newest, info.mtimeMs), at) ? files : undefined
 }
 
 /** True when this call removed the folder. The first file that cannot be unlinked leaves the rest where it is. */
@@ -100,19 +108,23 @@ export type Pass = {
 /** One pass over the session folders. The number of folders that it removed. */
 export const cleanPass = async ({ folder, own, now, mono, fs: io, stopped }: Pass): Promise<number> => {
   let removed = 0
+  // Before the first look: a sleep in any call ends the pass before it removes more.
+  const began = { wall: now(), mono: mono() }
+  // Either clock: one stops in a sleep on some systems.
+  const over = () => Math.max(now() - began.wall, mono() - began.mono) > PASS_MS || stopped?.() === true
   try {
     // A `files` that is a link leads somewhere that is not ours to clean.
     if (!(await io.lstat(folder)).isDirectory()) return 0
-    const began = { wall: now(), mono: mono() }
-    for (const name of await namesIn(io, folder, PASS_NAMES_MAX)) {
-      // Either clock: one stops in a sleep on some systems, and a pass must not go on after one.
-      const spent = Math.max(now() - began.wall, mono() - began.mono)
-      if (removed >= PASS_REMOVE_MAX || spent > PASS_MS || stopped?.() === true) break
-      if (!isSessionFolder(name) || name === path.basename(own)) continue
+    const parent = await entriesIn(io, path.dirname(folder), PASS_NAMES_MAX)
+    if (parent.find(e => e.name === path.basename(folder))?.link !== false) return 0
+    for (const { name, link } of await entriesIn(io, folder, PASS_NAMES_MAX)) {
+      if (removed >= PASS_REMOVE_MAX || over()) break
+      if (link || !isSessionFolder(name) || name === path.basename(own)) continue
       const dir = path.join(folder, name)
       try {
         const files = await oldFiles(io, dir, now)
-        if (files !== undefined && (await removeFolder(io, dir, files))) removed++
+        // The budget again: the look can have slept.
+        if (files !== undefined && !over() && (await removeFolder(io, dir, files))) removed++
       } catch {
         // Another pass was first, or a file is held: the next pass of any process tries again.
       }
@@ -132,6 +144,34 @@ export const touchOwn = async (own: string, now: () => number, io: CleanFs): Pro
   } catch {
     // No folder yet, or one that cannot be touched.
   }
+}
+
+export type Heartbeat = {
+  /** The folder of this process. */
+  readonly own: string
+  readonly now?: () => number
+  readonly fs?: CleanFs
+  readonly timers?: Timers
+}
+
+/**
+ * The sign of life of a process that can save files: it touches its own folder while it runs, so no pass of another
+ * process removes it. One touch at a time. The timer keeps no process alive. The result stops it.
+ */
+export const startHeartbeat = ({
+  own,
+  now = Date.now,
+  fs: io = fs.promises,
+  timers = NODE_TIMERS,
+}: Heartbeat): (() => void) => {
+  let busy = false
+  const check = timers.setInterval(() => {
+    if (busy) return
+    busy = true
+    void touchOwn(own, now, io).finally(() => (busy = false))
+  }, CHECK_MS)
+  check.unref()
+  return () => timers.clearInterval(check)
 }
 
 export type FilesClean = {
@@ -163,8 +203,7 @@ export const startFilesClean = ({
   let stopped = false
   let running: Promise<void> = Promise.resolve()
   let pass: Handle | undefined
-  const check = timers.setInterval(() => void touchOwn(own, now, io), CHECK_MS)
-  check.unref()
+  const stopBeat = startHeartbeat({ own, now, fs: io, timers })
   const arm = () => {
     const armed = now()
     pass = timers.setTimeout(() => {
@@ -181,7 +220,7 @@ export const startFilesClean = ({
   return {
     stop: () => {
       stopped = true
-      timers.clearInterval(check)
+      stopBeat()
       if (pass !== undefined) timers.clearTimeout(pass)
     },
     idle: () => running,

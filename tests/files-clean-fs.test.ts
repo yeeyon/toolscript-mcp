@@ -1,12 +1,20 @@
 // The cleanup of the saveFile folders on a file system. Every home is a new folder below the temp folder of the OS:
 // no test reads the real ~/.toolscript-mcp. The clock and the timers are parameters, so nothing here waits.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, test } from 'node:test'
 import { CHECK_MS, FIRST_PASS_MS, PASS_REMOVE_MAX, removedLine } from '../src/core/filesclean.ts'
-import { cleanPass, startFilesClean, touchOwn, type CleanFs, type Timers } from '../src/host/filesclean.ts'
+import {
+  cleanPass,
+  startFilesClean,
+  startHeartbeat,
+  touchOwn,
+  type CleanFs,
+  type Timers,
+} from '../src/host/filesclean.ts'
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -177,10 +185,112 @@ describe('files clean, the pass', () => {
     let left = 2001
     const opendir = (async (target: string) =>
       target === dir
-        ? { read: async () => (left-- > 0 ? { name: 'a' } : null), close: async () => {} }
+        ? { read: async () => (left-- > 0 ? { name: 'a', isSymbolicLink: () => false } : null), close: async () => {} }
         : fs.promises.opendir(target)) as CleanFs['opendir']
     assert.equal(await pass({ opendir }), 0)
     assert.deepEqual(tree(), before)
+  })
+})
+
+/** A listing that calls the named entries links, as Windows does for a junction that lstat calls a folder. */
+const linkNamed = (...names: string[]) =>
+  (async (dir: string) => {
+    const real = await fs.promises.opendir(dir)
+    return {
+      close: () => real.close(),
+      read: async () => {
+        const entry = await real.read()
+        return entry && { name: entry.name, isSymbolicLink: () => names.includes(entry.name) }
+      },
+    }
+  }) as CleanFs['opendir']
+
+describe('files clean, a sleep or a link that lstat does not show', () => {
+  test('a clock that jumps 8 days inside a call: a live folder stays and nothing more is removed', async () => {
+    for (let at = 0, jumped = true; jumped; at++) {
+      fs.rmSync(files, { recursive: true })
+      folder(path.join(files, id(1)), 8 * DAY)
+      const live = folder(path.join(files, id(2)), 3 * HOUR)
+      folder(path.join(files, id(3)), 8 * DAY)
+      let calls = 0
+      let slept = 0
+      let late = 0
+      const step = () => {
+        if (calls++ === at) slept = 8 * DAY
+      }
+      const removed = await cleanPass({
+        folder: files,
+        own: path.join(files, id(999)),
+        now: () => NOW + slept,
+        mono: () => slept,
+        fs: {
+          ...fs.promises,
+          lstat: (async (file: string) => (step(), fs.promises.lstat(file))) as CleanFs['lstat'],
+          opendir: (async (dir: string) => {
+            step()
+            const real = await fs.promises.opendir(dir)
+            return { close: () => real.close(), read: async () => (step(), real.read()) }
+          }) as CleanFs['opendir'],
+          unlink: async file => {
+            if (slept > 0) late++
+            await fs.promises.unlink(file)
+          },
+        },
+      })
+      jumped = slept > 0
+      assert.deepEqual(fs.readdirSync(live).sort(), ['a', 'b', 'c'], `a jump at call ${at}`)
+      assert.equal(late, 0, `a jump at call ${at} removed ${late} files after it, ${removed} folders`)
+    }
+  })
+
+  test('a name that the listing calls a link is never entered', async () => {
+    folder(path.join(files, id(1)), 8 * DAY)
+    folder(path.join(files, id(2)), 8 * DAY, ['a', 'inner'])
+    const before = tree()
+    assert.equal(await pass({ opendir: linkNamed(id(1), 'inner') }), 0)
+    assert.deepEqual(tree(), before)
+  })
+
+  test('a files that the listing calls a link is left alone', async () => {
+    folder(path.join(files, id(1)), 8 * DAY)
+    const before = tree()
+    assert.equal(await pass({ opendir: linkNamed('files') }), 0)
+    assert.deepEqual(tree(), before)
+  })
+
+  test(
+    'a junction to a volume path stays, and so does what it points to',
+    { skip: process.platform !== 'win32' },
+    async () => {
+      const volume = execFileSync('mountvol', [path.parse(root).root, '/L'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      }).trim()
+      const junction = (target: string, at: string) => fs.symlinkSync(volume + target.slice(3), at, 'junction')
+      const far = folder(path.join(outside, 'far'), 8 * DAY)
+      folder(path.join(outside, 'all', id(5)), 8 * DAY)
+      junction(far, path.join(files, id(1)))
+      const holder = folder(path.join(files, id(2)), 8 * DAY)
+      junction(far, path.join(holder, 'to-volume'))
+      age(holder, 8 * DAY)
+      assert.equal(fs.lstatSync(path.join(files, id(1))).isDirectory(), true, 'lstat calls this junction a folder')
+      const before = tree()
+      assert.equal(await pass(), 0)
+      assert.deepEqual(tree(), before)
+      fs.rmSync(files, { recursive: true })
+      junction(path.join(outside, 'all'), files)
+      const again = tree()
+      assert.equal(await pass(), 0)
+      assert.deepEqual(tree(), again)
+    },
+  )
+
+  test('a folder that is not old by its own time is not listed', async () => {
+    const recent = folder(path.join(files, id(1)), HOUR)
+    const listed: string[] = []
+    const opendir = (async (dir: string) => (listed.push(dir), fs.promises.opendir(dir))) as CleanFs['opendir']
+    assert.equal(await pass({ opendir }), 0)
+    assert.ok(!listed.includes(recent), String(listed))
   })
 })
 
@@ -201,6 +311,31 @@ describe('files clean, the sign of life', () => {
     const before = tree()
     await touch()
     assert.deepEqual(tree(), before)
+  })
+
+  test('no touch starts while the last one is in flight', async () => {
+    let runs: (() => void) | undefined
+    let lstats = 0
+    let release = () => {}
+    const timers: Timers = {
+      setTimeout: () => assert.fail('the heartbeat arms no timeout'),
+      setInterval: run => ((runs = run), { unref: () => {} }),
+      clearTimeout: () => {},
+      clearInterval: () => {},
+    }
+    const lstat = (() => {
+      lstats++
+      return new Promise((_, reject) => (release = () => reject(new Error('gone'))))
+    }) as CleanFs['lstat']
+    startHeartbeat({ own: path.join(files, id(1)), timers, fs: { ...fs.promises, lstat } })
+    runs!()
+    runs!()
+    assert.equal(lstats, 1)
+    release()
+    await new Promise(resolve => setImmediate(resolve))
+    runs!()
+    assert.equal(lstats, 2)
+    release()
   })
 
   test('a link is not touched', async () => {

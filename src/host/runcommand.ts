@@ -28,6 +28,7 @@ import {
   timeoutFrom,
 } from '../core/runcommand.ts'
 import { createGuard } from './childguard.ts'
+import { startHeartbeat } from './filesclean.ts'
 import type { CheckIo } from './diagnose.ts'
 import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
 import { appendRunLog } from './runlog.ts'
@@ -213,6 +214,8 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
   if (io.signal?.aborted) onSignal('SIGINT')
   // The files of saveFile go where a session puts them, and as there a server removes them after 7 days.
   const filesDir = path.resolve(filesFolder(io.home), randomUUID())
+  // A run can work for hours: the sign of life of a server, so that no pass removes its folder. No pass runs here.
+  const stopBeat = startHeartbeat({ own: filesDir })
   try {
     const out = await runOne({
       command: 'run',
@@ -273,6 +276,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     }
     return 0
   } finally {
+    stopBeat()
     for (const name of SIGNALS) process.removeListener(name, onSignal)
   }
 }

@@ -171,12 +171,14 @@ file that you want to keep to another folder.
 
 - A server does this one time, 20 minutes after it starts. A session shorter than that removes nothing. One start
   removes at most 100 folders.
-- A running server keeps its own folder new, so it is never removed.
+- A running server, and a `toolscript-mcp run`, keeps its own folder new, so it is never removed.
 - A server of version 1.1.6 or earlier does not do that. If such a session runs and wrote no file for 7 days, its files
   go. `readFile` then fails as for a missing file, and the next `saveFile` makes the folder again.
 - Only regular files directly in a folder that toolscript-mcp made are removed, and then the folder. A folder that
   holds a folder or a link, or more than 2,000 files, stays. So does a link or a file with another name in `files/`.
-- A file that another program holds open, as Excel does on Windows, stays. A later start tries again.
+- A file that another program holds open, as Excel does on Windows, stays, with the files after it in that folder. A
+  later start tries again. If some files of the folder were already removed, the folder counts as new, so that try
+  comes after 7 more days.
 - `TOOLSCRIPT_FILES_KEEP=1` turns the removal off for that server. It is an environment variable, not a config key.
 
 ## State between programs
