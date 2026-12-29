@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util'
 import { commandStart } from '../core/commands.ts'
 import { configPath, invalidReason, type ServerKey } from '../core/config.ts'
 import { MAX_DRAFT_BYTES, MAX_ARGS_BYTES, argsFrom, tryProgram, withoutFooter } from '../core/functionstry.ts'
-import { appPath } from '../core/paths.ts'
+import { filesFolder } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
 import { errorText, renameTool, splitToolName } from '../core/protocol.ts'
 import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
@@ -28,6 +28,7 @@ import {
   timeoutFrom,
 } from '../core/runcommand.ts'
 import { createGuard } from './childguard.ts'
+import { startHeartbeat } from './filesclean.ts'
 import type { CheckIo } from './diagnose.ts'
 import { leftOut, missingServers, planOne, readGiven, runOne } from './oneshot.ts'
 import { appendRunLog } from './runlog.ts'
@@ -211,8 +212,10 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
   if (io.signal === undefined) for (const name of SIGNALS) process.on(name, onSignal)
   else io.signal.addEventListener('abort', () => onSignal('SIGINT'), { once: true })
   if (io.signal?.aborted) onSignal('SIGINT')
-  // The files of saveFile go where a session puts them, and as there they stay.
-  const filesDir = path.resolve(appPath(io.home, 'files', randomUUID()))
+  // The files of saveFile go where a session puts them, and as there a server removes them after 7 days.
+  const filesDir = path.resolve(filesFolder(io.home), randomUUID())
+  // A run can work for hours: the sign of life of a server, so that no pass removes its folder. No pass runs here.
+  const stopBeat = startHeartbeat({ own: filesDir })
   try {
     const out = await runOne({
       command: 'run',
@@ -273,6 +276,7 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     }
     return 0
   } finally {
+    stopBeat()
     for (const name of SIGNALS) process.removeListener(name, onSignal)
   }
 }

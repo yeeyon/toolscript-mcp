@@ -134,7 +134,8 @@ server. The program can catch the error and continue.
 ## Files of a program
 
 - `await saveFile(name, data)` writes a file in `~/.toolscript-mcp/files/<session>/` and returns its path. On Linux and
-  macOS, only your user account can read it. toolscript-mcp does not delete these files.
+  macOS, only your user account can read it. A folder that no session used for 7 days is removed:
+  see [Old files of saveFile](#old-files-of-savefile).
 - `await readFile(path)` reads only the files that `saveFile` wrote in the same session, as text.
 - `await readFile(path, "base64")` gives the bytes of an attachment file (see "Non-text results") as base64 text, so a
   program can pass an image to another tool. It reads only a file that a tool result of this session wrote, up to
@@ -163,6 +164,23 @@ and unhandled when the program ends is the error of the run, also when the progr
 left to wait for, the run ends with that error at once.
 This holds for a `call()` that the program never awaits. To ignore a failed call, write `call(...).catch(() => {})`.
 
+### Old files of saveFile
+
+toolscript-mcp removes a session folder under `~/.toolscript-mcp/files/` when nothing in it changed for 7 days. Copy a
+file that you want to keep to another folder.
+
+- A server does this one time, 20 minutes after it starts. A session shorter than that removes nothing. One start
+  removes at most 100 folders.
+- A running server, and a `toolscript-mcp run`, keeps its own folder new, so it is never removed.
+- A server of version 1.1.6 or earlier does not do that. If such a session runs and wrote no file for 7 days, its files
+  go. `readFile` then fails as for a missing file, and the next `saveFile` makes the folder again.
+- Only regular files directly in a folder that toolscript-mcp made are removed, and then the folder. A folder that
+  holds a folder or a link, or more than 2,000 files, stays. So does a link or a file with another name in `files/`.
+- A file that another program holds open, as Excel does on Windows, stays, with the files after it in that folder. A
+  later start tries again. If some files of the folder were already removed, the folder counts as new, so that try
+  comes after 7 more days.
+- `TOOLSCRIPT_FILES_KEEP=1` turns the removal off for that server. It is an environment variable, not a config key.
+
 ## State between programs
 
 A program can leave a value for a later program of the same session. Save it with `saveFile`, then read it back by its name:
@@ -179,7 +197,7 @@ The result of a run that saved a file says so in one line. After untrusted conte
 The line leaves out a file over 4 MiB, because `readFile` cannot load it.
 
 - A session keeps at most 256 file names and 268,435,456 characters in these files. Attachment files do not count.
-- No file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
+- While the session runs, no file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
 - `readFile` loads at most 4 MiB, so keep a value that you read back below that size.
 - If two programs write one name, the last write wins. There is no merge. Each read gets one whole value.
 - Await each `saveFile`. A write that did not start when its run ended, was cancelled or timed out is dropped.
@@ -486,7 +504,7 @@ The files under `~/.toolscript-mcp` include:
 - `runs.jsonl` and `runs.1.jsonl`: the run log.
 - `oauth/`: the tokens of `login`.
 - `onboard.json`: the checkpoint of [onboard](cli.md#onboard). It holds an attempt id, a state, a server key and the path of the config, and no secret.
-- `files/<session>/`: the files of `saveFile`.
+- `files/<session>/`: the files of `saveFile`, kept 7 days.
 - `learned/shapes.json`: the learned shapes.
 - `learned/tools.json`: the last tool list of each lazy server, as a hash of its launch and its tools.
 
