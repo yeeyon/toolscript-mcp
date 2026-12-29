@@ -12,7 +12,7 @@
 //   plan }] }
 // decide() reads only these fields and checks each of them itself: it never trusts the query that built the snapshot. The jobs that a
 // profile needs are the ones that planOf makes for a schedule, so a change of the matrix needs no edit here. A full run of a profile
-// holds every expected job name. The newest full run decides. An attempt that GitHub gave no machine (cancelled, no runner,
+// holds every expected job name. The newest full run decides, and while it runs again or is already red, nothing passes. An attempt that GitHub gave no machine (cancelled, no runner,
 // no step) never ran and does not count. Every other attempt of each expected job must have succeeded, and there must be one.
 // A second attempt of a run lists a copy, with the same start time, of each job that did not run again.
 import { spawnSync } from 'node:child_process'
@@ -156,7 +156,8 @@ const jobProblem = (run, names) => {
       reason: label(idle) + ' got no machine and no attempt of it ran: re-run the failed jobs of that run',
       fix: 'gh run rerun ' + run.id + ' --failed',
     }
-  const newest = Math.max(...all.map(job => job.attempt))
+  // Every job of the run: an attempt that stopped at the plan holds no expected job.
+  const newest = Math.max(...run.jobs.map(job => job.attempt))
   const gone = names.find(name => !all.some(job => job.name === name && job.attempt === newest))
   if (gone) return { code: 'partial', reason: safe(gone) + ' is missing from attempt ' + newest + ' of the run' }
   return null
@@ -213,6 +214,11 @@ const baselineProblem = (run, names, ctx) => {
 const fixFor = (profile, problem) =>
   'gh workflow run stress.yml --ref main -f profile=' + profile + (problem?.base ? ' -f base=' + problem.base : '')
 
+/** A run that runs again, or already holds a job of the profile that ended and is not green. */
+const goingRed = (run, names) =>
+  run.jobs.some(job => job.attempt >= 2) ||
+  run.jobs.some(job => (names.includes(job.name) || job.name === 'plan') && (job.conclusion ?? 'success') !== 'success')
+
 const judgeProfile = (profile, names, s, ctx, warnings) => {
   const atCandidate = s.runs.filter(run => run.sha === s.candidate)
   const counting = atCandidate.filter(run => trusted(run, s.repo) && run.status === 'completed').sort(newestFirst)
@@ -222,7 +228,26 @@ const judgeProfile = (profile, names, s, ctx, warnings) => {
   for (const run of atCandidate)
     if (trusted(run, s.repo) && run.status !== 'completed')
       warnings.add('run ' + safe(run.url) + ' of this commit is still ' + safe(run.status) + ' and does not count yet')
-  const full = judged.filter(run => names.every(name => run.jobs.some(job => job.name === name)))
+  const holdsAll = run => names.every(name => run.jobs.some(job => job.name === name))
+  // An older green run never decides while a newer full run is being repaired or is already red.
+  const latest = atCandidate
+    .filter(run => trusted(run, s.repo))
+    .sort(newestFirst)
+    .find(holdsAll)
+  if (latest && latest.status !== 'completed' && goingRed(latest, names))
+    return {
+      ...refusal(
+        'running',
+        'run ' +
+          safe(latest.url) +
+          ' is ' +
+          safe(latest.status) +
+          ': a re-run or a red run is still going, wait for its end',
+        { fix: 'gh run watch ' + latest.id },
+      ),
+      run: { id: latest.id, url: latest.url },
+    }
+  const full = judged.filter(holdsAll)
   const fix = fixFor(profile)
   if (full.length === 0) {
     const holds = run => run.jobs.some(job => names.includes(job.name))

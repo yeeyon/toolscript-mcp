@@ -170,7 +170,6 @@ describe('refusals: one change to the passing fixture, one reason code', () => {
     ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan = null)],
     ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan.v = 2)],
     ['no-base-proof', 'baseline', s => (byId(s, BASELINE).plan.head = 'd'.repeat(40))],
-    ['no-base-proof', 'baseline', s => (named(byId(s, BASELINE), 'plan').attempt = 2)],
     ['wrong-base', 'baseline', s => (byId(s, BASELINE).plan.baseline.sha = V112)],
     ['self-comparison', 'baseline', s => (byId(s, BASELINE).plan.baseline.sha = CANDIDATE)],
     ['no-upgrade-result', 'baseline', s => (named(byId(s, BASELINE), 'baseline ubuntu-latest node 24').steps = [])],
@@ -367,6 +366,74 @@ describe('a job that GitHub gave no machine', () => {
       assert.equal(d[profile].code, code, d[profile].reason)
     })
   }
+})
+
+/**
+ * A full run that is newer than the green flakes run and not completed, in the shape of run 52178025714 while its failed
+ * jobs ran again: status queued, a second attempt of each job, no conclusion yet for a job that still runs.
+ */
+const goingRun = (s: any, names: string[], first: object, status = 'queued') => {
+  const run = later(byId(s, FLAKES), 1000, '2026-12-14T16:00:00Z')
+  Object.assign(run, { status, conclusion: null })
+  rerun(run, names, first)
+  for (const name of names) Object.assign(second(run, name), { conclusion: null })
+  s.runs.push(run)
+  return run
+}
+const firstAttemptOnly = (run: any) => (run.jobs = run.jobs.filter((job: any) => job.attempt === 1))
+const PLACEHOLDER = { name: 'matrix.name', conclusion: 'skipped' }
+
+describe('a newer full run that has not ended', () => {
+  const refused: [string, (s: any) => void][] = [
+    ['is running its failed jobs again', s => goingRun(s, [FLAKE_JOB], { conclusion: 'failure' })],
+    ['is on attempt 2 with no red job left in the list', s => goingRun(s, [FLAKE_JOB], {}, 'in_progress')],
+    [
+      'has a failed job on attempt 1',
+      s => firstAttemptOnly(goingRun(s, [], {}, 'in_progress')) && (s.runs.at(-1).jobs[1].conclusion = 'failure'),
+    ],
+    [
+      'has a job that got no machine on attempt 1',
+      s => Object.assign(named({ jobs: firstAttemptOnly(goingRun(s, [], {})) }, FLAKE_JOB), NO_MACHINE),
+    ],
+  ]
+  for (const [row, change] of refused) {
+    test('refuses while it ' + row, () => {
+      const d = judge(change)
+      assert.equal(d.ok, false)
+      assert.equal(d.flakes.code, 'running', d.flakes.reason)
+      assert.equal(d.flakes.run.id, FLAKES + 1000)
+      assert.match(d.flakes.reason, /runs\/49315817339.*still going.*wait for its end/)
+      assert.equal(d.flakes.fix, 'gh run watch ' + (FLAKES + 1000))
+    })
+  }
+
+  test('on attempt 1 with no red job it is a warning, also with the skipped placeholder job', () => {
+    const d = judge(s => {
+      const run = goingRun(s, [], {}, 'in_progress')
+      firstAttemptOnly(run)
+      named(run, FLAKE_JOB).conclusion = null
+      run.jobs.push({ ...run.jobs[0], ...PLACEHOLDER })
+    })
+    assert.equal(d.ok, true, JSON.stringify(d.flakes))
+    assert.equal(d.flakes.run.id, FLAKES)
+    assert.match(d.warnings[0], /still in_progress/)
+  })
+
+  test('an older run that runs again does not block the newer green run', () => {
+    const d = judge(s => {
+      goingRun(s, [FLAKE_JOB], { conclusion: 'failure' }).createdAt = '2026-12-14T10:00:00Z'
+    })
+    assert.equal(d.ok, true, JSON.stringify(d.flakes))
+  })
+})
+
+test('refuses a second attempt that stopped at the plan: its expected jobs are missing from it', () => {
+  const d = judge(s => {
+    const run = byId(s, FLAKES)
+    const plan = { ...run.jobs[0], name: 'plan', conclusion: 'failure', attempt: 2 }
+    run.jobs.push(plan, { ...plan, ...PLACEHOLDER })
+  })
+  assert.equal(d.flakes.code, 'partial', d.flakes.reason)
 })
 
 describe('untrusted text in a snapshot never reaches the output as a workflow command', () => {
