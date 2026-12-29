@@ -635,45 +635,52 @@ describe('the baseline budgets', () => {
     assert.equal(hostBytes(data({ privateBytes: 600, unmeasured: 0 })), 600)
   })
 
-  // MB from the Ubuntu baselines of #398 with sharing on: a host 35, the broker and three shared servers 7 a host. With
-  // sharing off each of the 6 hosts has its own 3 server processes, about 29.7 a host.
-  const turn = ({ host = 35, link = 0, rest = 7, off = 29.7 } = {}) => {
-    const each = (mb: number) => Array.from({ length: 6 }, () => mb)
-    return {
-      mem: { mb: host + off, serversMb: off, servers: 18, hostsMb: host, hostsEach: each(host) },
-      shared: { mb: host + link + rest, hostsMb: host + link, hostsEach: each(host + link) },
+  // MB from the Ubuntu baselines of #398 with sharing on: a host 35, three shared server copies of 9.9 and the broker with
+  // the rest 2.05 a host. With sharing off each of the 6 hosts has its own 3 server processes, about 29.7 a host.
+  // `heavy` is what each host with sharing on holds more, by start position.
+  const turn = ({ host = 35, heavy = [] as number[], broker = 2.05, copies = 3, copyMb = 9.9, off = 29.7 } = {}) => {
+    const sample = (each: number[], serversMb: number, servers: number, rest: number) => {
+      const hostsMb = each.reduce((a, b) => a + b, 0) / 6
+      return { mb: hostsMb + serversMb + rest, serversMb, servers, hostsMb, hostsEach: each }
     }
+    const each = (more: number[]) => Array.from({ length: 6 }, (_, i) => host + (more[i] ?? 0))
+    return { mem: sample(each([]), off, 18, 0), shared: sample(each(heavy), (copies * copyMb) / 6, copies, broker) }
   }
+  const eight = (t = turn()) => Array.from({ length: 8 }, () => t)
   const of = (t: object, minimum = 6) => memoryOf(Array.from({ length: 8 }, () => t) as never, minimum)
   const sharing = (base: object, head: object) =>
     judge({ ...same, ...base }, { ...same, ...head }).find(r => r.metric.startsWith('sharing'))!
+  const close = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, a + ' is not ' + b)
 
   test('each real loss of sharing fails the row, with a budget of 0.5 MB a host', () => {
     const base = of(turn())
-    assert.equal(base.shareCostMb, 7)
-    assert.equal(sharing(base, of(turn({ rest: 7.49 }))).ok, true)
-    assert.equal(sharing(base, of(turn({ rest: 7.51 }))).ok, false)
+    close(base.shareCostMb!, 7)
+    assert.equal(sharing(base, base).ok, true)
+    assert.equal(sharing(base, of(turn({ broker: 2.54 }))).ok, true)
+    assert.equal(sharing(base, of(turn({ broker: 2.56 }))).ok, false)
     // A host that is heavier in both modes is the host memory row, not this one.
     assert.equal(sharing(base, of(turn({ host: 43 }))).ok, true)
+    const all = (mb: number) => Array.from({ length: 6 }, () => mb)
     const losses = {
-      'a second copy of a shared server (9.9 MB)': turn({ rest: 7 + 9.9 / 6 }),
-      'a broker 4 MB heavier': turn({ rest: 7 + 4 / 6 }),
-      'a broker link 0.6 MB heavier in each host': turn({ link: 0.6 }),
-      'a class that falls back to a direct server in each host': turn({ rest: 7 + (5 * 9.9) / 6 }),
-      'sharing silently off': turn({ rest: 29.7 }),
+      'a second copy of a shared server': turn({ copies: 4 }),
+      'a broker 0.7 MB a host heavier': turn({ broker: 2.75 }),
+      'a broker link 0.8 MB heavier in each host': turn({ heavy: all(0.8) }),
+      'the first host, which starts the broker, 6 MB heavier': turn({ heavy: [6] }),
+      'hosts 1 and 2 3.6 MB heavier': turn({ heavy: [3.6, 3.6] }),
+      'the last host 6 MB heavier': turn({ heavy: [0, 0, 0, 0, 0, 6] }),
+      'a class that falls back to a direct server in each host': turn({ copies: 8 }),
+      'sharing silently off': turn({ copies: 18 }),
     }
     for (const [name, lost] of Object.entries(losses)) assert.equal(sharing(base, of(lost)).ok, false, name)
   })
 
-  test('the servers of the unshared hosts and a single heavy host do not move the cost', () => {
-    const base = of(turn())
-    assert.equal(of(turn({ off: 33.4 })).shareCostMb, base.shareCostMb)
-    // One host of 48 with a second size (43.5 MB) moves the mean of its turn by 1.4 MB, and no median.
-    const heavy = turn()
-    heavy.shared.hostsEach[0] = 43.5
-    heavy.shared.hostsMb += 8.5 / 6
-    heavy.shared.mb += 8.5 / 6
-    assert.ok(Math.abs(memoryOf([heavy, ...Array.from({ length: 7 }, () => turn())]).shareCostMb! - 7) < 1e-9)
+  test('the samples in which a fixture server or one host holds more do not move the cost', () => {
+    close(of(turn({ off: 33.4 })).shareCostMb!, 7)
+    // One of the 3 shared copies holds 3.7 MB more in 7 of 8 turns: the smallest copy counts.
+    const fat = turn({ copyMb: 9.9 + 3.7 / 3 })
+    close(memoryOf([turn(), ...eight(fat).slice(1)]).shareCostMb!, 7)
+    // One host of 48 with a second size moves the mean of its turn by 1.4 MB, and no median of a position.
+    close(memoryOf([turn({ heavy: [8.5] }), ...eight().slice(1)]).shareCostMb!, 7)
   })
 
   test('Linux samples each build first and second equally and requires six healthy turns per build', () => {
@@ -681,13 +688,30 @@ describe('the baseline budgets', () => {
     assert.equal(order.length, 16)
     for (let i = 0; i < order.length; i += 4) assert.deepEqual(order.slice(i, i + 4), ['base', 'head', 'head', 'base'])
     assert.equal(minimum, 6)
-    const win = memoryPlan('win32').order
-    assert.equal(win.length, 10)
-    for (const build of ['base', 'head']) assert.equal(win.filter(k => k === build).length, 5, build)
+    const win = memoryPlan('win32')
+    assert.equal(win.order.length, 10)
+    assert.equal(win.minimum, 4)
+    for (const build of ['base', 'head']) assert.equal(win.order.filter(k => k === build).length, 5, build)
+    assert.deepEqual(memoryPlan('darwin').order, [])
     const missing = { mem: null, shared: null }
     const five = Array.from({ length: 5 }, () => turn())
     const lost = memoryOf([...five, missing, missing, missing], minimum)
     assert.equal(sharing(of(turn()), lost).na, true)
+  })
+
+  test('Windows judges 4 whole turns of 5, and with fewer the row fails and says how many were whole', () => {
+    const { minimum } = memoryPlan('win32')
+    const missing = { mem: null, shared: null }
+    const whole = (n: number) =>
+      memoryOf(
+        Array.from({ length: 5 }, (_, i) => (i < n ? turn() : missing)),
+        minimum,
+      )
+    assert.equal(sharing(whole(5), whole(4)).ok, true)
+    const rows = judge({ ...same, ...whole(5) }, { ...same, ...whole(3) })
+    const row = rows.find(r => r.metric.startsWith('sharing'))!
+    assert.equal(row.ok, false)
+    assert.match(renderBaseline(rows), /FAIL \(not measured: whole turns: base 5 of 5, head 3 of 5\)/)
   })
 
   test('a turn without the 6 hosts of both samples gives no cost, and no turn fails the row', () => {
@@ -695,9 +719,9 @@ describe('the baseline budgets', () => {
     five.shared.hostsEach.pop()
     assert.equal(memoryOf([five]).shareCostMb, null)
     assert.equal(memoryOf([{ mem: null, shared: turn().shared }]).shareCostMb, null)
-    assert.equal(memoryOf([five, turn()]).shareCostMb, 7)
+    close(memoryOf([five, turn()]).shareCostMb!, 7)
     const none = memoryOf([])
-    assert.deepEqual(none, { hostMb: null, sharedSavingMb: null, shareCostMb: null })
+    assert.deepEqual(none, { hostMb: null, sharedSavingMb: null, shareCostMb: null, wholeTurns: 0, turns: 0 })
     assert.equal(sharing(of(turn()), none).na, true)
     assert.equal(sharing(of(turn()), none).ok, false)
   })
@@ -713,8 +737,12 @@ describe('the baseline budgets', () => {
     assert.equal(r.status, 0, r.stderr)
     const pid = Number(r.stdout)
     const sample = data({ procs: [{ pid, role: 'host', pb: 34.3 * 1048576 }] })
-    const [line, ...others] = probeLines(sample, fs.readFileSync(log, 'utf8') + '{"pid":0}\n')
-    assert.deepEqual(others, [], 'a process that is not in the sample is left out')
+    // A process that is not in the sample, and a line that a process left torn when it was ended.
+    const [line, ...others] = probeLines(
+      sample,
+      fs.readFileSync(log, 'utf8') + '{"pid":0}\nnull\n{"pid":' + pid + ',"usa',
+    )
+    assert.deepEqual(others, [])
     assert.equal(line.role, 'host')
     assert.ok(line.usage.rss > 0)
     if (process.platform === 'linux') assert.ok(line.heapKb > 0 && line.anonKb.length === 5)
