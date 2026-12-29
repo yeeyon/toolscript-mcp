@@ -277,7 +277,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     Claude Code project folder of a run.
 - `.github/workflows/stress.yml` runs repeats, flakes, load, one-CPU, bench and baseline runs on the free runners (Linux, macOS,
   Windows), from the Actions tab, from a push to `stress/**`, and every Sunday on main (flakes and baseline). Its profiles are
-  `tests/stress.json`. `scripts/stress.mjs` (Node built-ins only; `tests/stress.test.ts`) repeats one target with the junit
+  `tests/stress.json`. The memory turns of `baseline` preload `scripts/idle-gc.cjs`, so each node process of the bench collects
+  before the idle sample; a turn with a host that did not is not judged. `scripts/stress.mjs` (Node built-ins only; `tests/stress.test.ts`) repeats one target with the junit
   reporter and writes the summary of each test that failed (runs, fails, rate, first failing run and seed), the budgets of
   `baseline` (with the SHA-256 rows of the upgrade gate: a row that may differ on purpose is named in `baseline.differs` of
   `tests/stress.json`, with a reason and a PR number (the broker and `tools/list` rows also name the reviewed `fromSha256` and `toSha256`, two distinct lowercase SHA-256 digests, and pass only for that exact base and head); a "0 on legacy" byte row may be listed too, with an integer `max` cap), and the jobs of a run (`plan`: the base of a baseline is a commit, recorded in the artifact `stress-plan` as `plan.json` and proved by each baseline job after its two checkouts; an empty `base` is the newest stable tag whose commit is not the head, an explicit one, also `main`, is kept for a diagnostic). `.github/actions/test-volumes` holds the vfat, casefold and APFS setup that

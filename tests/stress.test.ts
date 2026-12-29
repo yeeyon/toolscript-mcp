@@ -21,6 +21,9 @@ import {
   maskVersion,
   measuresMemory,
   median,
+  collectedHosts,
+  eachHostMb,
+  idleGcEnv,
   memoryOf,
   memoryPlan,
   defaultBase,
@@ -700,6 +703,51 @@ describe('the baseline budgets', () => {
     // A host that is heavier in both modes is the host memory row, not this one.
     const hosts = memoryOf(probe.base.map(t => turn(t.mem.mb + 2, t.mem.serversMb, t.shared.mb + 2)))
     assert.equal(sharing(base, hosts).ok, true)
+  })
+
+  // Ubuntu, MB: a host 34.3, a server copy 9.9, the broker 11.7. With sharing off each of the 6 hosts has 3 copies of its own.
+  const ubuntu = ({ link = 0, broker = 11.7, copies = 3 } = {}) =>
+    turn(34.3 + 29.7, 29.7, 34.3 + link + (broker + copies * 9.9) / 6)
+
+  test('after the collection each real loss of sharing still fails the row, on Ubuntu turns', () => {
+    const of = (t: object) => memoryOf(Array.from({ length: 8 }, () => t) as never, 6)
+    const base = of(ubuntu())
+    assert.equal(sharing(base, of(ubuntu({ link: 0.2 }))).ok, true, 'the spread of the collected hosts passes')
+    const losses = {
+      'a second copy of a shared server': ubuntu({ copies: 4 }),
+      'a heavier broker': ubuntu({ broker: 11.7 + 4 }),
+      'a heavier broker link in the host': ubuntu({ link: 0.6 }),
+      'a class that falls back to a direct server in each host': ubuntu({ copies: 2 + 6 }),
+      'sharing silently off': turn(34.3 + 29.7, 29.7, 34.3 + 29.7),
+    }
+    for (const [name, lost] of Object.entries(losses)) assert.equal(sharing(base, of(lost)).ok, false, name)
+  })
+
+  test('each node process of a memory turn collects, and a host that did not drops the sample', () => {
+    const log = path.join(dir, 'collected.txt')
+    const env = { ...process.env, ...idleGcEnv(log), IDLE_GC_AFTER_MS: '1' }
+    const r = spawnSync(process.execPath, ['-e', 'setTimeout(() => console.log(process.pid), 500)'], {
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    assert.equal(r.status, 0, r.stderr)
+    const pid = Number(r.stdout)
+    assert.equal(fs.readFileSync(log, 'utf8'), pid + '\n')
+    const sample = data({
+      procs: [
+        { pid, role: 'host', pb: 34.3 * 1048576 },
+        { pid: 0, role: 'broker', pb: 1 },
+      ],
+    })
+    assert.equal(collectedHosts(sample, pid + '\n'), true)
+    assert.equal(collectedHosts(sample, pid + 1 + '\n'), false)
+    assert.equal(collectedHosts(data({ procs: [] }), ''), false)
+    assert.deepEqual(eachHostMb(sample), [34.3])
+    assert.match(
+      idleGcEnv(log, { NODE_OPTIONS: '--no-warnings' }).NODE_OPTIONS,
+      /^--no-warnings --expose-gc --require /,
+    )
   })
 
   test('a turn where one unshared server was not classified as a server drops out, so it cannot lower the cost', () => {

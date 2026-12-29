@@ -37,6 +37,7 @@ import { parseArgs } from 'node:util'
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
 const MB = 1048576
+const IDLE_GC = path.join(ROOT, 'scripts', 'idle-gc.cjs')
 const TAIL = 1_000_000
 const LINES = 30
 
@@ -423,6 +424,29 @@ export const isServer = role => role.startsWith('server ')
  */
 export const UNSHARED_SERVERS = 18
 
+/**
+ * The environment that makes each node process of a bench run collect before the idle sample (scripts/idle-gc.cjs, this
+ * checkout's file for base and head alike) and note its pid in `log`. The stdio servers do not inherit NODE_OPTIONS.
+ */
+export const idleGcEnv = (log, env = process.env) => ({
+  NODE_OPTIONS: [env.NODE_OPTIONS, '--expose-gc', '--require ' + JSON.stringify(IDLE_GC.replaceAll('\\', '/'))]
+    .filter(Boolean)
+    .join(' '),
+  IDLE_GC_LOG: log,
+})
+
+const hostProcs = data => healthyIdle(data)?.procs?.filter(p => p?.role === 'host') ?? []
+
+/** The private MB of each host of the idle sample, for baseline.json: it shows a host that was read in another state. */
+export const eachHostMb = data => hostProcs(data).map(p => Math.round(((p.pb ?? p.ws ?? 0) / MB) * 100) / 100)
+
+/** Whether every host of the idle sample noted its collection in `log`, the text of the file of idleGcEnv. */
+export const collectedHosts = (data, log) => {
+  const done = new Set(log.split('\n').map(Number))
+  const hosts = hostProcs(data)
+  return hosts.length > 0 && hosts.every(p => done.has(p.pid))
+}
+
 const healthyIdle = data => {
   const round = data?.rounds?.find(r => r.count === 6)
   const sessions = round?.sessions
@@ -456,8 +480,9 @@ const healthyIdle = data => {
  * copies of bench3 hold 3.7 MB more in some samples; run 47019171814), twice its budget. The host memory row still judges
  * them. `hostsMb`, the host processes alone, is kept in baseline.json to explain a change of the cost.
  *
- * The noise left is the host processes. In that run head's hosts with sharing off were 0.35 MB heavier than base's in all 4
- * rounds, a gap between the builds (not noise) that made head's cost 0.52 lower. Around each build's median the turns spread
+ * Hosts in different heap states are a second noise, which scripts/idle-gc.cjs removes at the sample (on Ubuntu the cost of
+ * one build read between 2.35 and 9.03 from turn to turn). The noise left is the host processes. In that run head's hosts
+ * with sharing off were 0.35 MB heavier than base's in all 4 rounds, a gap between the builds (not noise) that made head's cost 0.52 lower. Around each build's median the turns spread
  * with a standard deviation of 0.19 MB, and resampling them fails an unchanged build at 0.5 MB in 0.17% of runs (3 turns each).
  * That holds within one run only, from the 8 turns of that one run: how far the host gap moves from run to run is not yet
  * measured, and a run whose turns hold it decides.
@@ -694,25 +719,25 @@ const skillsMs = (dir, skills, harness) => {
 /**
  * Private memory of each host at 6 hosts idle, in MB, from bench/memory.mjs: `mb` for every process of the round, `serversMb`
  * for its server processes and `hostsMb` for its host processes (each null when the sample lists none), all divided by the 6
- * hosts. Null when the run lost the number. The sample is
- * taken 30 s after the last session connected: V8's memory reducer shrinks each process's heap 8 to 17 s after its start, and
+ * hosts, and `hostsEach` for each host. Null when the run lost the number or a host did not collect. Each process collects
+ * 20 s after its start (idleGcEnv), and the sample is taken 30 s after the last session connected: V8's memory reducer shrinks each process's heap 8 to 17 s after its start, and
  * whether a host had its early full GC before then moved a 1 s sample by about 2 MB of committed heap (1.1.1 gate).
  */
 const hostMb = (dir, share, tmp) => {
   const file = path.join(tmp, 'mem-' + Math.random().toString(36).slice(2) + '.json')
-  runNode(
-    [path.join(dir, 'bench', 'memory.mjs'), '--counts', '6', '--idle', '30', '--json', file],
-    dir,
-    share ? { TOOLSCRIPT_SHARE: '1' } : { TOOLSCRIPT_SHARE: '' },
-  )
+  runNode([path.join(dir, 'bench', 'memory.mjs'), '--counts', '6', '--idle', '30', '--json', file], dir, {
+    TOOLSCRIPT_SHARE: share ? '1' : '',
+    ...idleGcEnv(file + '.gc'),
+  })
   try {
     const data = JSON.parse(fs.readFileSync(file, 'utf8'))
     const total = hostBytes(data)
-    if (total === null) return null
+    if (total === null || !collectedHosts(data, fs.readFileSync(file + '.gc', 'utf8'))) return null
     const servers = roleBytes(data, isServer)
     const hosts = roleBytes(data, r => r === 'host')
     const mb = role => (role === null ? null : role.bytes / 6 / MB)
-    return { mb: total / 6 / MB, serversMb: mb(servers), servers: servers?.copies ?? 0, hostsMb: mb(hosts) }
+    const out = { mb: total / 6 / MB, serversMb: mb(servers), servers: servers?.copies ?? 0, hostsMb: mb(hosts) }
+    return { ...out, hostsEach: eachHostMb(data) }
   } catch {
     return null
   }
