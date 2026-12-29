@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { ChildTransport, HURRY_WAIT_MS, TERM_WAIT_MS } from '../src/host/childtransport.ts'
+import { ChildTransport, HURRY_WAIT_MS, TERM_WAIT_MS, appendPastCut } from '../src/host/childtransport.ts'
+import { FrameReader } from '../src/core/codec.ts'
 
 const CHILD = path.join(import.meta.dirname, 'sigterm-child.mjs')
 const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'toolscript-childtransport-'))
@@ -125,6 +126,82 @@ describe('a reply over the cap', () => {
       noise.map(line => line.length),
       [],
     )
+  })
+})
+
+describe('the calls beside a reply over the cap', () => {
+  const error = {
+    code: -32000,
+    message: 'a reply of the server was too large: over 10 MiB. The connection closed. Ask for less data',
+  }
+  const collect = async (mode: string) => {
+    const server = await noisy(mode)
+    const got: unknown[] = []
+    server.transport.onmessage = message => void got.push(message)
+    const call = (id: number, method: string) => server.transport.send({ jsonrpc: '2.0', id, method })
+    return { ...server, got, call }
+  }
+
+  test('a good answer that comes while the child stops is delivered, and each call gets one answer', async () => {
+    const { call, gone, got, noise } = await collect('pair')
+    await call(1, 'slow')
+    await call(2, 'big')
+    await gone
+    assert.deepEqual(got, [
+      { jsonrpc: '2.0', id: 1, result: {} },
+      { jsonrpc: '2.0', id: 2, error },
+    ])
+    assert.deepEqual(noise, [])
+  })
+
+  test('a child that exits in the middle of the cut line leaves the reason and no part of the reply', async () => {
+    const { call, gone, got, noise } = await collect('halfway')
+    await call(1, 'big')
+    await gone
+    assert.deepEqual(got, [{ jsonrpc: '2.0', id: 1, error }])
+    assert.deepEqual(noise, [])
+  })
+})
+
+describe('the drop of a line over the cap', () => {
+  /** The chunks through a reader of 16 bytes: the lines that it gave, and the times that the cap was passed. */
+  const feed = (...chunks: string[]) => {
+    const reader = new FrameReader<string>(
+      line => line,
+      b => Buffer.from(b).toString(),
+      16,
+    )
+    const lines: string[] = []
+    let cut = false
+    let overflows = 0
+    for (const chunk of chunks) {
+      cut = appendPastCut(reader, Buffer.from(chunk), cut, () => overflows++)
+      for (let line = reader.read(); line !== null; line = reader.read()) lines.push(line)
+    }
+    return { lines, overflows, cut }
+  }
+  const over = 'x'.repeat(12)
+
+  test('the chunk that passes the cap holds the end of the cut line and a whole line after it', () => {
+    assert.deepEqual(feed(over, 'xxxx\nxx\ngood\n'), { lines: ['xx', 'good'], overflows: 1, cut: false })
+  })
+
+  test('the end of the cut line and the next line come in later chunks, the next line split', () => {
+    assert.deepEqual(feed(over, 'xxxxx', 'xxx', 'x\ngo', 'od\n'), { lines: ['good'], overflows: 1, cut: false })
+  })
+
+  test('the newline of the cut line is the last byte of a chunk', () => {
+    assert.deepEqual(feed(over, 'xxxx\n', 'good\n'), { lines: ['good'], overflows: 1, cut: false })
+    assert.deepEqual(feed(over, 'xxxxx', 'x\n', 'good\n'), { lines: ['good'], overflows: 1, cut: false })
+  })
+
+  test('a second line over the cap is dropped too', () => {
+    const got = feed(over, 'xxxxx', `\n${over}`, 'yyyyy', 'y\ngood\n')
+    assert.deepEqual(got, { lines: ['good'], overflows: 2, cut: false })
+  })
+
+  test('a cut line with no end gives no line', () => {
+    assert.deepEqual(feed(over, 'xxxxx', 'xxx'), { lines: [], overflows: 1, cut: true })
   })
 })
 
