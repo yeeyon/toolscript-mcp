@@ -515,11 +515,12 @@ describe('http', () => {
       try {
         await downstream.settled
         assert.equal(await call(), PONG)
-        if (restart) {
-          await fake.close()
-          fake = await startHttp(fake.port, unknown)
-        } else fake.forget()
+        // The failing call runs while the server is down. After the restart, the client may see the old connection close
+        // before its next call: then a new connection reaches the new server, which answers as the next case.
+        if (restart) await fake.close()
+        else fake.forget()
         assert.match(await call(), failure)
+        if (restart) fake = await startHttp(fake.port, unknown)
         assert.equal(await call(), PONG, 'the call after the failed one connects again')
       } finally {
         await downstream.close()
