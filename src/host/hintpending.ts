@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ServerState } from '../core/catalog.ts'
+import type { ServerKey } from '../core/config.ts'
 import { hintsFolder, pendingHintsFolder } from '../core/paths.ts'
 import { newHintFlags } from '../core/hints.ts'
 import {
@@ -29,7 +30,7 @@ import {
 } from '../core/proposal.ts'
 import type { SkillHintFile } from '../core/skills.ts'
 import { parseInput } from '../core/tools.ts'
-import { missingName, type Virtual } from '../core/virtual.ts'
+import { missingName, realKey, type Virtual } from '../core/virtual.ts'
 import { writeConfig } from './configfile.ts'
 import { readRegular, type Read } from './regularfile.ts'
 
@@ -69,6 +70,8 @@ export type ProposeContext = {
   readonly states: readonly ServerState[]
   /** The view of the process: a hint in it names only tools that it has. */
   readonly view?: Virtual
+  /** The states by server key, with the tools that the view hides too. Absent: `states` holds every tool. */
+  readonly every?: readonly ServerState[]
 }
 
 type Answer = { readonly text: string; readonly isError: boolean }
@@ -93,7 +96,7 @@ const proposeNow = async (
   if (unknown) return { text: UNKNOWN_ARGUMENT, isError: true }
   const { view } = ctx
   const toolsOf = (key: string) => {
-    const s = ctx.states.find(x => x.key === key)
+    const s = (ctx.every ?? ctx.states).find(x => x.key === realKey(view, key as ServerKey))
     return s?.status === 'connected' || s?.status === 'asleep' ? s.tools.map(t => t.name) : undefined
   }
   const checked = checkProposal(

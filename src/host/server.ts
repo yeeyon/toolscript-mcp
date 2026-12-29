@@ -380,7 +380,9 @@ export const createHost = (
   let policy = config.policy
   let declined: Policy | undefined
   type Prompter = (extra: Extra, message: string, subject: Subject) => Promise<Approval | 'unanswered'>
-  const reload = async (extra: Extra, prompt: Prompter): Promise<{ policy: Policy; note: string }> => {
+  // `skip`: a looser policy whose prompt got no answer in this run. It is not asked a second time in the run.
+  type Fresh = { readonly policy: Policy; readonly note: string; readonly unanswered?: Policy }
+  const reload = async (extra: Extra, prompt: Prompter, skip?: Policy): Promise<Fresh> => {
     const read = await fs.promises.readFile(configFile, 'utf8').then(policyOf, err => ({
       ok: false as const,
       errors: [`cannot read the config: ${errorText(err)}`],
@@ -395,6 +397,8 @@ export const createHost = (
     if (change === '') return { policy, note: '' }
     const note = policyChange(policy, read.policy, 'note')
     if (!onlyTightens(policy, read.policy, config.guards)) {
+      if (skip !== undefined && samePolicy(skip, read.policy))
+        return { policy, note: keptPolicyNote(configFile, note, 'decline'), unanswered: skip }
       // The prompt names every changed rule uncut. The log keeps the short form, and the note no text of the file.
       const answer = await prompt(
         extra,
@@ -413,7 +417,11 @@ export const createHost = (
         log(
           `the policy in ${configFile} was not applied, because it can let a tool run with less approval (${change}): ${why}`,
         )
-        return { policy, note: keptPolicyNote(configFile, note, answer === 'unsupported' ? answer : 'decline') }
+        return {
+          policy,
+          note: keptPolicyNote(configFile, note, answer === 'unsupported' ? answer : 'decline'),
+          ...(answer === 'unanswered' && { unanswered: read.policy }),
+        }
       }
     }
     policy = read.policy
@@ -422,8 +430,8 @@ export const createHost = (
   }
   // One reload at a time: two runs never ask at once, and a run sees the answer to the prompt before it.
   let reloading: Promise<unknown> = Promise.resolve()
-  const freshPolicy = (extra: Extra, prompt: Prompter): Promise<{ policy: Policy; note: string }> => {
-    const fresh = reloading.then(() => reload(extra, prompt))
+  const freshPolicy = (extra: Extra, prompt: Prompter, skip?: Policy): Promise<Fresh> => {
+    const fresh = reloading.then(() => reload(extra, prompt, skip))
     reloading = fresh.catch(() => {})
     return fresh
   }
@@ -565,6 +573,7 @@ export const createHost = (
       background?: () => boolean,
     ): Promise<CallToolResult> => {
       const fresh = await freshPolicy(extra, prompt)
+      let unanswered = fresh.unanswered
       // No run starts on a root wider than the effective one: the prompt and the guard use the settled root. A modern
       // connection waits for none: it has no Workspace.
       const bound = noWorkspace ? undefined : await workspace
@@ -623,7 +632,13 @@ export const createHost = (
           ),
         canAsk: () => canAsk(extra),
         // A retry of a 2026-07-28 call reads the policy at its start; a legacy prompt is answered within the call.
-        ...(era === 'legacy' && { reread: () => freshPolicy(extra, prompt) }),
+        ...(era === 'legacy' && {
+          reread: async () => {
+            const now = await freshPolicy(extra, prompt, unanswered)
+            unanswered = now.unanswered ?? unanswered
+            return now
+          },
+        }),
         ...(extra.progress !== undefined && { progress: extra.progress }),
         signal: AbortSignal.any([
           extra.signal,
@@ -784,6 +799,7 @@ export const createHost = (
             keys: new Set(config.servers.keys()),
             states: view.states(),
             ...(config.virtual !== undefined && { view: config.virtual }),
+            ...(downstream.unnarrowed !== undefined && { every: downstream.unnarrowed() }),
           })
           return text(r.text, r.isError)
         }

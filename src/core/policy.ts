@@ -631,7 +631,7 @@ export const refusedReport = ({ ask, interactive }: Asks, why: Refusal, guards: 
  * them. `written` holds the names that the program writes as strings: one of
  * them got its mark during the run. Any other name was built at run time.
  */
-export type NoPerson = 'cannot-ask' | 'declined' | { readonly written: ReadonlySet<string> }
+export type NoPerson = 'cannot-ask' | 'declined' | { readonly written: ReadonlySet<string>; readonly fixed?: boolean }
 
 /**
  * The note after calls of tools whose server requires a person on every call.
@@ -646,18 +646,23 @@ export const interactiveNote = (tools: readonly string[], why: NoPerson): string
       ? ` This MCP client cannot ask the person, so a program cannot call ${one ? 'it' : 'them'}.`
       : why === 'declined'
         ? ''
-        : askNextRun(tools, why.written)
+        : askNextRun(tools, why.written, why.fixed)
   return `## A person must approve\n\n${tools.join(', ')} ${one ? 'needs' : 'need'} the person's approval at each run, because ${one ? 'its server marks it' : 'their servers mark them'} so. An allow rule does not replace that approval.${how}`
 }
 
+// The advice about a name built at run time, for a caller who cannot change the program: the run of a tool of a view.
+const BUILT_NEVER_ASKED = ' A name built while the program runs is never asked.'
+
 // A name built at run time is asked only as a string. A written name got its mark after the prompt: the next run asks.
-const askNextRun = (tools: readonly string[], written: ReadonlySet<string>): string => {
+const askNextRun = (tools: readonly string[], written: ReadonlySet<string>, fixed = false): string => {
   const built = tools.filter(t => !written.has(t))
   const late = tools.filter(t => written.has(t))
   const write =
     built.length === 0
       ? ''
-      : ` Write ${built.length === tools.length ? 'the tool name' : built.join(', ')} as a string in call("…"), so the person is asked before the run.`
+      : fixed
+        ? BUILT_NEVER_ASKED
+        : ` Write ${built.length === tools.length ? 'the tool name' : built.join(', ')} as a string in call("…"), so the person is asked before the run.`
   const again =
     late.length === 0
       ? ''
@@ -677,15 +682,18 @@ export const approvalNote = (
   canAsk: boolean,
   declined = false,
   guards: Guards = NO_GUARDS,
+  fixed = false,
 ): string => {
   if (tools.length === 0) return ''
   const one = tools.length === 1
   // After a decline the person has answered: no instruction to run again.
   const ask = declined
     ? ` A tool name written as a string in call("…") is asked before the run. A name built while the program runs is not.`
-    : canAsk
-      ? ` A name built while the program runs is never asked. To ask the person, put the tool name in a string directly inside call("…"), or as a whole plain string in the program, and run again.`
-      : ''
+    : canAsk && fixed
+      ? BUILT_NEVER_ASKED
+      : canAsk
+        ? ` A name built while the program runs is never asked. To ask the person, put the tool name in a string directly inside call("…"), or as a whole plain string in the program, and run again.`
+        : ''
   const restart = canAsk
     ? ''
     : ' This MCP client cannot ask the person, so the new rule applies only after they restart toolscript-mcp.'

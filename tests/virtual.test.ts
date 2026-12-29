@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseConfig, type Config, type ServerKey } from '../src/core/config.ts'
-import { askText, checkCall, decide, refusedReport } from '../src/core/policy.ts'
+import { approvalNote, askText, checkCall, decide, interactiveNote, refusedReport } from '../src/core/policy.ts'
 import { narrowDownstream, type Downstream } from '../src/host/downstream.ts'
 import { functionsOf } from '../src/core/functions.ts'
 import { markView, parseRunLine, runLine, runRecord, runsReport } from '../src/core/runlog.ts'
@@ -17,6 +17,7 @@ import {
   unknownViewText,
   functionsInView,
   inViewTool,
+  missingName,
   narrowConfig,
   narrowStates,
   viewHints,
@@ -822,4 +823,69 @@ test('each tool that a bundled hint names is in the list that a view reads', () 
       fs.readFileSync(path.join('hints', name), 'utf8').match(/\b[a-z]+(?:_[a-z]+|[A-Z][a-z0-9]*)+\b/g) ?? []
     for (const word of words) assert.ok(HINTED_TOOLS.includes(word) || other.has(word), `${name}: ${word}`)
   }
+})
+
+const HINT_VIEW = globView({ tracker: ['get*', 'notes.search', 'search'] })
+const LISTED = ['getJiraIssue', 'get_thing_1', 'get', 'get-secret', 'search', 'notes.search', 'secret_export']
+const missingIn = (text: string, listed: readonly string[] | undefined = LISTED) =>
+  missingName(HINT_VIEW, text, () => listed)
+
+test('a hint: the marks of Markdown around a full tool name are no pattern', () => {
+  for (const [open, close] of [
+    ['*', '*'],
+    ['**', '**'],
+    ['_', '_'],
+    ['***', '***'],
+    ['_**', '**_'],
+  ]) {
+    const hidden = `Use ${open}mcp__tracker__secret_export${close} for a report.`
+    assert.equal(missingIn(hidden), 'mcp__tracker__secret_export', hidden)
+    assert.equal(missingIn(`Use ${open}mcp__tracker__secret_export.${close}`), 'mcp__tracker__secret_export', hidden)
+    assert.equal(missingIn(`Use ${open}mcp__tracker__get_thing_1${close}.`), undefined, open)
+    assert.equal(missingIn(`Use ${open}mcp__tracker__get_*${close} first.`), undefined, open)
+  }
+  assert.equal(missingIn('Use mcp__tracker__get_* first.'), undefined)
+})
+
+test('a hint: a part of a name that ends before . / or - can be the tool, and the longest listed one decides', () => {
+  for (const text of [
+    'Read mcp__tracker__getJiraIssue.fields.status',
+    'Use mcp__tracker__getJiraIssue/searchJira...',
+    'A mcp__tracker__search-based query.',
+    'Read mcp__tracker__notes.search.items',
+  ])
+    assert.equal(missingIn(text), undefined, text)
+  assert.equal(missingIn('Use mcp__tracker__secret_export.items'), 'mcp__tracker__secret_export.items')
+  // get-secret is listed and hidden, so the part `get`, which the view has, does not count.
+  const hidden = globView({ tracker: ['get'] })
+  assert.equal(
+    missingName(hidden, 'Use mcp__tracker__get-secret.', () => LISTED),
+    'mcp__tracker__get-secret',
+  )
+  assert.equal(
+    missingName(hidden, 'Use mcp__tracker__get-based.', () => LISTED),
+    undefined,
+  )
+  // A server that is not listed now is checked by the globs.
+  assert.equal(
+    missingName(HINT_VIEW, 'mcp__tracker__search-based', () => undefined),
+    undefined,
+  )
+  assert.equal(
+    missingName(HINT_VIEW, 'mcp__tracker__secret_export', () => undefined),
+    'mcp__tracker__secret_export',
+  )
+})
+
+test('a run of a tool of a view gets no advice to change the program', () => {
+  const written = new Set<string>()
+  const notes = [
+    approvalNote(['mcp__a__b'], true, false, undefined, true),
+    interactiveNote(['mcp__a__b'], { written, fixed: true }),
+  ]
+  for (const note of notes) {
+    assert.match(note, /A name built while the program runs is never asked\./)
+    assert.doesNotMatch(note, /call\("|run again/)
+  }
+  assert.match(interactiveNote(['mcp__a__b'], { written }), /as a string in call\("/)
 })
