@@ -4,9 +4,9 @@
 //   node tests/virtual.e2e.mjs [--old <folder of a built older version>]...
 //
 // Every case runs on a `legacy` connection and on a 2026-07-28 one. The config has 14 fake servers of 61 tools each (two twins among
-// them), one server that cannot start and one HTTP server with no login. With `--old` (a built 1.1.6, or the npm package of 1.1.5):
-// each older version exits non-zero on a config with a view and on `--virtual`, and the 1.1.6 one gives the same bytes as this build
-// without a view. Every process has a temp HOME, USERPROFILE, APPDATA and TMP. Every wait ends at an event or a deadline.
+// them), one server that cannot start and one HTTP server with no login. With `--old` (a built 1.1.6, or its npm package):
+// an older version exits non-zero on a config with a view and on `--virtual`, and 1.1.6 gives the same bytes as this build
+// without a view, apart from the one line of `run --fn`. Every process has a temp HOME, USERPROFILE, APPDATA and TMP. Every wait ends at an event or a deadline.
 
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -226,6 +226,10 @@ const PROGRAMS = [
   `return await lib.seenThings()`,
 ]
 
+/** The one line that a `search_tools` result with saved functions has and that 1.1.6 does not (changes/recommend-run-fn.md). */
+const RUN_FN_LINE =
+  'If the person wants to repeat one outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn <name> [--args <json file>]. Add --config <path> if the config is not at the default path.\n'
+
 /** What the model reads of a session without a view. */
 const transcript = async (s, era, options) => {
   const host = await open(s, era, options)
@@ -261,8 +265,9 @@ for (const era of ['legacy', 'auto']) {
     assert.deepEqual(viewed, plain)
     for (const dir of OLD.filter(d => versionOf(d) === '1.1.6')) {
       const base = await transcript(setup({ virtual: false }), era, { main: path.join(dir, 'dist', 'host', 'main.js') })
-      assert.equal(firstDiff(plain, base), '', 'this build and 1.1.6 differ without a view')
-      assert.deepEqual(plain, base)
+      const known = plain.map(t => t.replace(RUN_FN_LINE, ''))
+      assert.equal(firstDiff(known, base), '', 'this build and 1.1.6 differ without a view')
+      assert.deepEqual(known, base)
     }
   })
 
@@ -1128,7 +1133,10 @@ test('functions try in a view refuses a draft that the view would leave out', as
   assert.match(tried.text, /lib\.draftNote is left out of the virtual server uat: it names the server grafana-sit/)
   assert.deepEqual(started(s), [], 'a server started')
   const wrapped = await cli(s, ['run', '--fn', 'wrapsIt', '--virtual', 'uat'])
-  assert.match(wrapped.text, /lib\.wrapsIt is left out .*: lib\.sitThings, which it uses, names the server grafana-sit/)
+  assert.match(
+    wrapped.text,
+    /lib\.wrapsIt is left out .*: lib\.sitThings, which it takes, names the server grafana-sit/,
+  )
 })
 
 test('a program in a view takes a hidden function as one that nobody saved, and a refused run keeps the view', async () => {
@@ -2222,6 +2230,174 @@ for (const era of ['legacy', 'auto'])
       await host.close()
     }
   })
+
+// A refusal by a rule of the view is marked in the run log of `run`, so `runs` gives no advice about an allow rule.
+test('run --virtual marks a call that a rule of the view refused', async () => {
+  const s = setup()
+  const file = path.join(s.tmp, 'ask.js')
+  fs.writeFileSync(file, 'return await call("mcp__tracker__get_thing_2", {})')
+  const { code, text } = await cli(s, ['run', file, '--virtual', 'narrow'])
+  assert.equal(code, 1, text)
+  const [refusedCall] = runLines(s).at(-1).calls
+  assert.equal(refusedCall.decision, 'unapproved')
+  assert.equal(refusedCall.view, true)
+})
+
+test('run --fn says whether a view hides a server or a tool, and the name that it gives a server', async () => {
+  const s = setup({ extra: true })
+  const why = async (name, view) => {
+    const { code, text } = await cli(s, ['run', '--fn', name, '--virtual', view])
+    assert.equal(code, 1, text)
+    return text
+  }
+  assert.match(
+    await why('sitThings', 'uat'),
+    /lib\.sitThings is left out .*: it names the server grafana-sit, outside it/,
+  )
+  assert.match(await why('exportsIt', 'narrow'), /it names the tool mcp__tracker__secret_export, outside it/)
+  const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+  // The name of the view is free: the server that the config calls so is gone.
+  delete config.mcpServers.tracker
+  config.virtual = { renamed: { servers: { tracker: { from: 'grafana-uat' } } } }
+  fs.writeFileSync(s.file, JSON.stringify(config))
+  assert.match(await why('seenThings', 'renamed'), /it names the server grafana-uat, which the view calls tracker/)
+})
+
+for (const era of ['legacy', 'auto'])
+  test(`${era}: the arguments of a view tool are data, never code that the check reads`, async () => {
+    const s = setupNative({ echo: 'echoArgs', codes: 'codesOf', ask_thing: 'askThing', deny_thing: 'denyThing' })
+    // The line reader of the raw client also splits at U+2028, so this function answers with code points.
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'functions', 'codes.md'),
+      fn('codesOf', 'Gives the code points.', 'async ({ text }) => [...text].map(c => c.codePointAt(0))'),
+    )
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      for (const args of [
+        { text: "call('mcp__tracker__get_thing_60', {})" },
+        { text: 'call("mcp__tracker__get_thing_59", {})' },
+        { text: 'mcp__tracker__get_thing_59' },
+        { text: 'use lib.askThing and lib.denyThing, or tools.tracker' },
+        { quotes: 'a\'b"c`${1}`\\', proto: '{"__proto__": 1}', long: 'x'.repeat(10_000) },
+      ]) {
+        const reply = await host.call('echo', args)
+        assert.ok(reply.result?.content !== undefined && !reply.result.isError, JSON.stringify(reply).slice(0, 600))
+        assert.deepEqual(JSON.parse(said(reply).split('\n\n---')[0]), args)
+      }
+      const codes = await host.call('codes', { text: 'a\u2028\u2029' })
+      assert.deepEqual(JSON.parse(said(codes).split('\n\n---')[0]), [97, 0x2028, 0x2029])
+      assert.deepEqual(host.prompts, [])
+    } finally {
+      await host.close()
+    }
+  })
+
+for (const era of ['legacy', 'auto'])
+  test(`${era}: a view tool that fails says that a change of its file needs a restart of the client`, async () => {
+    const s = setupNative({ breaks: 'breaksNow' })
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'functions', 'breaks.md'),
+      fn('breaksNow', 'Throws.', 'async () => { throw new Error("old code") }'),
+    )
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      assert.match(said(await host.call('breaks', {})), /A saved function failed[\s\S]*restarts the client/)
+      const direct = said(await host.call('run_code', { code: 'return await lib.breaksNow()' }))
+      assert.match(direct, /A saved function failed/)
+      assert.doesNotMatch(direct, /restart/)
+    } finally {
+      await host.close()
+    }
+  })
+
+test('auto: add_hint in a view refuses a full tool name that the view does not have', async () => {
+  const s = setup({ extra: true })
+  const host = spawnHost(s, { args: ['--virtual', 'narrow'], env: { TOOLSCRIPT_PROTOCOL: 'auto' } })
+  const transport = streamTransport(host.child.stdout, host.child.stdin)
+  const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
+  await client.discover()
+  const call = async (name, args) => (await client.request('tools/call', { name, arguments: args })).result
+  const add = (text, tools = []) => call('add_hint', { server: 'tracker', text, why: 'seen in a run', tools })
+  try {
+    await call('search_tools', { query: 'tracker' })
+    for (const [text, tools, name] of [
+      ['Use mcp__tracker__secret_export for a report.', [], 'mcp__tracker__secret_export'],
+      ['Use mcp__tracker__get_nonsense first.', [], 'mcp__tracker__get_nonsense'],
+      ['Use mcp__grafana-sit__list_things first.', [], 'mcp__grafana-sit__list_things'],
+      ['One call is enough.', ['mcp__tracker__secret_delete'], 'mcp__tracker__secret_delete'],
+    ]) {
+      const refused = await add(text, tools)
+      assert.equal(refused.isError, true, JSON.stringify(refused))
+      assert.ok(refused.content[0].text.includes(name), refused.content[0].text)
+    }
+    const taken = await add('Call mcp__tracker__get_thing_1.items or mcp__tracker__get_* first.', ['get_thing_1'])
+    assert.ok(!taken.isError, JSON.stringify(taken))
+  } finally {
+    client.close()
+    await within(host.exited, 30_000, 'the host exit')
+  }
+})
+
+// The policy is read again after the person answers a prompt of a legacy connection.
+test('legacy: the policy that stands when the person answers counts for the run', async () => {
+  const code = 'return await call("mcp__tracker__get_thing_59", {})'
+  const attempt = async (change, answers) => {
+    const s = setup({ virtual: false })
+    const host = spawnHost(s, { env: { TOOLSCRIPT_PROTOCOL: 'legacy' } })
+    const transport = streamTransport(host.child.stdout, host.child.stdin)
+    const client = createClient(transport, { capabilities: ASKING, timeoutMs: 60_000 })
+    const prompts = []
+    const inner = transport.onMessage
+    transport.onMessage = message => {
+      if (message.method === 'elicitation/create') {
+        prompts.push(message.params.message)
+        if (prompts.length === 1) {
+          const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
+          config.policy = change(config.policy)
+          fs.writeFileSync(s.file, JSON.stringify(config))
+        }
+        const action = answers[prompts.length - 1] ?? 'decline'
+        transport.send({ jsonrpc: '2.0', id: message.id, result: { action, content: {} } })
+      }
+      inner(message)
+    }
+    await client.legacyRequest('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: ASKING,
+      clientInfo: { name: 'raw-client', version: '0.0.1' },
+    })
+    client.notify('notifications/initialized')
+    try {
+      const reply = await client.legacyRequest('tools/call', { name: 'run_code', arguments: { code } })
+      return { reply, prompts, calls: calledTools(s, 'tracker') }
+    } finally {
+      client.close()
+      await within(host.exited, 30_000, 'the host exit')
+    }
+  }
+
+  const denied = await attempt(p => [{ match: 'mcp__tracker__get_thing_59', action: 'deny' }, ...p], ['accept'])
+  assert.equal(denied.reply.result.isError, true, said(denied.reply))
+  assert.match(said(denied.reply), /is denied by/)
+  assert.equal(denied.prompts.length, 1)
+  assert.equal(denied.calls, '')
+
+  // Stricter for another tool: the person is asked again under the new policy.
+  const again = await attempt(p => [{ match: 'mcp__tracker__get_thing_2', action: 'deny' }, ...p], ['accept', 'accept'])
+  assert.ok(!again.reply.result.isError, said(again.reply))
+  assert.equal(again.prompts.length, 2)
+  assert.match(said(again.reply), /The policy changed/)
+  assert.equal(again.calls, '{"tool":"get_thing_59"}\n')
+
+  // Looser: the change asks for its own approval, and a decline keeps the policy in force.
+  const looser = await attempt(p => p.filter(r => r.action !== 'ask'), ['accept', 'decline'])
+  assert.ok(!looser.reply.result.isError, said(looser.reply))
+  assert.equal(looser.prompts.length, 2)
+  assert.match(looser.prompts[1], /Apply the new policy\?/)
+  assert.equal(looser.calls, '{"tool":"get_thing_59"}\n')
+})
 
 let failed = 0
 for (const [name, run] of cases) {

@@ -94,6 +94,8 @@ type Extra = CallExtra & {
   readonly progress?: RunProgress
   /** The saved functions of the run of a tool of a view. */
   readonly onlyFunctions?: ViewTools['functions']
+  /** That run's program with no arguments, for the check before the run. */
+  readonly checked?: string
 }
 
 type Round = {
@@ -620,6 +622,8 @@ export const createHost = (
             },
           ),
         canAsk: () => canAsk(extra),
+        // A retry of a 2026-07-28 call reads the policy at its start; a legacy prompt is answered within the call.
+        ...(era === 'legacy' && { reread: () => freshPolicy(extra, prompt) }),
         ...(extra.progress !== undefined && { progress: extra.progress }),
         signal: AbortSignal.any([
           extra.signal,
@@ -649,6 +653,7 @@ export const createHost = (
         home,
         ...(workspaceRoot !== undefined && { workspaceRoot }),
         ...(extra.onlyFunctions !== undefined && { onlyFunctions: extra.onlyFunctions }),
+        ...(extra.checked !== undefined && { checked: extra.checked }),
         ...(hooks.attempt !== undefined && { attempt: hooks.attempt }),
       }
       const running = runCode(ctx, code)
@@ -769,12 +774,17 @@ export const createHost = (
         if (native !== undefined) {
           const made = await native.program(args)
           if (!made.ok) return text(made.reason, true)
-          return await run(made.code, { ...extra, onlyFunctions: hooks.viewTools!.functions })
+          return await run(made.code, { ...extra, onlyFunctions: hooks.viewTools!.functions, checked: made.checked })
         }
         // A proposal writes one file under hints/pending/ and nothing else: no approval round, no roots round, no policy check,
         // and no server is started, woken or waited for.
         if (proposing && name === PROPOSING) {
-          const r = await proposeHint(args, { home, keys: new Set(config.servers.keys()), states: view.states() })
+          const r = await proposeHint(args, {
+            home,
+            keys: new Set(config.servers.keys()),
+            states: view.states(),
+            ...(config.virtual !== undefined && { view: config.virtual }),
+          })
           return text(r.text, r.isError)
         }
         return text(`Unknown tool: ${name}`, true)

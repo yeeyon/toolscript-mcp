@@ -375,11 +375,14 @@ export const codeDiff = (before: string, after: string): string => {
 export const failedFunctions = (message: string, names: readonly string[]): string[] =>
   names.filter(n => message.includes(`lib/${n}.js:`) || message.includes(`lib.${n} does not compile`))
 
-/** The note after a run that failed in a saved function. */
-export const functionFixNudge = (names: readonly string[]): string =>
+/**
+ * The note after a run that failed in a saved function. `startCode`: the run is of a tool of a virtual server, which keeps
+ * the code of the function that it read at the start.
+ */
+export const functionFixNudge = (names: readonly string[], startCode = false): string =>
   names.length === 0
     ? ''
-    : `## A saved function failed\n\nThe error comes from ${names.map(n => `lib.${n}`).join(', ')}. return lib.${names[0]}.toString() shows its code. If it is wrong now (a tool or its result changed), tell the person: only they can change the function file.`
+    : `## A saved function failed\n\nThe error comes from ${names.map(n => `lib.${n}`).join(', ')}. return lib.${names[0]}.toString() shows its code. If it is wrong now (a tool or its result changed), tell the person: only they can change the function file.${startCode ? ' This tool keeps the code that was read at the start, so after the change the person restarts the client.' : ''}`
 
 /** The most functions that a search_tools result lists. */
 export const SHOWN_FUNCTIONS = 10

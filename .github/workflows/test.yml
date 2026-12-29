@@ -89,8 +89,8 @@ jobs:
       - if: matrix.shard == 'e2e-a'
         shell: bash
         run: |
-          (cd "$RUNNER_TEMP" && npm pack toolscript-mcp@1.1.5 && mkdir v115 && tar -xzf toolscript-mcp-1.1.5.tgz -C v115)
-          node tests/virtual.e2e.mjs --old "$RUNNER_TEMP/v115/package"
+          (cd "$RUNNER_TEMP" && npm pack toolscript-mcp@1.1.6 && mkdir v116 && tar -xzf toolscript-mcp-1.1.6.tgz -C v116)
+          node tests/virtual.e2e.mjs --old "$RUNNER_TEMP/v116/package"
       - if: matrix.shard == 'e2e-a'
         run: node tests/inline.e2e.mjs
       # e2e-b: the server, the Workspace, sharing, onboarding, functions, skills export and the package. On macOS, share.e2e
