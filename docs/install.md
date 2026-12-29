@@ -130,8 +130,8 @@ default_tools_approval_mode = "approve"
 
 Keep `default_tools_approval_mode = "approve"` in the Codex entry. Without it, `codex exec` refuses every MCP call.
 
-Codex CLI 0.180.0 opens a 2026-07-28 connection and gives no roots, so the built-in Workspace is not connected. To use it, add
-`env = { TOOLSCRIPT_PROTOCOL = "legacy" }` to the entry. Workspace then takes the configured root that holds the start folder.
+Codex CLI 0.180.0 opens a 2026-07-28 connection and gives no roots. The built-in Workspace then takes the bound root, which
+is the start folder when it is inside a configured root, with no setting.
 
 toolscript-mcp still checks its own policy on each call of a program.
 In a test on Windows, Codex started toolscript-mcp in the folder where `codex exec` ran. A downstream server with
@@ -200,7 +200,12 @@ Check the [reference server releases](https://github.com/modelcontextprotocol/se
 - Pin `mcp-server-git` to [2026.12.25 or later](https://github.com/modelcontextprotocol/servers/security/advisories/GHSA-wmqp-mjqx-wrvr).
   In a partial clone, a failed fetch can expose credentials from the remote URL in older versions.
   Remove credentials from remote URLs. Rotate any credentials that appeared in a tool error.
-  ToolScript masks URL queries and fragments in downstream errors. A child process can still write secrets to stderr.
+  In downstream errors, ToolScript hides the login of a URL. It also hides each query or fragment value, unless it is
+  a few words and short numbers under a name with no secret. The parameters of a sign-in link and an anchor stay.
+  The names stay too. A secret in the path of a URL can show. A child process can still write secrets to stderr.
+  An error can also repeat a value of `env` or `headers`. Put each secret, also a webhook URL, under a name with
+  `token` or `secret`. Under another name, a value under 12 characters, a path, a host or a short URL can show. A region
+  or a model name can show too. A number under 12 digits from `env` or `headers` is not hidden.
 - Give Git access only to repositories you trust. From 2026.12.11, Git can run programs from the repository configuration.
   Review permissions for `git_checkout` and `git_merge` before you allow them.
 

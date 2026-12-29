@@ -1,6 +1,9 @@
 // A raw stdio MCP server, with no SDK, that writes text on stdout that is no MCP message, as many real servers do.
 // argv[2]: `noise` answers every request with noise around it; `only` writes noise and never answers; `split` writes one
-// answer in two parts, the second on the next request; `flood` writes one line over the 10 MB cap; `deaf` reads nothing;
+// answer in two parts, the second on the next request; `flood` writes one line over the 10 MB cap; `long` answers a request with a
+// line over that cap; `pair` answers a `big`
+// request with such a line, and a `slow` one only when its stdin ends; `halfway` writes a part of such a line and exits;
+// `deaf` reads nothing;
 // `dies` exits after it read 1 MB.
 import { createInterface } from 'node:readline'
 
@@ -16,9 +19,16 @@ else if (mode === 'dies') {
   process.stdin.on('data', chunk => (read += chunk.length) > 1024 * 1024 && process.exit(1))
 } else {
   let rest
-  createInterface({ input: process.stdin }).on('line', line => {
+  let slow
+  const over = id => answer(id, { text: 'x'.repeat(12 * 1024 * 1024) })
+  const lines = createInterface({ input: process.stdin })
+  lines.on('close', () => slow !== undefined && out(`${answer(slow, {})}\n`))
+  lines.on('line', line => {
     const { id, method, params } = JSON.parse(line)
     if (mode === 'only' || id === undefined) return
+    if (mode === 'long') return out(`${over(id)}\n`)
+    if (mode === 'pair') return method === 'slow' ? void (slow = id) : out(`${over(id)}\n`)
+    if (mode === 'halfway') return process.stdout.write(over(id), () => process.exit(0))
     if (mode === 'split') {
       if (rest !== undefined) return out(rest)
       const second = `${answer(id + 1, {})}\n`

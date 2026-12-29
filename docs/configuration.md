@@ -134,7 +134,8 @@ server. The program can catch the error and continue.
 ## Files of a program
 
 - `await saveFile(name, data)` writes a file in `~/.toolscript-mcp/files/<session>/` and returns its path. On Linux and
-  macOS, only your user account can read it. toolscript-mcp does not delete these files.
+  macOS, only your user account can read it. A folder that no session used for 7 days is removed:
+  see [Old files of saveFile](#old-files-of-savefile).
 - `await readFile(path)` reads only the files that `saveFile` wrote in the same session, as text.
 - `await readFile(path, "base64")` gives the bytes of an attachment file (see "Non-text results") as base64 text, so a
   program can pass an image to another tool. It reads only a file that a tool result of this session wrote, up to
@@ -163,6 +164,23 @@ and unhandled when the program ends is the error of the run, also when the progr
 left to wait for, the run ends with that error at once.
 This holds for a `call()` that the program never awaits. To ignore a failed call, write `call(...).catch(() => {})`.
 
+### Old files of saveFile
+
+toolscript-mcp removes a session folder under `~/.toolscript-mcp/files/` when nothing in it changed for 7 days. Copy a
+file that you want to keep to another folder.
+
+- A server does this one time, 20 minutes after it starts. A session shorter than that removes nothing. One start
+  removes at most 100 folders.
+- A running server, and a `toolscript-mcp run`, keeps its own folder new, so it is never removed.
+- A server of version 1.1.6 or earlier does not do that. If such a session runs and wrote no file for 7 days, its files
+  go. `readFile` then fails as for a missing file, and the next `saveFile` makes the folder again.
+- Only regular files directly in a folder that toolscript-mcp made are removed, and then the folder. A folder that
+  holds a folder or a link, or more than 5,000 files, stays. So does a link or a file with another name in `files/`.
+- A file that another program holds open, as Excel does on Windows, stays, with the files after it in that folder. A
+  later start tries again. If some files of the folder were already removed, the folder counts as new, so that try
+  comes after 7 more days.
+- `TOOLSCRIPT_FILES_KEEP=1` turns the removal off for that server. It is an environment variable, not a config key.
+
 ## State between programs
 
 A program can leave a value for a later program of the same session. Save it with `saveFile`, then read it back by its name:
@@ -178,8 +196,8 @@ return state.done.length
 The result of a run that saved a file says so in one line. After untrusted content, that line gives a count and no name.
 The line leaves out a file over 4 MiB, because `readFile` cannot load it.
 
-- A session keeps at most 256 file names and 268,435,456 characters in these files. Attachment files do not count.
-- No file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
+- A session keeps at most 4,096 file names and 268,435,456 characters in these files. Attachment files do not count.
+- While the session runs, no file leaves by itself. Past a limit, `saveFile` fails: write over a name that you saved.
 - `readFile` loads at most 4 MiB, so keep a value that you read back below that size.
 - If two programs write one name, the last write wins. There is no merge. Each read gets one whole value.
 - Await each `saveFile`. A write that did not start when its run ended, was cancelled or timed out is dropped.
@@ -421,140 +439,8 @@ Aliases change search only. The policy and approvals still apply to the real too
 
 ## Virtual servers
 
-A virtual server is a named set of the servers in your config, and of their tools. A client entry picks one, and the model
-sees no other server and no other tool.
-Use one for each environment or account. There is nothing to run or host.
-
-```json
-{
-  "mcpServers": {
-    "grafana-sit": { "command": "npx", "args": ["-y", "grafana-mcp"] },
-    "grafana-uat": { "command": "npx", "args": ["-y", "grafana-mcp"] },
-    "tracker": { "type": "http", "url": "https://tracker.example.com/mcp" }
-  },
-  "virtual": {
-    "sit": { "servers": { "grafana-sit": {}, "tracker": {} } },
-    "uat": {
-      "description": "Work, UAT",
-      "servers": { "grafana-uat": {}, "tracker": { "tools": ["get_*", "search_*", "add_comment"] } },
-      "policy": [{ "match": "mcp__tracker__add_comment", "action": "ask" }]
-    }
-  }
-}
-```
-
-The names and URLs are examples. Add the flag to the client entry, then restart the client:
-
-```json
-{ "command": "npx", "args": ["-y", "toolscript-mcp", "--virtual", "uat"] }
-```
-
-If it is hard to change the arguments, set `TOOLSCRIPT_VIRTUAL=uat`. The flag wins over the variable.
-A variable that is set but empty stops the start: unset it, or name a view.
-
-- A name has 1 to 32 lower-case letters, digits and hyphens.
-- A view has `servers`, with optional `description`, `policy` and [`tools`](#saved-functions-as-tools).
-- A server entry is `{}` or takes `from` and a `tools` list.
-- The `tools` list of a server holds globs over the tool name alone, without `mcp__<server>__`. Only `*` is special, and case counts.
-  A tool that no glob matches gets the answer for a name that the server does not list. A tool that the server adds later
-  is in the view when a glob matches it.
-- The `policy` of a view takes `deny` and `ask` only. The stricter of it and the `policy` of the config wins. No `allow`
-  rule lifts an `ask` of a view: the person is asked before the run, for a name that the program writes as a string.
-- List `workspace` to keep the built-in [Workspace](workspace.md) in a view.
-- Only the servers of the view start. A call to another server gets the answer for a name that no server lists.
-- A saved function is left out when its code holds the key of a server outside the view as a word. Comments count.
-  The same holds for a function that it takes from `lib`. One line on stderr names it.
-- A `mcp__<key>__` name of such a server in its description leaves it out too. Plain words there do not.
-- A saved function that writes the full name of a hidden tool (`mcp__<key>__<tool>` or `tools.<key>.<tool>`) is left
-  out too. A bare tool name does not: the call itself is refused. After a `snake_case` name of the view, `.items`,
-  `-based` or `/other` reads as prose.
-- The `policy` of the config applies as before. A view never lets a tool run with less approval.
-- ToolScript's own errors and Workspace tool descriptions name only tools that the view has.
-- A bullet of a bundled hint that names a tool the view hides is left out. Your own hint files stay whole.
-- Text of others is not rewritten. A hint file that applies to a server of the view shows whole, and the description of a tool is the
-  server's own. Such text can name other servers and tools.
-- An unknown name, or a fault in any view, stops the start. The error lists the views that you have.
-- With `TOOLSCRIPT_VIRTUAL` set, `doctor`, `tools` and `login` cover the view only. `doctor` warns about a rule or a
-  glob of the view that matches no tool of a server.
-- Each [run log](#run-log) line of a view has `virtual`. A call that a rule of the view stopped has `view`, and `runs`
-  says so.
-- `run --virtual <name>` and `tools <server> --virtual <name>` use a view in a shell. So does `TOOLSCRIPT_VIRTUAL` with `run` and `functions try`.
-- `virtual list` shows the views, and `virtual check` shows their problems. See [virtual list and virtual check](cli.md#virtual-list-and-virtual-check).
-
-### One name for twins
-
-`from` gives a server of a view another name. The key is the name that the model sees, and `from` is the key in `mcpServers`.
-
-```json
-"virtual": {
-  "sit": { "servers": { "grafana": { "from": "grafana-sit" } } },
-  "uat": {
-    "servers": { "grafana": { "from": "grafana-uat" } },
-    "policy": [{ "match": "mcp__grafana-uat__delete*", "action": "deny" }]
-  }
-}
-```
-
-One saved function that calls `mcp__grafana__list_things`, and one hint file with `servers: [grafana]`, now serve both
-environments. A hint file with `identify` matches by the tool names, as before.
-
-| Uses the name of the view | Uses the key in `mcpServers` |
-| --- | --- |
-| Calls, `search_tools`, results, the instructions, Skills | `policy`, of the config and of a view |
-| Saved functions and the `servers` line of a hint file | The approval prompt and the run log |
-| A hint that the model proposes with `add_hint` | `allow` lines, `login`, `tools`, `doctor` |
-
-- A server has one name in a view. `workspace` keeps its name, and no server takes the name `toolscript`.
-- Inside the view, the key of a renamed server is a name that no server lists. A saved function that writes it is left out.
-- A rule of a view must name a server by its key. A rule that matches only by the view name is a fault, such as
-  `*__grafana__delete*` where `grafana` is `grafana-uat`. The key is what rules read.
-  For a word of a tool name that is also a view name, start the rule with `mcp__*__`, as `mcp__*__*search*`.
-- A new name must differ from each server key and each other name of the view. Case, hyphens and
-  underscores do not count, as when a hint file compares a server name.
-- A refusal names the tool by the name of the view, and the rule or the `allow` line by the key. So the model reads that
-  one key. The reason that a server did not connect can also name it, in its `login` command.
-- A rule of the config that names a server by a view name matches nothing.
-- A hint file that names only the key of a renamed server does not show in that view. Give it the name of the view too.
-- `TOOLSCRIPT_TASK_ELICIT_SERVER` and `TOOLSCRIPT_BACKGROUND_SERVER` take the key.
-
-Before you add `virtual`, update each client entry that reads this config. 1.1.6 and older do not start with that key.
-
-### Saved functions as tools
-
-A view can offer a saved function as a tool of its own. A job that comes back is then one call with a schema: no search and no program.
-The key `tools` maps a tool name to a [saved function](#saved-functions):
-
-```json
-{
-  "virtual": {
-    "uat": {
-      "servers": { "grafana-uat": {}, "tracker": {} },
-      "tools": {
-        "open_tickets": "openTickets",
-        "errors_last_hour": {
-          "function": "errorsLastHour",
-          "input": { "type": "object", "properties": { "service": { "type": "string" } }, "required": ["service"] }
-        }
-      }
-    }
-  }
-}
-```
-
-- `tools/list` of the view holds each one with the description of its function and `input` as its schema. With no `input`, the schema is an
-  open object, and the description names the parameters as the code writes them.
-- A call runs `return await lib.<name>(<arguments>)` as `run_code` does: the same check, policy, guard, approval prompt, result and
-  run-log line. The function has the rights of the view and no more.
-- `input` is a JSON schema of 2020-12 of an object. Its `type` is `object` or absent. `anyOf`, `oneOf` and `allOf` go below
-  `properties`, and `$async` is refused. A name or a value with an invisible character is refused. A `description` or `title` is
-  cleaned.
-- Arguments that do not fit `input` are refused, and the function does not run. A key `__proto__` is refused too.
-- A view has at most 8 tools. A name has 1 to 64 letters, digits, underscores and hyphens, and is not `run_code`, `search_tools` or
-  `add_hint`. Together, the tools take at most 4,000 characters of the tool list.
-- The functions are read one time, at the start. Restart the client after you change one.
-- A function that is missing, skipped or left out of the view stops the start. So does an `input` that is not a JSON schema.
-- `virtual check` and `doctor` name a tool that cannot be served, and start no server for that. `run --virtual` does not read `tools`.
-- Without `--virtual`, the map does nothing.
+A virtual server is a named set of the servers in your config, and of their tools. A client entry picks one.
+For the set-up and the rules, see [Virtual servers](virtual.md).
 
 ## The folder of a server
 
@@ -618,7 +504,7 @@ The files under `~/.toolscript-mcp` include:
 - `runs.jsonl` and `runs.1.jsonl`: the run log.
 - `oauth/`: the tokens of `login`.
 - `onboard.json`: the checkpoint of [onboard](cli.md#onboard). It holds an attempt id, a state, a server key and the path of the config, and no secret.
-- `files/<session>/`: the files of `saveFile`.
+- `files/<session>/`: the files of `saveFile`, kept 7 days.
 - `learned/shapes.json`: the learned shapes.
 - `learned/tools.json`: the last tool list of each lazy server, as a hash of its launch and its tools.
 

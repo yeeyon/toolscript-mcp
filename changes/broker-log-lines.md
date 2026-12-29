@@ -1,1 +1,0 @@
-- On Windows, two shared-server brokers that start or stop at the same moment both keep their lines in `broker.log`.

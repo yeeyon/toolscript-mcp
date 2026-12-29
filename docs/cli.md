@@ -157,7 +157,7 @@ checks come in this order:
 3. `servers`: doctor connects to each server in parallel. Each line shows the tool count, the login command or the
    reason of the failure. It marks each server with `"untrusted": true`. With `TOOLSCRIPT_PROTOCOL=auto`, which is the default, a connected line ends
    with the protocol of the link, `2026-07-28` or `the old protocol`. After a fallback it names the cause in fixed words.
-   For common `npx` and `uvx` commands, doctor also checks the configured reference server versions.
+   For common `npx` and `uvx` commands, also behind `cmd /c`, doctor also checks the configured reference server versions.
    It warns about old or unpinned [Filesystem, Fetch and Git versions](install.md#configure-downstream-servers).
    The Git trust warning also applies to the latest version.
    This check reads the command arguments. It does not verify installed versions or prevent startup.
@@ -560,7 +560,7 @@ The output is `ok` or `failed` with the seconds, the calls for each tool, the re
 
 ## virtual list and virtual check
 
-These commands read the [virtual servers](configuration.md#virtual-servers) of the config. They need package 1.1.7 or later. They start no server and write nothing.
+These commands read the [virtual servers](virtual.md) of the config. They need package 1.1.7 or later. They start no server and write nothing.
 
 - `toolscript-mcp virtual list [--config <path>]` prints one line for each view: name, number of servers, number of tools and description.
 - `toolscript-mcp virtual check [<name>] [--config <path>]` prints the problems of the views.
@@ -624,7 +624,7 @@ For a tool that `allow` can permit, the refusal prints the `allow` command. That
 
 Without `--writes`, a program that names a tool that its server does not mark read-only does not run. `--writes` does not change the policy.
 
-The command connects only the servers whose tools the code names as literals. It starts no login. A server with OAuth needs `toolscript-mcp login <server>` on the same machine first. A run writes one line to the run log, so `runs` and `gain` count it. `"log": false` turns this off. The files of `saveFile` stay in `~/.toolscript-mcp/files/`, as in a session.
+The command connects only the servers whose tools the code names as literals. It starts no login. A server with OAuth needs `toolscript-mcp login <server>` on the same machine first. A run writes one line to the run log, so `runs` and `gain` count it. `"log": false` turns this off. The files of `saveFile` go to `~/.toolscript-mcp/files/`, as in a session, and a server [removes them after 7 days](configuration.md#old-files-of-savefile).
 
 A program has the time limit of a session, `sandbox.timeoutSeconds`. `--timeout` sets another limit for the whole program, from 1 to 3600 seconds. At the limit, the run exits 1. The limit covers the program. The connect to the servers comes before it and takes at most 30 seconds. The limit of a single call, `sandbox.callTimeoutSeconds`, does not change. The built-in Workspace takes its root from the folder where you run the command.
 

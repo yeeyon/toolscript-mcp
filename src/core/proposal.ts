@@ -62,6 +62,8 @@ const refuse = {
   why: `Refused: why must be one line of 1 to ${PROPOSE_WHY_MAX} characters with no control or format character.`,
   tools: `Refused: tools holds at most ${PROPOSE_TOOLS_MAX} names of 1 to ${PROPOSE_TOOL_MAX} characters from A-Z, a-z, 0-9, _, ., * and -.`,
   name: 'Refused: the server and the tools make a file name that is too long or that Windows reserves.',
+  missing: (tool: string) =>
+    `Refused: there is no tool ${tool.slice(0, 128)}. Name only tools that search_tools shows.`,
 } as const
 
 const lineProblem = (value: string, max: number): boolean => value === '' || value.length > max || UNSAFE.test(value)
@@ -76,10 +78,15 @@ export const nameProblem = (name: string): string | undefined =>
 const sortedUnique = (tools: readonly string[]): string[] =>
   [...new Set(tools)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 
-/** The input of `add_hint` after `parseInput`, checked against the server keys of the config. The file name is `hintFileName` of the server alone: the tools are in the bullet, never in a name. */
+/**
+ * The input of `add_hint` after `parseInput`, checked against the server keys of the config. The file name is `hintFileName`
+ * of the server alone: the tools are in the bullet, never in a name. `missing`, in a virtual server: the first full tool
+ * name of a text that the view does not have.
+ */
 export const checkProposal = (
   input: { readonly server: string; readonly text: string; readonly why: string; readonly tools: readonly string[] },
   keys: ReadonlySet<string>,
+  missing?: (text: string) => string | undefined,
 ):
   | { readonly ok: true; readonly fields: Fields; readonly fileName: string }
   | { readonly ok: false; readonly reason: string } => {
@@ -90,6 +97,8 @@ export const checkProposal = (
   if (lineProblem(why, PROPOSE_WHY_MAX)) return { ok: false, reason: refuse.why }
   if (toolsProblem(input.tools)) return { ok: false, reason: refuse.tools }
   const tools = sortedUnique(input.tools)
+  const gone = missing?.([text, why, ...tools].join('\n'))
+  if (gone !== undefined) return { ok: false, reason: refuse.missing(gone) }
   const fileName = hintFileName(input.server, [])
   const bad = nameProblem(fileName)
   if (bad !== undefined) return { ok: false, reason: bad }

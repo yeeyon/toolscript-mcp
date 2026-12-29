@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.1.7
+
+Give each client entry only the servers of its environment, and let Claude Code and Codex see the tools they need before they search.
+
+- **Before you add a view.** Update each client entry that reads the config to 1.1.7 first. 1.1.6 and older do not start with the key `virtual`.
+- **Virtual servers.** A view is a named set of the servers and tools of your config. Add it under [`virtual`](docs/virtual.md), then start a client entry with `--virtual <name>`.
+  Only those servers start, and the model sees no other. A view cannot call a server outside it. A shell tool or a bridge inside a view can still reach other systems.
+  In a test on Windows, a view of 3 of 14 small servers used 137 MB instead of 384 MB, and 8 processes instead of 30.
+- **Rules and names of a view.** A view can hold some tools of a server and add `deny` and `ask` rules. It never lets a tool run with less approval than the config does.
+  It can give a server another name, so one saved function and one hint file serve two environments.
+- **Your own tools.** A view can offer a [saved function as a tool](docs/virtual.md#saved-functions-as-tools). In a test, a repeated job as a tool cost 23% less than the same job with the whole config.
+- **Views in a shell.** `run`, `tools` and `functions try` take a view. [`virtual list` and `virtual check`](docs/cli.md#virtual-list-and-virtual-check) show the views and their problems and start no server.
+- **Tools up front.** Claude Code and Codex read [the tools that they need](docs/show-tools.md) before they search: every tool of a small catalog, or the tools of a big one that a program called before.
+  A task then takes fewer model requests. The start waits up to 1 second for servers that are still connecting. The text can hold key names of earlier results. `TOOLSCRIPT_INLINE=0` turns it off.
+- **Workspace.** `read_image` gives a program a PNG, JPEG, GIF or WebP file of at most 4 MiB, and the model sees it up to 3,750,000 bytes.
+  A client that gives no project folder, such as Codex, now gets Workspace too: on its start folder, when that is inside a configured root.
+- **State between programs.** A later program of the session reads a file of `saveFile` with [`readFile(name)`](docs/configuration.md#state-between-programs). A session keeps at most 4,096 names and 268,435,456 characters.
+- **Old files are removed.** A server removes the [`saveFile` folders](docs/configuration.md#old-files-of-savefile) that no session used for 7 days, 20 minutes after it starts. The first runs after the update remove the old folders of earlier versions.
+  Copy a file that you want to keep to another folder. `TOOLSCRIPT_FILES_KEEP=1` turns the removal off. A session of 1.1.6 or earlier that still runs does not mark its folder as used.
+- **Errors.** An error shows more of what helps: a path, a host, a short URL, a region, and a whole sign-in link. A URL value that is not clearly harmless is hidden.
+  Put each secret under a name with `token` or `secret`. A reply over 10 MiB now says that it was too large.
+- **Policy.** On a legacy connection, the policy is read again after you answer an approval prompt, and the run goes by it.
+- **Saved functions.** `search_tools` and the skill of a function name the `toolscript-mcp run --fn <name>` command, for a script, a git hook, CI or a schedule.
+- **Checks of the setup.** `doctor` warns about old or unpinned Git and Filesystem servers. `onboard tasks --apply` refuses more client entries that pin an old version.
+- **Smaller.** The last progress update of a call arrives with its reply. A short session saves the tool lists of its lazy servers. A late failure of a call that nothing awaits is reported.
+  On Windows, `saveFile` no longer fails with `EPERM` when a program reads the same name.
+- **Codex.** `init` and [Install](docs/install.md) name an optional setting, `omit_tools_from`, that loads the toolscript tools with no tool search. `init` never writes it.
+
 ## 1.1.6
 
 Run a saved program with no model, and give a long build or test run its own task.

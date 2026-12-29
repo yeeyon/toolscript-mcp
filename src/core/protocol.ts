@@ -1142,9 +1142,9 @@ export const fileNameError = (name: string): string | undefined =>
     ? undefined
     : `saveFile: "${name.slice(0, 60)}" is not a file name; use a name with no folder, such as "issues.csv"`
 
-// State between programs (issue #90) is a file of saveFile, read back by its name. No file leaves by itself: past a
-// cap the write fails.
-export const SAVE_CAPS = { names: 256, chars: 268_435_456 } as const
+// State between programs (issue #90) is a file of saveFile, read back by its name. While the session runs, no file
+// leaves by itself: past a cap the write fails.
+export const SAVE_CAPS = { names: 4096, chars: 268_435_456 } as const
 export type SavedCaps = { readonly names: number; readonly chars: number }
 
 /**

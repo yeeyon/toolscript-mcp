@@ -1707,14 +1707,202 @@ const encodings = (value: string): string[] => {
 }
 
 /**
+ * True for a value of common characters with two or more runs of letters and digits, each run a word or a short
+ * number, and with no secret that the rules for args find.
+ */
+const isPlain = (value: string): boolean => {
+  // Nothing longer than the longest environment variable of Windows is read, so the test stays quick.
+  if (value.length > 32_767 || !/^~?[A-Za-z0-9 /\\.\-_:,;=()+*]*$/.test(value)) return false
+  const words = value.split(/[^A-Za-z0-9]+/).filter(r => r !== '')
+  const word = /^(?:\d{1,11}|[A-Za-z]{1,24}|(?=.{1,7}$)[A-Za-z\d]+|(?=.{1,16}$)[A-Za-z]+\d{1,4})$/
+  if (words.length < 2 || !words.every(r => word.test(r))) return false
+  // Two runs with a digit before a letter are a key, and one is enough in a URL: `/hooks/T01ABCD/x9y8z7w`.
+  if (words.filter(r => /\d[A-Za-z]/.test(r)).length >= (value.includes('://') ? 1 : 2)) return false
+  return hideArgSecrets([value]).secrets.length === 0
+}
+
+// The start of a path: a drive, `/`, `~/`, `./` or `\\`. A list of paths splits at `;` and at a `:` that names no drive.
+const PATH_FORM = /^(?:[A-Za-z]:[\\/]|~?\/|\.\/|\\\\)/
+const PATH_LIST = /;|(?<!(?:^|;)[A-Za-z]):/
+// A host name in lower case, with a dot and an optional port.
+const HOST_FORM = /^(?:[a-z0-9-]+\.)+[a-z]{2,24}(?::\d{1,5})?$/
+// A URL with a host in lower case and a path of short lower-case words and versions, or a short number at its end.
+const URL_FORM = /^[A-Za-z][\w+.-]*:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/(?:[a-z]{1,12}|v\d{1,3}))*(?:\/\d{1,2})?\/?$/
+// The last part of a name of an env variable or a header that says that its value is no secret.
+const PLAIN_NAME_PART =
+  /^(?:region|zone|location|profile|model|tenant|env|environment|stage|lang|locale|tz|timezone|level|version|accept)$/
+
+/** True when a value reads as paths or as a host. */
+const isPathOrHost = (value: string): boolean =>
+  value
+    .split(PATH_LIST)
+    .filter(p => p !== '')
+    .every(p => PATH_FORM.test(p)) ||
+  (HOST_FORM.test(value) && !/\d[a-z]/.test(value))
+
+/** True when the name of an env variable or a header says that its value is no secret. */
+const isPlainName = (name: string): boolean => {
+  const parts = name.split(/[_-]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map(p => p.toLowerCase())
+  return PLAIN_NAME_PART.test(parts.at(-1) ?? '') || /^(?:content-type|user-agent)$/.test(parts.slice(-2).join('-'))
+}
+
+/** True for a long value that shows in a reason: it reads as no secret, and its form or its name says what it is. */
+const isReadable = (name: string, value: string): boolean => {
+  if (/token|secret|hook|passw|credential/i.test(value) || !isPlain(value)) return false
+  // A URL shows by its own form only.
+  if (value.includes('://')) return URL_FORM.test(value)
+  if (isPathOrHost(value)) return true
+  // Under such a name, `name:password` and an assignment stay hidden.
+  return isPlainName(name) && !value.includes('=') && !/^[^\s:/\\]+:(?=\S*\d)(?=\S*[A-Za-z])[^\s:/\\]+$/.test(value)
+}
+
+// The parameters of a sign-in link: long and random by design, and the person must get the link whole.
+const SIGN_IN_PARAM =
+  /^(?:response_type|client_id|redirect_uri|request_uri|(?:user_)?scopes?|state|nonce|code_challenge(?:_method)?|(?:login|consent)_challenge|login_hint|claims|resource|audience|prompt|user_code)$/i
+// A part of a parameter name that holds a secret, also at the end of a longer part such as `accesstoken`.
+const SECRET_PART =
+  /(?:token|secret|pass(?:word|wd|phrase|code|key)?|pwd|pswd|sessid|sessionid|authorization|authcode|(?:api|app|access|secret|auth|private|license|encryption)key)$|^(?:pw|pat|sig|sas|signature|bearer|credentials?|creds|cookie|dsn|otp|pin|ticket|hmac|verifier|jwt|assertion|sid|mfa|totp)$/
+// The part before `key` that makes it a secret, so `apiKey` is one and `projectKey` is not.
+const KEY_KIND = /^(?:api|access|secret|private|shared|auth|client|master|account|subscription|app|signing|license)$/
+
+/** True when the name of a URL parameter says that it holds a secret. It reads the parts of the name, not substrings. */
+const isSecretParam = (name: string): boolean => {
+  // `***` stands where a value of the config was, so the name can no longer be read.
+  if (name.length > 100 || name.includes('***')) return true
+  const parts = (name.includes('%') ? decoded(name) : name)
+    .split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)
+    .filter(p => p !== '')
+    .map(p => p.toLowerCase())
+  return (
+    ['code', 'key', 'p'].includes(parts.join(' ')) ||
+    /(?:auth|session)$/.test(parts.at(-1) ?? '') ||
+    /(?:session id|(?:auth|verification|invite|time|access|sms|security|recovery) code)$/.test(parts.join(' ')) ||
+    parts.some((p, i) => SECRET_PART.test(p) || (p === 'key' && KEY_KIND.test(parts[i - 1] ?? '')))
+  )
+}
+
+// A word of letters, a number of at most 6 digits, or a version such as `v2`.
+const PLAIN_PART = /^(?:[A-Za-z]{1,24}|\d{1,6}|v\d{1,3})$/
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d(?::|%3A)\d\d(?::|%3A)\d\d(?:\.\d{1,9})?(?:Z|(?:[+-]|%2B)\d\d(?::|%3A)\d\d)?$/i
+// The cache stamp of a dev server, with the line and column that a stack trace puts after it.
+const BUILD_TIME = /^\d{13}(?::\d{1,6}){0,2}$/
+// A bare part that reads as an anchor, such as `issuecomment-1234567890`.
+const ANCHOR = /^[A-Za-z]{1,24}\d{0,12}(?:[-_.](?:[A-Za-z]{1,24}\d{0,12}|\d{1,12}))+$/
+
+/**
+ * True when a value of a URL, or with no `name` a bare part, can show. All else is hidden: a value shows only as a
+ * sign-in parameter, or as a few words and short numbers under a name with no secret.
+ */
+const showsInUrl = (name: string | undefined, value: string, depth: number): boolean => {
+  if (value === '') return true
+  if (name !== undefined && SIGN_IN_PARAM.test(name)) {
+    let plain = value.replaceAll('\\/', '/')
+    for (let i = 0; i < 3; i++) plain = decoded(plain)
+    // A URL in the value is read by the same rules: its login, its parameters and the words of its path.
+    const at = plain.indexOf('://')
+    if (at < 0 && !plain.startsWith('/')) return true
+    const path = plain
+      .slice(at < 0 ? 0 : at + 3)
+      .replace(/[?#].*/s, '')
+      .split('/')
+      .slice(1)
+    return depth < 2 && !path.some(isSecretWord) && hideTextUrls(plain, depth + 1) === plain
+  }
+  if (value.length > 200 || (name !== undefined && isSecretParam(name))) return false
+  if (ISO_TIME.test(value) || (/^[tv]$/.test(name ?? '') && BUILD_TIME.test(value))) return true
+  if (name === undefined) return ANCHOR.test(value) || /^[A-Za-z]{1,24}$/.test(value)
+  const parts = value.split(/[-_.,+]|%20/)
+  return parts.length <= 8 && parts.every(p => PLAIN_PART.test(p))
+}
+
+// Where a URL begins: `://`, also as `:\/\/` or percent-encoded, or a path that starts with `/` and has `?name=`.
+const URL_START = /:(?:\\?\/){2}|%(?:25)*3A(?:%(?:25)*2F){2}|(?<![^\s"'`(<>])\/[^\s"'`(<>?#]*(?=\?[\w.%[\]-]+=)/gi
+// Where it can end: white space, CJK punctuation, a closing quote, a closing XML tag or a JSON escape of one of these.
+const URL_END = /[\s\u3000-\u303f\uff00-\uff65]|(?:\\"|["'])(?=[\s,:}\]).;>\\]|$)|<(?=[/!])|\\(?=[nrt])/g
+// A line break before `&name=` splits a URL and does not end it.
+const URL_GOES_ON = /(?:\s|\\[nrt])+(?=&[\w.%-]+=)/y
+// The first `?` or `#` of a URL, what separates its parts, and `=`. The second of each is for a percent-encoded URL.
+const FIRST_MARK = [/[?#]/, /[?#]|%(?:25)*(?:3F|23)/i] as const
+const MARKS = [
+  /((?:\s|\\[nrt])*(?:&amp;|&#38;|\\u0026|[?&#;]))/,
+  /((?:\s|\\[nrt])*(?:&amp;|&#38;|\\u0026|[?&#;]|%(?:25)*(?:3F|26|23)))/i,
+] as const
+const EQUALS = [/=|\\u003d/i, /=|\\u003d|%(?:25)*3D/i] as const
+
+/** One URL with each value and bare part of its query and fragment hidden unless it can show. The names stay. */
+const maskUrlParts = (url: string, encoded: 0 | 1, depth: number): string => {
+  const from = url.search(FIRST_MARK[encoded])
+  if (from < 0) return url
+  const parts = url.slice(from).split(MARKS[encoded])
+  let out = url.slice(0, from) + (parts[0] ?? '')
+  // `://name:word` before the first mark is no host and port: a password that the mark cuts.
+  let hidden = encoded === 0 && /^:(?:\\?\/){2}[^/:@[]*:(?!\d{1,5}(?!\w))/.test(url.slice(0, from))
+  for (let i = 1; i < parts.length; i += 2) {
+    const mark = parts[i] ?? ''
+    const part = parts[i + 1] ?? ''
+    // A `#` after a hidden value can be a character of that value, so nothing after it shows.
+    if (hidden && (mark.endsWith('#') || mark.endsWith('23'))) return `${out}${mark}***`
+    let end = part.length
+    while (end > 0 && ')]}>,.;:!"\''.includes(part.charAt(end - 1))) end--
+    const equals = EQUALS[encoded].exec(part.slice(0, end))
+    const name = equals === null ? undefined : part.slice(0, equals.index)
+    const start = equals === null ? 0 : equals.index + equals[0].length
+    // After a hidden value, a bare part can be the rest of it.
+    const shows = !(hidden && name === undefined) && showsInUrl(name, part.slice(start, end), depth)
+    hidden ||= !shows
+    out += mark + (shows ? part : `${part.slice(0, start)}***${part.slice(end)}`)
+  }
+  return out
+}
+
+/**
+ * `text` with the user and password of each URL hidden, and each value of its query and fragment that is not clearly
+ * harmless. Text outside a URL stays, and so do the names, so a link and a JSON body stay whole.
+ */
+const hideTextUrls = (input: string, depth = 0): string => {
+  const text = input
+    // `://` or `:\/\/`. A quote that ends a JSON string ends the search for `@`. The count of quotes has a limit, so
+    // a long run of them cannot overflow the stack.
+    .replace(/(:(?:\\?\/){2})[^\s/?#"]*(?:"(?![,:}\]])[^\s/?#"]*){0,99}@/g, '$1***@')
+    // A password can hold `?` or `#`. Digits before one of them are a port.
+    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])[^\s/"]*(?:"(?![,:}\]])[^\s/"]*){0,99}@/g, '$1***@')
+    // `user:password` that a quote cuts off before its `@`: what follows the colon is no port.
+    .replace(/(:(?:\\?\/){2}[^\s/?#:@"'<>[\\]+:)(?!\d{1,5}(?!\w))[^\s/?#:@"'<>\\]+(?=")/g, '$1***')
+    // The login in a percent-encoded URL.
+    .replace(/(%3A%2F%2F)[^\s&"'%]*(?:%(?!2F|3F|23|40)[^\s&"'%]*)*%40/gi, '$1***%40')
+  let out = ''
+  let done = 0
+  let from = 0
+  for (;;) {
+    // The regexes are shared, and a sign-in value calls this function again, so each search sets its own place.
+    URL_START.lastIndex = from
+    const start = URL_START.exec(text)
+    if (start === null) return out + text.slice(done)
+    URL_END.lastIndex = start.index
+    let end = URL_END.exec(text)
+    while (end !== null) {
+      URL_GOES_ON.lastIndex = end.index
+      if (!URL_GOES_ON.test(text)) break
+      URL_END.lastIndex = URL_GOES_ON.lastIndex
+      end = URL_END.exec(text)
+    }
+    const stop = end?.index ?? text.length
+    from = Math.max(stop, start.index + 1)
+    const url = maskUrlParts(text.slice(start.index, stop), start[0].startsWith('%') ? 1 : 0, depth)
+    out += text.slice(done, start.index) + url
+    done = stop
+  }
+}
+
+/**
  * `text` with the secrets of the server replaced by `***`: a failed child's stderr can echo a token, and the reason
  * goes to the model. The secrets are the ones that hideArgSecrets finds in the args or the URL, the `env` and `headers`
- * values with a secret name or a secret word or of 12 characters or more, the OAuth client secret and its Basic
- * header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
+ * values with a secret name or a secret word, or of 12 characters or more unless isReadable, the OAuth client secret and
+ * its Basic header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
  * such value, each word of 8 or more in one ("Bearer <token>"), and the URL-decoded, URL-encoded and form-encoded
  * form of each, of 4 characters or more. A value in `more` and each of its forms count only with 8 or more. A number
  * shorter than 12 digits is never replaced, and a plain word only as a whole word, so `localhost:3000` stays readable.
- * Hide the user, password, query and fragment even on URLs absent from the config, such as a Git remote in a tool error.
+ * Last, hideTextUrls reads the URLs in the text, also those absent from the config, such as a Git remote in a tool error.
  */
 export const redact = (text: string, server: ServerConfig, more: readonly string[] = []): string => {
   const client = server.kind === 'http' ? server.oauth?.client : undefined
@@ -1724,7 +1912,9 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
       ...Object.entries(server.kind === 'stdio' ? server.env : server.headers),
       ...(server.kind === 'http' ? Object.entries(server.sigv4?.metadata ?? {}) : []),
     ].flatMap(([key, value]) => [
-      ...(SECRET_NAME.test(key) || isSecretWord(value) || value.length >= LONG ? [value] : []),
+      ...(SECRET_NAME.test(key) || isSecretWord(value) || (value.length >= LONG && !isReadable(key, value))
+        ? [value]
+        : []),
       ...hideArgSecrets([value]).secrets,
     ]),
     ...(client?.secret === undefined ? [] : [client.secret, basicCredentials(client.id, client.secret) ?? '']),
@@ -1749,5 +1939,5 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
           : t.replaceAll(v, '***'),
       text,
     )
-  return hidden.replace(/:\/\/[^\s/?#]*@/g, '://***@').replace(/:\/\/\S+/g, url => url.replace(/([?#]).*/, '$1***'))
+  return hideTextUrls(hidden)
 }

@@ -1077,7 +1077,7 @@ test('the line to end the turn shows only for a client with Tasks while the Work
   }
   assert.equal(await described({}, wsMeta), true)
   assert.equal(await described({}, { [CAP]: { roots: {} } }), false)
-  assert.equal(await described({}, { [CAP]: { extensions: { [ID]: {} } } }), false)
+  assert.equal(await described({}, { [CAP]: { extensions: { [ID]: {} } } }), true, 'no roots: the bound root')
   assert.equal(await described({ mode: null }, wsMeta), false)
   assert.equal(await described({ background: true, owner: 'absent' }, wsMeta), false)
 })

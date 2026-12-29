@@ -138,8 +138,11 @@ const CONFIG_TEXT = fs.readFileSync(configFile, 'utf8')
 class RecordingTransport {
   lines = []
   stderr = ''
+  constructor(config = configFile) {
+    this.config = config
+  }
   start() {
-    this.child = spawn(process.execPath, [MAIN, '--config', configFile], {
+    this.child = spawn(process.execPath, [MAIN, '--config', this.config], {
       env: SERVER_ENV,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -208,14 +211,14 @@ const benchCalls = tool =>
     .map(line => JSON.parse(line))
     .filter(c => c.tool === tool).length
 const leftDirs = () => fs.readdirSync(TMP).filter(f => f.startsWith('toolscript-'))
-// The starts and cancelled requests that a probe child of `client`'s server
-// wrote. The server of askingClient starts its own children.
-const probeEvents = (file, event) =>
+// The starts and cancelled requests that a probe child of `host` wrote, by default the server of `client`. The server
+// of askingClient starts its own children.
+const probeEvents = (file, event, host = transport) =>
   (fs.existsSync(`${file}.log`) ? fs.readFileSync(`${file}.log`, 'utf8') : '')
     .split('\n')
     .filter(Boolean)
     .map(line => JSON.parse(line))
-    .filter(e => e.event === event && e.ppid === transport.child.pid)
+    .filter(e => e.event === event && e.ppid === host.child.pid)
 
 before(async () => {
   assert.ok(fs.existsSync(MAIN), 'dist/host/main.js is missing: run npm run build first')
@@ -296,17 +299,42 @@ test('(d) a server that hangs does not block the search', async () => {
   assert.match(text, /- hang: still connecting\./, text)
 })
 
+// Its own host, so the 60 s window starts with this test and not with the suite: 60 s after the first attempt a 4th
+// one is right. An attempt is counted by its log line, not by child processes: an attempt whose probe with
+// server/discover gets no answer in 3 s starts a second child, on the old protocol.
 test('(i) a search connects again a server that closed, at most 3 times in 60 s', async () => {
-  let text = ''
-  for (let i = 0; i < 40 && !/- crash: .*tries again/.test(text); i++) {
-    text = await search('')
-    await new Promise(r => setTimeout(r, 300))
+  const file = path.join(dir, 'capped.json')
+  const cappedFile = path.join(dir, 'capped-probe.json')
+  const crash = { command: process.execPath, args: [PROBE, cappedFile, '--exit-after-list'] }
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { crash } }))
+  const host = new RecordingTransport(file)
+  const own = new Client({ name: 'e2e-capped', version: '0' })
+  await own.connect(host)
+  try {
+    const overview = async () =>
+      (await own.callTool({ name: 'search_tools', arguments: { query: '' } })).content[0].text
+    const reconnects = () => host.stderr.match(/crash: connecting again/g)?.length ?? 0
+    const starts = () => probeEvents(cappedFile, 'start', host).length
+    let text = ''
+    for (let i = 0; i < 40 && !/- crash: .*tries again/.test(text); i++) {
+      text = await overview()
+      await new Promise(r => setTimeout(r, 300))
+    }
+    assert.match(text, /- crash: the connection closed.*\. toolscript-mcp tries again on next use after \d+ s/, text)
+    assert.doesNotMatch(text, /mcp__crash__/, text)
+    // stderr is a pipe of its own, so a line can come after the reply.
+    for (let i = 0; i < 100 && reconnects() < 2; i++) await new Promise(r => setTimeout(r, 100))
+    assert.equal(reconnects(), 2, host.stderr)
+    const before = starts()
+    const second = host.stderr.match(/crash: the probe with server\/discover ended/g)?.length ?? 0
+    assert.ok(before >= 3 && before <= 3 + second, `${before} children for 3 attempts\n${host.stderr}`)
+    assert.match(await overview(), /- crash: .*tries again on next use after \d+ s/)
+    assert.equal(starts(), before, 'no attempt over the cap')
+    assert.equal(reconnects(), 2, host.stderr)
+  } finally {
+    await own.close()
+    await host.exited
   }
-  assert.match(text, /- crash: the connection closed.*\. toolscript-mcp tries again on next use after \d+ s/, text)
-  assert.doesNotMatch(text, /mcp__crash__/, text)
-  assert.equal(probeEvents(crashFile, 'start').length, 3, 'the start and 2 reconnects')
-  await search('')
-  assert.equal(probeEvents(crashFile, 'start').length, 3, 'no attempt over the cap')
 })
 
 test('(d) a config entry with an error fails alone, and search_tools shows the error', async () => {

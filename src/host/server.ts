@@ -40,7 +40,7 @@ import {
 } from '../core/catalog.ts'
 import { formatFunctions, functionsFor } from '../core/functions.ts'
 import { aliasKey, policyOf, type Config, type ServerKey } from '../core/config.ts'
-import { appPath } from '../core/paths.ts'
+import { filesFolder } from '../core/paths.ts'
 import {
   askText,
   declinedNote,
@@ -77,7 +77,7 @@ import { SHAPES_WAIT_MS, loadShapes, removeOrphans, schemaHash, within } from '.
 import { noteDropped, readFunctions, readHintFiles } from './skills.ts'
 import type { SkillHintFile } from '../core/skills.ts'
 import type { Roots } from './workspace/roots.ts'
-import { createRootsRound, declaresRoots } from './workspace/rootsround.ts'
+import { createRootsRound } from './workspace/rootsround.ts'
 import { createRootsState, processSealer, type Sealer } from './workspace/rootsstate.ts'
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], isError })
@@ -94,6 +94,8 @@ type Extra = CallExtra & {
   readonly progress?: RunProgress
   /** The saved functions of the run of a tool of a view. */
   readonly onlyFunctions?: ViewTools['functions']
+  /** That run's program with no arguments, for the check before the run. */
+  readonly checked?: string
 }
 
 type Round = {
@@ -241,6 +243,8 @@ export type Host = {
    * timer or listener is made, and closing the instance stops no run and removes no file.
    */
   readonly make: (era: Era) => HostServer
+  /** The folder of `saveFile` of this process. */
+  readonly filesDir: string
   /** Kills the sandbox of each run in flight and waits until its exchange dir is gone. */
   readonly stopRuns: () => Promise<void>
 }
@@ -349,7 +353,7 @@ export const createHost = (
       readHintFiles({ home, bundledDir: fileURLToPath(new URL('../../hints', import.meta.url)), log }),
       config.virtual,
     )
-  const filesDir = path.resolve(appPath(home, 'files', randomUUID()))
+  const filesDir = path.resolve(filesFolder(home), randomUUID())
   const stopping = new AbortController()
   const runs = new Set<Promise<unknown>>()
   // A client with Tasks can have a call moved to the background: by a command server, or by the Workspace.
@@ -376,7 +380,9 @@ export const createHost = (
   let policy = config.policy
   let declined: Policy | undefined
   type Prompter = (extra: Extra, message: string, subject: Subject) => Promise<Approval | 'unanswered'>
-  const reload = async (extra: Extra, prompt: Prompter): Promise<{ policy: Policy; note: string }> => {
+  // `skip`: a looser policy whose prompt got no answer in this run. It is not asked a second time in the run.
+  type Fresh = { readonly policy: Policy; readonly note: string; readonly unanswered?: Policy }
+  const reload = async (extra: Extra, prompt: Prompter, skip?: Policy): Promise<Fresh> => {
     const read = await fs.promises.readFile(configFile, 'utf8').then(policyOf, err => ({
       ok: false as const,
       errors: [`cannot read the config: ${errorText(err)}`],
@@ -391,6 +397,8 @@ export const createHost = (
     if (change === '') return { policy, note: '' }
     const note = policyChange(policy, read.policy, 'note')
     if (!onlyTightens(policy, read.policy, config.guards)) {
+      if (skip !== undefined && samePolicy(skip, read.policy))
+        return { policy, note: keptPolicyNote(configFile, note, 'decline'), unanswered: skip }
       // The prompt names every changed rule uncut. The log keeps the short form, and the note no text of the file.
       const answer = await prompt(
         extra,
@@ -409,7 +417,11 @@ export const createHost = (
         log(
           `the policy in ${configFile} was not applied, because it can let a tool run with less approval (${change}): ${why}`,
         )
-        return { policy, note: keptPolicyNote(configFile, note, answer === 'unsupported' ? answer : 'decline') }
+        return {
+          policy,
+          note: keptPolicyNote(configFile, note, answer === 'unsupported' ? answer : 'decline'),
+          ...(answer === 'unanswered' && { unanswered: read.policy }),
+        }
       }
     }
     policy = read.policy
@@ -418,8 +430,8 @@ export const createHost = (
   }
   // One reload at a time: two runs never ask at once, and a run sees the answer to the prompt before it.
   let reloading: Promise<unknown> = Promise.resolve()
-  const freshPolicy = (extra: Extra, prompt: Prompter): Promise<{ policy: Policy; note: string }> => {
-    const fresh = reloading.then(() => reload(extra, prompt))
+  const freshPolicy = (extra: Extra, prompt: Prompter, skip?: Policy): Promise<Fresh> => {
+    const fresh = reloading.then(() => reload(extra, prompt, skip))
     reloading = fresh.catch(() => {})
     return fresh
   }
@@ -480,10 +492,10 @@ export const createHost = (
   }
 
   const make = (era: Era): HostServer => {
-    // A modern connection has the Workspace once its client gave the roots (the roots round of its first call). With no way to ask
-    // (no roots in the hooks) it has none: the roots/list request does not exist in that era, and the bound root without them is
-    // wider than a client roots give. Its instructions say what they say for a Workspace that is not available, and its tools are
-    // not listed or callable.
+    // A modern connection has the Workspace once the roots round of its first call settled: with the roots of its client, or with
+    // none for a client that declares none. With no way to ask (no roots in the hooks) it has none: the roots/list request does
+    // not exist in that era, and the bound root without them is wider than a client roots give. Its instructions say what they
+    // say for a Workspace that is not available, and its tools are not listed or callable.
     const noWorkspace = era === 'modern' && config.workspace !== undefined && rootsRound === undefined
     const instructions = serverInstructions([...config.servers.keys()], config.bridges, workspaceDown || noWorkspace)
     const mcp = new HostServer(
@@ -561,6 +573,7 @@ export const createHost = (
       background?: () => boolean,
     ): Promise<CallToolResult> => {
       const fresh = await freshPolicy(extra, prompt)
+      let unanswered = fresh.unanswered
       // No run starts on a root wider than the effective one: the prompt and the guard use the settled root. A modern
       // connection waits for none: it has no Workspace.
       const bound = noWorkspace ? undefined : await workspace
@@ -618,6 +631,14 @@ export const createHost = (
             },
           ),
         canAsk: () => canAsk(extra),
+        // A retry of a 2026-07-28 call reads the policy at its start; a legacy prompt is answered within the call.
+        ...(era === 'legacy' && {
+          reread: async () => {
+            const now = await freshPolicy(extra, prompt, unanswered)
+            unanswered = now.unanswered ?? unanswered
+            return now
+          },
+        }),
         ...(extra.progress !== undefined && { progress: extra.progress }),
         signal: AbortSignal.any([
           extra.signal,
@@ -647,6 +668,7 @@ export const createHost = (
         home,
         ...(workspaceRoot !== undefined && { workspaceRoot }),
         ...(extra.onlyFunctions !== undefined && { onlyFunctions: extra.onlyFunctions }),
+        ...(extra.checked !== undefined && { checked: extra.checked }),
         ...(hooks.attempt !== undefined && { attempt: hooks.attempt }),
       }
       const running = runCode(ctx, code)
@@ -683,12 +705,12 @@ export const createHost = (
     // add_hint is for a modern connection of a process with Skills on: an approved hint reaches a model only as a skill.
     const proposing = era === 'modern' && hooks.proposals === true
     // Only a client that takes tasks can have a call moved to the background. Another gets the receipt and must not wait for a result.
-    // The Workspace of a modern connection binds at the first call, after its roots: the list goes by the config, and by
-    // the roots that the client declares, as a client with no roots has no Workspace.
+    // The Workspace of a modern connection binds at the first call, after its roots, so the list goes by the config. The roots
+    // of the client do not count: with none, the Workspace takes the bound root.
     const follows = (capabilities: unknown): boolean =>
       modernTasks !== undefined &&
       supportsTasks(capabilities) &&
-      (hooks.backgroundServer !== undefined || (hooks.workspaceFollow === true && declaresRoots(capabilities)))
+      (hooks.backgroundServer !== undefined || hooks.workspaceFollow === true)
     onListTools(mcp, (capabilities, client) => {
       const tools = [
         ...listedFor(proposing).map(name => registration(name, follows(capabilities))),
@@ -767,12 +789,17 @@ export const createHost = (
         if (native !== undefined) {
           const made = await native.program(args)
           if (!made.ok) return text(made.reason, true)
-          return await run(made.code, { ...extra, onlyFunctions: hooks.viewTools!.functions })
+          return await run(made.code, { ...extra, onlyFunctions: hooks.viewTools!.functions, checked: made.checked })
         }
         // A proposal writes one file under hints/pending/ and nothing else: no approval round, no roots round, no policy check,
         // and no server is started, woken or waited for.
         if (proposing && name === PROPOSING) {
-          const r = await proposeHint(args, { home, keys: new Set(config.servers.keys()), states: view.states() })
+          const r = await proposeHint(args, {
+            home,
+            keys: new Set(config.servers.keys()),
+            states: view.states(),
+            ...(config.virtual !== undefined && { view: config.virtual }),
+          })
           return text(r.text, r.isError)
         }
         return text(`Unknown tool: ${name}`, true)
@@ -791,6 +818,7 @@ export const createHost = (
 
   return {
     make,
+    filesDir,
     stopRuns: async () => {
       tasks?.stop()
       stopping.abort()

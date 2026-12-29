@@ -324,7 +324,7 @@ With `auto`, toolscript-mcp first sends `server/discover` to each direct or lazy
 ## Why is there no approval prompt, no Workspace or no Skill on a 2026-07-28 connection?
 
 - **No approval prompt.** The client did not declare elicitation in its request. toolscript-mcp then refuses an `ask` call, and nothing runs. Add an `allow` rule, or use a client that can ask. See [Approval on a 2026-07-28 connection](docs/protocol.md#approval-on-a-2026-07-28-connection).
-- **No Workspace.** The client declared no roots. toolscript-mcp writes `Workspace: this connection has no Workspace, because the client gave no roots` to stderr. Set `TOOLSCRIPT_PROTOCOL=legacy` to get the bound root. See [Roots and the Workspace](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection).
+- **No Workspace.** The client declared `roots` and did not answer with them. toolscript-mcp writes `Workspace: this connection has no Workspace, because the client gave no roots` to stderr. Set `TOOLSCRIPT_PROTOCOL=legacy` to get the bound root. See [Roots and the Workspace](docs/protocol.md#roots-and-the-workspace-on-a-2026-07-28-connection).
 - **No Skill.** Run [`doctor`](docs/cli.md#doctor) and read the `skills` line. It says if Skills are off and why. Claude Code has more conditions: its version, your plan and a permission. See [Claude Code](docs/skills.md#claude-code).
 
 ## What do I try when setup fails?

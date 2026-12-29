@@ -19,7 +19,7 @@ import { HINTS_USAGE } from '../src/host/hints.ts'
 import { USAGE_CAP_KEY, USAGE_CAP_RANKED, USAGE_HEADING, USAGE_LINE, usageCutLine } from '../src/core/skills.ts'
 import { SKILL_OFF, SKILL_REASON } from '../src/core/functions.ts'
 import { markerLine, missLines, newCheckpoint, ONBOARD_USAGE, UNVERIFIED_LINE } from '../src/core/onboard.ts'
-import { NO_WORKSPACE_LINE } from '../src/host/workspace/rootsround.ts'
+import { NO_ROOTS_DECLARED_LINE, NO_WORKSPACE_LINE } from '../src/host/workspace/rootsround.ts'
 
 const ROOT = path.join(import.meta.dirname, '..')
 const page = (name: string) => fs.readFileSync(path.join(ROOT, name), 'utf8')
@@ -85,6 +85,7 @@ describe('the quoted strings of the 1.1.0 docs', () => {
       'the value is not repeated',
     )
     assert.ok(protocol.includes(`\`${NO_WORKSPACE_LINE}\``))
+    assert.ok(protocol.includes(`\`${NO_ROOTS_DECLARED_LINE}\``))
     assert.ok(faq.includes(`\`${NO_WORKSPACE_LINE}\``))
   })
 

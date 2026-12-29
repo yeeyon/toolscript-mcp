@@ -280,6 +280,36 @@ export const namedOutside = (view: Virtual, text: string, code = ''): string | u
   toolsNames(text).find(([server]) => !inView(view, server))?.[0] ??
   hiddenTool(view, text, code)
 
+/**
+ * The first full tool name `mcp__<server>__<tool>` that `text` writes and that the view does not have: its server or its
+ * globs leave it out, or its server lists no such tool. `listed` gives the tool names of a server in the view, or undefined
+ * when they are not known now. A pattern names no tool. A name also counts when a part of it that ends before `.`, `/` or
+ * `-` is a tool of the view, as in `.items` or `-based`. A hidden tool gets the answer of one that does not exist.
+ */
+export const missingName = (
+  view: Virtual,
+  text: string,
+  listed: (server: string) => readonly string[] | undefined,
+): string | undefined => {
+  const trimmed = (name: string) => name.replace(/[./:?-]+$/, '')
+  for (const match of text.matchAll(FULL_NAME)) {
+    const server = match[1]!
+    let tool = trimmed(match[2]!)
+    // The `*` and `_` of Markdown directly before the name close after it, so they are no part of a pattern or a name.
+    const marks = [.../[*_]*$/.exec(text.slice(0, match.index))![0]].reverse().join('')
+    if (marks !== '' && tool.endsWith(marks)) tool = trimmed(tool.slice(0, -marks.length))
+    // A bold phrase can open before other words and close after the name.
+    tool = trimmed(tool.replace(/\*\*$/, ''))
+    if (tool === '' || /[*$]/.test(tool)) continue
+    // The whole name, and each part that ends before a separator.
+    const parts = [tool, ...[...tool.matchAll(/[./-]/g)].map(cut => tool.slice(0, cut.index))]
+    const names = listed(server)
+    const has = (part: string) => inViewTool(view, server, part) && names?.includes(part) !== false
+    if (!parts.some(has)) return `mcp__${server}__${tool}`
+  }
+  return undefined
+}
+
 // Code can also mention a hidden key on its own, including the original key of a renamed server.
 const hiddenIn = (view: Virtual, f: SavedFunction, keys: ReadonlySet<string>): string | undefined =>
   keyIn(f.code, keys) ?? namedOutside(view, f.description, f.code)
@@ -289,6 +319,13 @@ const hiddenIn = (view: Virtual, f: SavedFunction, keys: ReadonlySet<string>): s
  * `shownAs` is the view name of a key that the view renames.
  */
 export type Dropped = (name: string, key: string, holder: string, shownAs?: string) => void
+
+/** Why a view leaves a saved function out, after its name: who holds the key or tool, and what it is (`Dropped` gives both). */
+export const leftOutWhy = (name: string, key: string, holder: string, shownAs?: string): string => {
+  const who = holder === name ? 'it' : `lib.${holder}, which it takes,`
+  const what = key.startsWith('mcp__') ? 'tool' : 'server'
+  return `${who} names the ${what} ${key}, ${shownAs === undefined ? 'outside it' : `which the view calls ${shownAs}`}`
+}
 
 /**
  * The saved functions that a view has: those where neither the function nor one that it takes from `lib` holds the key of a hidden

@@ -51,6 +51,7 @@ import {
   type SavedFunction,
 } from '../core/functions.ts'
 import { guardFind, guardedList, resolveGuarded, type GuardForm } from '../core/guard.ts'
+import { MAX_ROUNDS } from '../core/state.ts'
 import {
   approvalNote,
   checkCall,
@@ -59,6 +60,7 @@ import {
   interactiveNote,
   planRun,
   refusedReport,
+  samePolicy,
   type Asks,
   type UsedLib,
   type Guards,
@@ -219,6 +221,11 @@ export type RunContext = {
   readonly hintFiles?: () => readonly SkillHintFile[]
   /** Asks the person to approve the tools for one run. `libs`: the saved functions that the program uses, with their code. */
   readonly ask: (needed: Asks, code: string, libs: readonly UsedLib[]) => Promise<Approval>
+  /**
+   * The policy that stands now, read after the person accepted a prompt: a run whose policy is another one is checked again
+   * under it. Set where the prompt is answered within the call, on a legacy connection.
+   */
+  readonly reread?: () => Promise<{ readonly policy: Policy; readonly note: string }>
   /** True when the client can show an approval prompt. */
   readonly canAsk: () => boolean
   /** The opt-in follow of a background command (issue #91): only on a run that a modern client with Tasks made. */
@@ -270,6 +277,11 @@ export type RunContext = {
   readonly functions?: readonly SavedFunction[]
   /** The only saved functions of this run, when set: the ones that a tool of a view listed. No folder is read. */
   readonly onlyFunctions?: readonly SavedFunction[]
+  /**
+   * The program with no data in it, for a tool of a view: every check that reads code reads this text, and the sandbox runs
+   * the whole program. Absent: the checks read the program.
+   */
+  readonly checked?: string
   /**
    * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
    * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
@@ -332,7 +344,11 @@ type Ran = {
 }
 
 /** `known`: the tool names of the catalog before the run. A server that closes during the run has none at its end. */
-type Attempt = Ran & { readonly known: ReadonlySet<string> }
+type Attempt = Ran & {
+  readonly known: ReadonlySet<string>
+  /** The policy of the run, when it is not the one that the run started with. */
+  readonly policy?: Policy
+}
 
 const refused = (text: string, known: ReadonlySet<string>, calls: readonly CallLog[]): Attempt => ({
   result: { text, isError: true, images: [] },
@@ -371,6 +387,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
     outcome,
     known: before,
     follow,
+    policy: ranPolicy = ctx.config.policy,
   } = await attempt(ctx, code)
   let result = ordinary
   let calls = ran
@@ -425,7 +442,7 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
         }),
       // The log is the person's: it names each tool by the key of its server. A name that no server lists stays unwritten.
       calls: calls.map(c => ({
-        ...markView(c, ctx.config.policy, ctx.config.guards),
+        ...markView(c, ranPolicy, ctx.config.guards),
         tool: known.has(c.tool) ? renameTool(ctx.config.guards.renamed, c.tool) : 'unknown',
       })),
       known: new Set([...known].map(t => renameTool(ctx.config.guards.renamed, t))),
@@ -445,12 +462,14 @@ export const runCode = async (ctx: RunContext, code: string): Promise<RunResult>
  * with a wrong name or a denied tool never starts a sandbox, and the approval
  * prompt comes before the run's timer starts.
  */
-const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
-  const withNote = (text: string) => (ctx.policyNote === '' ? text : `${text}\n\n${ctx.policyNote}`)
+const attempt = async (ctx: RunContext, code: string, round = 1): Promise<Attempt> => {
+  let note = ctx.policyNote
+  const withNote = (text: string) => (note === '' ? text : `${text}\n\n${note}`)
   if (code.trim() === '') return refused(withNote('Error: code is empty.'), new Set(), [])
   // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
   // code of each function that it uses (and those use) alike: a function grants nothing, and a call in it is checked as one of the program.
-  const lib = mentionsLib(code) ? libOf(ctx, code) : []
+  const checked = ctx.checked ?? code
+  const lib = mentionsLib(checked) ? libOf(ctx, checked) : []
   // The prompt shows all the code that runs, so too much of it is refused before anything is asked.
   const libChars = lib.reduce((n, f) => n + f.code.length, 0)
   if (libChars > MAX_LIB_CHARS)
@@ -464,7 +483,7 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
       new Set(),
       [],
     )
-  const sources: Source[] = [{ text: code }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
+  const sources: Source[] = [{ text: checked }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
   const named = sources.flatMap(s => literalCalls(s.text).map(c => (s.lib === undefined ? c : { ...c, lib: s.lib })))
   const literal = named.filter(c => isCallable(c.tool, SERVER_NAME))
   // A program whose every `call` token is a call with a literal name of a server waits for those servers only. A
@@ -533,6 +552,18 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   if (plan.ask.length + plan.interactive.length > 0) {
     const answer = ctx.canAsk() ? await ctx.ask(plan, code, lib) : 'unsupported'
     if (answer !== 'accept') return refuse(refusedReport(plan, answer, guards))
+    const fresh = await ctx.reread?.()
+    // The reread speaks for the config as it stands now, also when the policy of the run is the same.
+    note = fresh?.note || note
+    if (fresh !== undefined && !samePolicy(policy, fresh.policy)) {
+      if (round >= MAX_ROUNDS)
+        return refuse(
+          'Error: the program did not run, because the policy changed after each approval. No call was made. Run it again when the config stays as it is.',
+        )
+      const next = { ...ctx, config: { ...ctx.config, policy: fresh.policy }, policyNote: fresh.note }
+      const ran = await attempt(next, code, round + 1)
+      return { ...ran, policy: ran.policy ?? fresh.policy }
+    }
   }
   if (ctx.signal.aborted) return refuse('Error: the server is shutting down. The program did not run.')
   const approved = new Set([...plan.ask, ...plan.interactive])
@@ -851,7 +882,7 @@ const execute = async (
     inViewTool(config.virtual, WORKSPACE_KEY, 'read' satisfies keyof typeof WORKSPACE_TOOLS)
   const limitSeconds = config.sandbox.timeoutSeconds
   // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
-  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+  const unloaded = [ctx.checked ?? code, ...lib.map(f => f.code)].some(reachesLib)
     ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
     : []
   const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
@@ -1581,9 +1612,14 @@ const execute = async (
     returned === undefined ? { files: [], unsearched: false } : returnedImages(returned),
   )
   const notes = [
-    approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards),
-    interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
-    outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
+    approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards, ctx.onlyFunctions !== undefined),
+    interactiveNote([...needPerson], ctx.canAsk() ? { written, fixed: ctx.onlyFunctions !== undefined } : 'cannot-ask'),
+    outcome?.t === 'error'
+      ? functionFixNudge(
+          failedLibNames(outcome.message, lib, ctx.checked ?? code, [...audits.values()]),
+          ctx.onlyFunctions !== undefined,
+        )
+      : '',
     outcome?.t === 'error' ? missingGlobalNote(outcome.message) : '',
     notFollowed === undefined ? '' : notFollowedLine(notFollowed),
   ]
