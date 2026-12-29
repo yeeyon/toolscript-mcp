@@ -1,4 +1,4 @@
-// The tools of a view that are saved functions (issue #203, docs/configuration.md): what tools/list holds for them and the program
+// The tools of a view that are saved functions (issue #203, docs/virtual.md): what tools/list holds for them and the program
 // of one call. A tool is only another spelling of `return await lib.<name>(<args>)`: the run checks it as any program.
 
 import { signatureOf, usedFunctions, type SavedFunction } from './functions.ts'

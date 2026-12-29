@@ -1,6 +1,6 @@
 - A virtual server is a named set of the servers of your config. Add it under `virtual`, then start a client entry with
   `--virtual <name>` or `TOOLSCRIPT_VIRTUAL=<name>`. Only those servers start, and the model sees no other.
-  See [Virtual servers](docs/configuration.md#virtual-servers).
+  See [Virtual servers](docs/virtual.md).
 - A virtual server can hold some tools of a server (`tools`, a list of globs) and add `deny` and `ask` rules (`policy`).
   It never lets a tool run with less approval than the config does.
 - A view can give a server another name (`"grafana": { "from": "grafana-uat" }`), so one saved function and one hint file

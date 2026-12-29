@@ -560,7 +560,7 @@ The output is `ok` or `failed` with the seconds, the calls for each tool, the re
 
 ## virtual list and virtual check
 
-These commands read the [virtual servers](configuration.md#virtual-servers) of the config. They need package 1.1.7 or later. They start no server and write nothing.
+These commands read the [virtual servers](virtual.md) of the config. They need package 1.1.7 or later. They start no server and write nothing.
 
 - `toolscript-mcp virtual list [--config <path>]` prints one line for each view: name, number of servers, number of tools and description.
 - `toolscript-mcp virtual check [<name>] [--config <path>]` prints the problems of the views.
