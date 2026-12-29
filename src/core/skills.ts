@@ -11,6 +11,7 @@ import {
   groupAt,
   parametersOf,
   piecesOf,
+  repeatLine,
   SKILL_OFF,
   signatureOf,
   type Group,
@@ -455,9 +456,15 @@ const functionParts = (
       const described = ownDescription(f.description)
       const call = callBlock(f)
       const head = [signatureLine(f), '', `${FENCE}js`, call, FENCE].join('\n')
-      const reading = [`Use it when: ${described.ok ? described.text : ''}`.trimEnd(), '', head, '', POLICY_LINE].join(
-        '\n',
-      )
+      const reading = [
+        `Use it when: ${described.ok ? described.text : ''}`.trimEnd(),
+        '',
+        head,
+        '',
+        POLICY_LINE,
+        '',
+        repeatLine('it', f.name, view?.name),
+      ].join('\n')
       const withCode = `${reading}\n\nThe code, for reading:\n\n${FENCE}js\n${clean(f.code)}\n${FENCE}`
       const body =
         withCode.length <= SKILL_BODY_CHARS

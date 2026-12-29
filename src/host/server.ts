@@ -342,7 +342,7 @@ export const createHost = (
   const savedFunctions = () => functionsInView(readFunctions(home, log), config.virtual, noteDropped)
   // The saved functions are read at each search, not at the start: a missing folder costs one failed readdir.
   const functionsText: Context['functions'] = (tools, query) =>
-    formatFunctions(functionsFor(savedFunctions(), tools, query))
+    formatFunctions(functionsFor(savedFunctions(), tools, query), config.virtual?.name)
   // The hint files are read at each search that can show them, not at the start: the bundled ones once for the process.
   const hintFiles: Context['hints'] = () =>
     viewHints(
