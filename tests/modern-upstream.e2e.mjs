@@ -223,11 +223,12 @@ for (const legacy of [true, false]) {
       const search = async () => textOf(await call('search_tools', { query: 'lookup' }))
       const before = await search()
       // The idle clock starts at the connect, so `lookup` can stop and start again before its first call. Only the stderr after
-      // the stop that left it asleep shows what the search and the denied call woke. No call here wakes it: a child gets 3
-      // starts in 60 s, and one more start would hold its next idle stop.
+      // the stop that left it asleep shows what the search and the denied call woke. A child gets 3 starts in 60 s. On a slow
+      // machine the reads above can use all three, and the host then holds the stop until a new start is possible.
       const stop = 'lookup: stopped after'
       const woken = 'lookup: started on first use'
-      await until('idle shutdown', () => host.stderr().lastIndexOf(stop) > host.stderr().lastIndexOf(woken))
+      const asleep = () => host.stderr().lastIndexOf(stop) > host.stderr().lastIndexOf(woken)
+      await until('idle shutdown', asleep, 75_000)
       const stopped = host.stderr().lastIndexOf(stop) + stop.length
       const after = () => host.stderr().slice(stopped)
       assert.equal(await search(), before)
