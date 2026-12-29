@@ -65,7 +65,8 @@ const setup = ({
     file,
     JSON.stringify({ mcpServers, policy: [...policy, { match: 'mcp__*', action: 'allow' }], ...extra }),
   )
-  return { home, file, tmp: tempDir('tmp') }
+  // The servers that answer at the start of a host. An `open` waits for them, so no case depends on the speed of the machine.
+  return { home, file, tmp: tempDir('tmp'), up: servers }
 }
 
 const envOf = (s, extra) => {
@@ -85,7 +86,7 @@ const envOf = (s, extra) => {
 }
 
 /** One host process and one client of the name `name` on one era. */
-const open = async (s, era, name, { env = {}, args = [], cwd } = {}) => {
+const open = async (s, era, name, { env = {}, args = [], cwd, up = s.up } = {}) => {
   const child = spawn(process.execPath, [MAIN, '--config', s.file, ...args], {
     env: envOf(s, { TOOLSCRIPT_PROTOCOL: era, ...env }),
     cwd,
@@ -95,8 +96,18 @@ const open = async (s, era, name, { env = {}, args = [], cwd } = {}) => {
   children.add(child)
   child.stdin.on('error', () => {})
   let stderr = ''
-  child.stderr.on('data', d => (stderr = (stderr + d).slice(-20_000)))
+  const waiting = new Set(up.map(k => `toolscript-mcp: ${k}: connected, `))
+  let connected
+  const ready = new Promise(resolve => (connected = resolve))
+  child.stderr.on('data', d => {
+    stderr = (stderr + d).slice(-20_000)
+    for (const line of waiting) if (stderr.includes(line)) waiting.delete(line)
+    if (waiting.size === 0) connected()
+  })
+  if (waiting.size === 0) connected()
   const exited = new Promise(resolve => child.once('close', resolve))
+  // The host connects at its start, so the first message of the client comes after its servers are up.
+  await within(ready, 60_000, 'the servers of the host')
   const client = createClient(streamTransport(child.stdout, child.stdin), { timeoutMs: 60_000 })
   const clientInfo = { name, version: '1' }
   const meta = { 'io.modelcontextprotocol/clientInfo': clientInfo }
@@ -245,7 +256,7 @@ for (const era of ['legacy', 'auto']) {
     const denied = descriptionOf(await read(setup({ policy: deny }), era, CODEX))
     assert.ok(denied.includes('mcp__shop__get_orders') && !denied.includes('mcp__shop__get_items'))
     const s = setup({ servers: ['shop', 'other'], extra: { virtual: { only: { servers: { shop: {} } } } } })
-    const viewed = descriptionOf(await read(s, era, CODEX, { args: ['--virtual', 'only'] }))
+    const viewed = descriptionOf(await read(s, era, CODEX, { args: ['--virtual', 'only'], up: ['shop'] }))
     assert.ok(viewed.includes('mcp__shop__get_orders') && !viewed.includes('mcp__other__'), viewed)
     const config = JSON.parse(fs.readFileSync(s.file, 'utf8'))
     config.mcpServers.other.untrusted = true
@@ -268,7 +279,8 @@ for (const era of ['legacy', 'auto']) {
     const first = await open(s, era, CODEX)
     await first.tools()
     await first.close()
-    const after = descriptionOf(await read(s, era, CODEX))
+    // An asleep server does not start.
+    const after = descriptionOf(await read(s, era, CODEX, { up: [] }))
     assert.ok(after.includes(`${EVERY}mcp__shop__get_orders\n`), after)
     const line = (await doctor(s, {}))[0]
     assert.ok(
