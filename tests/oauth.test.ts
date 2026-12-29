@@ -409,7 +409,7 @@ describe('login', () => {
     const s = setup(fake)
     assert.equal(await s.login(cancel()), 1, s.lines.join('\n'))
     const reason = s.lines.join('\n')
-    assert.match(reason, /https:\/\/other\.example\.com\/mcp\?key=\*\*\*#access_token=\*\*\*/)
+    assert.match(reason, /https:\/\/other\.example\.com\/mcp\?key=\*\*\*#\*\*\*/)
     assert.doesNotMatch(reason, /fake-query|fake-fragment/)
     assert.equal(fake.seen.authorizations.length, 0)
   })

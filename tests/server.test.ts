@@ -854,7 +854,7 @@ describe('the secrets of a server', () => {
       'keep https://h.example/repo.git and issue #12',
     ].join('\n')
     const expected = [
-      'fetch failed for https://***@h.example/repo.git?key=***&more=2#token=***',
+      'fetch failed for https://***@h.example/repo.git?key=***&more=2#***',
       'see ssh://h.example/path#access_token=*** or https://other.example/?***',
       'keep https://h.example/repo.git and issue #12',
     ].join('\n')
@@ -933,6 +933,140 @@ describe('the secrets of a server', () => {
     assert.doesNotMatch(out, /fakeV4lue/)
     const body = JSON.parse((JSON.parse(out) as { message: string }).message) as unknown
     assert.deepEqual(body, { url: 'https://***@h.example/a?token=***', next: '/b?page=2' })
+  })
+
+  /** Each row is a reason and what comes back of it. */
+  const masked = (rows: [string, string][], env: Record<string, string> = {}) => {
+    for (const [reason, expected] of rows) assert.equal(redact(reason, stdio([], env)), expected, reason)
+  }
+
+  test('a URL inside a value of a URL is hidden, and in a sign-in parameter it is read by the same rules', () => {
+    masked([
+      [
+        'https://s.example/a?resource=https%3A%2F%2Fbob%3AfakeV4lue%40g.example',
+        'https://s.example/a?resource=https%3A%2F%2F***%40g.example',
+      ],
+      ['https://p.example/fetch?url=https://maps.example/x?key=fakeV4lue', 'https://p.example/fetch?url=***?key=***'],
+      [
+        'https://s.example/a?client_id=a&redirect_uri=http://localhost:3000/cb?access_token=Ab1',
+        'https://s.example/a?client_id=a&redirect_uri=http://localhost:3000/cb?access_token=***',
+      ],
+      [
+        'https://g.example/import?url=https%3A%2F%2Foauth2%3AfakeV4lue%40g.example%2Fr.git',
+        'https://g.example/import?url=***',
+      ],
+      [
+        'https://a.example/h?target=https%3A%2F%2Fhooks.example%2FT01%2Fa1B2c3D4e5F6g7H8i9J0k1L2',
+        'https://a.example/h?target=***',
+      ],
+      ...['resource', 'redirect_uri'].flatMap((name): [string, string][] =>
+        [
+          'https%3A%2F%2Fg.example%2Fcb%3Ftoken%3DfakeV4lue',
+          'https%253A%252F%252Fg.example%252Fcb%253Ftoken%253DfakeV4lue',
+          'https%3A%2F%2Fg.example%2FT01%2Fa1B2c3D4e5F6g7H8i9J0k1L2',
+          'https://g.example/T01/a1B2c3D4e5F6g7H8i9J0k1L2',
+        ].map((v): [string, string] => [
+          'https://s.example/a?' + name + '=' + v,
+          'https://s.example/a?' + name + '=***',
+        ]),
+      ),
+    ])
+  })
+
+  test('a value of the config that stands in a name or a value of a URL shows no rest of the URL value', () => {
+    masked([['https://g.example/p?private_token=fakeV4lue', 'https://g.example/p?private_***=***']], {
+      GITLAB_AUTH_TYPE: 'token',
+    })
+    masked([['https://h.example/x?password=fakeword', 'https://h.example/x?***=***']], { AUTH_MODE: 'password' })
+    masked([['https://h.example/x?blob=Zz11Yy22fakeTenantId55', 'https://h.example/x?blob=***']], {
+      TENANT_KEY: 'fakeTenantId',
+    })
+  })
+
+  test('nothing of a value shows after a character that can end it', () => {
+    masked([
+      [
+        'jdbc:postgresql://db/shop?user=app&password=S3cr#et99zz',
+        'jdbc:postgresql://db/shop?user=app&password=***#***',
+      ],
+      ['jdbc:mysql://db/shop?password=S3cr"et99zz', 'jdbc:mysql://db/shop?password=***'],
+      ['jdbc:mysql://db/shop?password=S3cr<et99zz', 'jdbc:mysql://db/shop?password=***'],
+      ['https://a.example/v1?password=ab\\cd1234 failed', 'https://a.example/v1?password=*** failed'],
+      ['https://a.example/v1?password=ab&cd1234 failed', 'https://a.example/v1?password=***&*** failed'],
+      ['http://u:p?q w@proxy:3128', 'http://u:p?*** w@proxy:3128'],
+      ['{"u":"https://bob:S3","x":"y@z"}', '{"u":"https://bob:***","x":"y@z"}'],
+      [
+        '{"u":"https:\\/\\/a.example\\/v1?token=abc\\"def","n":1}',
+        '{"u":"https:\\/\\/a.example\\/v1?token=***","n":1}',
+      ],
+    ])
+  })
+
+  test('a short secret in a URL is hidden, and so is a value that is no word, number or date', () => {
+    const hidden = [
+      ...['p=S3cretPw', 'p=sesame', 'otp=123456', 'pin=4821', 'ticket=ST-1', 'hmac=3f2a', 'jwt=ab.cd.ef'],
+      ...['private_token=short', 'X-Amz-Security-Token=abc', 'apiKey=abc', 'accessToken=abc', '_authToken=abc'],
+      ...['t=Zx81kqPp', 'h=abcdefabcdefabcdefabcdefabcdefab', 'acct=1234567', 'data=ab+/cd+/efgh', 'to%6Ben=abc'],
+    ]
+    masked(hidden.map(part => ['https://a.example/x?' + part, 'https://a.example/x?' + part.split('=')[0] + '=***']))
+    masked(
+      [
+        'https://a.example/x?page=2&per_page=50&since=2026-12-29&v=v2&ver=1.2.3&sort=name,date&q=what+is%20new',
+        'https://a.example/x?author=octocat&keyword=redis&projectKey=AI&issueKey=AI-12',
+        'mongodb://db.example/x?authSource=admin&authMechanism=SCRAM-SHA-256',
+      ].map(url => [url, url]),
+    )
+  })
+
+  test('an anchor stays, and a bare part that can be a key is hidden', () => {
+    const anchors = [
+      ...['issuecomment-1234567890', 'discussion_r1234567890', 'section-3-2-how-to-configure-oauth2'],
+      ...['create-an-issue', 'L10-L20', 'installation'],
+    ]
+    masked(anchors.map(a => ['https://a.example/d#' + a, 'https://a.example/d#' + a]))
+    const keys = [
+      ...['kZq9XyPlmnQrStUvWxYzAbCdEfGhIjKlMnOpQrSt012', 'kZqXyPlmnQrStUvWxYzAbCdEfGh', 'Kq9z-Xy1', 'T0kEn9xQ'],
+      ...['5WZ8KyeZnC1y8PJmQAKYEtHxkUgGNNJxpZJB4d2vCFq9', '/reset', 'token:abc123xyz'],
+    ]
+    masked(keys.map(k => ['https://a.example/d#' + k, 'https://a.example/d#***']))
+  })
+
+  test('text that is no URL stays, and a URL that a line break splits still hides its value', () => {
+    masked(
+      [
+        'SyntaxError: a?b:c && x?y=1:z=2 ; if(a&&token=b) ; n&key==3',
+        'use ?key=value&author=name, or a ?password=hunter2 of your own',
+        "syntax error at or near '?' in SELECT * FROM t WHERE id=?token AND a&auth=1",
+        'void f(std::string&token=x); #define key=1; #pass=2',
+        'Invalid regex /(?<key>\\w+)(?=a)/ at C:\\src\\C#\\x?d=1',
+      ].map(text => [text, text]),
+    )
+    masked([
+      ['to https://a.example/v1?a=1\n&sig=fakeV4lue failed', 'to https://a.example/v1?a=1\n&sig=*** failed'],
+      ['{"m":"https://a.example/v1?a=1\\n  &sig=fakeV4lue"}', '{"m":"https://a.example/v1?a=1\\n  &sig=***"}'],
+      ['GET /v1/items?token=fakeV4lue failed', 'GET /v1/items?token=*** failed'],
+      ['打开https://a.example/x?page=2，然后重试', '打开https://a.example/x?page=2，然后重试'],
+    ])
+  })
+
+  test('a value of the config that reads as a login, a key or a hook is hidden', () => {
+    for (const value of [
+      ...['admin:Summer2026', 'PRO-8F3K-2L9M-Q4X7', 'ak-7f3b9-x2k4', 'acme_9f8a7b_2c3d4e', '9f:8a:7b:6c:5d'],
+      'https://hooks.zapier.com/hooks/catch/1234567/bx9k2lp/',
+    ])
+      masked([['got ' + value, 'got ***']], { VALUE: value })
+  })
+
+  test('a long text of URLs takes no long time and does not overflow', () => {
+    for (const text of [
+      'https://' + 'a'.repeat(16_000_000),
+      'https://a.example/x?page=2&token=abc#a '.repeat(25_000),
+      '%3A%2F%2F' + 'a%'.repeat(500_000),
+    ]) {
+      const from = performance.now()
+      redact(text, stdio([]))
+      assert.ok(performance.now() - from < 10_000, text.slice(0, 20))
+    }
   })
 
   test('the masking of a URL takes no long time on a long text', () => {

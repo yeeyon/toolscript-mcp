@@ -1720,6 +1720,10 @@ const isPlain = (value: string): boolean => {
   const words = runs.filter(r => r !== '')
   const word = /^(?:\d{1,11}|[A-Za-z]{1,24}|(?=.{1,7}$)[A-Za-z\d]+|(?=.{1,16}$)[A-Za-z]+\d{1,4})$/
   if (words.length < 2 || !words.every(r => word.test(r))) return false
+  // Two runs with a digit before a letter are a key, and one is enough in a URL: `PRO-8F3K-2L9M`.
+  if (words.filter(r => /\d[A-Za-z]/.test(r)).length >= (value.includes('://') ? 1 : 2)) return false
+  // `name:password`.
+  if (/^[^\s:/\\]+:(?=\S*\d)(?=\S*[A-Za-z])[^\s:/\\]+$/.test(value)) return false
   // Runs that one same separator joins, with nothing before or after: `ABCD-EFGH-IJKL` or `four words in a row`.
   const joined = words.length === runs.length && parts.every((p, i) => i % 2 === 0 || p === parts[1])
   const size = runs[0]?.length ?? 0
@@ -1728,47 +1732,136 @@ const isPlain = (value: string): boolean => {
   return !(joined && (code || phrase)) && hideArgSecrets([value]).secrets.length === 0
 }
 
-// Parameter names that hold a secret and that SECRET_NAME does not know.
-const PARAM_SECRET = /^code$|signature/i
 // The parameters of a sign-in link: long and random by design, and the person must get the link whole.
-const SIGN_IN_PARAM = /^(?:response_type|client_id|redirect_uri|scope|state|nonce|code_challenge(?:_method)?)$/i
-// `?name=value`, `&name=value`, `#name=value` or a bare `?part`, also with `&` and `=` as XML or JSON escape them. A
-// value ends at white space, a quote, `<` or a JSON escape other than `\/`.
-const PARAM = /(&amp;|\\u0026|[?&#])([^\s&#=?"'<>\\]+)(?:(=|\\u003[dD])((?:[^\s&#"'<>\\]|\\\/|'(?=[\w-]))*))?/g
-// The same in a percent-encoded URL.
-const ENCODED_PARAM = /(%3F|%26|%23)([\w.-]*)(%3D)((?:(?!%26|%23)[^\s&#"'<>\\])*)/gi
+const SIGN_IN_PARAM =
+  /^(?:response_type|client_id|redirect_uri|request_uri|scope|state|nonce|code_challenge(?:_method)?|login_challenge|resource|audience|prompt|user_code)$/i
+// A part of a parameter name that holds a secret, also at the end of a longer part such as `accesstoken`.
+const SECRET_PART =
+  /(?:token|secret|password|passwd|sessid|sessionid|apikey)$|^(?:pass|pwd|pw|pat|sig|sas|signature|bearer|credentials?|cookie|dsn|otp|pin|ticket|hmac|verifier|jwt|assertion)$/
+// The part before `key` that makes it a secret, so `apiKey` is one and `projectKey` is not.
+const KEY_KIND = /^(?:api|access|secret|private|shared|auth|client|master|account|subscription|app|signing|license)$/
 
-/** `value` and the punctuation after it, which belongs to the sentence or the markup around a URL. */
-const splitEnd = (value: string): [string, string] => {
-  let end = value.length
-  while (end > 0 && ')]}>,.;:!'.includes(value.charAt(end - 1))) end--
-  return [value.slice(0, end), value.slice(end)]
+/** True when the name of a URL parameter says that it holds a secret. It reads the parts of the name, not substrings. */
+const isSecretParam = (name: string): boolean => {
+  // `***` stands where a value of the config was, so the name can no longer be read.
+  if (name.length > 100 || name.includes('***')) return true
+  const parts = (name.includes('%') ? decoded(name) : name)
+    .split(/[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/)
+    .filter(p => p !== '')
+    .map(p => p.toLowerCase())
+  return (
+    ['code', 'key', 'p'].includes(parts.join(' ')) ||
+    ['auth', 'oauth', 'session'].includes(parts.at(-1) ?? '') ||
+    parts.some((p, i) => SECRET_PART.test(p) || (p === 'key' && KEY_KIND.test(parts[i - 1] ?? '')))
+  )
 }
 
-const maskParam = (match: string, mark: string, name: string, equals?: string, value?: string): string => {
-  const [core, end] = splitEnd(value ?? name)
-  if (equals === undefined) return isSecretWord(core) ? `${mark}***${end}` : match
-  const plain = decoded(core.replaceAll('\\/', '/'))
-  // A URL as a value is not a secret word: its own parameters are read on their own.
-  const secret =
-    SECRET_NAME.test(name) ||
-    PARAM_SECRET.test(name) ||
-    (!SIGN_IN_PARAM.test(name) && !plain.includes('://') && isSecretWord(plain))
-  return core !== '' && secret ? `${mark}${name}${equals}***${end}` : match
+// A word of letters, a number of at most 6 digits, or a version such as `v2`.
+const PLAIN_PART = /^(?:[A-Za-z]{1,24}|\d{1,6}|v\d{1,3})$/
+// A bare part that reads as an anchor, such as `issuecomment-1234567890`.
+const ANCHOR = /^[A-Za-z]{1,24}\d{0,12}(?:[-_.](?:[A-Za-z]{1,24}\d{0,12}|\d{1,12}))+$/
+
+/**
+ * True when a value of a URL, or with no `name` a bare part, can show. All else is hidden: a value shows only as a
+ * sign-in parameter, or as a few words and short numbers under a name with no secret.
+ */
+const showsInUrl = (name: string | undefined, value: string, depth: number): boolean => {
+  if (value === '') return true
+  if (name !== undefined && SIGN_IN_PARAM.test(name)) {
+    let plain = value.replaceAll('\\/', '/')
+    for (let i = 0; i < 3; i++) plain = decoded(plain)
+    // A URL in the value is read by the same rules: its login, its parameters and the words of its path.
+    const at = plain.indexOf('://')
+    if (at < 0 && !plain.startsWith('/')) return true
+    const path = plain
+      .slice(at < 0 ? 0 : at + 3)
+      .split(/[/?#&=]/)
+      .slice(1)
+    return depth < 2 && !path.some(isSecretWord) && hideTextUrls(plain, depth + 1) === plain
+  }
+  if (value.length > 200 || (name !== undefined && isSecretParam(name))) return false
+  if (name === undefined) return ANCHOR.test(value) || /^[A-Za-z]{1,24}$/.test(value)
+  const parts = value.split(/[-_.,+]|%20/)
+  return parts.length <= 8 && parts.every(p => PLAIN_PART.test(p))
+}
+
+// Where a URL begins: `://`, also as `:\/\/` or percent-encoded, or a path that starts with `/` and has `?name=`.
+const URL_START = /:(?:\\?\/){2}|%(?:25)*3A(?:%(?:25)*2F){2}|(?<![^\s"'`(<>])\/[^\s"'`(<>?#]*(?=\?[\w.%[\]-]+=)/gi
+// Where it can end: white space, CJK punctuation, a closing quote, a closing XML tag or a JSON escape of one of these.
+const URL_END = /[\s\u3000-\u303f\uff00-\uff65]|(?:\\"|["'])(?=[\s,:}\]).;>\\]|$)|<(?=[/!])|\\(?=[nrt])/g
+// A line break before `&name=` splits a URL and does not end it.
+const URL_GOES_ON = /(?:\s|\\[nrt])+(?=&[\w.%-]+=)/y
+// The first `?` or `#` of a URL, what separates its parts, and `=`. The second of each is for a percent-encoded URL.
+const FIRST_MARK = [/[?#]/, /[?#]|%(?:25)*(?:3F|23)/i] as const
+const MARKS = [
+  /((?:\s|\\[nrt])*(?:&amp;|&#38;|\\u0026|[?&#;]))/,
+  /((?:\s|\\[nrt])*(?:&amp;|&#38;|\\u0026|[?&#;]|%(?:25)*(?:3F|26|23)))/i,
+] as const
+const EQUALS = [/=|\\u003d/i, /=|\\u003d|%(?:25)*3D/i] as const
+
+/** One URL with each value and bare part of its query and fragment hidden unless it can show. The names stay. */
+const maskUrlParts = (url: string, encoded: 0 | 1, depth: number): string => {
+  const from = url.search(FIRST_MARK[encoded])
+  if (from < 0) return url
+  const parts = url.slice(from).split(MARKS[encoded])
+  let out = url.slice(0, from) + (parts[0] ?? '')
+  // `://name:word` before the first mark is no host and port: a password that the mark cuts.
+  let hidden = encoded === 0 && /^:(?:\\?\/){2}[^/:@[]*:(?!\d{1,5}(?!\w))/.test(url.slice(0, from))
+  for (let i = 1; i < parts.length; i += 2) {
+    const mark = parts[i] ?? ''
+    const part = parts[i + 1] ?? ''
+    // A `#` after a hidden value can be a character of that value, so nothing after it shows.
+    if (hidden && (mark.endsWith('#') || mark.endsWith('23'))) return `${out}${mark}***`
+    let end = part.length
+    while (end > 0 && ')]}>,.;:!"\''.includes(part.charAt(end - 1))) end--
+    const equals = EQUALS[encoded].exec(part.slice(0, end))
+    const name = equals === null ? undefined : part.slice(0, equals.index)
+    const start = equals === null ? 0 : equals.index + equals[0].length
+    // After a hidden value, a bare part can be the rest of it.
+    const shows = !(hidden && name === undefined) && showsInUrl(name, part.slice(start, end), depth)
+    hidden ||= !shows
+    out += mark + (shows ? part : `${part.slice(0, start)}***${part.slice(end)}`)
+  }
+  return out
 }
 
 /**
- * `text` with the user and password of each URL hidden, and the value of each query or fragment part that has a secret
- * name or reads as a secret word. The names and all other text stay, so a link and a JSON body stay whole.
+ * `text` with the user and password of each URL hidden, and each value of its query and fragment that is not clearly
+ * harmless. Text outside a URL stays, and so do the names, so a link and a JSON body stay whole.
  */
-const hideTextUrls = (text: string): string =>
-  text
+const hideTextUrls = (input: string, depth = 0): string => {
+  const text = input
     // `://` or `:\/\/`. A quote that ends a JSON string ends the search for `@`.
-    .replace(/(:(?:\\?\/){2})(?:[^\s/?#"]|"(?![,:}\]]))*@/g, '$1***@')
+    .replace(/(:(?:\\?\/){2})[^\s/?#"]*(?:"(?![,:}\]])[^\s/?#"]*)*@/g, '$1***@')
     // A password can hold `?` or `#`. Digits before one of them are a port.
-    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])(?:[^\s/"]|"(?![,:}\]]))*@/g, '$1***@')
-    .replace(ENCODED_PARAM, maskParam)
-    .replace(PARAM, maskParam)
+    .replace(/(:(?:\\?\/){2})[^\s/?#:@"[]*:(?!\d{1,5}[?#])[^\s/"]*(?:"(?![,:}\]])[^\s/"]*)*@/g, '$1***@')
+    // `user:password` that a quote cuts off before its `@`: what follows the colon is no port.
+    .replace(/(:(?:\\?\/){2}[^\s/?#:@"'<>[\\]+:)(?!\d{1,5}(?!\w))[^\s/?#:@"'<>\\]+(?=")/g, '$1***')
+    // The login in a percent-encoded URL.
+    .replace(/(%3A%2F%2F)[^\s&"'%]*(?:%(?!2F|3F|23|40)[^\s&"'%]*)*%40/gi, '$1***%40')
+  let out = ''
+  let done = 0
+  let from = 0
+  for (;;) {
+    // The regexes are shared, and a sign-in value calls this function again, so each search sets its own place.
+    URL_START.lastIndex = from
+    const start = URL_START.exec(text)
+    if (start === null) return out + text.slice(done)
+    URL_END.lastIndex = start.index
+    let end = URL_END.exec(text)
+    while (end !== null) {
+      URL_GOES_ON.lastIndex = end.index
+      if (!URL_GOES_ON.test(text)) break
+      URL_END.lastIndex = URL_GOES_ON.lastIndex
+      end = URL_END.exec(text)
+    }
+    const stop = end?.index ?? text.length
+    from = Math.max(stop, start.index + 1)
+    const url = maskUrlParts(text.slice(start.index, stop), start[0].startsWith('%') ? 1 : 0, depth)
+    out += text.slice(done, start.index) + url
+    done = stop
+  }
+}
 
 /**
  * `text` with the secrets of the server replaced by `***`: a failed child's stderr can echo a token, and the reason
