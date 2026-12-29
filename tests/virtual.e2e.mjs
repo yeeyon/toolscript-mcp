@@ -2263,6 +2263,36 @@ test('run --fn says whether a view hides a server or a tool, and the name that i
   assert.match(await why('seenThings', 'renamed'), /it names the server grafana-uat, which the view calls tracker/)
 })
 
+for (const era of ['legacy', 'auto'])
+  test(`${era}: the arguments of a view tool are data, never code that the check reads`, async () => {
+    const s = setupNative({ echo: 'echoArgs', codes: 'codesOf', ask_thing: 'askThing', deny_thing: 'denyThing' })
+    // The line reader of the raw client also splits at U+2028, so this function answers with code points.
+    fs.writeFileSync(
+      path.join(s.home, '.toolscript-mcp', 'functions', 'codes.md'),
+      fn('codesOf', 'Gives the code points.', 'async ({ text }) => [...text].map(c => c.codePointAt(0))'),
+    )
+    const host = await openNative(s, era)
+    try {
+      await host.list()
+      for (const args of [
+        { text: "call('mcp__tracker__get_thing_60', {})" },
+        { text: 'call("mcp__tracker__get_thing_59", {})' },
+        { text: 'mcp__tracker__get_thing_59' },
+        { text: 'use lib.askThing and lib.denyThing, or tools.tracker' },
+        { quotes: 'a\'b"c`${1}`\\', proto: '{"__proto__": 1}', long: 'x'.repeat(10_000) },
+      ]) {
+        const reply = await host.call('echo', args)
+        assert.ok(reply.result?.content !== undefined && !reply.result.isError, JSON.stringify(reply).slice(0, 600))
+        assert.deepEqual(JSON.parse(said(reply).split('\n\n---')[0]), args)
+      }
+      const codes = await host.call('codes', { text: 'a\u2028\u2029' })
+      assert.deepEqual(JSON.parse(said(codes).split('\n\n---')[0]), [97, 0x2028, 0x2029])
+      assert.deepEqual(host.prompts, [])
+    } finally {
+      await host.close()
+    }
+  })
+
 let failed = 0
 for (const [name, run] of cases) {
   try {

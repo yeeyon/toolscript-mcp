@@ -12,10 +12,16 @@ import { readFunctions } from './skills.ts'
 
 export type NativeTool = {
   readonly listed: PlannedTool['listed']
-  /** The program of one call, or why the arguments are refused. Nothing runs on a refusal. */
+  /**
+   * The program of one call, or why the arguments are refused. Nothing runs on a refusal. `checked` is the program with no
+   * arguments: the check before a run reads it, so that the arguments are data only.
+   */
   readonly program: (
     args: Record<string, unknown>,
-  ) => Promise<{ readonly ok: true; readonly code: string } | { readonly ok: false; readonly reason: string }>
+  ) => Promise<
+    | { readonly ok: true; readonly code: string; readonly checked: string }
+    | { readonly ok: false; readonly reason: string }
+  >
 }
 
 export type ViewTools = {
@@ -88,7 +94,7 @@ export const loadViewTools = (
           const code = tryProgram(fn.name, args)
           // In an object literal of a program, this key sets the prototype: the function would read what no check saw.
           if (code.includes('"__proto__":')) return refused(`the arguments of ${name} hold a key __proto__`)
-          return { ok: true, code }
+          return { ok: true, code, checked: tryProgram(fn.name, {}) }
         } catch {
           return refused(`the arguments of ${name} cannot be checked against its input`)
         }

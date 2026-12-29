@@ -138,7 +138,12 @@ test('arguments that do not fit the input give a short reason and no program', a
   assert.ok(loaded.ok)
   const tool = loaded.viewTools!.tools.get('t')!
   const good = await tool.program({ service: 'api\u2028\ud800' })
-  assert.deepEqual(good, { ok: true, code: 'return await lib.echo({"service":"api\u2028\\ud800"})' })
+  // `checked` holds no argument: the check before a run reads it.
+  assert.deepEqual(good, {
+    ok: true,
+    code: 'return await lib.echo({"service":"api\u2028\\ud800"})',
+    checked: 'return await lib.echo({})',
+  })
   for (const [args, why] of [
     [{}, /required property 'service'/],
     [{ service: 'sesame', extra: 1 }, undefined],

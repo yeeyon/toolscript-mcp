@@ -271,6 +271,11 @@ export type RunContext = {
   /** The only saved functions of this run, when set: the ones that a tool of a view listed. No folder is read. */
   readonly onlyFunctions?: readonly SavedFunction[]
   /**
+   * The program with no data in it, for a tool of a view: every check that reads code reads this text, and the sandbox runs
+   * the whole program. Absent: the checks read the program.
+   */
+  readonly checked?: string
+  /**
    * Limits the tools that the run may call: gives the reason that a call of `tool` is refused, or undefined to let the checks go on. It is
    * checked at each nested call, before the link and the policy, so it holds whatever built the name. Absent: no limit.
    */
@@ -450,7 +455,8 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
   if (code.trim() === '') return refused(withNote('Error: code is empty.'), new Set(), [])
   // The folder of saved functions is read only for a program that names lib.<name>. Every check below reads the program and the
   // code of each function that it uses (and those use) alike: a function grants nothing, and a call in it is checked as one of the program.
-  const lib = mentionsLib(code) ? libOf(ctx, code) : []
+  const checked = ctx.checked ?? code
+  const lib = mentionsLib(checked) ? libOf(ctx, checked) : []
   // The prompt shows all the code that runs, so too much of it is refused before anything is asked.
   const libChars = lib.reduce((n, f) => n + f.code.length, 0)
   if (libChars > MAX_LIB_CHARS)
@@ -464,7 +470,7 @@ const attempt = async (ctx: RunContext, code: string): Promise<Attempt> => {
       new Set(),
       [],
     )
-  const sources: Source[] = [{ text: code }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
+  const sources: Source[] = [{ text: checked }, ...lib.map(f => ({ text: f.code, lib: f.name }))]
   const named = sources.flatMap(s => literalCalls(s.text).map(c => (s.lib === undefined ? c : { ...c, lib: s.lib })))
   const literal = named.filter(c => isCallable(c.tool, SERVER_NAME))
   // A program whose every `call` token is a call with a literal name of a server waits for those servers only. A
@@ -851,7 +857,7 @@ const execute = async (
     inViewTool(config.virtual, WORKSPACE_KEY, 'read' satisfies keyof typeof WORKSPACE_TOOLS)
   const limitSeconds = config.sandbox.timeoutSeconds
   // A program that takes `lib` itself can reach a saved function that it does not name: each such one says so.
-  const unloaded = [code, ...lib.map(f => f.code)].some(reachesLib)
+  const unloaded = [ctx.checked ?? code, ...lib.map(f => f.code)].some(reachesLib)
     ? [...savedFunctions(ctx).keys()].filter(name => !lib.some(f => f.name === name))
     : []
   const sandboxLib = [...lib.map(f => [f.name, f.code]), ...unloaded.map(name => [name, unloadedStub(name)])]
@@ -1583,7 +1589,9 @@ const execute = async (
   const notes = [
     approvalNote([...unapproved], ctx.canAsk(), false, ctx.config.guards),
     interactiveNote([...needPerson], ctx.canAsk() ? { written } : 'cannot-ask'),
-    outcome?.t === 'error' ? functionFixNudge(failedLibNames(outcome.message, lib, code, [...audits.values()])) : '',
+    outcome?.t === 'error'
+      ? functionFixNudge(failedLibNames(outcome.message, lib, ctx.checked ?? code, [...audits.values()]))
+      : '',
     outcome?.t === 'error' ? missingGlobalNote(outcome.message) : '',
     notFollowed === undefined ? '' : notFollowedLine(notFollowed),
   ]
