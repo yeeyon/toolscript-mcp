@@ -2223,6 +2223,18 @@ for (const era of ['legacy', 'auto'])
     }
   })
 
+// A refusal by a rule of the view is marked in the run log of `run`, so `runs` gives no advice about an allow rule.
+test('run --virtual marks a call that a rule of the view refused', async () => {
+  const s = setup()
+  const file = path.join(s.tmp, 'ask.js')
+  fs.writeFileSync(file, 'return await call("mcp__tracker__get_thing_2", {})')
+  const { code, text } = await cli(s, ['run', file, '--virtual', 'narrow'])
+  assert.equal(code, 1, text)
+  const [refusedCall] = runLines(s).at(-1).calls
+  assert.equal(refusedCall.decision, 'unapproved')
+  assert.equal(refusedCall.view, true)
+})
+
 let failed = 0
 for (const [name, run] of cases) {
   try {

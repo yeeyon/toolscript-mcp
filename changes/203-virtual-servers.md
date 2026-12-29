@@ -9,4 +9,6 @@
 - A virtual server also works in a shell: `run --virtual <name>`, `tools <server> --virtual <name>`, and
   `TOOLSCRIPT_VIRTUAL` with `run` and `functions try`. `virtual list` and `virtual check` show the views and their problems.
   See [virtual list and virtual check](docs/cli.md#virtual-list-and-virtual-check).
+- When a rule of a view refused a call of `run --virtual`, `runs` says so and does not suggest an allow rule, which
+  cannot lift that rule.
 - On Windows, a `.mcp.json` or `.claude` settings file of a project that leads to another computer is not opened.

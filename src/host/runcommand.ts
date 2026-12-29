@@ -13,7 +13,7 @@ import { MAX_DRAFT_BYTES, MAX_ARGS_BYTES, argsFrom, tryProgram, withoutFooter } 
 import { appPath } from '../core/paths.ts'
 import { printableText } from '../core/policy.ts'
 import { errorText, renameTool, splitToolName } from '../core/protocol.ts'
-import { callDecision, runLine, runRecord, type CallLog } from '../core/runlog.ts'
+import { callDecision, markView, runLine, runRecord, type CallLog } from '../core/runlog.ts'
 import { modelConfig } from '../core/virtual.ts'
 import {
   MAX_RUN_SECONDS,
@@ -158,8 +158,9 @@ export const runRun = async (args: readonly string[], io: RunIo): Promise<number
     if (config.log) {
       const calls = tools.map((tool): CallLog => {
         const decision = callDecision(seen.policy, seen.guards, new Set(), tool, new Set())
-        // The log names the server key, as for a session.
-        return { tool: real(tool), decision, ms: 0, ok: false, ...(decision !== 'allow' && { error: decision }) }
+        const call = { tool, decision, ms: 0, ok: false, ...(decision !== 'allow' && { error: decision }) }
+        // The mark reads the rules by the name of the view; the log names the server key, as for a session.
+        return { ...markView(call, seen.policy, seen.guards), tool: real(tool) }
       })
       const record = runRecord({
         now: new Date(),
