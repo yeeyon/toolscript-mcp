@@ -1762,25 +1762,31 @@ describe('search with several terms', () => {
     assert.equal(one.filesScanned, 60)
     assert.equal(many.filesScanned, 60)
     assert.equal(opens, forOne)
-    // With a slow open, a walk is cut at the budget: the array call pays one budget for all the terms.
+    // Advance the clock only on opens. A pause of the runner must not spend a second search budget.
     const budget = 300
+    const openMs = 20
+    let now = 0
     const slow = await rigOf(t, root, {
-      // One file at a time: this test counts on each slow open being paid in turn, so a budget cuts the walk.
       limits: { searchMs: budget, searchInFlight: 1 },
-      hook: lookup => (lookup === 'open' ? sleep(20) : undefined),
+      hook: lookup => {
+        if (lookup === 'open') now += openMs
+      },
     })
     if (slow === undefined) return
-    const began = performance.now()
-    const cut = await slow.call('search', { query: eight })
-    const arrayMs = performance.now() - began
-    assert.ok(arrayMs < 2 * budget, `took ${arrayMs} ms`)
-    assert.equal(cut.truncated, true)
-    // Single-term calls one after another each run to the budget: 3 of them take about 3 budgets.
-    const serialBegan = performance.now()
-    for (const query of ['alpha', 'beta', 'g1']) await slow.call('search', { query })
-    const serialMs = performance.now() - serialBegan
-    assert.ok(serialMs > 2.5 * budget, `3 serial calls took ${serialMs} ms`)
-    assert.ok(serialMs > 1.5 * arrayMs, `serial ${serialMs} ms, array ${arrayMs} ms`)
+    t.mock.method(performance, 'now', () => now)
+    await slow.call('search', { query: 'warm' })
+    const walk = async (query: string | string[]) => {
+      const start = now
+      const cut = await slow.call('search', { query })
+      // A walk can start an open at the deadline. The next name must stop it.
+      assert.equal(now - start, budget + openMs)
+      assert.equal(cut.truncated, true)
+      assert.ok(cut.filesScanned > 0 && cut.filesScanned < 60)
+      return cut.filesScanned
+    }
+    // Eight terms share one walk. Each separate call gets a fresh budget.
+    const scanned = await walk(eight)
+    for (const query of ['alpha', 'beta', 'g1']) assert.equal(await walk(query), scanned)
   })
 })
 

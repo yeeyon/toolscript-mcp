@@ -102,8 +102,11 @@ const fixture = (spanMs, folder) => {
   const step = i => {
     process.stdout.write(part(log.out, i))
     process.stderr.write(part(log.err, i))
-    if (i + 1 < chunks) setTimeout(step, start + ((i + 1) * spanMs) / (chunks - 1) - Date.now(), i + 1)
-    else {
+    if (i + 1 < chunks) {
+      // A late write can miss the next tick. A negative delay adds a Node warning to the task's stderr.
+      const delay = start + ((i + 1) * spanMs) / (chunks - 1) - Date.now()
+      setTimeout(step, Math.max(1, delay), i + 1)
+    } else {
       process.exitCode = EXIT_CODE
       note('ended')
     }

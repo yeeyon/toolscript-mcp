@@ -139,7 +139,8 @@ const start = (
       child.kill()
       await exit
     } finally {
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 })
+      // On Node 22.13 the async path retries EBUSY even on the first rmdir of the child's working directory.
+      await fs.promises.rm(home, { recursive: true, force: true, maxRetries: 5 })
     }
   })
   const request = async (method, params, opts) => {
