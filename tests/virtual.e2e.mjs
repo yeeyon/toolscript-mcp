@@ -2344,8 +2344,7 @@ test('auto: add_hint in a view refuses a full tool name that the view does not h
       ['Use mcp__tracker__get_nonsense first.', [], 'mcp__tracker__get_nonsense'],
       ['Use mcp__grafana-sit__list_things first.', [], 'mcp__grafana-sit__list_things'],
       ['One call is enough.', ['mcp__tracker__secret_delete'], 'mcp__tracker__secret_delete'],
-      // The server lists this tool and the view hides it, though the view has `list_things`.
-      ['Use mcp__tracker__list_things-raw first.', [], 'mcp__tracker__list_things-raw'],
+      ['**Never call mcp__tracker__secret_export**', [], 'mcp__tracker__secret_export'],
     ]) {
       const refused = await add(text, tools)
       assert.equal(refused.isError, true, JSON.stringify(refused))
@@ -2353,6 +2352,11 @@ test('auto: add_hint in a view refuses a full tool name that the view does not h
     }
     const taken = await add('Call mcp__tracker__get_thing_1.items or mcp__tracker__get_* first.', ['get_thing_1'])
     assert.ok(!taken.isError, JSON.stringify(taken))
+    // The view has `list_things`. The server has `list_things-raw`, which the view hides, and no `list_things-foo`: one answer.
+    for (const tool of ['list_things-raw', 'list_things-foo']) {
+      const same = await add(`Use mcp__tracker__${tool} first.`)
+      assert.ok(!same.isError, JSON.stringify(same))
+    }
   } finally {
     client.close()
     await within(host.exited, 30_000, 'the host exit')

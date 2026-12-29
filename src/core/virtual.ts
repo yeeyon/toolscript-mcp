@@ -282,9 +282,9 @@ export const namedOutside = (view: Virtual, text: string, code = ''): string | u
 
 /**
  * The first full tool name `mcp__<server>__<tool>` that `text` writes and that the view does not have: its server or its
- * globs leave it out, or its server lists no such tool. `listed` gives the tool names of a server, or undefined when they
- * are not known now; it holds those that the view hides too. A pattern names no tool. A name also counts when a part of it
- * that ends before `.`, `/` or `-` is a tool, as in `.items` or `-based`: the longest part that the server lists decides.
+ * globs leave it out, or its server lists no such tool. `listed` gives the tool names of a server in the view, or undefined
+ * when they are not known now. A pattern names no tool. A name also counts when a part of it that ends before `.`, `/` or
+ * `-` is a tool of the view, as in `.items` or `-based`. A hidden tool gets the answer of one that does not exist.
  */
 export const missingName = (
   view: Virtual,
@@ -298,12 +298,14 @@ export const missingName = (
     // The `*` and `_` of Markdown directly before the name close after it, so they are no part of a pattern or a name.
     const marks = [.../[*_]*$/.exec(text.slice(0, match.index))![0]].reverse().join('')
     if (marks !== '' && tool.endsWith(marks)) tool = trimmed(tool.slice(0, -marks.length))
+    // A bold phrase can open before other words and close after the name.
+    tool = trimmed(tool.replace(/\*\*$/, ''))
     if (tool === '' || /[*$]/.test(tool)) continue
-    // The whole name, then each part that ends before a separator, the longest first.
-    const parts = [tool, ...[...tool.matchAll(/[./-]/g)].map(cut => tool.slice(0, cut.index)).reverse()]
+    // The whole name, and each part that ends before a separator.
+    const parts = [tool, ...[...tool.matchAll(/[./-]/g)].map(cut => tool.slice(0, cut.index))]
     const names = listed(server)
-    const read = names === undefined ? parts : parts.filter(part => names.includes(part)).slice(0, 1)
-    if (!read.some(part => inViewTool(view, server, part))) return `mcp__${server}__${tool}`
+    const has = (part: string) => inViewTool(view, server, part) && names?.includes(part) !== false
+    if (!parts.some(has)) return `mcp__${server}__${tool}`
   }
   return undefined
 }

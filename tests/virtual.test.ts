@@ -845,9 +845,13 @@ test('a hint: the marks of Markdown around a full tool name are no pattern', () 
     assert.equal(missingIn(`Use ${open}mcp__tracker__get_*${close} first.`), undefined, open)
   }
   assert.equal(missingIn('Use mcp__tracker__get_* first.'), undefined)
+  // The bold phrase opens before other words and closes after the name.
+  for (const text of ['**Never call mcp__tracker__secret_export**', '**Use mcp__tracker__secret_export.** It is fast.'])
+    assert.equal(missingIn(text), 'mcp__tracker__secret_export', text)
+  assert.equal(missingIn('**Use mcp__tracker__get_***'), undefined)
 })
 
-test('a hint: a part of a name that ends before . / or - can be the tool, and the longest listed one decides', () => {
+test('a hint: a part of a name that ends before . / or - can be the tool, and a hidden tool gets the answer of none', () => {
   for (const text of [
     'Read mcp__tracker__getJiraIssue.fields.status',
     'Use mcp__tracker__getJiraIssue/searchJira...',
@@ -856,16 +860,15 @@ test('a hint: a part of a name that ends before . / or - can be the tool, and th
   ])
     assert.equal(missingIn(text), undefined, text)
   assert.equal(missingIn('Use mcp__tracker__secret_export.items'), 'mcp__tracker__secret_export.items')
-  // get-secret is listed and hidden, so the part `get`, which the view has, does not count.
+  // The server has get-secret and no get-based. The view hides the first, and the answer does not tell them apart.
   const hidden = globView({ tracker: ['get'] })
-  assert.equal(
-    missingName(hidden, 'Use mcp__tracker__get-secret.', () => LISTED),
-    'mcp__tracker__get-secret',
-  )
-  assert.equal(
-    missingName(hidden, 'Use mcp__tracker__get-based.', () => LISTED),
-    undefined,
-  )
+  for (const listed of [LISTED, ['get'], undefined])
+    for (const text of ['Use mcp__tracker__get-secret.', 'Use mcp__tracker__get-based.'])
+      assert.equal(
+        missingName(hidden, text, () => listed),
+        undefined,
+        text,
+      )
   // A server that is not listed now is checked by the globs.
   assert.equal(
     missingName(HINT_VIEW, 'mcp__tracker__search-based', () => undefined),

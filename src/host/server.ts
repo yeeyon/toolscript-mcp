@@ -799,7 +799,6 @@ export const createHost = (
             keys: new Set(config.servers.keys()),
             states: view.states(),
             ...(config.virtual !== undefined && { view: config.virtual }),
-            ...(downstream.unnarrowed !== undefined && { every: downstream.unnarrowed() }),
           })
           return text(r.text, r.isError)
         }

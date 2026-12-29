@@ -344,8 +344,6 @@ export type Downstream = {
   untrusted(key: ServerKey): boolean
   /** Makes the text of `key` untrusted for the rest of the session. */
   distrust(key: ServerKey): void
-  /** In a virtual server only: the states by server key, with the tools that the view hides too. */
-  unnarrowed?(): readonly ServerState[]
   /** Closes every client, connected or still connecting, and so ends every stdio child. */
   close(): Promise<void>
 }
@@ -697,7 +695,6 @@ export const narrowDownstream = (downstream: Downstream, view: Virtual | undefin
         waitMs,
       ),
     states: () => seenStates(downstream.states(), view),
-    unnarrowed: () => downstream.states(),
     retry: (names, signal, mode) =>
       downstream.retry(
         names?.flatMap(name => keyOf(name) ?? []),
