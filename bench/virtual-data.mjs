@@ -384,7 +384,8 @@ const medianOf = xs => {
 
 /**
  * The verdict of gate B on result rows: the cost of `view-tools` against `flat`, as summed medians over the tasks that both arms
- * ran, the three jobs apart from the others. It passes only when every answer of `view-tools` is correct.
+ * ran, the three jobs apart from the others. It passes only when both arms ran every task and
+ * every answer of `view-tools` is correct.
  */
 export const gateB = rows => {
   const of = (arm, task) => rows.filter(r => r.arm === arm && r.task === task)
@@ -405,7 +406,7 @@ export const gateB = rows => {
     pass:
       wrong === 0 &&
       jobsPart.tasks === JOB_TASKS.length &&
-      others.tasks > 0 &&
+      others.tasks === VIEW_TASKS.length &&
       jobsPart.ratio <= GATE_B.jobs &&
       others.ratio <= GATE_B.others,
   }

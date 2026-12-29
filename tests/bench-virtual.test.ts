@@ -157,16 +157,19 @@ test('gate B: the views of view-tools offer the functions that they have, and th
 
 test('gate B passes at 0.80 on the jobs and 1.05 on the others, with every answer of view-tools correct', () => {
   const rows = (jobs: number, others: number, correct = true) =>
-    [...JOB_TASKS.map(t => [t.id, jobs] as const), ['logs', others] as const].flatMap(([task, ratio]) => [
-      { task, arm: 'flat', costUsd: 100, correct: true },
-      { task, arm: 'view-tools', costUsd: 100 * ratio, correct },
-    ])
+    [...JOB_TASKS.map(t => [t.id, jobs] as const), ...VIEW_TASKS.map(t => [t.id, others] as const)].flatMap(
+      ([task, ratio]) => [
+        { task, arm: 'flat', costUsd: 100, correct: true },
+        { task, arm: 'view-tools', costUsd: 100 * ratio, correct },
+      ],
+    )
   assert.equal(gateB(rows(0.8, 1.05)).pass, true)
   assert.equal(gateB(rows(0.81, 1)).pass, false)
   assert.equal(gateB(rows(0.5, 1.06)).pass, false)
   assert.equal(gateB(rows(0.5, 1, false)).pass, false)
-  // A job that did not run is no pass.
+  // A task that did not run, a job or one of the others, is no pass.
   assert.equal(gateB(rows(0.5, 1).filter(r => r.task !== 'job-release')).pass, false)
+  assert.equal(gateB(rows(0.5, 1).filter(r => r.task !== 'logs')).pass, false)
 })
 
 test('the dry run of gate B plans the jobs in every arm', () => {
