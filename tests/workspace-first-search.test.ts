@@ -197,13 +197,13 @@ describe('the first search of a modern connection, after the first wait', () => 
     assert.doesNotMatch(found, /still connecting/)
   })
 
-  test('case 3: no roots declared, a retry with no usable roots entry, and a client that never retries: the settled reason', async () => {
-    // No roots capability: never asked.
+  test('case 3: no roots declared lists the Workspace; no usable roots entry, or no retry: the settled reason', async () => {
+    // No roots capability: never asked, and the bound root is used.
     const none = await start()
     await open(none, {})
     const text = textOf(await search(none, {}, {}))
+    assert.match(text, /workspace: 6 tools: diff, list/)
     assert.doesNotMatch(text, /still connecting/)
-    assert.equal(text.split(NO_WORKSPACE_LINE).length - 1 <= 1, true)
     // A retry with an answer of no usable shape.
     const bad = await start()
     await open(bad)

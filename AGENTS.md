@@ -83,7 +83,8 @@ with Skills on also `add_hint` (`listedFor` in `src/core/tools.ts`; `SERVED` sta
     made at process start, used once, 600 s). `src/core/state.ts` holds its fields (the stage, the round, and three hashes: the call's
     arguments, the sorted asked tools, the policy) and the answer of the client. Only a request whose own envelope declares elicitation is
     asked. Its Workspace follows the roots of its client: the first call returns `input_required` with a roots request and a sealed state
-    of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). With `legacy`, one legacy
+    of kind `roots`, the retry settles the list (`workspace/rootsround.ts`, issue #154, P3-2). A client that declares no `roots`, when
+    no roots request was sent, settles an empty list: the bound root, as on legacy. With `legacy`, one legacy
     instance on a stdio transport, which pushes its prompt.
   - `inline.ts`: the tools shown before a search (1.1.7, `docs/show-tools.md`). The decision is `inlineCatalog` in `catalog.ts`
     (pure): all tools that can show when their blocks are at most 3,000 characters ("These are all n" only with nothing left out,
