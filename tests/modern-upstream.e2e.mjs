@@ -222,15 +222,22 @@ for (const legacy of [true, false]) {
       const unlisted = await read('unlisted')
       const search = async () => textOf(await call('search_tools', { query: 'lookup' }))
       const before = await search()
-      await until('idle shutdown', () => host.stderr().includes('lookup: stopped after'))
+      // The idle clock starts at the connect, so `lookup` can stop and start again before its first call. Only the stderr after
+      // the stop that left it asleep shows what the search and the denied call woke. No call here wakes it: a child gets 3
+      // starts in 60 s, and one more start would hold its next idle stop.
+      const stop = 'lookup: stopped after'
+      const woken = 'lookup: started on first use'
+      await until('idle shutdown', () => host.stderr().lastIndexOf(stop) > host.stderr().lastIndexOf(woken))
+      const stopped = host.stderr().lastIndexOf(stop) + stop.length
+      const after = () => host.stderr().slice(stopped)
       assert.equal(await search(), before)
       const denied = await run('return await call("mcp__lookup__exit",{})')
       assert.ok(denied.isError, textOf(denied))
-      assert.doesNotMatch(host.stderr(), /started on first use/)
+      assert.doesNotMatch(after(), /started on first use/)
       assert.equal(await read('browser'), browser)
       assert.equal(await read('unlisted'), unlisted)
       assert.notEqual(await read('lookup'), lookup)
-      await until('one restart', () => host.stderr().includes('lookup: started on first use'))
+      await until('one restart', () => after().includes('lookup: started on first use'))
       assert.doesNotMatch(host.stderr(), /(browser|unlisted): (stopped after|started on first use)/)
       onlyJsonRpc(host)
     } finally {
