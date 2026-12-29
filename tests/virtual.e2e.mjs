@@ -4,9 +4,9 @@
 //   node tests/virtual.e2e.mjs [--old <folder of a built older version>]...
 //
 // Every case runs on a `legacy` connection and on a 2026-07-28 one. The config has 14 fake servers of 61 tools each (two twins among
-// them), one server that cannot start and one HTTP server with no login. With `--old` (a built 1.1.6, or the npm package of 1.1.5):
-// each older version exits non-zero on a config with a view and on `--virtual`, and the 1.1.6 one gives the same bytes as this build
-// without a view. Every process has a temp HOME, USERPROFILE, APPDATA and TMP. Every wait ends at an event or a deadline.
+// them), one server that cannot start and one HTTP server with no login. With `--old` (a built 1.1.6, or its npm package):
+// an older version exits non-zero on a config with a view and on `--virtual`, and 1.1.6 gives the same bytes as this build
+// without a view, apart from the one line of `run --fn`. Every process has a temp HOME, USERPROFILE, APPDATA and TMP. Every wait ends at an event or a deadline.
 
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -226,6 +226,10 @@ const PROGRAMS = [
   `return await lib.seenThings()`,
 ]
 
+/** The one line that a `search_tools` result with saved functions has and that 1.1.6 does not (changes/recommend-run-fn.md). */
+const RUN_FN_LINE =
+  'If the person wants to repeat one outside a session (a shell, a git hook, CI, a schedule), tell them this command, which uses no model: npx -y toolscript-mcp run --fn <name> [--args <json file>]. Add --config <path> if the config is not at the default path.\n'
+
 /** What the model reads of a session without a view. */
 const transcript = async (s, era, options) => {
   const host = await open(s, era, options)
@@ -261,8 +265,9 @@ for (const era of ['legacy', 'auto']) {
     assert.deepEqual(viewed, plain)
     for (const dir of OLD.filter(d => versionOf(d) === '1.1.6')) {
       const base = await transcript(setup({ virtual: false }), era, { main: path.join(dir, 'dist', 'host', 'main.js') })
-      assert.equal(firstDiff(plain, base), '', 'this build and 1.1.6 differ without a view')
-      assert.deepEqual(plain, base)
+      const known = plain.map(t => t.replace(RUN_FN_LINE, ''))
+      assert.equal(firstDiff(known, base), '', 'this build and 1.1.6 differ without a view')
+      assert.deepEqual(known, base)
     }
   })
 
