@@ -1707,30 +1707,47 @@ const encodings = (value: string): string[] => {
 }
 
 /**
- * True for a long value that reads as a path, a host, a URL with no login or query, or plain words, and not as a
- * secret: only common characters, two or more runs of letters and digits, each run a word or a short number, and no
- * grouped code and no passphrase.
+ * True for a value of common characters with two or more runs of letters and digits, each run a word or a short
+ * number, and with no secret that the rules for args find.
  */
 const isPlain = (value: string): boolean => {
   // Nothing longer than the longest environment variable of Windows is read, so the test stays quick.
   if (value.length > 32_767 || !/^~?[A-Za-z0-9 /\\.\-_:,;=()+*]*$/.test(value)) return false
-  // The runs of letters and digits are at the even places, and the text between two of them at the odd places.
-  const parts = value.split(/([^A-Za-z0-9]+)/)
-  const runs = parts.filter((_, i) => i % 2 === 0)
-  const words = runs.filter(r => r !== '')
+  const words = value.split(/[^A-Za-z0-9]+/).filter(r => r !== '')
   const word = /^(?:\d{1,11}|[A-Za-z]{1,24}|(?=.{1,7}$)[A-Za-z\d]+|(?=.{1,16}$)[A-Za-z]+\d{1,4})$/
   if (words.length < 2 || !words.every(r => word.test(r))) return false
-  // Two runs with a digit before a letter are a key, and one is enough in a URL: `PRO-8F3K-2L9M`.
+  // Two runs with a digit before a letter are a key, and one is enough in a URL: `/hooks/T01ABCD/x9y8z7w`.
   if (words.filter(r => /\d[A-Za-z]/.test(r)).length >= (value.includes('://') ? 1 : 2)) return false
-  // `name:password`.
-  if (/^[^\s:/\\]+:(?=\S*\d)(?=\S*[A-Za-z])[^\s:/\\]+$/.test(value)) return false
-  // Runs that one same separator joins, with nothing before or after: `ABCD-EFGH-IJKL` or `four words in a row`.
-  const joined = words.length === runs.length && parts.every((p, i) => i % 2 === 0 || p === parts[1])
-  const size = runs[0]?.length ?? 0
-  const code = runs.length >= 3 && size >= 4 && runs.every(r => r.length === size)
-  const phrase = runs.length >= 4 && /^[ _-]$/.test(parts[1] ?? '') && runs.every(r => /^[A-Za-z]+$/.test(r))
-  return !(joined && (code || phrase)) && hideArgSecrets([value]).secrets.length === 0
+  return hideArgSecrets([value]).secrets.length === 0
 }
+
+// The start of a path: a drive, `/`, `~/`, `./` or `\\`. A list of paths splits at `;` and at a `:` that names no drive.
+const PATH_FORM = /^(?:[A-Za-z]:[\\/]|~?\/|\.\/|\\\\)/
+const PATH_LIST = /;|(?<!(?:^|;)[A-Za-z]):/
+// A host name in lower case, with a dot and an optional port.
+const HOST_FORM = /^(?:[a-z0-9-]+\.)+[a-z]{2,24}(?::\d{1,5})?$/
+// The last part of a name of an env variable or a header that says that its value is no secret.
+const PLAIN_NAME_PART =
+  /^(?:region|zone|location|profile|model|tenant|env|environment|stage|host|hostname|url|uri|base|endpoint|site|dir|path|home|root|bin|config|certs|lang|locale|tz|timezone|level|version|options|debug|accept)$/
+
+/** True when the form of a value says what it is: paths, a URL or a host. */
+const hasPlainForm = (value: string): boolean =>
+  value
+    .split(PATH_LIST)
+    .filter(p => p !== '')
+    .every(p => PATH_FORM.test(p)) ||
+  /^[A-Za-z][\w+.-]*:\/\//.test(value) ||
+  (HOST_FORM.test(value) && !/\d[a-z]/.test(value))
+
+/** True when the name of an env variable or a header says that its value is no secret. */
+const isPlainName = (name: string): boolean => {
+  const parts = name.split(/[_-]+|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/).map(p => p.toLowerCase())
+  return PLAIN_NAME_PART.test(parts.at(-1) ?? '') || /^(?:content-type|user-agent)$/.test(parts.slice(-2).join('-'))
+}
+
+/** True for a long value that shows in a reason: it reads as no secret, and its form or its name says what it is. */
+const isReadable = (name: string, value: string): boolean =>
+  isPlain(value) && (hasPlainForm(value) || isPlainName(name))
 
 // The parameters of a sign-in link: long and random by design, and the person must get the link whole.
 const SIGN_IN_PARAM =
@@ -1758,6 +1775,9 @@ const isSecretParam = (name: string): boolean => {
 
 // A word of letters, a number of at most 6 digits, or a version such as `v2`.
 const PLAIN_PART = /^(?:[A-Za-z]{1,24}|\d{1,6}|v\d{1,3})$/
+const ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d(?::|%3A)\d\d(?::|%3A)\d\d(?:\.\d{1,9})?(?:Z|(?:[+-]|%2B)\d\d(?::|%3A)\d\d)?$/i
+// The cache stamp of a dev server, with the line and column that a stack trace puts after it.
+const BUILD_TIME = /^\d{13}(?::\d{1,6}){0,2}$/
 // A bare part that reads as an anchor, such as `issuecomment-1234567890`.
 const ANCHOR = /^[A-Za-z]{1,24}\d{0,12}(?:[-_.](?:[A-Za-z]{1,24}\d{0,12}|\d{1,12}))+$/
 
@@ -1780,6 +1800,7 @@ const showsInUrl = (name: string | undefined, value: string, depth: number): boo
     return depth < 2 && !path.some(isSecretWord) && hideTextUrls(plain, depth + 1) === plain
   }
   if (value.length > 200 || (name !== undefined && isSecretParam(name))) return false
+  if (ISO_TIME.test(value) || (/^[tv]$/.test(name ?? '') && BUILD_TIME.test(value))) return true
   if (name === undefined) return ANCHOR.test(value) || /^[A-Za-z]{1,24}$/.test(value)
   const parts = value.split(/[-_.,+]|%20/)
   return parts.length <= 8 && parts.every(p => PLAIN_PART.test(p))
@@ -1866,7 +1887,7 @@ const hideTextUrls = (input: string, depth = 0): string => {
 /**
  * `text` with the secrets of the server replaced by `***`: a failed child's stderr can echo a token, and the reason
  * goes to the model. The secrets are the ones that hideArgSecrets finds in the args or the URL, the `env` and `headers`
- * values with a secret name or a secret word, or of 12 characters or more unless isPlain, the OAuth client secret and
+ * values with a secret name or a secret word, or of 12 characters or more unless isReadable, the OAuth client secret and
  * its Basic header value, the secrets in `more` (the OAuth tokens, code and verifier of this server), the secrets inside every
  * such value, each word of 8 or more in one ("Bearer <token>"), and the URL-decoded, URL-encoded and form-encoded
  * form of each, of 4 characters or more. A value in `more` and each of its forms count only with 8 or more. A number
@@ -1881,7 +1902,9 @@ export const redact = (text: string, server: ServerConfig, more: readonly string
       ...Object.entries(server.kind === 'stdio' ? server.env : server.headers),
       ...(server.kind === 'http' ? Object.entries(server.sigv4?.metadata ?? {}) : []),
     ].flatMap(([key, value]) => [
-      ...(SECRET_NAME.test(key) || isSecretWord(value) || (value.length >= LONG && !isPlain(value)) ? [value] : []),
+      ...(SECRET_NAME.test(key) || isSecretWord(value) || (value.length >= LONG && !isReadable(key, value))
+        ? [value]
+        : []),
       ...hideArgSecrets([value]).secrets,
     ]),
     ...(client?.secret === undefined ? [] : [client.secret, basicCredentials(client.id, client.secret) ?? '']),

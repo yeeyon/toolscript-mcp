@@ -618,35 +618,53 @@ describe('redact', () => {
     assert.equal(redact('denied for app:S3cret', database), 'denied for ***')
   })
 
+  test('a path, a URL and a host read by their form show under any name', () => {
+    for (const value of [
+      ...['C:\\tools\\node', '/opt/tools/bin', '~/tools/bin', './local/bin', '\\\\server\\share'],
+      ...['/usr/local/bin:/usr/bin', 'C:\\tools\\bin;D:\\tools\\bin', 'redis://cache:6379/0'],
+      ...['https://api.example.com/v2/mcp', 'db-primary.internal:5432', 'mycompany.atlassian.net'],
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, value)
+    for (const value of [
+      ...['ap-southeast-1', 'acme-production', 'gzip, deflate, br', 'Mycompany.Atlassian.net', 'node1a.example.com'],
+      ...['ABCD-EFGH-IJKL', 'correct-horse-battery', '/hooks/T01ABCD/x9y8z7w', '/opt/tools/bin:plain-words'],
+      'https://hooks.zapier.com/hooks/catch/1234567/bx9k2lp/',
+    ])
+      for (const out of echoed('CUSTOM', value)) assert.equal(out, '***', value)
+  })
+
   test('each rule for a readable value hides the value that breaks it', () => {
-    const pairs: [string, string][] = [
+    const rows: [string, string, string][] = [
       // A secret that the rules for args find.
-      ['Server=db01;Database=x1', 'Server=db01;Password=x1'],
+      ['DB_OPTIONS', 'Server=db01;Database=x1', 'Server=db01;Password=x1'],
       // A character outside the set.
-      ['/etc/ssl/certs', '/etc/ssl/certs&x'],
+      ['SSL_CERTS', '/etc/ssl/certs', '/etc/ssl/certs&x'],
       // One bare word.
-      ['production-cluster', 'productioncluster'],
+      ['APP_ENV', 'production-cluster', 'productioncluster'],
       // A run that is no word: 12 digits.
-      ['deploy-12345678901', 'deploy-123456789012'],
-      // A grouped code.
-      ['ABCD-EFGH-IJK', 'ABCD-EFGH-IJKL'],
-      // Four words of letters with one separator.
-      ['correct horse battery', 'correct horse battery staple'],
+      ['BUILD_VERSION', 'deploy-12345678901', 'deploy-123456789012'],
+      // Two runs with a digit before a letter.
+      ['HOOK_PATH', '/hooks/v1/x9y', '/hooks/T01ABCD/x9y8z7w'],
     ]
-    for (const [shown, hidden] of pairs) {
-      assert.equal(redact(shown, stdioEnv({ VALUE: shown })), shown)
-      assert.equal(redact('got ' + hidden, stdioEnv({ VALUE: hidden })), 'got ***', hidden)
+    for (const [name, shown, hidden] of rows) {
+      assert.equal(redact(shown, stdioEnv({ [name]: shown })), shown)
+      assert.equal(redact('got ' + hidden, stdioEnv({ [name]: hidden })), 'got ***', hidden)
     }
+    // The name alone decides for a value that no form names.
+    for (const name of ['AWS_REGION', 'awsRegion', 'X-Region', 'aws-region'])
+      assert.equal(redact('ap-southeast-1', stdioEnv({ [name]: 'ap-southeast-1' })), 'ap-southeast-1', name)
+    for (const name of ['VALUE', 'CUSTOM', 'LICENSE', 'APP_CODE', 'APP_PHRASE', 'X-Custom', 'REGION_ID'])
+      assert.equal(redact('ap-southeast-1', stdioEnv({ [name]: 'ap-southeast-1' })), '***', name)
   })
 
   test('the test of a long value takes no long time', () => {
     // 100,000 characters, longer than any environment variable: hidden with no test of its runs.
-    const value = 'a-'.repeat(50_000)
+    const value = '/a'.repeat(50_000)
     const from = performance.now()
-    assert.equal(redact('got ' + value, stdioEnv({ VALUE: value })), 'got ***')
+    assert.equal(redact('got ' + value, stdioEnv({ PATH: value })), 'got ***')
     assert.ok(performance.now() - from < 1000)
-    const list = 'a-'.repeat(16_000)
-    assert.equal(redact(list, stdioEnv({ VALUE: list })), list)
+    const list = '/a'.repeat(16_000)
+    assert.equal(redact(list, stdioEnv({ PATH: list })), list)
   })
 
   test('hides the env and header values of a server, and the long words in them', () => {
@@ -1015,6 +1033,25 @@ describe('the secrets of a server', () => {
         'https://a.example/x?author=octocat&keyword=redis&projectKey=AI&issueKey=AI-12',
         'mongodb://db.example/x?authSource=admin&authMechanism=SCRAM-SHA-256',
       ].map(url => [url, url]),
+    )
+  })
+
+  test('a time and the cache stamp of a dev server show in a URL', () => {
+    masked(
+      [
+        'https://a.example/x?since=2026-12-29T03:00:00Z&until=2026-12-29T23%3A59%3A59.000%2B08%3A00',
+        'at http://localhost:5173/src/App.tsx?t=1700000000000:10:5)',
+        'http://localhost:5173/node_modules/react.js?v=1700000000000',
+      ].map(url => [url, url]),
+    )
+    masked(
+      [
+        'since=2026-12-29Tsecret',
+        'token=2026-12-29T03:00:00Z',
+        't=170000000000',
+        'x=1700000000000',
+        'v=1700000000000abc',
+      ].map(part => ['https://a.example/x?' + part, 'https://a.example/x?' + part.split('=')[0] + '=***']),
     )
   })
 
