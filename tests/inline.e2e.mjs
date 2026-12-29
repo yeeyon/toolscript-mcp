@@ -138,9 +138,12 @@ const descriptionOf = seen => JSON.parse(seen.tools).find(t => t.name === 'run_c
 
 /** The shown part of the `run_code` description of Codex. */
 const shownOf = description =>
-  description.slice(description.indexOf('Find tools and their argument types'), description.indexOf('\n\nExamples:'))
+  description.slice(description.indexOf('These are all'), description.indexOf('\n\nExamples:'))
 const rest = (k, n) =>
   `Find tools and their argument types with search_tools first, except for these ${k} of ${n}:\n${NOTE}\n\n`
+
+const connected = n =>
+  `These are all ${n} tools of the connected servers; a server is not connected. Call them with no search_tools first:\n${NOTE}\n\n`
 
 /** The `inline` lines of `doctor`. */
 const doctor = async (s, env) => {
@@ -222,7 +225,7 @@ for (const era of ['legacy', 'auto']) {
     const ms = performance.now() - from
     await codex.close()
     console.log(`     first tools/list: ${Math.round(ms)} ms for Codex, ${Math.round(plainMs)} ms for another client`)
-    assert.ok(cold.includes(rest(2, 2)) && !cold.includes('no other'), cold)
+    assert.ok(cold.includes(connected(2)) && !cold.includes('except for'), cold)
     // The wait is at most 1,000 ms; the rest is the slack of a busy runner.
     assert.ok(ms < plainMs + 2000, `${ms} ms against ${plainMs} ms`)
   })
@@ -266,7 +269,7 @@ for (const era of ['legacy', 'auto']) {
     await first.tools()
     await first.close()
     const after = descriptionOf(await read(s, era, CODEX))
-    assert.ok(after.includes(`${rest(2, 2)}mcp__shop__get_orders\n`), after)
+    assert.ok(after.includes(`${EVERY}mcp__shop__get_orders\n`), after)
     const line = (await doctor(s, {}))[0]
     assert.ok(
       line.includes(`codex-mcp-client: 2 tools, ${shownOf(after).length} characters`),
