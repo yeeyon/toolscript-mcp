@@ -7,11 +7,11 @@ servers in a sandbox. The program filters and joins the data there. Only the res
 
 The goal is a server that works with any MCP client, for example Claude Code, Claude Desktop, Cursor and Codex.
 
-**New in 1.1.6** — Run a saved program from a shell, a git hook or CI with no model: [`toolscript-mcp run`](docs/cli.md#run).
-It keeps the sandbox and the policy of a session.
+**New in 1.1.7** — Give each client entry only the servers and tools of one environment with a [virtual server](docs/virtual.md).
+Update each client entry that reads your config to 1.1.7 before you add the first one.
 
-Give a long build or test run its own [background task](docs/workspace.md#background-tasks). A client with a 60-second tool limit can wait for it.
-`toolscript-mcp onboard tasks` finds these commands in your project and sets up the ones that you choose.
+Claude Code and Codex now see [the tools that they need](docs/show-tools.md) before they search, so a task takes fewer model requests.
+A server removes `saveFile` folders that no session used for [7 days](docs/configuration.md#old-files-of-savefile). Copy a file that you want to keep.
 
 [MCP Tasks](docs/protocol.md#mcp-tasks) can pause a program for a form or follow a background command.
 Both features are experimental and off by default.
