@@ -23,7 +23,10 @@ export const stage = (dir, arm, wasm) => {
     }
   }
   // Keep the same physical module layout for the bundle's SDK and licence checks.
-  fs.cpSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), { recursive: true, verbatimSymlinks: true })
+  fs.cpSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'), {
+    recursive: true,
+    verbatimSymlinks: true,
+  })
   if (arm === 'blood') {
     const target = path.join(dir, 'bench/blood')
     fs.mkdirSync(target, { recursive: true })
@@ -32,7 +35,10 @@ export const stage = (dir, arm, wasm) => {
     // Wire the alternate scorer only in this throwaway build. The production
     // core stays pure and exposes no API for injecting a module or a file path.
     const helpers = 'rankQuery, words, trimStop, stem, ABBREVIATIONS, wholeWordRe, FILLER, splitName, nameWords'
-    fs.appendFileSync(path.join(dir, 'src/core/protocol.ts'), '\nexport const rankParts = { ' + helpers + ', coveredBy, joinedIn }\n')
+    fs.appendFileSync(
+      path.join(dir, 'src/core/protocol.ts'),
+      '\nexport const rankParts = { ' + helpers + ', coveredBy, joinedIn }\n',
+    )
     const file = path.join(dir, 'src/core/catalog.ts')
     const ts = fs.readFileSync(file, 'utf8')
     const replace = ', rankTools, type ArgSpec'

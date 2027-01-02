@@ -3,8 +3,19 @@
 import { readFileSync } from 'node:fs'
 import { rankParts } from '../../src/core/protocol.ts'
 
-const { rankQuery, words, trimStop, stem, ABBREVIATIONS, wholeWordRe, FILLER, splitName, nameWords, coveredBy, joinedIn } =
-  rankParts
+const {
+  rankQuery,
+  words,
+  trimStop,
+  stem,
+  ABBREVIATIONS,
+  wholeWordRe,
+  FILLER,
+  splitName,
+  nameWords,
+  coveredBy,
+  joinedIn,
+} = rankParts
 const wasm = readFileSync(new URL('../../bench/blood/search.wasm', import.meta.url))
 const module = new WebAssembly.Module(wasm)
 if (WebAssembly.Module.imports(module).length) throw new Error('Expected freestanding Wasm')

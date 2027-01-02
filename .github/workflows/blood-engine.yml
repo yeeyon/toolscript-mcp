@@ -42,11 +42,18 @@ jobs:
           sha256sum "$RUNNER_TEMP/search.wasm"
           node -e "console.log(WebAssembly.Module.exports(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))))" "$RUNNER_TEMP/search.wasm"
       - name: Compare the three search engines
-        if: hashFiles('bench/blood/run.mjs') != ''
         run: |
           npm ci
           npm run build
-          node bench/blood/run.mjs "$RUNNER_TEMP/search.wasm"
+          node bench/blood/run.mjs "$RUNNER_TEMP/search.wasm" "$RUNNER_TEMP/measurements.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blood-engine
+          path: |
+            ${{ runner.temp }}/measurements.json
+            ${{ runner.temp }}/search.wasm
+          if-no-files-found: error
+          retention-days: 14
       - name: Show any formatting differences
         if: always()
         run: |
@@ -56,3 +63,18 @@ jobs:
   tests:
     if: contains(github.event.head_commit.message, '[full tests]')
     uses: ./.github/workflows/test.yml
+
+  realtime:
+    if: contains(github.event.head_commit.message, '[full tests]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run build
+      - run: npm run verify -- tasks --real-time
