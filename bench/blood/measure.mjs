@@ -64,10 +64,7 @@ const start = async (dir, index, count, session, oracle) => {
     send({ method: 'notifications/initialized' })
     const { tools } = await call('tools/list', {})
     const startup = performance.now() - t0
-    assert.deepEqual(
-      tools.map(t => t.name).sort(),
-      ['run_code', 'search_tools'],
-    )
+    assert.deepEqual(tools.map(t => t.name).sort(), ['run_code', 'search_tools'])
     const overview = await search('')
     assert.ok(overview.content[0].text.startsWith(count + ' MCP tools on 1 server.'), overview.content[0].text)
     const ready = performance.now() - t0

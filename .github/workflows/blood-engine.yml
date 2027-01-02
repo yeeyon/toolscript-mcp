@@ -10,7 +10,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,6 +54,43 @@ jobs:
             ${{ runner.temp }}/search.wasm
           if-no-files-found: error
           retention-days: 14
+      - name: Stage the Blood build for the Linux regression suite
+        run: |
+          node --input-type=module <<'JS'
+          import { stage } from './bench/blood/build.mjs'
+          const temp = process.env.RUNNER_TEMP
+          stage(temp + '/blood-check', 'blood', temp + '/search.wasm')
+          JS
+          git archive HEAD | tar --skip-old-files -x -C "$RUNNER_TEMP/blood-check"
+      - uses: ./.github/actions/test-volumes
+      - name: Run the unit suite and MCP server end to end with Blood
+        working-directory: ${{ runner.temp }}/blood-check
+        run: |
+          npm test
+          node tests/server.e2e.mjs
+          node tests/inline.e2e.mjs
+          node tests/virtual.e2e.mjs
+      - name: Record search measurements
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/measurements.json"; then
+            node --input-type=module <<'JS'
+            import fs from 'node:fs'
+            const report = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + '/measurements.json'))
+            const rows = [
+              '### ToolScript search on ' + report.cpu + ' / Node ' + report.node,
+              '',
+              '| Tools | Build | CPU ms/call | RSS MiB | Peak MiB | Startup ms | Ready ms | p50 ms | p95 ms |',
+              '| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+            ]
+            for (const { summary: s } of report.results) {
+              console.log('RESULT ' + JSON.stringify(s))
+              const stats = [s.cpuMsPerCall, s.rssMiB, s.peakMiB, s.startupMs, s.readyMs, s.p50Ms, s.p95Ms]
+              rows.push('| ' + [s.count, s.arm, ...stats.map(n => n.toFixed(2))].join(' | ') + ' |')
+            }
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, rows.join('\n') + '\n')
+            JS
+          fi
       - name: Show any formatting differences
         if: always()
         run: |
@@ -61,11 +98,9 @@ jobs:
           git diff --exit-code
 
   tests:
-    if: contains(github.event.head_commit.message, '[full tests]')
     uses: ./.github/workflows/test.yml
 
   realtime:
-    if: contains(github.event.head_commit.message, '[full tests]')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
