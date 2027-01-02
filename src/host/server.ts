@@ -29,10 +29,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  foundNames,
   inlineClient,
   namedServer,
-  searchResult,
+  searchPage,
   shownShapes,
   shownStates,
   type InlineClient,
@@ -224,10 +223,10 @@ const HANDLERS: Record<ServedName, Handler> = {
     signal.throwIfAborted()
     // A server that is asleep shows its cached tools. Only this display reads them.
     const states = shownStates(downstream.states())
-    const found = searchResult(states, query, limit, await shapes(states), canAsk(), hints, alias?.tool)
-    const section = functions(foundNames(states, query, limit, alias?.tool), alias?.tool ?? query)
+    const page = searchPage(states, query, limit, await shapes(states), canAsk(), hints, alias?.tool)
+    const section = functions(page.names, alias?.tool ?? query)
     // A server can send half a surrogate pair, and a client can refuse the whole reply for it.
-    return text((section === '' ? found : `${found}\n\n${section}`).toWellFormed())
+    return text((section === '' ? page.text : `${page.text}\n\n${section}`).toWellFormed())
   },
   run_code: async (args, { run, extra }) => run(parseInput('run_code', args).code, extra),
 }

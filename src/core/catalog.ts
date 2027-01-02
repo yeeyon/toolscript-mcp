@@ -950,7 +950,7 @@ const serversOf = (shown: readonly CatalogEntry[], all: readonly CatalogEntry[])
  * With no match, the result lists the tool names by server. `canAsk`: the client
  * can show an approval prompt. The overview and a result with no match show no hint.
  */
-export const searchResult = (
+export const searchPage = (
   states: readonly ServerState[],
   query: string,
   limit: number,
@@ -958,31 +958,36 @@ export const searchResult = (
   canAsk = true,
   hints: () => readonly SkillHintFile[] = () => [],
   alias?: string,
-): string => {
+): { text: string; names: string[] } => {
+  const page = (text: string, matches: readonly CatalogEntry[] = []) => ({ text, names: matches.map(t => t.name) })
   const all = catalogOf(states)
   const tail = notConnectedText(states)
   // A server key wins, also one that is a filler word such as `x`: no key is empty, so the empty query is never a key.
   const key = namedServer(states, query)
   if (key !== undefined) {
     const listed = all.filter(t => t.server === key.key)
-    return `${keyText(key, all, limit, shapes, canAsk)}${withHints(tail, hints, serversOf(listed, all), false)}`
+    const text = keyText(key, all, limit, shapes, canAsk) + withHints(tail, hints, serversOf(listed, all), false)
+    return page(text, listed)
   }
-  if (alias === undefined && all.length > 0 && listsAll(query)) return `${overviewText(all)}${tail}`
+  if (alias === undefined && all.length > 0 && listsAll(query)) return page(`${overviewText(all)}${tail}`)
   // An absent target must never fall back to a similarly named tool.
   const found = alias === undefined ? ranked(all, query, limit) : all.filter(t => t.name === alias)
   if (alias !== undefined && !found.length)
-    return `The tool for this search alias is not listed. Search with an empty query to check the servers.${tail}`
+    return page(`The tool for this search alias is not listed. Search with an empty query to check the servers.${tail}`)
   if (found.length === 0) {
     const shown = query.length > ECHO_MAX ? `${query.slice(0, ECHO_MAX)}... (${query.length} characters)` : query
     const head = `No MCP tool matches "${shown}". ${all.length} MCP tools are connected.`
-    if (all.length === 0) return `${head}${tail}`
+    if (all.length === 0) return page(`${head}${tail}`)
     const lines = namesByServer(all)
     const rest = all.length > NAMES_CAP ? '\nA narrower word, or `mcp__<key>__` in the query, finds the rest.' : ''
-    return `${head}\n${lines.join('\n')}${rest}${tail}`
+    return page(`${head}\n${lines.join('\n')}${rest}${tail}`)
   }
   const { blocks, fulls } = rankedBlocks(found, shapes, canAsk)
-  return `${found.length} of ${all.length} MCP tools.\n\n${blocks.join('\n\n')}${withHints(tail, hints, serversOf(fulls, all), true)}`
+  const text = `${found.length} of ${all.length} MCP tools.\n\n${blocks.join('\n\n')}`
+  return page(text + withHints(tail, hints, serversOf(fulls, all), true), found)
 }
+
+export const searchResult = (...args: Parameters<typeof searchPage>): string => searchPage(...args).text
 
 // The tools shown up front (1.1.7): the model reads them with no search_tools call. Two clients get them, each where it reads
 // the text whole: Claude Code in the server instructions (it cuts a tool description at 2,048 characters), Codex in the
