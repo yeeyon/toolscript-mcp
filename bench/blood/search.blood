@@ -1,0 +1,110 @@
+namespace search;
+
+// All offsets count u32 cells. A string holds its length and UTF-16 code units.
+// The empty string at zero also marks a missing stem.
+fn contains(data: [u32], text: u64, word: u64) -> bool {
+    let size = data[text].to_u64()
+    let n = data[word].to_u64()
+    if n == 0 || n > size { return false }
+    let i: u64 = 0
+    while i + n <= size {
+        let j: u64 = 0
+        while j < n && data[text + 1 + i + j] == data[word + 1 + j] { j += 1 }
+        if j == n { return true }
+        i += 1
+    }
+    false
+}
+
+// Match consecutive name segments, with an optional trailing s on the query.
+fn joined(data: [u32], parts: u64, word: u64) -> bool {
+    let count = data[parts].to_u64()
+    let n = data[word].to_u64()
+    for start: u64 in 0..count {
+        let k = start
+        let j: u64 = 0
+        while k < count {
+            let at = data[parts + 1 + k].to_u64()
+            let size = data[at].to_u64()
+            let i: u64 = 0
+            while i < size {
+                let c = data[at + 1 + i]
+                if j < n {
+                    if c != data[word + 1 + j] { break }
+                } else if j != n || c != 115 { break }
+                i += 1
+                j += 1
+            }
+            if i != size { break }
+            if j >= n { return true }
+            k += 1
+        }
+    }
+    false
+}
+
+// Input has a header, four cells per query word, then one row per tool.
+// A row holds the base score, short name, description, segments and a flag
+// word per query term. The host resolves Unicode, schema and exact identifiers.
+@export("rank_tools")
+pub fn root(data: [u32], mut scores: [f64]) -> u32 {
+    let terms = data[1].to_u64()
+    let rows = scores.len / 3
+    let gate = false
+    for r: u64 in 0..rows {
+        let row = 2 + 4 * terms + r * (4 + terms)
+        let name = data[row + 1].to_u64()
+        let desc = data[row + 2].to_u64()
+        let parts = data[row + 3].to_u64()
+        let length = data[parts]
+        if length > 20 { length = 20 }
+        let penalty: f64 = length.to_f64() * 0.01
+        let real: f64 = 0.0
+        let filler: f64 = 0.0
+        let bonus: f64 = 0.0
+        let named = false
+        for i: u64 in 0..terms {
+            let q = 2 + 4 * i
+            let word = data[q].to_u64()
+            let stem = data[q + 1].to_u64()
+            let flags = data[row + 4 + i]
+            let hit: f64 = 0.0
+            if data[q + 3] != 0 {
+                // Abbreviation forms are matched by the host with the same
+                // regex and word boundaries as the TypeScript implementation.
+                if (flags & 8) != 0 { hit = 6.0 }
+                else if (flags & 16) != 0 {
+                    hit = 3.0
+                    if (flags & 64) != 0 { hit = 3.25 }
+                } else if (flags & 32) != 0 { hit = 2.5 }
+                else if (flags & 1) != 0 { hit = 2.0 }
+                else if (flags & 192) != 0 {
+                    hit = 1.0
+                    if (flags & 128) != 0 {
+                        bonus = 1.75
+                        if data[q + 3] == 2 { bonus = 1.25 }
+                    }
+                }
+            } else if contains(data, name, word) { hit = 3.0 }
+            else if data[word] >= 4 && joined(data, parts, word) { hit = 2.5 }
+            else if (flags & 1) != 0 { hit = 2.0 }
+            else if (flags & 2) != 0 && data[q + 2] == 0 { hit = 1.5 - penalty }
+            else if contains(data, desc, word) { hit = 1.0 }
+            else if stem != 0 && (contains(data, name, stem) || contains(data, desc, stem)
+                || (data[stem] >= 4 && joined(data, parts, stem))) { hit = 0.5 }
+            if hit >= 2.5 { named = true }
+            if (flags & 4) != 0 && hit < 2.75 - penalty { hit = 2.75 - penalty }
+            if data[q + 2] != 0 { filler += hit } else { real += hit }
+        }
+        if !named { real += bonus }
+        if real > 0.0 { gate = true }
+        scores[r] = data[row].to_f64()
+        scores[rows + r] = real
+        scores[rows * 2 + r] = filler
+    }
+    for r: u64 in 0..rows {
+        let real = scores[rows + r]
+        if real > 0.0 || !gate { scores[r] += real + scores[2 * rows + r] }
+    }
+    1u32
+}

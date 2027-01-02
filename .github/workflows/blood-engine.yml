@@ -34,11 +34,25 @@ jobs:
           clang --version
           if ! command -v wasm-ld; then sudo apt-get update && sudo apt-get install -y lld; fi
           wasm-ld --version
-      - name: Build and compare the three search engines
+      - name: Compile search scoring to WebAssembly
+        working-directory: bench/blood
+        run: |
+          blood build search.root --cdylib --target wasm32-unknown-unknown -o "$RUNNER_TEMP/search.wasm"
+          sha256sum "$RUNNER_TEMP/search.wasm"
+          node -e "console.log(WebAssembly.Module.exports(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))))" "$RUNNER_TEMP/search.wasm"
+      - name: Compare the three search engines
         if: hashFiles('bench/blood/run.mjs') != ''
         run: |
           npm ci
           npm run build
-          cd bench/blood
-          blood build search.root --cdylib --target wasm32-unknown-unknown -o "$RUNNER_TEMP/search.wasm"
-          node run.mjs "$RUNNER_TEMP/search.wasm"
+          node bench/blood/run.mjs "$RUNNER_TEMP/search.wasm"
+      - name: Show any formatting differences
+        if: always()
+        run: |
+          sh scripts/format.sh --write --no-error-on-unmatched-pattern "bench/blood/*.mjs" .github/workflows/blood-engine.yml src/core/catalog.ts src/host/server.ts
+          git diff --exit-code
+
+  tests:
+    if: contains(github.event.head_commit.message, '[full tests]')
+    uses: ./.github/workflows/test.yml
+
