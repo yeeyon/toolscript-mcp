@@ -1,0 +1,44 @@
+name: Blood search experiment
+
+on:
+  push:
+    branches: [feat/blood-engine]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+      - name: Install pinned Blood compiler
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          file=blood-0.0.30-linux-x86_64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.30/$file" -o "$file"
+          echo "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab  $file" | sha256sum -c -
+          mkdir compiler
+          tar xzf "$file" -C compiler
+          bin=$(find "$RUNNER_TEMP/compiler" -type f -name blood -executable -print -quit)
+          test -n "$bin"
+          "$bin" --version
+          dirname "$bin" >> "$GITHUB_PATH"
+          clang --version
+          if ! command -v wasm-ld; then sudo apt-get update && sudo apt-get install -y lld; fi
+          wasm-ld --version
+      - name: Build and compare the three search engines
+        if: hashFiles('bench/blood/run.mjs') != ''
+        run: |
+          npm ci
+          npm run build
+          cd bench/blood
+          blood build search.root --cdylib --target wasm32-unknown-unknown -o "$RUNNER_TEMP/search.wasm"
+          node run.mjs "$RUNNER_TEMP/search.wasm"
