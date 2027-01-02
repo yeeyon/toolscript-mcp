@@ -59,3 +59,21 @@ With 640 tools it saved about 30 MiB of resident memory and 1.18 ms at p95 again
 Blood also improved on the original p95, but it shared the single-pass change.
 Compare Blood with optimized TypeScript to isolate the additional effect of this Wasm implementation.
 The results include marshalling and allocation. A profiler would be needed to attribute the gap to either one.
+
+## Repeat on AMD
+
+[Run on 6b073c8](https://github.com/yeeyon/toolscript-mcp/actions/runs/53340048039/job/165190203608), Ubuntu 24.04 x86-64, AMD EPYC 9V45, Node 24.22.3.
+The measurement passed the same parity checks and completed another 20,520 timed calls. The later release-gate tests in the temporary copy needed Git metadata. The workflow now uses a Git worktree for that suite.
+
+| Tools | Build | CPU ms/call | RSS MiB | Peak MiB | Start ms | Ready ms | p50 ms | p95 ms |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 200 | Current | 2.29 | 132.6 | 136.7 | 139.1 | 151.3 | 2.03 | 2.59 |
+| 200 | Optimized | 1.96 | 127.7 | 133.4 | 137.7 | 148.9 | 1.72 | 2.37 |
+| 200 | Blood | 2.03 | 133.4 | 133.9 | 150.4 | 164.4 | 1.81 | 2.27 |
+| 640 | Current | 5.39 | 167.9 | 171.7 | 136.3 | 151.9 | 5.60 | 6.26 |
+| 640 | Optimized | 4.47 | 136.6 | 139.9 | 136.7 | 151.4 | 4.76 | 5.20 |
+| 640 | Blood | 4.52 | 167.2 | 169.3 | 146.7 | 165.8 | 4.86 | 5.40 |
+
+On AMD, Blood led at p95 by 0.10 ms for 200 tools. The six session ranges overlapped.
+For 640 tools, single-pass TypeScript led on both runners and used 28 to 31 MiB less resident memory than Blood.
+Keep the single-pass change and leave Blood in the benchmark until a new design shows a consistent advantage.
